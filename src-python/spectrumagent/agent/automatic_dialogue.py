@@ -36,7 +36,8 @@ class PlanIntent(ToolInput):
     directory: str | None = Field(default=None,max_length=512)
     exclude: str | None = Field(default=None,max_length=512)
     source: Literal['auto','expected','directory','manual'] | None = None
-    method: Literal['sam','interior','samples','brush','preset','previous'] | None = None
+    polarity: Literal['bright','dark','auto'] | None = None
+    method: Literal['sam','interior','samples','brush','preset','previous','screen'] | None = None
     image_class: str | None = Field(default=None, min_length=1, max_length=100)
     use_reference: bool | None = None
     single: bool | None = None
@@ -77,7 +78,7 @@ TASK = {'查看当前任务':'progress','查看任务进度':'progress','现在�
         '重新处理未检出图片':'retry_empty','重新处理没有检测到目标的图片':'retry_empty','继续未尝试图片':'resume'}
 DEFAULTS = dict(operation='start',source='auto',method='sam',use_reference=False,
                 single=False,radius=1,density=8,minimum=16)
-PLAN_PROMPT = """只改明确字段。范围默认 keep，全部匹配 matches，当前页 page，已选 chosen，当前批次 intake。部分图片列举 images 原名或 D 编号，目录用 directory，临时排除用 exclude，类别完整列在 categories。每图一个类别，可有多个物体。categories 仅筛范围，明确整批同类才填 image_class。仅明确要求必须有预期类别才用 source=expected。复用轮廓用 verify，重新分割用 resegment，单物体 single=true，边缘内缩 radius 0..10。"""
+PLAN_PROMPT = """单波段自动筛选阈值用 method=screen，目标明暗 polarity 默认 auto。剪边或去边用 radius。只改明确字段。范围默认 keep，全部匹配 matches，当前页 page，已选 chosen，当前批次 intake。部分图片列举 images 原名或 D 编号，目录用 directory，临时排除用 exclude，类别完整列在 categories。每图一个类别，可有多个物体。categories 仅筛范围，明确整批同类才填 image_class。仅明确要求必须有预期类别才用 source=expected。复用轮廓用 verify，重新分割用 resegment，单物体 single=true，边缘内缩 radius 0..10。"""
 TASK_PROMPT = """任务重试区分失败、未检出和未尝试，指定成员用 retry_members。重试仅预览。用户可直接要求停止当前自动标注，收到终态回执后才能称已停止。"""
 
 
@@ -85,6 +86,16 @@ TASK_CONTROL = re.compile(r'(重试失败项|重新处理未检出图片|继续�
 
 
 def offline_choice(turn):
+    from . import automatic_chat
+    if turn.text.strip(' 。！!') in automatic_chat.RESULTS | automatic_chat.PROGRESS:
+        return 'automatic.task',dict(action='results' if turn.text.strip(' 。！!') in automatic_chat.RESULTS else 'progress')
+    parsed = automatic_chat.parse(turn.text,turn.state)
+    if parsed is not None:
+        if parsed.get('radius',0)>10:
+            raise invalid('剪边可设为 0 至 10 像素，例如“剪边 2 像素”。')
+        if not 4<=parsed.get('minimum',16)<=10000:
+            raise invalid('最小区域可设为 4 至 10000 像素。')
+        return 'automatic.plan',parsed
     text = turn.text.strip(' 。？！!?')
     if control := TASK_CONTROL.fullmatch(text):
         text = control[1]
@@ -119,6 +130,9 @@ def progress(service,sid,*,request_id=None):
 
 def present_progress(service, sid, epoch, row):
     if row:
+        from .automatic_chat import ready_images
+        if row.get('ready') and row['status'] not in ACTIVE:
+            row = dict(row,images=ready_images(service,sid,row))
         state = service.annotation_dialogue.get(sid) or session_state(service,sid)
         control = state.control
         if control and control[0]==row['job_ref']:
@@ -243,7 +257,7 @@ def resolve_root(turn,db,args,draft):
             if not re.search('当前项目|整个项目|全项目|项目中|项目内|本项目',text) or turn.machine.tools.work:
                 raise invalid('请明确说明是否处理当前项目内的图片。')
         elif scope=='intake':
-            if not re.search('导入批次|本批|整批|剩余图片|刚导入|^开始自动标注[。！!]?$',text):
+            if not args.images and not args.directory and not re.search('导入批次|本批|这批图片|整批|剩余图片|刚导入|单波段|^开始自动标注[。！!]?$',text):
                 raise invalid('请明确选择当前批次或操作范围。')
             kind='intake'
         if requested==[]:
@@ -291,6 +305,9 @@ def select_rows(turn,db,rows,args):
 
 def scheme_for(config):
     method = config['method']
+    if method=='screen':
+        return schemes.screened('manual' if config['source']=='manual' else 'folder_spectral',
+            polarity=config.get('polarity','auto'),minimum=config['minimum'],single=config['single'])
     if method=='brush':
         raise invalid('目标笔画需要在标注工作台绘制，请完成绘制后使用工作台的提纯方案。')
     if method=='preset':
@@ -363,7 +380,7 @@ def parameter_issues(request, raw):
                                      '距离指定值最近的合法取值', limitation='未比较标注效果')
         issues.append(Issue(field, 'annotation_range', label + '需为范围内的整数', options).details(spec))
     if not issues and len(stated) == 1 and len(numbers) == 1 and draft and not re.search(
-            r'范围|类别|整批|目录|图片|主体|物体|参考|核验|分割|取样|SAM', text, re.I):
+            r'范围|类别|整批|目录|图片|主体|物体|参考|核验|分割|取样|SAM|单波段|目标', text, re.I):
         if (set(raw) - stated - {'operation', 'scope', 'question'} or raw.get('scope', 'keep') != 'keep'
                 or raw.get('operation', 'adjust') != 'adjust'):
             raise invalid('单项调整须保留原范围、处理方法和其他参数，请只修改所指字段。')
@@ -400,6 +417,12 @@ def configuration(turn,args,draft):
             config.pop('image_label_id', None)
         if 'image_class' in fields and not args.image_class and 'source' not in fields:
             config['source'] = DEFAULTS['source']
+    if 'polarity' in fields:
+        if config['method']!='screen':
+            raise invalid('目标明暗只用于单波段方案，请先选择“自动筛选单波段阈值”。')
+        config['polarity'] = args.polarity or 'auto'
+    if config['method']=='screen' and 'density' in fields:
+        raise invalid('单波段方案不使用 SAM 搜索密度。')
     if args.method=='previous':
         previous = owned_job(turn).get('scheme')
         if not previous or not schemes.uses_index(previous):
@@ -423,7 +446,7 @@ def configuration(turn,args,draft):
         config.update(source='manual', image_class=args.image_class)
     if config['source']=='manual' and not config.get('image_class'):
         raise invalid('请先指定图片类别，例如“整批标为 PP”。')
-    if config['operation']=='verify' and config['method'] in ('previous','preset'):
+    if config['operation']=='verify' and config['method'] in ('previous','preset','screen'):
         raise invalid('只重新核验需要原始 SAM 轮廓，无法更换为指数分割。')
     if config['operation']=='resegment':
         if (args.operation == 'resegment' and not re.search('重新分割|重新生成轮廓',turn.text)
@@ -486,11 +509,11 @@ def build(turn,db,config,rows,request_id,*,reference=None):
             raise invalid('请指定当前项目中唯一的前景类别名称或编码。')
         config['image_label_id'] = matches[0]
         mode = None
-        if config['method']!='sam' or config['single']:
-            raise invalid('手动整批指定类别使用普通 SAM 分割，请先选择普通分割。')
+        if config['method'] not in ('sam','screen') or (config['method']=='sam' and config['single']):
+            raise invalid('整批指定类别时，请选择普通 SAM 或单波段方案。')
     if resegment:
         mode,folder_batch = None,None
-    plan = schemes.template('manual') if mode is None else scheme_for(config)
+    plan = schemes.template('manual') if mode is None and config['method']!='screen' else scheme_for(config)
     bindings = dict(db.execute('SELECT cube_id,content_hash FROM agent_session_member WHERE session_id=?',
                                (turn.sid,))) if turn.machine.tools.work else None
     report = preflight.collect(prep,db,rows,config,plan,turn.check,views=turn.views,bindings=bindings)
@@ -516,7 +539,7 @@ def prepare_request(db,config,request_id,report,mode,folder_batch,plan,reference
     token = reference['reference_id'] if reference else None
     schema = StoredAutoStart if first['cache'] else AutoStart
     request = PrepareStart(request_id=request_id,method='sam',cube_ids=ids,mode=mode,folder_batch=folder_batch,
-        single_object=config['single'],scheme=None if resegment else plan,
+        single_object=config['single'] and mode is not None,scheme=None if resegment else plan,
         sam=schema(revision=0,view=SamView.model_validate(first['view']),edge_trim_radius=first['radius'],
                       image_label_id=config.get('image_label_id'),
                       points_per_side=first['density'],
@@ -528,6 +551,13 @@ def prepare_request(db,config,request_id,report,mode,folder_batch,plan,reference
 
 
 def preview(turn,args):
+    from . import automatic_chat
+    guide = automatic_chat.guiding(turn,args)
+    if turn.before and turn.before.data.get('retry') and guide:
+        raise invalid('请先取消重试方案。')
+    if guide=='scope':
+        with connect_database(turn.service.database) as db:
+            return automatic_chat.prompt(turn,guide,projects.current(db))
     if sam_transfer.requested(turn.text, turn.machine.tools):
         return sam_transfer.preview(turn, args)
     if args.scope=='trial' or 'sam_trial_letter' in args.model_fields_set:
@@ -547,6 +577,10 @@ def preview(turn,args):
     if not instruction.strip(' ，,。') or re.search(QUESTION+r'|不要|不用|禁止|暂不|先不|别再|取消|仅查看|只查看|不想|不做|不执行',instruction):
         raise invalid('未更改自动标注方案，请明确本次要预览的动作和范围。')
     named = explicit_scope(text)
+    if (args.method=='screen' and not turn.state.auto_draft and not named and args.scope=='keep'
+            and not turn.memory.get('annotation_chosen') and not turn.memory.get('annotation_selection')
+            and turn.intake.get('stage')=='imported'):
+        args = args.model_copy(update={'scope':'intake'})
     if named and args.scope=='keep':
         args = args.model_copy(update={'scope':named})
     if args.operation=='resegment' and not re.search('重新分割|重新生成轮廓',text):
@@ -564,10 +598,15 @@ def preview(turn,args):
     if turn.before and turn.before.data.get('retry') and args.operation != 'start':
         raise invalid('重试沿用原任务配置。请先取消重试方案，再为所选图片单独预览。')
     draft = turn.state.auto_draft if turn.before else None
+    if turn.before and turn.before.data.get('guide')=='scope' and not guide and args.scope=='keep' and not args.method:
+        raise invalid('请先选择范围，例如“本批全部”。')
+    if (turn.before and turn.before.data.get('guide')=='method' and not guide and not args.method
+            and args.operation=='adjust' and not args.image_class):
+        raise invalid('请先选方案，例如“自动筛选单波段阈值，剪边 2 像素”。')
     if draft and turn.before.data.get('sam') and args.operation not in ('start','defaults'):
         raise invalid('此方案已绑定试算参数。要改内缩或面积请先继续试算，再指定要用的方案。')
     if not draft and args.operation == 'adjust' and args.model_fields_set & PARAMETERS.keys():
-        if not re.search('标注|分割|SAM', text, re.I):
+        if not re.search('标注|分割|SAM|单波段', text, re.I):
             raise invalid('没有有效的自动标注方案。请先选择范围并重新预览。')
     config = configuration(turn,args,draft)
     request_id = str(uuid4())
@@ -592,6 +631,9 @@ def preview(turn,args):
         # Infer the refinement only from an actually selected local round.
         desc = desc[:180]
         turn.views = dict((draft or {}).get('views',{}))
+        if guide=='method':
+            remember_range(turn,root,rows,{r['cube_id'] for r in rows},config,desc)
+            return automatic_chat.prompt(turn,guide,project,len(rows),desc)
         if config['method']=='brush':
             report = dict(members={},missing=0,skips={'请在标注工作台绘制目标笔画后执行提纯':len(rows)},
                           attention=[r['cube_id'] for r in rows if r['available'] and r['status']!='processing'][:8])
@@ -607,8 +649,20 @@ def preview(turn,args):
     if not members:
         note = (f"请求 {len(rows)} 张，当前没有可处理图片。"+'。'.join(skips[:6])+
                 (f"。{report['missing']} 张请在工作台核对原轮廓，需要重新分割时须单独确认。" if report['missing'] else ''))
+        if config['operation']=='start' and config['method'] in ('screen','sam','interior') and not config['use_reference']:
+            # A failed change must not leave a previous executable plan on the screen.
+            remember_range(turn,root,rows,{r['cube_id'] for r in rows},config,desc)
+            if report['skips'].get('已保存正式标注') == len(rows):
+                result = automatic_chat.prompt(turn,'scope',project)
+                result['message'] = f'这 {len(rows)} 张都已保存，不会重复标注。可换一个范围或取消。'
+                return result
+            result = automatic_chat.prompt(turn,'method',project,len(rows),desc)
+            if any('缺少唯一图片类别' in reason for reason,_ in reasons):
+                note = '图片还没有类别。回复“整批标为 已有标签名”，或取消后说“按文件夹创建标签”。'
+            result['message'] = note
+            return result
         return dict(stage='blocked',kind='automatic',total=0,skipped=len(rows),message=note)
-    if draft and args.scope == 'keep' and args.operation == 'adjust' and args.model_fields_set & PARAMETERS.keys():
+    if draft and not turn.before.data.get('guide') and args.scope == 'keep' and args.operation == 'adjust' and args.model_fields_set & PARAMETERS.keys():
         original = turn.before.data['report']['members']
         if (list(members) != list(original) or any(
                 member[key] != original[cube][key] for cube, member in members.items()
@@ -657,22 +711,39 @@ def preview(turn,args):
         minima = sorted({m['minimum'] for m in members.values()})
         details[3] = (f'沿用逐图视图和搜索密度。边缘内缩 {radii[0]}–{radii[-1]} px，'
                       f'最小区域 {minima[0]}–{minima[-1]} px。只读取原始轮廓。')
+    if config['method']=='screen':
+        polarity = {'auto':'自动判断明暗','bright':'亮目标','dark':'暗目标'}[config.get('polarity','auto')]
+        details[2:4] = [f"逐图筛选 · Otsu 阈值 · {polarity}",
+                        f"剪边 {config['radius']} px · 最小区域 {config['minimum']} px"]
     if blocked and turn.state.chosen_round:
         details.append('可从参考轮次列表重新预览原轮次的授权样本。')
     if reference:
         q=reference['qualification']
         details.append(f"{reference_dialogue.round_number(reference['reference_id'])} · {q['examples']} 个区域，"
                        f"{reference['objects']} 件实物。"+reference_dialogue.qualification(q))
+    simple = config['operation']=='start' and not config['use_reference'] and config['method'] in ('screen','sam','interior')
+    if simple:
+        note = f"{desc} · 处理 {len(members)} 张"
+        if len(rows)!=len(members):
+            note += f" · 跳过 {len(rows)-len(members)} 张"
+        if report['reused']:
+            note += f" · 复用 {report['reused']} 张轮廓"
+        if config['method']!='screen':
+            details[2:4] = [f"剪边 {config['radius']} px · 最小区域 {config['minimum']} px · 搜索密度 {config['density']}"]
+        if not config.get('image_class'):
+            details[-1] = '沿用每张图片的类别'
     review = Review('automatic',dict(project=project,epoch=turn.epoch,boot=turn.service.boot_id,
         prior_task=(turn.expected_task or {}).get('job_ref'),
         root=root.ref,selection=actual.ref,config=deepcopy(config),request=request,reference=reference,
         report=report,blocked=blocked,independent=independent,declared=False),
         dict(title=label+'方案',note=note,lines=details,issues=skips,total=len(members),workbench=workbench,
+             **(dict(chat_method=config['method'],trim=config['radius'],minimum=config['minimum'],single=config['single']) if simple else {}),
              independent=independent,blocked=bool(blocked),operation=config['operation']))
     if not blocked:
         turn.state.publish(review)
     return dict(stage='blocked' if blocked else 'preview',kind='automatic',total=len(members),skipped=len(rows)-len(members),
-                message=note+('' if blocked else ' 请核对方案后确认。'))
+                message=(f"将处理 {len(members)} 张，剪边 {config['radius']} 像素。可继续调整，确认后开始。" if simple
+                         else note+('' if blocked else ' 请核对方案后确认。')))
 
 
 RETRY = {'retry_failed':('失败',{'failed'}),'retry_empty':('未检出',{'no_candidates'}),
@@ -687,13 +758,13 @@ def summary(p):
     label = STATUS[stage]
     if stage=='completed' and p['failed']:
         stage,label = ('failed','全部失败') if p['failed']==p['total'] else ('partial','部分失败')
+    remaining = len(p['images']) if 'images' in p else p['ready']
     return dict(stage=stage,kind='automatic',receipt_ref=p['job_ref'],total=p['total'],
         ready=p['ready'],failed=p['failed'],empty=p['empty'],
-        message=f"{p['scheme']}，{label}。本次完成 {p['done']}/{p['attempt']} 张，"
-                f"原批次 {p['total']} 张，准备就绪 {p['ready']} 张，未检出 {p['empty']} 张，"
-                f"失败 {p['failed']} 张，待处理或未尝试 {p['pending']} 张。"
-                + (f"本次已复用 {p['reused']} 张，重新计算 {p['computed']} 张。" if 'reused' in p else '')
-                + '可在画布核对、补标或删除，正式保存需另行操作。')
+        message=(f"{p['scheme']}，{label}。已处理 {p['done']}/{p['attempt']} 张。"
+                 + (f"待核对 {remaining} 张。" if remaining else '')
+                 + (f"未检出 {p['empty']} 张。" if p['empty'] else '')
+                 + (f"失败 {p['failed']} 张。" if p['failed'] else '')))
 
 
 def retry_snapshot(turn,job,ids):
@@ -772,6 +843,11 @@ def task(turn,args):
         result['message'] += f' 第 {args.page} 页。'+'。'.join(lines)+('。可回复“下一页”。' if page+6<len(rows) else '')
         return result
     if args.action=='results':
+        from .automatic_chat import RESULTS
+        if turn.text.strip(' 。！!') in RESULTS and p.get('images'):
+            result['message']=f"有 {len(p['images'])} 张候选图，请核对轮廓后确认保存。"
+            result['review_images']=True
+            return result
         with connect_database(turn.service.database) as db:
             db.execute('BEGIN')
             _,rows = read_rows(db,turn.sid,kind='session' if turn.machine.tools.work else 'project',
@@ -890,6 +966,10 @@ def natural_decision(text, state):
 
 
 def decision(text,state):
+    if state and text.strip(' 。！!') in ('取消','放弃','取消本次方案','放弃自动标注'):
+        review = state.current()
+        if review and review.kind=='automatic' and (review.card.get('chat_method') or review.card.get('guide')):
+            return 'automatic','cancel',review.ref,False
     stop = STOP.fullmatch(text)
     if stop:
         return ('automatic','stop',stop[1] or (state.control[1] if state and state.control else 'missing'),False)
@@ -914,6 +994,8 @@ def verify_preview(turn, db, review):
     current = owned_progress_in(db, sid)
     if current != turn.expected_task or current and current['status'] in ACTIVE:
         raise invalid('自动标注任务已变化或仍在执行，请核对任务后重新预览。')
+    if data.get('guide')=='scope':
+        return
     if data.get('retry'):
         job = owned_job(turn)
         if job['job_ref'] != data['retry'] or retry_snapshot(turn, job, data['ids']) != data['snapshot']:
@@ -931,6 +1013,10 @@ def verify_preview(turn, db, review):
         if service.selections.peek(ref, sid, data['project']) is not turn.selections.peek(ref, sid, data['project']):
             raise invalid()
     _, rows = read_rows(db, sid, parent=root, check=turn.check)
+    if data.get('guide')=='method':
+        if [row['cube_id'] for row in rows] != [cube for cube,_ in actual.members]:
+            raise invalid('范围已变化，请重新选图。')
+        return
     if data.get('sam'):
         sam_transfer.validate(turn, db, data['sam'])
         report, request = sam_transfer.build(turn,db,data['sam'],data['request'].request_id)
@@ -951,7 +1037,7 @@ def verify_card(turn,review):
     data = review.data
     draft = turn.state.auto_draft or {}
     if (turn.state.current() is not review or (turn.state.card or {}).get('review_ref')!=review.ref
-            or data['epoch']!=turn.epoch or data['boot']!=turn.service.boot_id or data['blocked']
+            or data.get('guide') or data['epoch']!=turn.epoch or data['boot']!=turn.service.boot_id or data['blocked']
             or not data.get('retry') and any(draft.get(k)!=data[k] for k in ('root','selection','config'))):
         raise invalid('自动标注方案已更换、过期或未满足条件，请重新预览。')
 
@@ -1058,6 +1144,8 @@ def confirm(turn,action,ref,declare):
             state.pending = state.card = state.auto_draft = None
             state.sam_choice = None
             return dict(stage='cancelled',kind='automatic',message='已取消本次方案，后台任务不受影响。')
+        if review.data.get('guide'):
+            raise invalid('请先选好范围和方案，再确认开始。')
         verify_card(turn,review)
         data = review.data
         if not turn.ui_action and (data.get('sam') or data.get('retry') or not ACTION.fullmatch(turn.text)):

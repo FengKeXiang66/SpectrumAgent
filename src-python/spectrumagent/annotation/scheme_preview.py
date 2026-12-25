@@ -200,6 +200,7 @@ def _compare(db, cube, ds, source, request, plan, indices, sessions, cache, info
         config = SimpleNamespace(points_per_side=0, edge_trim_radius=request.edge_trim_radius,
                                  min_pixels=request.min_pixels)
         candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), config, lambda: None,
+                                                  max_mask_fraction=schemes.mask_limit(plan),
                                                   subject=schemes.subject(masks, request.single_object))
         band = indices[0]
     else:

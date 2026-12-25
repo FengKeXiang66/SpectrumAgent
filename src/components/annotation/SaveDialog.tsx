@@ -6,18 +6,18 @@ import {AnnotationImpact} from '../preprocess/ImpactSummary';
 export type Intent = 'single' | 'next' | 'finish' | 'batch';
 type Props = {
   id: string; note: string; intent: Intent; images: { id: string; name: string }[];
-  inline?: boolean; batchRef?: string; disabled?: boolean; includeContours?: boolean;
+  inline?: boolean; chat?: boolean; batchRef?: string; disabled?: boolean; includeContours?: boolean;
   initialIds?: string[];
   impactScope?: {project?:string;session?:string;epoch?:number;revision:number|null};
   onPublishing?(value: boolean): void;
   cancel(): void; complete(results: SaveReceipt[], done: boolean): Promise<void>;
 };
 
-export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, batchRef, disabled, includeContours, initialIds, onPublishing, impactScope }: Props) {
+export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, chat, batchRef, disabled, includeContours, initialIds, onPublishing, impactScope }: Props) {
   const batch = intent === 'batch';
   const dialog = useRef<HTMLDialogElement>(null), sending = useRef(false);
   const [requested, setSelected] = useState(() => batch ? initialIds ?? [] : [id]);
-  const defaultScope = useRef(!!(batch && batchRef && includeContours && initialIds));
+  const defaultScope = useRef(!!(!chat && batch && batchRef && includeContours && initialIds));
   const [omitted, setOmitted] = useState(0);
   const select = (ids: string[]) => {
     defaultScope.current = false;
@@ -30,11 +30,11 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   const [receipts, setReceipts] = useState<SaveReceipt[]>([]);
   const [uncertain, setUncertain] = useState(false);
   useEffect(() => {
-    if (inline) return;
+    if (inline || chat) return;
     const node = dialog.current!;
     node.showModal();
     return () => node.close();
-  }, [inline]);
+  }, [inline, chat]);
   const scope = JSON.stringify(images.map(i => i.id));
   useEffect(() => {
     let active = true;
@@ -90,7 +90,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   const overwrite = valid.filter(row => row.overwrite).length;
   const checking = selected.length > 0 && !summary && !error && !busy;
   const confirm = async () => {
-    if (disabled || sending.current || !summary?.operation || rows.length !== selected.length ||
+    if ((chat && overwrite) || disabled || sending.current || !summary?.operation || rows.length !== selected.length ||
         rows.some((row, i) => row.cube_id !== selected[i] || row.issues.length)) return;
     sending.current = true; onPublishing?.(true); setBusy(true); setError('');
     try {
@@ -143,7 +143,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     {batch && rows.length > valid.length && <p role="alert">请取消勾选暂不可保存的图片，或返回工作台处理后再核对。</p>}
     {batch && saved.size > 0 && <p role="status">已保存 {saved.size} 张，已从本次选择中移除。</p>}
     {checking && <p role="status">正在核对源文件与草稿…</p>}
-    <div className="save-rows">{remaining.map(image => {
+    <div className="save-rows" style={chat?{maxHeight:'32vh',overflow:'auto',overflowWrap:'anywhere'}:undefined}>{remaining.map(image => {
       const row = byId.get(image.id);
       return <section key={image.id}>
         <label>
@@ -165,6 +165,19 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     {error && !uncertain && <button disabled={busy} onClick={()=>select([...selected])}>重新核对</button>}
 
   </>;
+  if (chat && batch) return <section aria-label="核对本批保存范围">
+    <p role="status">{busy?'正在保存，请保持软件打开。':checking?'正在核对图片和标注…':
+      '已选 '+selected.length+' 张，可新建 '+(valid.length-overwrite)+' 张。'}</p>
+    {!!overwrite && <p role="alert">已有标注受保护，请取消勾选这些图片。</p>}
+    <details open={!!(error || overwrite || issues.size || failures.size)}>
+      <summary>选择要保存的图片</summary>{details}
+    </details>
+    <div className="work-actions">
+      <button className="draft-primary" disabled={disabled || busy || !!overwrite || !summary?.operation}
+        onClick={()=>void confirm()}>{busy?'保存中…':uncertain?'重查本次提交':'确认保存 '+selected.length+' 张'}</button>
+      <button disabled={busy} onClick={cancel}>返回核对</button>
+    </div>
+  </section>;
   return <dialog ref={dialog} className="annotation-save" aria-label="核对保存范围"
     onCancel={event => { event.preventDefault(); if (!sending.current) cancel(); }}
     onKeyDown={e => { if (e.key === 'Enter' || (e.key === ' ' && e.target instanceof HTMLButtonElement) || (e.ctrlKey && e.key.toLowerCase() === 's')) e.preventDefault(); }}>

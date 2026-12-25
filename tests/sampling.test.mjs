@@ -9,7 +9,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
   const root='/src/components/assistant/';
-  const {default:Card,samplingMode,validSpec,saveSamplingTable,shouldReadSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const {default:Card,samplingMode,measuredTargets,validSpec,saveSamplingTable,shouldReadSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
   const spec={name:'光谱',step:1,patch_size:3,seed:42,max_per_class:null,max_per_region:null,
     finite_spectrum:false,radius:1,minimum_retained_pixels:1,n_clusters:2,metric:'cosine',representative:'mean'};
   function view(method,more={}){
@@ -24,6 +24,14 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.doesNotMatch(html,/secret/);
     assert.equal(html.includes('聚类距离'),mode===2);
   }
+  const review={spec:{...spec,method:'region_mean',target_kind:'regression'},regions:2,
+    target_rows:['a','b'].map(key=>({key,source_id:'img'+key,name:'blend'+key,region:'r-0001'}))};
+  const regression=view('region_mean',review);
+  assert.match(regression,/实测单位.*blenda.*blendb.*disabled="">确认执行采样/);
+  assert.equal(measuredTargets(review,{a:'1'}),null);
+  assert.equal(measuredTargets(review,{a:'',b:'4'}),null);
+  assert.equal(measuredTargets(review,{a:'1e309',b:'4'}),null);
+  assert.deepEqual(measuredTargets(review,{a:'0',b:'-0.25'}),{a:0,b:-0.25});
   assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
   assert.ok(view('patch_mean').includes('跳过异常值光谱（NaN / 无穷大，块内含异常则整块跳过）'));
   assert.ok(view('region_cluster').includes('跳过异常值光谱（NaN / 无穷大）'));

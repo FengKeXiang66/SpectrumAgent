@@ -143,7 +143,7 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>取消草稿</button>
       {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
-        确认训练</button>}
+        {typeof folds==='number'?'直接运行当前方案':'确认训练'}</button>}
     </div>}
     {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
@@ -164,7 +164,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
-  const [editorOpen,setEditorOpen] = useState<{owner:string; regression:boolean}|null>(null);
+  const [editorOpen,setEditorOpen] = useState<string|null>(null);
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
@@ -404,7 +404,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         ? {...intake,ready_count:facts.saved} : intake;
       const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
         intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
-      const liveIntake=intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
+      const liveIntake=review?.kind!=='automatic' && intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
         key={[owner.id,intakeCard.id,review?.review_ref,owner.mapping_paused].join('-')}
         card={intakeCard}
         sessionId={owner.id} active enabled={session.canSend && !state.pending}
@@ -533,6 +533,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const outcome = entryBusiness(state.entries,state.entries.indexOf(entry));
             const actualText = entry.event==='done'&&outcome.hasTask?'超像素任务已受理，请查看任务卡片中的实时状态。':entry.event === 'done' && outcome.hasBatch
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
+            const editorKey = JSON.stringify([editorOwner,session.active?.id,revision,card?.draft_review_token]);
             const draftContent = inference
               ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&draftEnabled}
                   editing={!!edit} onEdit={()=>{if(!edit)session.setInferenceEdit({
@@ -542,8 +543,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
                     canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
-                    onPreprocess={() => {pinned.current=false;setEditorOpen({owner:editorOwner,
-                      regression:(card.task_type??workflow?.training_draft?.task_type)==='regression'});}}/>
+                    onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
+                    {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard session={session}
+                      kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
+                      onClose={()=>setEditorOpen(null)}/>}
                 </> : null;
             const candidate=visible&&reply?deriveActiveDock(workflow,{
               train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
@@ -736,15 +739,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
-          {owner?.automatic_task && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
-            <details><summary>自动标注任务详情</summary>
+          {owner?.automatic_task && (review?.kind!=='automatic' ||
+            ['queued','running','canceling'].includes(owner.automatic_task.status)) && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             <AutomaticTaskCard key={[owner.id,owner.boot_id,owner.automatic_task.job_ref,owner.automatic_task.control_ref].join('-')}
               id={owner.id} initial={owner.automatic_task} session={session}/>
-            </details>
           </div></li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {review.kind==='mapping' ? liveIntake :
-              review.kind==='automatic' ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
+              review.kind==='automatic' && !review.guide && !review.chat_method ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
                 <AnnotationReviewCard session={session} card={review}/>
               </details> :
               <AnnotationReviewCard key={JSON.stringify([owner?.id,review.review_ref,review.view_ref,review.kind,review.page,review.samples])}
@@ -754,10 +756,6 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             <div className="agent-bubble"><InferenceAdjustmentForm edit={edit} save={session.setInferenceEdit}
               conflict={conflict} canAct={!conflict&&session.canSend&&!state.busy&&!state.pending}
               send={sendAction} onCancel={()=>session.setInferenceEdit()}/></div>
-          </li>}
-          {editorOpen?.owner===editorOwner && <li key={'training-editor:'+editorOwner} className="agent-msg agent-msg-ai">
-            <div className="agent-bubble"><PreprocessingEditorCard session={session} kind="classification"
-              taskType={editorOpen.regression?'regression':'classification'} onClose={()=>setEditorOpen(null)}/></div>
           </li>}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">

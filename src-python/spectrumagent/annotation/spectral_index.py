@@ -78,6 +78,10 @@ class ComponentParameters(Settings):
 class SpatialParameters(Settings):
     min_area_fraction: Fraction = 0
     max_area_fraction: Fraction = 1
+    # The final contour can differ from the component after refinement. Omit
+    # unset overrides so existing frozen schemes keep their geometry identity.
+    max_mask_fraction: Annotated[Number, Field(gt=0, le=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     min_support: Fraction = 0
     min_aspect: Channel = 0
     max_aspect: Annotated[Number, Field(gt=0)] | None = None
@@ -375,4 +379,120 @@ def relative_inset(segmented, params: InsetParameters, check):
         evidence.update(inset_radius=radius, retained=retained, final_pixels=area)
         item.update(area=area, bright_edge=retained < params.warn_retention)
         result.append(item)
+    return result
+
+
+class ScreenParameters(Settings):
+    polarity: Literal['auto', 'bright', 'dark'] = 'auto'
+
+
+def _screen_cut(values):
+    """Ignore a clipped white/black plateau when estimating the two classes."""
+    lo,hi = float(values.min()),float(values.max())
+    if not lo<hi:
+        return None
+    v = values
+    for peak in (lo,hi):
+        if (v==peak).mean()>.08:
+            other = v[v!=peak]
+            if other.size>=.45*values.size and other.min()<other.max():
+                v=other
+    return otsu(v,float(v.min()),float(v.max()))
+
+
+def _repeated(labels, sizes, minimum):
+    # Only apply the repeated-object prior when enough comparable, interior
+    # islands exist. Avoid turning the backing sheet or a reference panel
+    # into a target just because it also passes the threshold.
+    edge = np.unique(np.concatenate((labels[0],labels[-1],labels[:,0],labels[:,-1])))
+    valid = sizes>=minimum
+    valid[0] = False
+    valid[edge] = False
+    if valid.sum()<8:
+        return None
+    typical = np.median(sizes[valid])
+    upper = min(8*typical, max(.025*labels.size, 2*typical))
+    keep = (sizes>=max(minimum,.16*typical)) & (sizes<=upper)
+    keep[0]=False
+    if (valid & keep).sum()<8:
+        return None
+    return keep
+
+
+def screen_single(ds, params: ScreenParameters, indices, check):
+    """Rank channels on a bounded grid and recompute Otsu at native resolution."""
+    from scipy import ndimage as ndi
+    h,w = ds.shape[:2]
+    if min(h,w)<3 or not indices:
+        return None
+    ys = np.linspace(0,h-1,min(h,72),dtype=int).tolist()
+    xs = np.linspace(0,w-1,min(w,72),dtype=int).tolist()
+    edge = np.ones((len(ys),len(xs)),bool)
+    edge[1:-1,1:-1] = False
+    ignore,limit = reading_limits(ds)
+    best = None
+    for start in range(0,len(indices),32):
+        check()
+        block = indices[start:start+32]
+        sample = np.asarray(ds.read_subimage(ys,xs,block),dtype=np.float64)
+        for k,band in enumerate(block):
+            plane = sample[:,:,k]
+            valid = np.isfinite(plane)
+            if ignore is not None:
+                valid &= plane!=ignore
+            if limit is not None:
+                valid &= plane<limit
+            values = plane[valid]
+            if values.size<max(8,plane.size*.6) or not (valid & edge).any():
+                continue
+            cut = _screen_cut(values)
+            if cut is None:
+                continue
+            for polarity in (('bright','dark') if params.polarity=='auto' else (params.polarity,)):
+                mask = valid & ((plane>cut) if polarity=='bright' else (plane<=cut))
+                labels,_ = ndi.label(mask)
+                sizes = np.bincount(labels.ravel())
+                keep = _repeated(labels,sizes,5)
+                if keep is not None:
+                    mask = keep[labels]
+                f = mask.sum()/values.size
+                if f<.005 or f>.85 or (params.polarity=='auto' and f>.55):
+                    continue
+                bg = valid & (labels==0)
+                if not bg.any():
+                    continue
+                contrast = plane[mask].mean()-plane[bg].mean()
+                separation = contrast**2/max(float(plane[mask].var()+plane[bg].var()+contrast**2),1e-30)
+                boundary = np.count_nonzero(mask[1:]!=mask[:-1])+np.count_nonzero(mask[:,1:]!=mask[:,:-1])
+                coherence = 1/(1+boundary/max(1,mask.sum()))
+                coverage = float(mask[valid & edge].mean())
+                score = separation*coherence*(1-coverage)**2*values.size/plane.size
+                if keep is not None:
+                    score *= 1+min(4,keep.sum()/12)*min(1,f/.12)
+                if score>0 and np.isfinite(score) and (best is None or score>best[0]):
+                    best = float(score),int(band),polarity,keep is not None
+    check()
+    if best is None:
+        return None
+    score,band,polarity,repeated = best
+    result = propose(ds,IndexParameters(bands=(band,),polarity=polarity),[band],check)
+    if result is None:
+        return None
+    cut = _screen_cut(result.index[result.valid])
+    if cut is None:
+        return None
+    mask = result.valid & ((result.index>cut) if polarity=='bright' else (result.index<=cut))
+    if repeated:
+        labels,_ = ndi.label(mask,structure=np.ones((3,3),bool))
+        keep = _repeated(labels,np.bincount(labels.ravel()),max(4,int(h*w*.0004)))
+        if keep is not None:
+            for i,box in enumerate(ndi.find_objects(labels),1):
+                if box and keep[i]:
+                    sides = [sl.stop-sl.start for sl in box]
+                    if max(sides)>6*min(sides):
+                        keep[i] = False
+            mask = keep[labels]
+    result.selected=mask
+    result.evidence.update(threshold=cut,screen_score=score,screen_count=len(indices),
+                           repeated_filter=bool(repeated and keep is not None))
     return result

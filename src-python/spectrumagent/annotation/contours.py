@@ -158,10 +158,10 @@ def load_bound(db, cube, job, shape):
     return raw
 
 
-def invalid_shape(mask, shape):
+def invalid_shape(mask, shape, max_mask_fraction=None):
     if mask.shape != shape or not mask.any():
         return 'small'
-    if mask.sum() > mask.size*.85:
+    if mask.sum() > mask.size * (.85 if max_mask_fraction is None else max_mask_fraction):
         return 'large'
     y, x = np.nonzero(mask)
     h, w = shape
@@ -238,7 +238,7 @@ def candidate_limit(density, expanded=False):
 
 def filter_masks(items, blank, request, check, previous=(), references=None, *,
                  background_view=None, background_indices=(), single_object=False, subject=None, target=None,
-                 inspect_raw=False, expanded=False):
+                 inspect_raw=False, expanded=False, max_mask_fraction=None):
     """Largest first. Keep decided candidates immutable, including manual subdivisions."""
     stats = dict(density=request.points_per_side, raw=len(items), small=0, large=0, strip=0,
                  duplicate=0, covered=0, overlap=0, unprocessed=0)
@@ -297,7 +297,7 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
             stats['unprocessed'] = sum(i not in fixed_ids for i, _ in order[position:])
             break
         mask = body if body is not None else decode(item, blank.shape)
-        reason = invalid_shape(mask, blank.shape)
+        reason = invalid_shape(mask, blank.shape, max_mask_fraction)
         if reason:
             stats[reason] += 1
             continue

@@ -100,15 +100,14 @@ def instructions(request, tools, facts):
     prior = previous(tools,TOOL)
     adjacent = prior.get('preview_source', 'image' if prior.get('preprocess_group') else None)
     prior_catalog = previous(tools,CATALOG)
-    domain = source_hint(tools.annotation_original or '') or adjacent or prior_catalog.get('preview_source')
+    # Show every adapter in scope. Adjacent results are context, not a source selection.
+    domain = 'image' if tools.work or not tools.experiment_dialogue else None
     from .preprocess_adoption import instructions as adoption_instructions
     domain = adoption_instructions(request, tools, domain)
     if not hasattr(tools, 'preview_focus'):
         tools.preview_focus = {s:entry and entry['group'] for s in ('image','training','table')
                                for entry in [cache.latest(tools, source=s)]}
     tools.preview_domain = domain
-    current = cache.latest(tools, source=domain or 'image')
-    pending = cache.latest(tools, source=domain or 'image', correction=True)
     if domain != 'image' and not tools.work and tools.experiment_dialogue and not hasattr(tools, 'preview_sources'):
         from .spectral_snapshot import freeze as freeze_sources
         with reading(tools) as db:
@@ -134,12 +133,20 @@ def instructions(request, tools, facts):
             '表名 table 用原文或明确项目清单编号，裁剪 crop.range，重采样 resample.target 或 grid_nm=[起,止,间隔] 及 method。不要猜补或跳步。candidate=true 只指明确活动训练候选。prefix 仅明确只计算前缀。'
             '续改、纠错 correct、回看 inspect 必须同来源。参数解释 show=parameters，拟合和测试侧追问 fit，分组 details，曲线 curves，指定中间步 view_step，局部查看 nm。'
             '偏好只 inspect，选定采用用 prepare。多对象、步骤或追加位置不清用 clarify，只问一句。')
-        if domain:
-            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=domain, plans=projected(current),
+        focus = domain or adjacent
+        if focus and focus != 'image':
+            current = cache.latest(tools, source=focus)
+            pending = cache.latest(tools, source=focus, correction=True)
+            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=focus, plans=projected(current),
                 issue_code=prior.get('issue_code'), issue_field=prior.get('issue_field'),
                 ambiguous_op=prior.get('ambiguous_op'), last_curves=prior.get('show_curves'),
                 correction=projected(pending) if pending and prior.get('preprocess_group')==pending['group'] else {})))
-            return
+            if domain:
+                return
+    current = cache.latest(tools, source='image')
+    pending = cache.latest(tools, source='image', correction=True)
+    if adjacent != 'image':
+        prior = {}
     request.add('recipe.preview', '影像试算单独用 preprocess.preview，不读写草稿工具。问算子用 preprocess.operators，显式 adapter=preprocess.image_run。'
         '影像与训练意图不明用 mode=clarify,question=target。只看用户指定的一张，清单不明问 image。'
         'compare 从校正输入 input、已有草稿 draft、明确名称 saved 或已选配方 selected 开始。要求和完整原链比时首项 changes=[]。标注默认 labeled，明确无标签才 unlabeled。'
@@ -236,14 +243,6 @@ def narrow(offered, tools):
             fields['op']['enum'] = sorted(available)
             for key in set(fields) - valid:
                 del fields[key]
-
-
-def adapter(text, tools=None):
-    source = source_hint(text or '')
-    if not source and tools:
-        prior = previous(tools, TOOL)
-        source = prior.get('preview_source') or previous(tools, CATALOG).get('preview_source')
-    return {'training':'experiments.pipeline','table':'csv.preprocess','image':'preprocess.image_run'}.get(source)
 
 
 def catalogue(query, tools=None):

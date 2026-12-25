@@ -163,15 +163,11 @@ def project_actions(facts):
                 selection=_public_action(choice, set()) if choice.phase == 'choose' else None)
 
 
-_INTENTS = dict(study=r'寻优|Study|交叉验证', inference=r'推理|预测', regression=r'回归方案|样品级回归',
-                training=r'实验|训练|建模|划分|分类|回归', sampling=r'采样|提取光谱', csv=r'CSV|光谱表',
-                annotation=r'标注|轮廓', preprocess=r'预处理|配方', intake=r'导入|接入', configuration=r'配置草稿',
-                plan=r'逐步计划|下一步')
-
-
 def guidance(facts, content, *, local=False, projected=()):
     """Only fixed labels and explanations may enter model context."""
-    domains = {k for k, pattern in _INTENTS.items() if re.search(pattern, content, re.I)}
+    rows = project_actions(facts)['objects']
+    domains = {r['domain'] for r in rows if r['kind'] not in ('entry', 'archive')
+               and r['status'] not in ('closed', 'succeeded')}
     covered = set()
     if projected:
         if set(projected) & {'draft', 'workspace', 'study', 'inputs'}:
@@ -182,9 +178,6 @@ def guidance(facts, content, *, local=False, projected=()):
         domains.update(covered)
     if not local and not domains:
         return []
-    if 'regression' in domains and 'training' not in covered:
-        domains.discard('training')
-    rows = project_actions(facts)['objects']
     relevant = [r for r in rows if local or r['domain'] in domains]
     if not local:
         # A numerical review may share its approval card with the regression

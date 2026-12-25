@@ -166,6 +166,52 @@ def _axis_rule(axis, rule):
     return target, None
 
 
+def _requested_steps(document, patch):
+    from .conversation import edit_preprocessing
+    edit = patch.get('preprocessing_edit')
+    changes = patch.get('preprocessing_edits') or ([edit] if edit else [])
+    return edit_preprocessing(document, changes) if changes else patch.get('preprocessing', document.get('preprocessing')) or []
+
+
+def check_native_pipeline(document, patch):
+    """An agent edit must not silently drop an SG step and renumber the rest."""
+    from .schema import grid_hint
+    for step in _requested_steps(document, patch):
+        if step['op'] == 'band_aggregate':
+            break
+        if step['op'] == 'savgol' and grid_hint(document['wavelengths_nm']):
+            missing = [label for key, label in [('window', '窗口'), ('polyorder', '多项式阶数')]
+                       if step.get(key) is None]
+            raise DataError('TOOL_ARGS_INVALID', '当前波长轴非等距，请补充' +
+                            '、'.join(['网格间隔（nm）', *missing]) + '。补齐后可在现有波长范围一起设置网格和全部预处理步骤。')
+
+
+def preview_grid_pipeline(document, patch):
+    """Validate a combined proposal on metadata alone, before freezing new CSV inputs."""
+    from pydantic import ValidationError
+    from .conversation import step_output_axis
+    from .schema import SG
+
+    rule = dict(patch['axis'], kind='resample')
+    rule['method'] = rule.get('method') or 'linear'
+    target, _ = _axis_rule(np.asarray(document['wavelengths_nm']), rule)
+    axis = target
+    for step in _requested_steps(document, patch):
+        if step['op'] == 'savgol':
+            if axis is None or len(axis) < 2:
+                raise DataError('TOOL_ARGS_INVALID', 'SG 需要位于物理波长轴上，请检查步骤顺序。')
+            delta = step.get('delta_nm')
+            try:
+                sg = SG.model_validate(dict(step, delta_nm=float(axis[1]-axis[0]) if delta is None else delta))
+                sg.check_axis(axis)
+            except ValidationError as exc:
+                raise DataError('TOOL_ARGS_INVALID', '请核对 SG 参数。窗口须为正奇数，导数阶数 ≤ 多项式阶数 < 窗口。') from exc
+            except ValueError as exc:
+                raise DataError('TOOL_ARGS_INVALID', str(exc)) from exc
+        axis = step_output_axis(axis, step)
+    return target.tolist(), rule
+
+
 def _apply_rule(X, axis, target, columns, rule):
     if columns is not None:
         return X[:, columns]
@@ -243,10 +289,12 @@ def _ensure_idle(dialogue, owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再修改方案。')
 
 
-def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=None):
+def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=None, verify=None, request_id=None):
     _ensure_idle(dialogue, owner)
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        if verify:
+            verify(db)
         dialogue._check_training_change(db, owner)
         current = dialogue._read(owner, db)
         if current != previous:
@@ -261,6 +309,11 @@ def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=No
                     json.dumps(previous['document'], ensure_ascii=False) if previous else None, base_experiment_id, owner))
         invalidated = dialogue.study.discard_preview(db, owner)
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+        if request_id:
+            # Record the committed draft even if streaming stops before the tool receipt.
+            db.execute("""UPDATE agent_request_progress SET phase='draft', revision=(
+                SELECT revision FROM experiment_dialogue WHERE session_id=?)
+                WHERE session_id=? AND request_id=?""", (owner, owner, request_id))
     return invalidated
 
 
@@ -328,7 +381,10 @@ def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     return test.X, _encode(test, classes), test_groups
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, verify=None, request_id=None):
+    """Validate and freeze the requested partition before publishing a single revision."""
+    if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
+        raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
     _ensure_idle(dialogue, owner)
     previous = dialogue._read(owner)
     store = CsvStore(paths)
@@ -352,20 +408,31 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
         document['model']['kind']='plsr'
     manifest = {**_identity(data), 'group_kind': kind}
     splits = {'train': (data.X, _encode(data, classes), groups)}
-    if test_table_id:
+    if test_fraction is not None:
+        splits = _partition_table(dialogue, document, manifest, *splits['train'], test_fraction=test_fraction, seed=seed)
+    elif test_table_id:
         test, test_axis = _checked(store, test_table_id)
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
-    if test_table_id:
         from .split_detail import table_split
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
-    _save(dialogue, owner, previous, document, sources)
+    _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
+    return (previous or {}).get('revision', 0) + 1
 
 
-def _split_mask(selection, y, groups, numbers, fraction, seed):
-    if numbers is not None:
+def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None):
+    if tail is not None:
+        if groups is not None or y.dtype.kind == 'f':
+            raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
+        mask = np.zeros(len(y), dtype=bool)
+        for label in np.unique(y):
+            rows = np.flatnonzero(y == label)
+            if len(rows) <= tail:
+                raise DataError('INVALID_SPLIT', '按类别末尾留出时每类至少保留一条训练观测，请减小末尾行数。')
+            mask[rows[-tail:]] = True
+    elif numbers is not None:
         by_number = {row['number']: row['id'] for row in selection['groups']}
         if not numbers or not set(numbers) < set(by_number):
             raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
@@ -401,13 +468,39 @@ def _split_mask(selection, y, groups, numbers, fraction, seed):
     return mask
 
 
-def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None):
+def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers=None, test_fraction=None,
+                     seed=42, test_tail_per_class=None):
+    """Apply the same partition, usage checks and receipt to new and existing drafts."""
+    from .split_detail import table_split
+    selection, classes = document['csv_selection'], document['classes']
+    kind = selection['group_kind']
+    mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed, test_tail_per_class)
+    splits = {role: (X[rows], y[rows], groups[rows] if groups is not None else None)
+              for role, rows in (('train', ~mask), ('test', mask))}
+    manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed,
+                    test_tail_per_class=test_tail_per_class)
+    strategy = GROUP_NAMES[kind]
+    if kind == 'row':
+        strategy = (f'按各类别原表末尾留出 {test_tail_per_class} 行（非随机）'
+                    if test_tail_per_class is not None else ('按行分层划分' if classes else '按行随机划分'))
+        document['notes'] = strategy + '，实物独立性未知。'
+    selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
+    _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
+        seed=seed if test_numbers is None and test_tail_per_class is None else None,
+        groups=selection['groups'],
+        numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1} if kind == 'row' else None)
+    return splits
+
+
+def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
+              test_tail_per_class=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
         raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。')
-    if sum(value is not None for value in (test_numbers, test_fraction, test_table_id)) != 1:
-        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例或另一张测试表中的一种划分方式。')
+    if sum(value is not None for value in (test_numbers, test_fraction, test_table_id, test_tail_per_class)) != 1:
+        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例、另一张测试表或每类末尾行数中的一种划分方式。')
     document = deepcopy(record['document'])
     selection, classes = document['csv_selection'], document['classes']
     manifest = _read_manifest(document, record['sources'])
@@ -425,6 +518,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         selection['axis_operations'] = [dict(kind='crop', start_nm=float(axis[0]), stop_nm=float(axis[-1]))]
     kind = selection['group_kind']
     groups = _groups(data.metadata.rows, kind)
+    if test_tail_per_class is not None and (kind != 'row' or not classes):
+        raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
     X, y = _replay_spectra(data.X, operations), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind}
     document['notes'] = GROUP_NAMES[kind]+'。'
@@ -436,26 +531,15 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         splits = dict(train=(X, y, groups), test=(_replay_spectra(test_X, operations), test_y, test_groups))
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+        from .split_detail import table_split
+        document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     else:
-        mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed)
-        splits = {role: (X[rows], y[rows], groups[rows] if groups is not None else None)
-                  for role, rows in (('train', ~mask), ('test', mask))}
-        manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed)
-        if kind == 'row':
-            document['notes'] = ('按行分层划分' if classes else '按行随机划分')+'，实物独立性未知。'
-        selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
-        _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+        splits = _partition_table(dialogue, document, manifest, X, y, groups, test_numbers=test_numbers,
+                                  test_fraction=test_fraction, seed=seed, test_tail_per_class=test_tail_per_class)
     if (document.get('resume_pending_revision') == record['revision']
             and test_table_id == previous_table and selection.get('test_partition_sha256') == previous_partition):
         raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
     document.pop('resume_pending_revision', None)
-    from .split_detail import table_split
-    strategy = ('项目 CSV 双表划分' if test_table_id else ('按行分层划分' if classes else '按行随机划分') if kind == 'row' else GROUP_NAMES[kind])
-    document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
-        seed=seed if not test_table_id and test_numbers is None else None,
-        groups=None if test_table_id else selection['groups'],
-        numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1}
-                if not test_table_id and kind == 'row' else None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
     invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'])
     return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),

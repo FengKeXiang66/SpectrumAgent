@@ -211,7 +211,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_update", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.operators", "public", "read", ("experiment", "preprocess_recipe"),
-               groups=("draft",)),
+               groups=("inputs", "draft")),
     ToolPolicy("preprocess.recipe_create", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.recipe_delete", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.recipe_ensure", "public", "write", ("preprocess_recipe",)),

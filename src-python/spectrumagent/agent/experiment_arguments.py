@@ -38,6 +38,8 @@ def preview_call(call):
 
 RESULT_TOPIC_HINT = ('训练归档的成绩、过拟合或可靠性请用 topic="result" 并保留 experiment_id。'
                      '查询会话推理请用 topic="inference" 并省略 experiment_id。')
+MODEL_HINT = 'model_id 需要本项目已成功归档的完整模型编号。请核对 model_references 或 experiments.history_list，勿使用表或任务编号。'
+TABLE_HINT = 'input.table_ids 需要本项目已有光谱表的完整编号。请用 experiments.tables_list 核对，勿使用模型编号。'
 
 
 def validate_result_topic(topic, experiment_id):
@@ -90,6 +92,15 @@ def validate_arguments(context, name, arguments, raw):
         draft = context.inference.read(context.owner)
         if draft and (draft['run_id'] or not draft['active']):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+        if arguments.get('model_id') and not context.inference.archived_model(context.owner, arguments['model_id']):
+            raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)
+        if table_ids := (arguments.get('input') or {}).get('table_ids'):
+            with connect_database(context.dialogue.database) as db:
+                projects.require(db, 'session', context.owner)
+                project = projects.current(db)
+                if any(not db.execute('SELECT 1 FROM spectral_table WHERE project_id=? AND id=?',
+                                      (project, identifier)).fetchone() for identifier in table_ids):
+                    raise DataError('TOOL_ARGS_INVALID', TABLE_HINT)
     if name == 'experiments.study_prepare':
         from spectrumagent.experiments.study import check_extraction_request
         try:

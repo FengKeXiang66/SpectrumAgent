@@ -240,7 +240,7 @@ def geometry_quality(candidate, possible_miss=False):
     if iou is None or stability is None:
         # Spectral candidates carry their own validation evidence and have no SAM scores.
         if (not candidate.get('subject', {}).get('inner_dark')
-                and candidate.get('segmentation_evidence', {}).get('id') != 'spectral_index_threshold'):
+                and candidate.get('segmentation_evidence', {}).get('id') not in ('spectral_index_threshold','auto_single_threshold')):
             issues.append('缺少轮廓分数')
     else:
         if not iou >= .8:

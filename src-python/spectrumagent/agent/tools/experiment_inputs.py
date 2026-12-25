@@ -44,6 +44,10 @@ class ExplainResult(ToolInput):
 
 
 class WorkspaceTrainingPrepare(ToolInput):
+    continue_planning: bool = Field(default=False, strict=True,
+        description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
+    test_usage: Literal['none'] | None = Field(default=None,
+        description='仅当用户明确要求不设测试集、只拟合时传 none。未指定则保留待划分状态。')
     cube_ids: Annotated[list[Reference], Field(min_length=1)] | None = None
     no_defaults: bool = False
 
@@ -109,7 +113,7 @@ def register_tools(registry, dialogue):
         edit = experiment_inputs.get().edit
         prepare(dialogue, intake.registry, intake.sessions, owner, args.cube_ids,
                 control.check if control else lambda: None, no_defaults=args.no_defaults,
-                authorize=edit.verify, request_id=edit.tools.request_id)
+                fit_only=args.test_usage == "none", authorize=edit.verify, request_id=edit.tools.request_id)
         return {'status': 'draft','revision':edit.revision+1}
 
     def split(args):

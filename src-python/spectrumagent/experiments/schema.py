@@ -183,6 +183,12 @@ class SG(InputModel):
             raise ValueError("SG要求奇数窗口，derivative <= polyorder < window")
         return self
 
+    def check_axis(self, axis):
+        if axis is None or not np.allclose(np.diff(axis), self.delta_nm, rtol=1e-8, atol=1e-10):
+            raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
+        if self.window > len(axis):
+            raise ValueError("SG窗口不得大于输入波段数")
+
 
 class L2(InputModel):
     op: Literal["l2"]
@@ -544,10 +550,7 @@ class ExperimentConfig(InputModel):
         pca_components = None
         for step in self.preprocessing:
             if step.op == "savgol":
-                if axis is None or not np.allclose(np.diff(axis), step.delta_nm, rtol=1e-8, atol=1e-10):
-                    raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
-                if step.window > len(axis):
-                    raise ValueError("SG窗口不得大于输入波段数")
+                step.check_axis(axis)
             if step.op == "band_aggregate":
                 if axis is None:
                     raise ValueError("波段聚合需要物理波长轴，须在 PCA 和波段选择前执行")

@@ -66,7 +66,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     </div>}
     {active && editable && !editing && <div className="work-actions">
       {canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理草稿</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理</button>
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
       {card.envi && (card.ready || card.checked_files !== undefined) && <>
         {card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}

@@ -69,7 +69,7 @@ def test_workspace_token_input_and_scope(saved):
 
 def test_blank_session_does_not_load_sampling(application):
     from test_single_loop_agent import owner, say
-    from spectrumagent.agent.workflow import CORE_TOOLS
+    from spectrumagent.agent.tool_policy import CORE_TOOLS
 
     model = ScriptedModel(say('你好。'))
     list(machine_for(application, owner(application), model).message(content='你好'))
@@ -79,12 +79,13 @@ def test_blank_session_does_not_load_sampling(application):
 
 
 def test_sampling_review_enables_experiment_on_reopen(saved):
-    from spectrumagent.agent.single_loop import CORE_PROMPT
+    from spectrumagent.agent.workflow_messages import CORE_PROMPT
     from spectrumagent.agent.session_summary import session_summary
 
     app, service, caller, *_ = saved
+    app.state.agent_sessions.activate(caller.session_id)
     name = 'experiments.sampling_draft'
-    first = ScriptedModel(enable_kit('experiment'), tool(name, {}))
+    first = ScriptedModel(enable_kit('experiment','sampling'), tool(name, {}))
     list(machine_for(app, caller.session_id, first).message(content='从已标注原图提取轻数据'))
     cold = {t['function']['name'] for t in first.requests[0][1]}
     assert name not in cold
@@ -105,7 +106,7 @@ def test_sampling_review_enables_experiment_on_reopen(saved):
 
 
 def test_empty_sampling_form_preserves_training_draft(saved):
-    from spectrumagent.agent.single_loop import CORE_PROMPT
+    from spectrumagent.agent.workflow_messages import CORE_PROMPT
     from spectrumagent.agent.tools.experiments import DraftUpdate
     app, service, caller, *_ = saved
     dialogue = app.state.agent_tools.experiment_dialogue
@@ -171,8 +172,43 @@ def test_native_external_roundtrip(saved,tmp_path):
     model_id=app.state.experiments.run(ExperimentConfig.model_validate(body))['model_id']
     inference=app.state.agent_tools.experiment_dialogue.inference.service
     config=InferenceConfig.model_validate(dict(model_id=model_id,input=dict(body['train'],wavelengths_key='wavelengths_nm')))
-    run=inference.submit(caller.session_id,config,inference.inspect(config))['inference_run_id']
+    with pytest.raises(DataError):
+        inference.submit(caller.session_id,config,inference.inspect(config))
+    from test_regression_workflow import _submit_confirmed_inference
+    spec=dict(body['train'],wavelengths_key='wavelengths_nm')
+    assert spec.pop('paths')==[str(path)]
+    run=_submit_confirmed_inference(app.state.agent_tools.experiment_dialogue, caller.session_id, model_id, path, spec)
     assert wait(inference,model_id,run)['status']=='succeeded'
+
+
+def test_native_measured_sampling_is_local_and_revision_bound(saved,client):
+    from pydantic import ValidationError
+    _,service,caller,cube,*_=saved
+    def act(kind,**payload):
+        return call(client,'prepare',dict(session_id=caller.session_id,ui_action=dict(kind=kind,**payload)))
+    key=cube+':r-0001'
+    with pytest.raises(ValidationError):
+        SamplingDraft(target_kind='regression',regression_targets={key:10.5})
+    with pytest.raises(ValidationError):
+        SamplingDraft(target_kind='regression',image_refs=['S1'],annotation_refs=['S2'])
+    first=act('sampling_open')
+    with pytest.raises(DataError):
+        service.sampling.action(caller,Confirm(kind='sampling_confirm',review_token=first['review_token'],
+            ordinary_without_complete_batches=True,regression_targets={key:0.0}))
+    review=act('sampling_update',review_token=first['review_token'],
+        spec=dict(first['spec'],method='region_mean',target_kind='regression'))
+    assert [r['key'] for r in review['target_rows']]==[key]
+    payload=dict(ordinary_without_complete_batches=True,regression_targets={key:0.0},target_unit='%')
+    with pytest.raises(DataError):
+        service.sampling.action(caller,Confirm(kind='sampling_confirm',review_token=first['review_token'],**payload))
+    act('sampling_confirm',review_token=review['review_token'],**payload)
+    for _ in range(600):
+        card=call(client,'current',dict(session_id=caller.session_id,sampling=True))['card']
+        if card['status']!='running':break
+        time.sleep(.05)
+    assert card['status']=='succeeded' and card['target_unit']=='%',card
+    assert not card['counts'] and 'regression_targets' not in str(card)
+    assert service.store.read(card['table_id']).table.y==(0.0,)
 
 
 def test_native_workspace_patch(saved,client):
@@ -311,6 +347,33 @@ def test_chat_csv_review_can_commit_after_sampling(saved, tmp_path):
     assert card['status'] == 'succeeded', card
     imported = base.csv_import.confirm(sid, review['operation_ref'], review['review_token'])
     assert imported['table_id'] != card['table_id'] and imported['row_count'] == 8
+
+
+def test_scoped_sampling_reopens_preserving_training_and_hiding_local_rows(saved):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from test_model_planning import run, steps
+    app, service, caller, *_ = saved
+    sid=caller.session_id
+    app.state.agent_sessions.activate(sid)
+    dialogue=app.state.agent_tools.experiment_dialogue
+    dialogue.capture(sid, '新建实验方案')
+    dialogue.update(sid, DraftUpdate(expected_revision=0, name='已有方案'))
+    before=dialogue._read(sid)
+    name='experiments.sampling_draft'
+    first=ScriptedModel(enable_kit('experiment','sampling'),tool(name,dict(target_kind='regression')))
+    assert name in steps(run(app,sid,'用已保存标注准备含量回归采样。',first))
+    card=service.sampling.read(caller)['card']
+    assert card['status']=='review' and len(card['target_rows'])==1
+    reopened=ScriptedModel(tool(name,dict(method='region_mean')))
+    events=run(app,sid,'把刚才的采样改为每个区域取均值，保留目标。',reopened)
+    assert name in steps(events) and len(reopened.requests)==1,events[-1]
+    next_card=service.sampling.read(caller)['card']
+    assert next_card['review_token']!=card['review_token']
+    assert next_card['spec']['target_kind']=='regression' and next_card['spec']['method']=='region_mean'
+    assert next_card['target_rows']==card['target_rows']
+    for secret in (card['target_rows'][0]['key'],card['review_token'],'regression_targets','target_rows'):
+        assert secret not in str(reopened.requests)
+    assert dialogue._read(sid)['document']==before['document'] and dialogue._read(sid)['revision']==before['revision']
 
 
 def test_read_then_sampling_draft(saved):

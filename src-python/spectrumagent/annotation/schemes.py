@@ -178,6 +178,8 @@ _CAPABILITIES = (
     Capability('sam_filter', 'refine', 'sam_masks', 'candidates', _filter_masks),
     Capability('sam_purify', 'refine', 'sam_masks', 'candidates', _filter_masks, Purification,
                requires_sam=True, cpu='medium'),
+    Capability('auto_single_threshold', 'propose', 'image', 'index_mask',
+               spectral_index.screen_single, spectral_index.ScreenParameters, cpu='medium'),
     Capability('spectral_index_threshold', 'propose', 'image', 'index_mask',
                spectral_index.propose, spectral_index.IndexParameters, version=spectral_index.VERSION, cpu='medium'),
     Capability('connected_components', 'segment', 'index_mask', 'components', spectral_index.segment,
@@ -245,8 +247,17 @@ def template(source, *, key='sam_default', name='SAM 自动选区', params=None)
         flat = spectral_index.Parameters.model_validate(params).model_dump(mode='json')
         for step in steps[:3]:
             fields = REGISTRY[step['id'], step['version']].parameters.model_fields
-            step['params'] = {key: flat[key] for key in fields}
+            step['params'] = {key: flat[key] for key in fields if key in flat}
     return freeze(dict(id=key, name=name, version=1, class_source=source, steps=steps), source)
+
+
+def screened(source, *, polarity='auto', minimum=16, single=False):
+    steps = [dict(id=key,version='1',params=params) for key,params in (
+        ('auto_single_threshold',dict(polarity=polarity)),
+        ('connected_components',dict(min_area=minimum,components='largest' if single else 'all')),
+        ('spatial_check',{}),(source,{}))]
+    return freeze(dict(id='auto_single',version=1,name='自动筛选单波段阈值',
+                       class_source=source,steps=steps),source)
 
 
 def preset(source='folder'):
@@ -302,6 +313,11 @@ def uses_index(scheme):
     return bool(scheme and capability(scheme, 0).produces == 'index_mask')
 
 
+def mask_limit(scheme):
+    if uses_index(scheme):
+        return scheme['steps'][2]['params'].get('max_mask_fraction')
+
+
 def conditions(info, unit):
     # Original channel numbers are meaningful only on the same spectral axis.
     # Wavelength plans instead resolve their own tolerance on each image.
@@ -332,6 +348,12 @@ def check(scheme, profile, ds, *, sam_available, references_available):
         return []
     if np.dtype(profile.dtype).kind == 'c':
         raise DataError('SCHEME_INVALID', '光谱指数需要实数信号')
+    if caps[0].id=='auto_single_threshold':
+        bad = set(profile.bad_indices)
+        valid = [i for i in profile.valid_indices if i not in bad]
+        if not valid:
+            raise DataError('SCHEME_INVALID','没有可用于筛选的有效波段')
+        return valid
     params = caps[0].parameters.model_validate(scheme['steps'][0]['params'])
     expected = (scheme.get('calibration') or {}).get('condition_hash')
     if expected and expected != conditions(profile, params.unit):
@@ -384,7 +406,8 @@ def generate(scheme, ds, indices, check) -> list[Candidate]:
     items = third.run(segments, params[2], check)
     for item in items:
         item['evidence'] = dict(item.get('evidence') or {}, id=first.id, version=first.version,
-                                indices=indices, bright_edge=bool(item.get('bright_edge')),
+                                indices=proposed.evidence['indices'] if first.id=='auto_single_threshold' else indices,
+                                bright_edge=bool(item.get('bright_edge')),
                                 refinement=third.id, refinement_version=third.version)
     return items
 

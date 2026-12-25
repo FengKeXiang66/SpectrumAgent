@@ -30,7 +30,7 @@ function indexParams(plan: Scheme): IndexParams {
 function patchParams(plan:Scheme, patch:Partial<IndexParams>):Scheme {
   const steps=plan.steps.map(step=>({...step,params:{...step.params}}));
   for(const [field,value] of Object.entries(patch)){
-    const owner=steps.slice(0,3).find(step=>Object.hasOwn(step.params,field));
+    const owner=field==='max_mask_fraction' ? steps[2] : steps.slice(0,3).find(step=>Object.hasOwn(step.params,field));
     if(!owner)throw new Error('未知参数 '+field);
     owner.params[field]=value;
   }
@@ -218,6 +218,8 @@ export default function SchemePicker(props: Props) {
     if(advanced)throw new Error('请先应用或取消高级参数');
     if(params?.threshold!=null && (!thresholdText.trim() || !Number.isFinite(Number(thresholdText))))
       throw new Error('请填写有效的手动阈值');
+    if(params?.max_mask_fraction!=null && !(params.max_mask_fraction>0 && params.max_mask_fraction<=1))
+      throw new Error('轮廓面积上限应大于 0%，且不超过 100%');
     return withSource(draft,source);
   }
   function compare(){
@@ -311,6 +313,10 @@ export default function SchemePicker(props: Props) {
         <label>最小连通域（px）<input type="number" min="1" value={params.min_area}
           onChange={e=>update({min_area:Number(e.target.value)})}/></label>
         </div>
+        <label>轮廓面积上限（占整图 %）<input type="number" min="0" max="100" step="any"
+          value={params.max_mask_fraction===0?'':Number(((params.max_mask_fraction??.85)*100).toFixed(6))}
+          onChange={e=>update({max_mask_fraction:Number(e.target.value)/100})}/></label>
+        <small>超过上限的轮廓会被过滤。若选中了背景，请先检查目标明暗和阈值。</small>
         <div className="ap-actions">
         <label><input type="checkbox" checked={params.fill} onChange={e=>update({fill:e.target.checked})}/> 填充内部孔洞</label>
         <label><input type="checkbox" checked={!!params.exclude_border} onChange={e=>update({exclude_border:e.target.checked})}/> 排除触边区域</label>

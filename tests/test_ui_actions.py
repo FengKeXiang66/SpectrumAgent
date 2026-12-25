@@ -91,6 +91,7 @@ def test_csv_target_kind_contract():
 def test_study_adopt_and_train_infer_actions_share_confirmation_guards(application, client, tmp_path, monkeypatch):
     no_llm(monkeypatch)
     base, sid, training, _ = grouped_draft(application, tmp_path)
+    application.state.agent_sessions.activate(sid)
     from backend.database import connect_database
 
     def workflow(stage):
@@ -275,6 +276,10 @@ def test_ranked_bands_match_button_without_model_supplied_wavelengths(applicatio
         button, chat = session(client), session(client)
         expected = step(action(client, button, 'apply_explicit_bands', source_label=source, wavelengths_nm=waves,
                                tolerance_nm=0, source_experiment_id=identifier), 'experiments.draft_presentation')
+        # “刚才的波段” refers to an archive opened in the active chat.
+        application.state.agent_sessions.activate(chat)
+        dialogue.select(chat, identifier)
+        assert not (dialogue._read(chat) or {}).get('document')
         args = dict(source=source, source_id=identifier, tolerance_nm=0)
         if source == 'key_bands':
             args['top_n'] = 2
@@ -321,8 +326,10 @@ def test_bands_from_archive_is_project_scoped(application, client, tmp_path, mon
     response = client.post(f'/api/v1/agent/sessions/{other_sid}/messages',
                            json={'ui_action': dict(kind='apply_explicit_bands', **args)})
     assert 'RESOURCE_NOT_FOUND' in response.text, response.text
-    from test_single_loop_agent import Model, send as ask, tool
-    other = ask(application, other_sid, '复用关键波段', Model(tool('experiments.reuse_bands',
+    projects.Projects(service.paths.database).select(other)
+    application.state.agent_sessions.activate(other_sid)
+    from test_single_loop_agent import Model, enable, send as ask, tool
+    other = ask(application, other_sid, '复用关键波段', Model(enable('experiment', 'draft'), tool('experiments.reuse_bands',
                 dict(source='key_bands', source_id=identifier, top_n=2))))
     assert any(k == 'step' and p['result_summary'].get('error') == 'RESOURCE_NOT_FOUND' for k, p in other), other
     assert not (dialogue._read(other_sid) or {}).get('document')
@@ -356,8 +363,10 @@ def test_foreground_and_inline_actions_use_current_revision(application, client,
         'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm', 'mapping_window_nm': 5.,
         'nearest_tolerance_nm': 2., 'quality': {'min_mean': 0., 'min_std': 0., 'max_zero_fraction': 1., 'saturation': 1.}}))
     revision = inference.read(sid)['revision']
-    step(action(client, sid, 'inference_probe', action='probe', revision=revision), 'experiments.foreground_probe')
-    events = action(client, sid, 'inference_probe', action='adopt', revision=revision)
+    probe = step(action(client, sid, 'inference_probe', action='probe', revision=revision), 'experiments.foreground_probe')
+    missing = action(client, sid, 'inference_probe', action='adopt', revision=revision)
+    assert missing[-1]['code']=='INFERENCE_PROBE_REQUIRED' and inference.read(sid)['revision']==revision
+    events = action(client, sid, 'inference_probe', action='adopt', revision=revision, probe_id=probe['probe_id'])
     card = json.loads(step(events, 'experiments.inference_presentation')['inference_card_json'])
     assert card['ready'] and card['revision'] > revision
     bad = action(client, sid, 'inference_probe', action='disable', revision=revision)
@@ -417,8 +426,13 @@ def test_parameterless_draft_actions_and_work_scope(application, client, tmp_pat
     from spectrumagent.agent.ui_actions import dispatch
     from spectrumagent.data import DataError
     no_llm(monkeypatch)
-    base, sid, *_ = grouped_draft(application, tmp_path)
-    base.inference.capture(sid, '配置推理')
+    base, sid, training, _ = grouped_draft(application, tmp_path)
+    application.state.agent_sessions.activate(sid)
+    base.inference.capture(sid, f'配置推理 "{training}"')
+    base.inference.update(sid, InferenceUpdate(expected_revision=base.inference.read(sid)['revision'], input={
+        'kind':'npz', 'source_refs':['I1'], 'spectra_key':'X', 'wavelengths_key':'wavelengths_nm',
+        'input_stage':'spectra', 'evaluation_unit':'spectrum'}))
+    assert base.inference.read(sid)['active'] and base.inference.read(sid)['revision'] > 0
     base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'],
         normalizations=['none'], components_min=1, components_max=1), structured=True)
     machine = machine_for(application, sid, ScriptedModel())

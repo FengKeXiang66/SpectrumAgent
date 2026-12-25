@@ -31,6 +31,23 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('automatic annotation shows only the live decision and keeps results in chat', () => {
+    const card={kind:'automatic',operation:'start',review_ref:'b'.repeat(32),total:11};
+    const chat = (review,task) => render(Bar,{session:{...session,
+      active:{...session.active,annotation_card:review,automatic_task:task}}});
+    const scope=chat({...card,guide:'scope'});
+    assert.deepEqual(buttons(scope).filter(t=>['本批全部','整个项目','确认开始自动标注','预览本批自动标注'].includes(t)),['本批全部','整个项目']);
+    assert.doesNotMatch(scope,/查看自动标注方案/);
+    const method=chat({...card,guide:'method'});
+    assert.match(method,/自动筛选单波段阈值.*SAM 自动选区/);
+    assert.doesNotMatch(method,/确认开始自动标注/);
+    const ready=chat({...card,chat_method:'screen',trim:2});
+    assert.match(ready,/向内剪边.*2 像素.*确认开始自动标注/);
+    const task={status:'completed',operation:'start',scheme:'单波段',total:1,attempt:1,done:1,
+      images:[{id:'cube',name:'image.hdr',ref:'auto'}],ready:1,errors:{}};
+    assert.match(chat(null,task),/核对并保存 · 1 张/);
+    assert.doesNotMatch(chat({...card,guide:'method'},task),/核对并保存/);
+  });
   await t.test('completed imports stay at their original message, never pinned after a history reload', () => {
     const active = {...session.active, mapping_paused:true,
       annotation_brief:{...session.active.annotation_brief, remaining:0, saved:11}};

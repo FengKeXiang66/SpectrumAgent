@@ -18,7 +18,7 @@ from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
-from .inference import InferenceConfig, InferenceService, region_pixel_inference_note
+from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining
 from .inference_presentation import change_list, display_groups
 from .exclusions import read_exclusions
 from .service import read_json
@@ -164,9 +164,9 @@ class InferenceDialogue:
         with self.lock:
             return self._capture(owner, content, expected=expected)
 
-    def projected_input(self, owner, content, row):
+    def projected_input(self, owner, content, row, *, online=True):
         """Compute the input revision without creating a draft or invalidating review."""
-        paths, model_id = self._input_references(owner, content)
+        paths, model_id = self._input_references(owner, content, online=online)
         current = row or {'revision': 0, 'document': {}, 'sources': {}}
         sources = source_aliases(current['sources'], paths, 'I')
         document = dict(current['document'])
@@ -181,7 +181,7 @@ class InferenceDialogue:
         row = self.read(owner)
         if row['run_id'] or not row['active']:
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
-        projected = self.projected_input(owner, content, row)
+        projected = self.projected_input(owner, content, row, online=expected is not None)
         if expected is not None and projected != expected:
             raise DataError('INFERENCE_DRAFT_CONFLICT', '推理输入已变化，请重新核对方案。')
         if projected['revision'] == row['revision']:
@@ -196,20 +196,37 @@ class InferenceDialogue:
             self.base.clear_confirmation(db, owner, 'inference')
         return self.redact(owner, content)
 
-    def _input_references(self, owner, content):
+    def archived_model(self, owner, identifier):
+        """Check both project ownership and actual archive identity, including legacy projects."""
+        if not identifier or not UUID.fullmatch(identifier):
+            return False
+        with connect_database(self.database) as db:
+            projects.require(db, 'session', owner)
+            if not projects.owned(db, 'experiment', identifier):
+                return False
+        try:
+            return self.base.service.archive.item(identifier).get('model_id') == identifier
+        except (DataError, OSError, ValueError, KeyError):
+            return False
+
+    def _input_references(self, owner, content, *, online=False):
         paths = list(dict.fromkeys(match['quoted'] or match['bare'] for match in PATHS.finditer(content)))
         # Explicit model UUIDs are extracted after paths have been removed.
         ids = UUID.findall(PATHS.sub('输入源', content))
         model_id = ids[0] if len(set(ids)) == 1 else None
+        if online:
+            # A table ID, session ID or file name is not a model selection.
+            # The planner resolves relative references from scoped receipts.
+            return paths, model_id if self.archived_model(owner, model_id) else None
         if not model_id and re.search(r'上次|刚才|最近|已选|当前模型|这个模型', content):
             model_id = self.base.selected(owner) if re.search(r'刚才|已选|当前模型|这个模型',content) else None
             candidates = self.base.service.archive.list(limit=50)['items']
             model_id = model_id or next((r['model_id'] for r in candidates if r.get('model_id')), None)
         return paths, model_id
 
-    def request_restart(self, owner, content):
+    def request_restart(self, owner, content, *, online=False):
         """Keep a new request separate from the submitted draft until chosen."""
-        paths, model_id = self._input_references(owner, content)
+        paths, model_id = self._input_references(owner, content, online=online)
         pending = json.dumps({'text': content, 'paths': paths, 'model_id': model_id}, ensure_ascii=False)
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -459,7 +476,8 @@ class InferenceDialogue:
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
         shown = self._shown_config(config, document) if config else document
-        waiting = config is not None and config.input.kind=='envi' and not document['input'].get('foreground') and not preset
+        waiting = (config is not None and config.input.kind=='envi' and not document['input'].get('foreground')
+                   and not preset and bool(model) and supports_envi_staining(model))
         groups = display_groups(shown,model,waiting)
         previous = previous_document
         if previous is None and row['previous_document_json']:
@@ -814,7 +832,9 @@ class InferenceDialogue:
             self._invalidate(owner, row)
             return view
         try:
-            if config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed:
+            meta = self.base.service.archive.model_metadata(config.model_id)
+            if (config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
+                    and supports_envi_staining(meta)):
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
                 view['presentation']['probe_id'] = probe['probe_id']
                 view.update(probe=True, question=self.probe_text(probe),

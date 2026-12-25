@@ -24,7 +24,7 @@ KIT_HELP = {
     'results': '查已完成的历史训练结果与归档模型列表、查看或对比历史实验、解释指标或推理结果、实物评价',
     'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
     'annotation': '工作台标注、SAM 轮廓对比、内缩和面积试算、带入指定方案并核对范围、波段试算和已保存开发标注资格核验、冻结方案定量验证和误差回看、自动方案与重试预览、标签和映射、任务与参考查询及参考方案',
-    'preprocess_recipe': '工作台单图预处理配对试算、光谱曲线、连续调参、影像配方和旧处理记录',
+    'preprocess_recipe': '影像、训练草稿及项目开发表的预处理试算、算子目录、光谱曲线、连续调参、影像配方和处理记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',
 }
@@ -110,12 +110,30 @@ class ToolOffer:
             group = next(g for g in EXPERIMENT_GROUPS if g in (self.groups or self.options))
         return kit, group
 
-    def snapshot(self):
+    def discovery_hint(self, target):
+        kit, group = target
+        members = GROUP_MEMBERS[group] if group else KIT_MEMBERS[kit]
+        visible = '、'.join(sorted(members & self.names))
+        label = f'{kit} / {group}' if group else kit
+        hint = f'{label} 已展开。请从当前工具中选择下一步，勿重复展开。可用工具有 {visible}。'
+        other = self.options - self.groups
+        if group and other:
+            hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
+        return hint
+
+    def snapshot(self, *, workspace_parameters=True):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
                 continue
-            if name == ENABLE_KIT:
+            if name == 'experiments.draft_get' and not workspace_parameters:
+                # ParameterQuery depends on a saved image selection. Do not
+                # advertise that branch or its definitions for table drafts.
+                tool = deepcopy(tool)
+                fn = tool['function']
+                fn['description'] = '空参数读取当前训练草稿摘要。已有修订和参数可直接用于修改。'
+                fn['parameters'] = {'type': 'object', 'properties': {}, 'additionalProperties': False}
+            elif name == ENABLE_KIT:
                 # Narrow only the wire copy. Validation still checks the live policy.
                 tool = deepcopy(tool)
                 fn = tool['function']

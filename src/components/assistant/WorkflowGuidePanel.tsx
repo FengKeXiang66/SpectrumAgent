@@ -62,21 +62,22 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  }else{
  if(train&&!train.active&&train.run_status==='idle'&&!train.task_id&&workflow?.study&&!workflow.study.preview_pending
    &&!['queued','running'].includes(workflow.study.status))pending.push({label:`训练 · 修订 ${train.revision} · 已停用`,
-   buttons:[{text:'恢复原训练方案',click:()=>session.sendAction({kind:'experiment_resume'})}]});
+   buttons:[{text:'恢复原训练方案',click:()=>session.sendAction({kind:'experiment_resume',revision:train.revision})}]});
  if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${train.awaiting_edit||train.experiment_id?'已训练，等待修改':status(train.ready)}`,buttons:[
-  {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume'})},
-  {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel'})}]});
- if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优预览',click:()=>session.sendAction({kind:'study_cancel'})}]});
+  {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume',revision:train.revision})},
+  {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel',revision:train.revision})}]});
+ if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优',click:()=>session.sendAction({kind:'study_cancel',study_preview_id:workflow.study?.study_id})}]});
  if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,buttons:[
   {text:'查看推理方案',click:()=>fill('查看推理方案')},
-  {text:'取消推理草稿',click:()=>session.sendAction({kind:'inference_cancel'})}]});
+  {text:'取消推理',click:()=>session.sendAction({kind:'inference_cancel',revision:infer.revision})}]});
  if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',buttons:onSampling?[{text:'打开采样卡',click:onSampling}]:[]});
  if(csv?.pending)pending.push({label:`CSV 导入 · ${status(csv.ready)}`});
  }
  const regression=train?.task_type==='regression';
+ const available=(item:GuideAction)=>item.label==='重采样为等距波长'
+   ? projectCsv : !table||!['单像元','空间邻域','区域均值','区域中位数','腐蚀后均值','划分测试集'].includes(item.label);
  const groups=(regression?regressionGroups:operatorGroups).map(({title,actions:items})=><section className="guide-group" key={title}>
-  <h4>{title}</h4><GuideActions items={items.filter(item=>item.label==='重采样为等距波长'
-    ? projectCsv : !table||!['单像元','空间邻域','区域均值','区域中位数','腐蚀后均值','划分测试集'].includes(item.label))}
+  <h4>{title}</h4><GuideActions items={items.filter(available)}
     disabled={disabled||!hasInput} fill={fill}/>
  </section>);
  const shortcuts=(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>;
@@ -91,7 +92,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
   <section className="guide-priority"><h3>下一步建议</h3><p className="guide-note">{advice}</p>
     {inIntake && shortcuts ? <details key={intake.id+intake.stage} className="guide-shortcuts"><summary>快捷指令</summary>{shortcuts}</details> : shortcuts}
   </section>
-  {!!pending.length&&<section className="guide-pending"><h3>本对话的方案与任务</h3>
+  {!!pending.length&&<section className="guide-pending"><h3>本对话进行中的方案与任务</h3>
     {pending.map(({label,buttons},index)=><div key={index+label}><span>{label}</span>
       {buttons&&<span>{buttons.map(({text,click})=><button key={text} type="button" disabled={disabled} onClick={click}>{text}</button>)}</span>}
     </div>)}
@@ -119,9 +120,9 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     </section>
     {editing ? [...operatorGroups, ...regressionGroups.slice(3)].map(group=>
       <section className="guide-group" key={group.title}><h4>{group.title}</h4>
-        <p className="guide-note">{group.actions.map(item=>item.label).join('、')}</p>
+        <p className="guide-note">{group.actions.filter(available).map(item=>item.label).join('、')}</p>
       </section>) :
-      <><p className="guide-note">{hasInput?'可直接提问，也可将示例填入输入框编辑。':'导入数据或建立训练方案后可填入示例。'}</p>{groups}</>}
+      <><p className="guide-note">{hasInput?'点击即可填入输入框，直接编辑或续改方案。':'导入数据或建立训练方案后可填入示例。'}</p>{groups}</>}
   </details>
  </div>;
 }

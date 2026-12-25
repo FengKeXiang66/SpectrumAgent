@@ -271,7 +271,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     });
     await t.test('the training editor is attached to the active draft and labels regression without changing its protocol', async () => {
       const {default:Editor}=await server.ssrLoadModule('/src/components/assistant/PreprocessingEditorCard.tsx');
-      const session={canSend:true,records:[],state:{pending:null,entries:[]}};
+      const session={canSend:true,editorBuffers:{current:new Map()},records:[],state:{pending:null,entries:[]}};
       const render=taskType=>renderToStaticMarkup(createElement(Editor,{session,kind:'classification',taskType,onClose(){}}));
       assert.match(render('regression'),/aria-label="回归预处理参数表单".*回归训练预处理.*当前还没有训练方案/s);
       assert.match(render(undefined),/aria-label="分类预处理参数表单".*分类训练预处理.*当前还没有分类训练方案/s);
@@ -290,7 +290,10 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const reply = {event:'clarify',data:{question:'请核对并确认执行。'}};
       const prefix = [user('生成方案'), receipt('experiments.draft_presentation', review), reply,
         user('谢谢，我先看一下'), {event:'done',data:{content:'可以查看方案。'}}];
-      function render(entries, busy = false, active = null) {
+      const activeDraft = {id,workflow_state:{stage:'training_draft_ready',
+        training_draft:{active:true,revision:4,ready:true,run_status:'idle',review_token:id},
+        inference:{active:true,revision:1,ready:true,run_status:'idle',review_token:'inference-review'}}};
+      function render(entries, busy = false, active = activeDraft) {
         function Probe() {
           const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
           const value = { ...session, active, projectId: 'test-project', canSend: true, state: { ...session.state, entries, busy } };
@@ -299,6 +302,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         return renderToStaticMarkup(createElement(Probe));
       }
       const html = render(prefix);
+      assert.doesNotMatch(render(prefix,false,null), /<button[^>]*>确认训练<\/button>/);
       const read = receipt('experiments.study_result', {study_id:id, show_card:false});
       const open = receipt('experiments.study_result', {study_id:id, show_card:true});
       const run = receipt('experiments.study', {study_id:id});
@@ -319,7 +323,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.doesNotMatch(blocked, /class="draft-changes"/);
       assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
       const combined = [...prefix, user('配置推理'), receipt('experiments.inference_presentation', {
-        inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true}),
+        inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true, review_token:'inference-review'}),
       }), reply];
       assert.match(render(combined), />取消草稿<.*>取消推理</s);
       assert.doesNotMatch(render([...combined,receipt('experiments.draft_cancelled')]), />取消草稿</);

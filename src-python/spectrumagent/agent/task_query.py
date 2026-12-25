@@ -94,7 +94,9 @@ def _choose(q, tools, facts, rows, scope):
                 raise ValueError()
             return [chosen]
         if q.basis in ('prior','clarify'):
-            return old
+            return [r for r in old if (not q.domain or r.fact.domain == q.domain)
+                    and (not q.source_hint or r.kind == q.source_hint)
+                    and (not q.letter or r.extra == f'（{q.letter}）')]
         if q.basis=='earlier' and len(old)==1:
             rows = [r for r in rows if r.fact.domain==old[0].fact.domain and 0<r.start<old[0].start]
             return _latest(rows)

@@ -266,6 +266,7 @@ export type WorkflowState = {
   latest_experiment_id: string | null;
 };
 export type AutomaticProgress = {
+  images?:{id:string;name:string;ref:string}[];
   job_ref:string; control_ref:string; scheme:string; description:string; operation:'start'|'retry'|'verify'|'resegment';
   status:'queued'|'running'|'canceling'|'completed'|'failed'|'canceled'|'interrupted';
   total:number; attempt:number; done:number; ready:number; empty:number; failed:number; pending:number;
@@ -273,6 +274,8 @@ export type AutomaticProgress = {
   reused?:number; computed?:number;
 };
 export type AnnotationCard = {
+  guide?:'scope'|'method'; chat_method?:'screen'|'sam'|'interior';
+  trim?:number; minimum?:number; single?:boolean;
   workbench?:{id:string;name:string}[];
   kind:'labels'|'catalog'|'rounds'|'permission'|'freeze'|'reuse'|'mapping'|'automatic';
   operation?:AutomaticProgress['operation']; independent?:boolean; blocked?:boolean; declared?:boolean; remaining_ms?:number;

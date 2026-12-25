@@ -429,7 +429,7 @@ def instructions(request, turn, state, session):
                 '只复用 verify，仅首次生成 start，明确重新分割 resegment。不得补写配置、凭据或授权。'
                 '追问成员、明细、选择范围传空对象，查可用参数用 capabilities。')
         else:
-            add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。缺少唯一图片类别时先核对映射。')
+            add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。自动筛选单波段阈值用 method=screen，polarity 可为 auto、bright、dark。剪边为 radius。缺少唯一图片类别时先核对映射。')
             add('automatic.adjust', automatic.PLAN_PROMPT)
     if 'automatic.task' in names:
         add('automatic.task', 'automatic.task 仅预览重试或继续未尝试图片，不用于查询、执行或停止。')

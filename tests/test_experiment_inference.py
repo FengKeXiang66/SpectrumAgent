@@ -70,7 +70,12 @@ def test_classifier_archive_reload_and_unlabelled_inference(application, tmp_pat
         kind="npz", paths=[str(path)], spectra_key="X", wavelengths_key="wavelengths_nm", input_stage="spectra",
         neighborhood=1, evaluation_unit="spectrum",
     )))
-    run = inference.submit(owner, config, inference.inspect(config))["inference_run_id"]
+    with pytest.raises(DataError) as blocked:
+        inference.submit(owner, config, inference.inspect(config))
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    dialogue = application.state.agent_tools.experiment_dialogue.inference
+    prepare(dialogue, owner, model_id, path)
+    run = dialogue.confirm(owner, '确认推理', 'confirm')['inference_run_id']
     state = wait(inference, model_id, run)
     assert state["status"] == "succeeded", state
     result = inference.result(model_id, run)
@@ -140,8 +145,10 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     owner = AgentStore(base.database).create_session()['id']
     path,_,_ = input_file(tmp_path)
     prepare(base.inference, owner, model, path)
+    from test_model_planning import run as run_dialogue
+    application.state.agent_sessions.activate(owner)
     def chat(message, llm=None):
-        return list(machine_for(application,owner,llm or ScriptedModel()).message(content=message))
+        return run_dialogue(application, owner, message, llm or ScriptedModel())
     assert chat('确认执行')[-1][1]['task_result'] == 'working'
     run = base.inference.read(owner)['run_id']
     assert wait(base.inference.service,model,run)['status'] == 'succeeded'
@@ -163,8 +170,11 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     base.select(owner, model)
     reply = chat('为什么 PET 预测错这么多', explain())[-1][1]['content']
     assert 'PET 混淆矩阵摘要' in reply and '真值 9 条' in reply
-    clarify = chat('换个预处理再训一次', ScriptedModel(tool('experiments.draft_resume', {})))
-    assert '修改预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None
+    resume = ScriptedModel(tool('experiments.draft_resume', {}))
+    clarify = chat('换个预处理再训一次', resume)
+    assert len(resume.requests) == 1 and 'experiments.draft_resume' in {
+        entry['function']['name'] for entry in resume.requests[0][1]}
+    assert clarify[-1][0] == 'clarify' and '修改预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None, clarify[-1]
     def edit_with_explanation(messages):
         explanation = answer_from_tool(messages).content
         return tool('experiments.draft_update', {
@@ -179,9 +189,9 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     model_reply = ScriptedModel(tool('experiments.draft_update', {'expected_revision':base._read(owner)['revision'],
         'preprocessing_edit':{'action':'insert','index':2,'step':{'op':'l2'}}}))
     ready = chat('在第 2 步添加 L2 后再训一次', model_reply)
-    assert ready[-1][0] == 'clarify' and '确认执行' in ready[-1][1]['question'], ready
+    assert ready[-1][0] == 'clarify' and '回复“确认训练”' in ready[-1][1]['question'], ready
     assert base.confirmation(owner)[0] == 'experiment'
-    assert chat('确认执行')[-1][1]['task_result'] == 'working'
+    assert chat('确认训练')[-1][1]['task_result'] == 'working'
     task = wait_task(base.tasks, owner, base.tasks.latest(owner))
     assert task['status'] == 'succeeded' and task['experiment_id'] != model
     assert base.inference.read(owner)['run_id'] == run
@@ -226,7 +236,8 @@ def test_multiturn_inference_matches_original_predictions_without_fit(applicatio
         np.testing.assert_array_equal(data['prediction'],expected)
         np.testing.assert_allclose(data['responses'],application.state.experiments.archive.load_model(model).decision_function(X,waves),rtol=0,atol=0)
     repeated=list(machine_for(application,owner,ScriptedModel()).message(content='确认推理'))
-    assert repeated[-1][0]=='clarify' and '没有待确认推理方案' in repeated[-1][1]['question']
+    assert repeated[-1][0]=='clarify' and '当前推理方案没有等待确认或已变更' in repeated[-1][1]['question']
+    assert dialogue.base.confirmation(owner, 'inference') is None
     assert all(kind!='step' for kind,_ in repeated)
     assert dialogue.read(owner)['run_id']==run and len(list((application.state.experiments.folder(model)/'inferences').iterdir()))==1
     assert (application.state.experiments.folder(model)/'model.joblib').read_bytes()==original
@@ -270,7 +281,21 @@ def test_incompatible_or_changed_inputs_cannot_predict(application,tmp_path,monk
     np.savez(directory/'new.npz',X=X,wavelengths_nm=waves)
     def cannot_predict(*args):raise AssertionError('Changed input must fail before prediction')
     monkeypatch.setattr(ExperimentModel,'decision_function',cannot_predict)
-    result=dialogue.confirm(owner,'确认推理','confirm')
+    with pytest.raises(DataError) as changed:
+        dialogue.confirm(owner,'确认推理','confirm')
+    assert changed.value.code == 'INFERENCE_SOURCE_CHANGED'
+    assert not dialogue.read(owner)['run_id']
+    # Also change the directory after the synchronous check. The worker
+    # must independently reject it before any prediction.
+    assert dialogue.presented(owner, 'review_again')['can_run']
+    original = dialogue.service._inspect_review
+    def add_member(*args, **kwargs):
+        current = original(*args, **kwargs)
+        if kwargs.get('before_claim'):
+            np.savez(directory/'later.npz', X=X, wavelengths_nm=waves)
+        return current
+    monkeypatch.setattr(dialogue.service, '_inspect_review', add_member)
+    result=dialogue.confirm(owner,'确认推理','confirm_again')
     state=wait(dialogue.service,model,result['inference_run_id'])
     assert state['status']=='failed' and state['error']=='INFERENCE_SOURCE_CHANGED'
 
@@ -326,7 +351,9 @@ def test_history_focus_changes_chat_target_without_polling_side_effects(applicat
     np.savez(small,X=X[:5],wavelengths_nm=waves)
     config = dialogue.config(owner)
     second_config = config.model_copy(update={'input':config.input.model_copy(update={'paths':[str(small)]})})
-    second = dialogue.service.submit(owner,second_config,dialogue.service.inspect(second_config))['inference_run_id']
+    from test_regression_workflow import _submit_confirmed_inference
+    spec = second_config.input.model_dump(exclude={'paths'}, exclude_none=True)
+    second = _submit_confirmed_inference(dialogue.base, owner, model, small, spec)
     assert wait(dialogue.service,model,second)['status']=='succeeded'
     prefix = f'/api/v1/agent/sessions/{owner}/experiment-history/{model}/inferences'
     with TestClient(application) as client:
@@ -368,7 +395,7 @@ def test_envi_neighborhood_prediction_matches_independent_reference(application,
     owner=AgentStore(dialogue.database).create_session()['id']
     dialogue.capture(owner,f'使用模型 {model} 推理“{header}”')
     dialogue.update(owner,InferenceUpdate(expected_revision=1,input={'kind':'envi','source_refs':['I1'],'wavelength_unit':'nm',
-        'mapping_window_nm':5.,'nearest_tolerance_nm':5.,'quality':quality}))
+        'mapping_window_nm':5.,'nearest_tolerance_nm':5.,'quality':quality,'foreground':{'mode':'none'}}))
     config=dialogue.config(owner)
     assert config.input.quality.saturation==saturation
     reviewed=dialogue.service.inspect(config)
@@ -384,7 +411,11 @@ def test_envi_neighborhood_prediction_matches_independent_reference(application,
     expected=application.state.experiments.archive.load_model(model).predict(np.stack(spectra),waves)
     def cannot_fit(*args):raise AssertionError('Must not refit')
     monkeypatch.setattr(SpectralPipeline,'fit_transform',cannot_fit)
-    task=dialogue.service.submit(owner,config,reviewed)
+    with pytest.raises(DataError) as blocked:
+        dialogue.service.submit(owner,config,reviewed)
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    assert dialogue.presented(owner, 'review')['can_run']
+    task = dialogue.confirm(owner, '确认推理', 'confirm')
     state=wait(dialogue.service,model,task['inference_run_id'])
     assert state['status']=='succeeded',state
     with np.load(dialogue.service.artifact(model,task['inference_run_id'],'0.npz')) as data:
@@ -427,7 +458,11 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
         'mapping_window_nm':5.,'nearest_tolerance_nm':5.,'quality':{'min_mean':0.,'min_std':.002,'max_zero_fraction':.05,'saturation':None},'foreground':fg}))
     config=dialogue.config(owner)
     reviewed=dialogue.service.inspect(config)
-    accepted=dialogue.service.submit(owner,config,reviewed)
+    with pytest.raises(DataError) as blocked:
+        dialogue.service.submit(owner,config,reviewed)
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    assert dialogue.presented(owner, 'review')['can_run']
+    accepted = dialogue.confirm(owner, '确认推理', 'confirm')
     run=accepted['inference_run_id']
     assert wait(dialogue.service,model,run)['status']=='succeeded'
     level=np.median(raw[:,:,[0,2,4]].astype(np.float32)/10000,axis=2)
@@ -462,6 +497,10 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
         assert client.get(prefix+'?kind=input').json()['png_base64'].startswith('iVBOR')
         assert client.get(prefix+'?kind=other').status_code==400
     # Explicitly disabling foreground must replace the old parameter object.
+    with pytest.raises(DataError) as closed:
+        dialogue.update(owner,InferenceUpdate(expected_revision=dialogue.read(owner)['revision'],input={'kind':'envi','foreground':{'mode':'none'}}))
+    assert closed.value.code == 'INFERENCE_DRAFT_READ_ONLY'
+    dialogue.restart(owner)
     dialogue.update(owner,InferenceUpdate(expected_revision=dialogue.read(owner)['revision'],input={'kind':'envi','foreground':{'mode':'none'}}))
     assert dialogue.config(owner).input.foreground.mode=='none'
     dialogue.update(owner,InferenceUpdate(expected_revision=dialogue.read(owner)['revision'],reset=True,input={
@@ -475,9 +514,13 @@ def test_real_model_null_fields_inherit_without_reasking(application,tmp_path):
     model,dialogue=train(application,tmp_path,image=True)
     path,_,_=input_file(tmp_path)
     owner=AgentStore(dialogue.database).create_session()['id']
-    scripted=ScriptedModel(enable_kit('inference'), tool('experiments.inference_update',{'expected_revision':1,'input':{
-        'kind':'npz','source_refs':['I1'],'spectra_key':'X','wavelengths_key':'wavelengths_nm',
-        'input_stage':'neighborhood_mean','neighborhood':3,'evaluation_unit':None}}))
+    def select_last(messages):
+        latest = json.loads(messages[-1]['content'])['item_1_model_id']
+        assert latest == model and dialogue.read(owner) is None
+        return tool('experiments.inference_update', {'expected_revision':1, 'model_id':latest, 'input':{
+            'kind':'npz','source_refs':['I1'],'spectra_key':'X','wavelengths_key':'wavelengths_nm',
+            'input_stage':'neighborhood_mean','neighborhood':3,'evaluation_unit':None}})
+    scripted=ScriptedModel(enable_kit('results'), tool('experiments.history_list', {}), select_last)
     events=list(machine_for(application,owner,scripted).message(content=f'使用上次归档的模型推理，输入“{path}”，已经做过3×3均值。'))
     assert events[-1][0]=='clarify' and '确认推理' in events[-1][1]['question'],events
     assert '评价单位：中心像元（沿用归档模型）' in events[-1][1]['question']
@@ -584,6 +627,9 @@ def test_inference_draft_migrates_without_losing_existing_review(application,tmp
 
 
 def test_inference_results_survive_restart(archived_app,tmp_path):
+    from backend.identity import EngineIdentity
+    from spectrumagent.app import create_app
+    from spectrumagent.storage import guard
     model,dialogue=train(archived_app,tmp_path)
     path,_,_=input_file(tmp_path)
     owner=AgentStore(dialogue.database).create_session()['id']
@@ -591,10 +637,20 @@ def test_inference_results_survive_restart(archived_app,tmp_path):
     task=dialogue.confirm(owner,'确认推理','confirm')
     assert wait(dialogue.service,model,task['inference_run_id'])['status']=='succeeded'
     original=dialogue.service.result(model,task['inference_run_id'])
-    fresh=restart(archived_app,tmp_path)
+    # Reopen the same project database. The permanent archive alone is
+    # insufficient to establish project or session ownership.
+    for instance in guard._guards.values():
+        instance.close()
+    guard._guards.clear()
+    guard._current = None
+    fresh = create_app(archived_app.state.experiments.paths, EngineIdentity())
     service=fresh.state.agent_tools.experiment_dialogue.inference.service
     assert service.result(model,task['inference_run_id'])==original
     assert service.history(model)[0]['run_id']==task['inference_run_id']
+    unrelated = restart(fresh, tmp_path)
+    with pytest.raises(DataError) as denied:
+        unrelated.state.agent_tools.experiment_dialogue.inference.service.result(model,task['inference_run_id'])
+    assert denied.value.code == 'RESOURCE_NOT_FOUND'
 
 
 def test_batch_envi_checks_metadata_then_hashes_each_image_once(application,tmp_path,monkeypatch):
@@ -630,9 +686,32 @@ def test_batch_envi_checks_metadata_then_hashes_each_image_once(application,tmp_
     assert all(item['snapshot']['change_time'] is not None for item in review['images'].values())
     assert not image_hashes
 
+    with pytest.raises(DataError) as blocked:
+        service.submit(owner,config,review)
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+
+    def review_batch():
+        if dialogue.read(owner):
+            dialogue.restart(owner)
+        dialogue.capture(owner, f'模型 {model} 推理 "{folder}"')
+        row = dialogue.read(owner)
+        ref = next(k for k,v in row['sources'].items() if v == str(folder))
+        dialogue.update(owner, InferenceUpdate(expected_revision=row['revision'], reset=True, model_id=model,
+            input=dict(kind='envi', source_refs=[ref], wavelength_unit='nm', mapping_window_nm=5.,
+                       nearest_tolerance_nm=5., foreground={'mode':'none'},
+                       quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None))))
+        assert dialogue.presented(owner, 'review-batch')['can_run']
+
+    def submit_batch():
+        from uuid import uuid4
+        return dialogue.confirm(owner, '确认推理', str(uuid4()))['inference_run_id']
+
+    review_batch()
     entered = Event()
     real_inspect = service.inspect
     def hold(config, *, check=None, on_file=None, register=True):
+        if on_file is None:
+            return real_inspect(config,check=check,register=register)
         def progress(count):
             on_file(count)
             if count==1:
@@ -643,7 +722,7 @@ def test_batch_envi_checks_metadata_then_hashes_each_image_once(application,tmp_
         return real_inspect(config,check=check,on_file=progress,register=register)
     with monkeypatch.context() as patch:
         patch.setattr(service,'inspect',hold)
-        run = service.submit(owner,config,review)['inference_run_id']
+        run = submit_batch()
         try:
             assert entered.wait(3)
             state = service.status(model,run)
@@ -658,13 +737,15 @@ def test_batch_envi_checks_metadata_then_hashes_each_image_once(application,tmp_
         time.sleep(.01)
     service.experiments.lock.release()
 
-    run = service.submit(owner,config,review)['inference_run_id']
+    review_batch()
+    run = submit_batch()
     state = wait(service,model,run)
     assert state['status']=='succeeded',state
     assert sorted(image_hashes)==['image-0.img','image-1.img','image-2.img']
     sources = json.loads((service.folder(model,run)/'sources.json').read_bytes())
     assert sum(Path(key).suffix=='.img' and bool(value['sha256']) for key,value in sources.items())==3
 
+    review_batch()
     binary = folder/'image-1.img'
     stat = binary.stat()
     with binary.open('r+b') as stream:
@@ -673,14 +754,31 @@ def test_batch_envi_checks_metadata_then_hashes_each_image_once(application,tmp_
         stream.write(bytes([first[0]^1]))
     os.utime(binary,ns=(stat.st_atime_ns,stat.st_mtime_ns))
     assert (binary.stat().st_size,binary.stat().st_mtime_ns)==(stat.st_size,stat.st_mtime_ns)
-    run = service.submit(owner,config,review)['inference_run_id']
+    with pytest.raises(DataError) as changed:
+        submit_batch()
+    assert changed.value.code == 'INFERENCE_SOURCE_CHANGED' and not dialogue.read(owner)['run_id']
+    # Retain both worker races, in addition to the earlier pre-claim rejection.
+    original = service._inspect_review
+    def race(*args, **kwargs):
+        current = original(*args, **kwargs)
+        if kwargs.get('before_claim'):
+            if append:
+                with binary.open('ab') as stream:
+                    stream.write(b'x')
+            else:
+                with binary.open('r+b') as stream:
+                    stream.write(first)
+                os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        return current
+    monkeypatch.setattr(service, '_inspect_review', race)
+    append = False
+    assert dialogue.presented(owner, 'fresh')['can_run']
+    run = submit_batch()
     state = wait(service,model,run)
     assert state['status']=='failed' and state['error']=='INFERENCE_SOURCE_CHANGED',state
-    # A size change also fails at the checking phase.
-    fresh = service.inspect(config)
-    with binary.open('ab') as stream:
-        stream.write(b'x')
-    run = service.submit(owner,config,fresh)['inference_run_id']
+    append = True
+    review_batch()
+    run = submit_batch()
     state = wait(service,model,run)
     assert state['status']=='failed' and state['phase']=='checking',state
 
