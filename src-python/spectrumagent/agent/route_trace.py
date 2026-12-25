@@ -17,6 +17,8 @@ class Trace:
     route: str = 'admission'
     round_number: int = 0
     error: str | None = None
+    requests: set = field(default_factory=set, repr=False)
+    payloads: set = field(default_factory=set, repr=False)
 
     def emit(self, event, **fields):
         try:
@@ -109,7 +111,9 @@ def context(request, tools):
         counts['tool_definitions'] = len(_json(tools))
         trace.emit('agent_route_context', unit='unicode_chars', blocks=list(request.blocks),
                    sizes=counts, visible_count=len(tools))
-    except (TypeError, ValueError, OverflowError):
+        from .request_cost import inputs
+        trace.emit('agent_input_estimate', **inputs(request, tools, previous=trace.payloads))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         # Never include the offending content or make tracing a model prerequisite.
         return
 
@@ -132,6 +136,22 @@ def experiment(stage, name, before=None, after=None):
 
 def selected(reply, tools):
     if trace := _current.get():
+        from .request_cost import outputs
+        import json
+        repeated = 0
+        for call in reply.tool_calls or ():
+            try:
+                args = json.dumps(json.loads(call.arguments_json), sort_keys=True)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            # Process-local comparison only. Never log a digest or arguments.
+            key = hash((call.name, args))
+            repeated += int(key in trace.requests)
+            trace.requests.add(key)
+        try:
+            trace.emit('agent_output_estimate', **outputs(reply), repeated_requests=repeated)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            pass
         visible = {t['function']['name'] for t in tools}
         # Untrusted model output must never become a free-text log field.
         trace.emit('agent_route_choice', selected=[

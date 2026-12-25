@@ -122,6 +122,8 @@ def bind(machine, name, args, content, primary, facts, names, previous=None):
     if q.blocked:
         obs.deny('target')
     q.validate(name,args,content)
+    if name == obs.INFERENCE and args.get('export_card') is True:
+        q = replace(q, params={'export_card': True})
     return q
 
 

@@ -146,7 +146,7 @@ def _study(db, tools, item, result):
     return note
 
 
-def _inference(db, tools, item, result):
+def _inference(db, tools, item, result, *, export_card=False):
     sid, f = tools.session_id, item.fact
     model, status, start, rev = db.execute("""SELECT model_id,status,started_at,revision
         FROM experiment_inference_task WHERE session_id=? AND run_id=? AND project_id=?""",
@@ -163,6 +163,9 @@ def _inference(db, tools, item, result):
         if not result['result_verified']:
             return '结果文件不可访问或未通过本次有限核验。'
         result.update(done=data['file_count'],total=data['file_count'])
+        if export_card:
+            result.update(export_card=True, model_id=model, inference_run_id=f.reference)
+            return '已核对推理结果。请在任务卡点击导出并选择保存位置，尚未写入文件。'
         return f"结果可读，共 {data['file_count']} 个文件，预测 {data['predictions']} 条，排除 {data['excluded']} 条。"
     note = _phase(data,result)
     parts = []
@@ -228,15 +231,20 @@ def render(tools, inquiry, item, result):
                   accepted=status!='adopted', started_at=date(item.start))
     if f.revision is not None:
         result['revision'] = f.revision
-    adapters = dict(training=_training, classification=_classification, study=_study, inference=_inference,
+    adapters = dict(training=_training, classification=_classification, study=_study,
                     batch=_batch)
     try:
         with reading(tools) as (db, _):
             if f.domain=='adoption':
                 result.update(conclusion='observed',local_answer=_adoption(db, tools, item))
                 return
-            note = (adapters[item.kind](db,tools,item,result) if item.kind in adapters
-                    else details(db,tools,item,inquiry,result))
+            if item.kind == 'inference':
+                note = _inference(db, tools, item, result,
+                                  export_card=inquiry.params.get('export_card') is True)
+            elif item.kind in adapters:
+                note = adapters[item.kind](db,tools,item,result)
+            else:
+                note = details(db,tools,item,inquiry,result)
     except INVALID:
         if f.domain=='adoption':
             result.update(conclusion='unverified',local_answer='有采用记录，当前草稿和正式执行尚未核实。')

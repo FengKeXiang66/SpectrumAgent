@@ -273,7 +273,7 @@ def resolve(machine, inquiry, facts, names):
             topic = q.detail if q.detail in AUTOMATIC else 'progress'
             params = q.params or ({'page':q.page} if q.page!=1 and topic in ('errors','empty') else {})
         elif q.topic in ('current','latest') and tool in ('',INFERENCE):
-            tool, topic = INFERENCE, q.topic
+            tool, topic, params = INFERENCE, q.topic, q.params
         elif not tool and domain=='inference' and q.basis in ('current','latest'):
             tool, topic = INFERENCE, q.basis
         if not tool:

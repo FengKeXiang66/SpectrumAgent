@@ -1,4 +1,6 @@
 import type { SendAction } from './ui-actions';
+import DraftReview from './DraftReview';
+import ForegroundProbeCard from './ForegroundProbeCard';
 export { inferenceDraft } from './workflow-guide';
 
 export type InferenceDraft = {
@@ -24,7 +26,8 @@ export type InferenceDraft = {
   excluded_files?: number;
 };
 
-export default function InferenceDraftCard({card, active, canAct, canConfirm, note, send, onEdit, editing}:{
+export default function InferenceDraftCard({card, active, canAct, canConfirm, note, send, onEdit, editing, sessionId, enabled}:{
+  sessionId?: string; enabled?: boolean;
   onEdit:()=>void; editing:boolean;
   canConfirm?:boolean; note?:string;
   card: InferenceDraft;
@@ -34,29 +37,49 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
 }) {
   const editable = card.editable === true;
   const changed = new Set(card.changes.map(change => change.label));
-  return <section className="draft-review inference-draft" aria-label="推理方案">
-    <p className="draft-todo">{active ? (card.ready ? note??card.todo : card.todo) : '历史推理方案，仅供查看。'}</p>
+  const probeId = active && editable && card.envi ? card.probe_id : undefined;
+  const fieldGroup = (group: InferenceDraft['groups'][number]) => (
+    <section className="draft-group" key={group.title}>
+      <h3>{group.title}</h3>
+      <dl>{group.fields.map(field => <div className={changed.has(field.label) ? 'draft-field is-changed' : 'draft-field'} key={field.label}>
+        <dt>{field.label}{changed.has(field.label) && <span className="draft-field-badge">已改</span>}</dt>
+        <dd title={field.value}>{field.value}</dd>
+      </div>)}
+      {group.title === '模型与输入' && card.checked_files !== undefined && <div className="draft-field">
+        <dt>已核验文件</dt><dd>{card.checked_files} 个{Boolean(card.excluded_files) && ' · 按范围排除 ' + card.excluded_files + ' 幅'}</dd>
+      </div>}</dl>
+    </section>
+  );
+  const extra = card.groups.filter(group => group.title === '质量筛选' && !group.fields.some(field => changed.has(field.label)));
+  return <DraftReview label="推理方案"
+    todo={active ? (card.ready ? note??card.todo : card.todo) : '历史推理方案，仅供查看。'}
+    changes={card.changes.map(change => <li key={change.label}>
+      <strong>{change.label}</strong> · <span className="draft-before">{change.before}</span>
+      <span aria-hidden="true"> → </span><span className="draft-after">{change.after}</span>
+    </li>)}
+    actions={active && editable && !editing && <>
+      {!probeId && canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
+      {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
+      {card.envi && (probeId || card.ready || card.checked_files !== undefined) && <>
+        {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
+        <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
+      </>}
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理</button>
+    </>}
+    details={<details className="draft-details">
+      <summary>原始参数、校验值与科学声明 · 修订 {card.revision}</summary>
+      <p>{card.science}</p>
+      <pre>{card.raw}</pre>
+    </details>}>
     {card.advice&&<p className="draft-advice">{card.advice}</p>}
     {card.notes&&<p className="draft-advice">{card.notes}</p>}
-    {card.changes.length > 0 && <section className="draft-changes" aria-label="本轮变更">
-      <strong>本轮变更</strong>
-      <ul>{card.changes.map(change => <li key={change.label}>
-        <strong>{change.label}</strong> · <span className="draft-before">{change.before}</span>
-        <span aria-hidden="true"> → </span><span className="draft-after">{change.after}</span>
-      </li>)}</ul>
-    </section>}
-    <div className="draft-groups">
-      {card.groups.map(group => <section className="draft-group" key={group.title}>
-        <h3>{group.title}</h3>
-        <dl>{group.fields.map(field => <div className={changed.has(field.label) ? 'draft-field is-changed' : 'draft-field'} key={field.label}>
-          <dt>{field.label}{changed.has(field.label) && <span className="draft-field-badge">已改</span>}</dt>
-          <dd title={field.value}>{field.value}</dd>
-        </div>)}
-        {group.title === '模型与输入' && card.checked_files !== undefined && <div className="draft-field">
-          <dt>已核验文件</dt><dd>{card.checked_files} 个{Boolean(card.excluded_files) && ' · 按范围排除 ' + card.excluded_files + ' 幅'}</dd>
-        </div>}</dl>
-      </section>)}
-    </div>
+    <div className="draft-groups">{card.groups.filter(group => !extra.includes(group)).map(fieldGroup)}</div>
+    {extra.length > 0 && <details className="draft-details">
+      <summary>查看质量筛选条件</summary>{extra.map(fieldGroup)}
+    </details>}
+    {probeId && sessionId && <ForegroundProbeCard key={JSON.stringify([sessionId,card.revision,probeId])}
+      sessionId={sessionId} enabled={!!enabled} canAct={canAct && !editing} revision={card.revision}
+      probeId={probeId} send={send}/>}
     {!editable && <p className="draft-readonly">{card.state === 'submitted'
       ? '该方案已执行，如需修改请新建推理方案。' : card.state === 'closed'
         ? '该方案已关闭，如需修改请新建推理方案。' : '历史方案为只读，请重新打开当前推理方案。'}</p>}
@@ -64,19 +87,5 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       {card.restart_command && <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_restart',revision:card.revision,token:card.restart_token??card.restart_command?.split(' ')[2]??null})}>新建推理方案</button>}
       {card.run_id && <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_view_latest'})}>查看上次推理结果</button>}
     </div>}
-    {active && editable && !editing && <div className="work-actions">
-      {canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理</button>
-      {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
-      {card.envi && (card.ready || card.checked_files !== undefined) && <>
-        {card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
-        <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
-      </>}
-    </div>}
-    <details className="draft-details">
-      <summary>原始参数、校验值与科学声明 · 修订 {card.revision}</summary>
-      <p>{card.science}</p>
-      <pre>{card.raw}</pre>
-    </details>
-  </section>;
+  </DraftReview>;
 }

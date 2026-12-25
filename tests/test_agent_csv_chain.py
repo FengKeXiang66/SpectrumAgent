@@ -202,6 +202,9 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
     applied = next_step in ('edit', 'read', 'catalog', 'mixed', 'invalid', 'text')
     assert record['revision'] == (2 if applied else 1)
     assert [p['op'] for p in record['document']['preprocessing']] == (['savgol','snv'] if applied else [])
+    if applied:
+        sg, snv = record['document']['preprocessing']
+        assert (sg['window'], sg['polyorder'], sg['derivative'], snv['ddof']) == (5, 2, 0, 1)
     if next_step == 'fabricated':
         assert '已训练完成' not in str(events) and '已配置好' not in str(events)
         assert not base.confirmation(sid, 'study')

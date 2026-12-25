@@ -23,6 +23,22 @@ type SamplingAction={kind:'sampling_open'}|{kind:'sampling_update';spec:Spec;rev
   {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true;
     regression_targets?:Record<string,number>;target_unit?:string|null};
 
+type Measurements={values:Record<string,string>;unit:string};
+// A fresh review gets a fresh UUID. Never cache consent or persist scientific values in web storage.
+const pendingMeasurements=new Map<string,Measurements>();
+export function reviewMeasurements(card:Card, edit?:Measurements):Measurements{
+  const key=card.review_token;
+  if(card.status!=='review'||card.spec.target_kind!=='regression'){
+    pendingMeasurements.delete(key);
+    return {values:{},unit:''};
+  }
+  if(edit){
+    pendingMeasurements.set(key,edit);
+    if(pendingMeasurements.size>32)pendingMeasurements.delete(pendingMeasurements.keys().next().value!);
+  }
+  return pendingMeasurements.get(key)??{values:{},unit:''};
+}
+
 export function measuredTargets(card:Card, values:Record<string,string>){
   const rows=card.target_rows??[];
   if(!rows.length||rows.length!==card.regions||new Set(rows.map(r=>r.key)).size!==rows.length)return null;
@@ -110,6 +126,7 @@ export function useSampling(session:AssistantSession){
       const sid=await session.ensureSession();
       if(!session.isCurrentEpoch(epoch))return;
       const next=await extractions.call<Card>('prepare',{session_id:sid,ui_action});
+      if(ui_action.kind!=='sampling_open')pendingMeasurements.delete(ui_action.review_token);
       if(session.isCurrentEpoch(epoch)){
         const buttonAfter=ui_action.kind==='sampling_open'
           ? session.state.entries.at(-1)?.requestId??(session.state.entries.length?'latest':'') : current?.buttonAfter;
@@ -160,7 +177,8 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
   onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState('');
-  const [values,setValues]=useState<Record<string,string>>({}),[unit,setUnit]=useState('');
+  const [{values,unit},setMeasurements]=useState(()=>reviewMeasurements(card));
+  const changeMeasurements=(edit:Measurements)=>setMeasurements(reviewMeasurements(card,edit));
   const regression=s.target_kind==='regression';
   const targets=regression?measuredTargets(card,values):null;
   const mode=samplingMode(s.method);
@@ -191,10 +209,10 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
         {label}<small>{['1×1 / 3×3 / 5×5','每区域 1 条','每区域 K 条'][i]}</small></button>)}</div>
       <div className="sample-fields">
         <label>项目表名<input maxLength={100} value={s.name} onChange={e=>update({name:e.target.value})}/></label>
-        {!card.external&&<label>目标类型<select value={s.target_kind??'classification'}
+        <label>目标类型<select value={s.target_kind??'classification'}
           onChange={e=>update({target_kind:e.target.value as Spec['target_kind']})}>
           <option value="classification">分类标签</option><option value="regression">连续实测值回归</option>
-        </select></label>}
+        </select></label>
         {mode===0&&<>
           <label>空间范围<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
             <option value="stride">1×1 单像元</option><option value="patch_mean">无重叠完整块</option></select></label>
@@ -218,12 +236,13 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
         {!validSpec(s)&&<p role="alert">请检查表名和整数范围，块边长须为 ≥ 3 的奇数。</p>}</>:<>
         {regression&&<>
           <p>每个标注区域填写一个实测值，区域内所有光谱共用该值。修改采样方案后需重新填写。</p>
-          <label>实测单位<input value={unit} maxLength={40} placeholder="未知可留空" onChange={e=>setUnit(e.target.value)}/></label>
+          <p>本次窗口内切换页面可保留输入。关闭窗口前请完成核对。</p>
+          <label>实测单位<input value={unit} maxLength={40} placeholder="未知可留空" onChange={e=>changeMeasurements({values,unit:e.target.value})}/></label>
           <div className="sample-fields" style={{maxHeight:'18rem',overflowY:'auto'}}>
             {card.target_rows?.map(row=><label key={row.key}>
               {row.name} · {row.source_id.slice(0,8)} · {row.region}
               <input required type="number" step="any" value={values[row.key]??''}
-                onChange={e=>setValues({...values,[row.key]:e.target.value})}/>
+                onChange={e=>changeMeasurements({unit,values:{...values,[row.key]:e.target.value}})}/>
             </label>)}
           </div>
           {!targets&&<p role="status">请核对全部区域的实测值。</p>}

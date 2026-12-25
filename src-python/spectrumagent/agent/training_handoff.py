@@ -128,7 +128,7 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         source,ids = '所选范围',list(selected)
     elif resume:
         source,ids = '原方案',prior
-    elif '整个项目' in text or '当前项目全部' in text:
+    elif re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):
         source,ids = '当前项目',project_ids
     elif batch and '本次标注范围' in text:
         source,ids = '本次标注',batch

@@ -1152,7 +1152,7 @@ class ExperimentDialogue:
             row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
         return bool(row and can_train(json.loads(row[0])))
 
-    def prepare_paired_baseline(self, session_id, check=None):
+    def prepare_paired_baseline(self, session_id, check=None, *, edit=None):
         from uuid import uuid4
         from spectrumagent.storage import guard
         from .group_split import manifest_path
@@ -1170,7 +1170,14 @@ class ExperimentDialogue:
         if identifier:
             current = self._read(session_id)
             if current and current['run_status']=='idle' and current['document'].get('split_id')==identifier:
-                return
+                if edit:
+                    with connect_database(self.database) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        edit.verify(db)
+                        if not current['active'] or self._read(session_id, db) != current:
+                            raise DataError('EXPERIMENT_DRAFT_CONFLICT','请重新核对当前配对草稿。')
+                        edit.checkpoint_draft(db, current['revision'])
+                return current['revision']
             path = manifest_path(self.service.paths.exports, identifier)
             if sha256(path) != report['training_split_sha256']:
                 raise DraftIssue('已保存的配对来源清单发生变化，请重新配对。')
@@ -1209,12 +1216,17 @@ class ExperimentDialogue:
                                  group_by='sample',one_image_one_sample=False,rows=rows))
             report.update(training_split_id=identifier,training_split_sha256=sha256(path))
             with connect_database(self.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                if edit:
+                    edit.verify(db)
                 if not db.execute('UPDATE experiment_pairing SET report_json=? WHERE session_id=? AND report_json=?',
                                   (json.dumps(report,ensure_ascii=False),session_id,saved[0])).rowcount:
                     raise DraftIssue('配对预览已更新，请重新查看当前配对。')
-        self.prepare_split_baseline(session_id, f'"{path}"', paired=True)
+        return self.prepare_split_baseline(session_id, f'"{path}"', paired=True, edit=edit,
+                                           pairing_report=report)
 
-    def prepare_split_baseline(self, session_id, location, *, paired=False, saved_id=None):
+    def prepare_split_baseline(self, session_id, location, *, paired=False, saved_id=None, edit=None,
+                               pairing_report=None):
         from .group_split import baseline_draft
         document = baseline_draft(self, session_id, location, PATHS, expected_saved_id=saved_id)
         if paired:
@@ -1223,6 +1235,13 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_BUSY', '实验已提交，暂不能新建基线方案')
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if edit:
+                edit.verify(db)
+            if pairing_report:
+                row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',
+                                 (session_id,)).fetchone()
+                if not row or json.loads(row[0]) != pairing_report:
+                    raise DraftIssue('配对预览已更新，请重新查看当前配对。')
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (session_id,))
             if self._read(session_id, db)['run_status'] == 'running':
                 raise DataError('EXPERIMENT_BUSY', '本次实验正在运行，暂不能新建基线方案')
@@ -1231,6 +1250,10 @@ class ExperimentDialogue:
                        "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                        (json.dumps(document, ensure_ascii=False, allow_nan=False), session_id))
             self.clear_confirmation(db, session_id, ('experiment', 'study'))
+            revision = self._read(session_id, db)['revision']
+            if edit:
+                edit.checkpoint_draft(db, revision)
+            return revision
 
     def resolve_resume_target(self, session_id, record, *, archive_id=None, expected_revision=None,
                               focus=None, selected=None, study_only=False):

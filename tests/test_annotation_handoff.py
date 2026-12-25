@@ -15,6 +15,15 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
+def test_offline_open_training_card_is_a_draft_request_only():
+    from spectrumagent.agent.training_handoff import intent
+    assert intent('打开训练草稿卡开始配置') == 'prepare'
+    assert intent('请打开训练草稿卡开始配置。') == 'prepare'
+    for text in ('如何打开训练草稿卡开始配置？', '不要打开训练草稿卡开始配置',
+                 '打开训练草稿卡开始配置，直接训练', '打开训练草稿卡开始配置并执行'):
+        assert intent(text) is None
+
+
 def test_finish_opens_exact_scope_and_replays_without_running(application, client, tmp_path, monkeypatch):
     sid, base, _ = imported(application, tmp_path, 3, prepare_training=False)
     no_llm(monkeypatch)

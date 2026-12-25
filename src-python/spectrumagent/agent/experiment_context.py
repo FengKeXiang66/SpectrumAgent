@@ -469,7 +469,8 @@ class ExperimentContext:
                     return {'restart_requested': True}
             if self.projected:
                 if name == 'experiments.inference_update' and arguments['expected_revision'] != self.projected['revision']:
-                    raise DataError('INFERENCE_DRAFT_CONFLICT', '请核对推理输入绑定后的修订号。')
+                    raise DataError('INFERENCE_DRAFT_CONFLICT', '请核对推理输入绑定后的修订号。',
+                                    latest_revision=self.projected['revision'])
                 self.inference.capture(self.owner, self.raw, expected=self.projected)
                 self.captured.add('inference')
             return
@@ -557,7 +558,8 @@ class ExperimentContext:
                 if 'experiments.csv_split' in names and (facts.training_document or {}).get('csv_selection'):
                     data['experiment_draft'] = draft_metadata(self.dialogue, self.owner, facts=facts,
                                                               compact=True, requested=self.requested)
-        if 'inputs' in groups:
+        if 'inputs' in groups and names & {'experiments.csv_probe','experiments.csv_import_draft',
+                                            'experiments.workspace_training_prepare'}:
             intake = {}
             if facts.imports:
                 cards = [i for index, i in enumerate(facts.imports)
@@ -591,7 +593,7 @@ class ExperimentContext:
                 data['sampling_state']['plan'] = plan
             if facts.sampling_draft:
                 data['sampling_state']['revision'] = facts.sampling_draft[1]
-        if 'study' in groups:
+        if 'study' in groups and any(name.startswith('experiments.study_') for name in names):
             self._study(facts, data)
         if facts.focus and facts.focus[0] == 'experiment' and not facts.training_document and 'results' not in request.offer.kits:
             data['focused_experiment_id'] = facts.focus[1]

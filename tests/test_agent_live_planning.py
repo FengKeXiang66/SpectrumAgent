@@ -34,7 +34,17 @@ def live_model(csv_env, monkeypatch, call_budget):
             if call_budget['remaining'] <= 0:
                 pytest.fail('Configured live planning call budget exhausted')
             call_budget['remaining'] -= 1
-            return super().chat(*args, **kwargs)
+            try:
+                return super().chat(*args, **kwargs)
+            finally:
+                with connect_database(database) as db:
+                    row = db.execute("""SELECT status,http_status,prompt_tokens,completion_tokens,total_tokens
+                        FROM llm_call WHERE id=?""", (self.last_audit_id,)).fetchone()
+                if row:
+                    print('provider_usage', json.dumps(dict(zip(
+                        ('status','http','input','output','total'), row))), flush=True)
+                    if row[1] in (401, 402, 403, 429):
+                        call_budget['remaining'] = 0
     try:
         yield MeteredClient(database)
     finally:

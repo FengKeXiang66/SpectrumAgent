@@ -21,6 +21,9 @@ SPLIT = 'experiments.workspace_split'
 STUDY = 'experiments.study_prepare'
 INFERENCE_CANCEL = 'experiments.inference_cancel'
 REVIEW = 'experiment.edit_review'
+PAIRED = 'experiments.paired_training_prepare'
+CONTINUABLE = frozenset({ADOPT, PAIRED, 'experiments.csv_training_prepare',
+                         'experiments.workspace_training_prepare'})
 LABELS = {
     RESUME: '恢复训练方案', ADOPT: '采用寻优候选', UPDATE: '修改训练草稿',
     SPLIT: '保存工作台划分', IMAGE_PREVIEW: '放弃工作台预览', STUDY: '更新寻优预览',
@@ -316,6 +319,7 @@ class Edit:
         self.tools = machine.tools
         self.dialogue, self.owner = context.dialogue, context.owner
         self.name, args = call['name'], call['arguments']
+        self.followup = self.name in CONTINUABLE and args.get('continue_planning') is True
         self.context_text = context.raw
         self.content, self.used, self.ui = content, False, ui
         self.expires = review['expires'] if review else time() + 600
@@ -467,6 +471,12 @@ class Edit:
             require(parameters(self.expected_document) == parameters(document),
                     '还会改变其他设置，请先预检完整差异。')
 
+    def checkpoint_draft(self, db, revision):
+        if self.followup:
+            require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
+                       WHERE session_id=? AND request_id=? AND stopped=0""",
+                       (revision, self.owner, self.tools.request_id)).rowcount == 1)
+
     def verify_resume(self, db, target):
         self.verify(db)
         require(self.resume == digest(target))
@@ -493,8 +503,7 @@ class Edit:
             return
         record = self.dialogue._read(self.owner) or {}
         after = record.get('revision', 0)
-        if self.name in (UPDATE, ADOPT, RESUME, SPLIT, 'experiments.workspace_training_prepare',
-                          'experiments.csv_training_prepare'):
+        if self.name in CONTINUABLE or self.name in (UPDATE, RESUME, SPLIT):
             require(record.get('active') and result.get('revision') == after,
                     '操作已返回，但当前草稿已变化。请核对最新修订，勿重复提交。')
         if self.name == ADOPT:

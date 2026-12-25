@@ -27,6 +27,15 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const review={spec:{...spec,method:'region_mean',target_kind:'regression'},regions:2,
     target_rows:['a','b'].map(key=>({key,source_id:'img'+key,name:'blend'+key,region:'r-0001'}))};
   const regression=view('region_mean',review);
+  const {reviewMeasurements}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const external={...review,status:'review',external:true,review_token:'local-only'};
+  const partial={values:{a:'0'},unit:'%'};
+  reviewMeasurements(external,partial);
+  assert.deepEqual(reviewMeasurements({...external}),partial);
+  assert.match(view('region_mean',external),/外部 ENVI.*目标类型.*value="%".*value="0".*disabled="">确认执行采样/);
+  assert.deepEqual(reviewMeasurements({...external,review_token:'new'}),{values:{},unit:''});
+  reviewMeasurements({...external,status:'running'});
+  assert.deepEqual(reviewMeasurements(external),{values:{},unit:''});
   assert.match(regression,/实测单位.*blenda.*blendb.*disabled="">确认执行采样/);
   assert.equal(measuredTargets(review,{a:'1'}),null);
   assert.equal(measuredTargets(review,{a:'',b:'4'}),null);

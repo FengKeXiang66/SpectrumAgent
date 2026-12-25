@@ -40,7 +40,7 @@ _REASON = dict(
     TARGET_STALE='原对象或修订已变化，请重新查看对应卡片。', TARGET_REQUIRED='请先指定当前有效的方案或任务。',
     TARGET_AMBIGUOUS='请明确选择要处理的对象。', STUDY_PREVIEW_PENDING='请先处理寻优预览或返回训练方案编辑。',
     EXPLORATORY_CONFIRMATION_REQUIRED='请在原卡单独确认探索性寻优。', NEXT_STEP_CONFIRMATION=_STATUS['waiting'],
-    INDEPENDENT_CONFIRMATION_REQUIRED='请核对原卡并单独确认，提交时仍须复核。',
+    INDEPENDENT_CONFIRMATION_REQUIRED='请核对本次方案并单独确认。提交时系统会再次复核。',
     PROPOSAL_CONFIRMATION_REQUIRED='请核对并单独接受字段修改，接受后仍需审阅。',
     RESUME_TO_DRAFT='可显式恢复原方案，修改后重新审阅并单独确认。', ADOPT_TO_DRAFT='可选择有效候选，采用后重新审阅并单独确认训练。',
     STUDY_CHOICE_INVALID='请选择已评测的有效候选。', VERIFY_RESULT='请在原卡核对结果凭据。',

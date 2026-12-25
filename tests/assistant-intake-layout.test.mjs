@@ -31,6 +31,26 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('a missing draft receipt can refill only the original user request', async () => {
+    const {unsavedWorkspacePrompt} = await server.ssrLoadModule('/src/components/assistant/workflow-guide.ts');
+    const original = '使用当前项目中全部18张图片，建立分类训练方案。只建稿不启动训练。';
+    const missing = {event:'done',data:{reply_status:'needs_input',content:'本轮没有对应的操作回执，无法确认变更或执行结果。请核对当前状态。'}};
+    const entries = [
+      {event:'user',data:{content:original}},
+      {event:'step',data:{tool:'workspace.current',status:'ok',result_summary:{annotated_count:18}}},
+      {event:'done',data:{content:'配置草稿，模型建议。需要我继续吗？'}},
+      {event:'user',data:{content:'继续'}}, missing,
+    ];
+    const workflow = {stage:'empty', training_draft:null, active_confirmation:null};
+    const chat = (patch={})=>render(Bar,{session:{...session,state:{entries},
+      active:{id:'chat',project_id:'p',workflow_state:workflow}, ...patch}});
+    assert.equal(unsavedWorkspacePrompt(entries, workflow), original);
+    assert.match(chat(), /重新填入建稿要求/);
+    assert.doesNotMatch(chat({content:'未发送的消息'}), /重新填入建稿要求/);
+    assert.equal(unsavedWorkspacePrompt(entries, {...workflow,training_draft:{revision:1}}), undefined);
+    assert.equal(unsavedWorkspacePrompt([...entries.slice(0,2), {event:'step',data:{tool:'experiments.workspace_training_prepare',status:'ok'}},missing],workflow),undefined);
+    assert.equal(unsavedWorkspacePrompt([...entries.slice(0,2),{event:'done',data:{content:'尚未建立训练草稿，也未启动训练。'}}],workflow),original);
+  });
   await t.test('automatic annotation shows only the live decision and keeps results in chat', () => {
     const card={kind:'automatic',operation:'start',review_ref:'b'.repeat(32),total:11};
     const chat = (review,task) => render(Bar,{session:{...session,

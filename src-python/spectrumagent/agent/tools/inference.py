@@ -68,6 +68,13 @@ class ENVIDraft(ToolInput):
 
 class InferenceGet(ToolInput):
     query: Literal['draft', 'current', 'latest'] = 'draft'
+    export_card: bool = False
+
+    @model_validator(mode='after')
+    def require_run(self):
+        if self.export_card and self.query == 'draft':
+            raise ValueError('请指定本次或最近提交的推理任务')
+        return self
 
 
 class InferenceUpdate(ToolInput):
@@ -164,7 +171,7 @@ def register_inference(registry, dialogue):
                       '只关闭当前尚未提交的推理草稿，不影响历史归档；停止后台推理须由用户单独提出，隐藏卡片仅作界面折叠，均不得调用本工具。', cancel)
     registry.register('experiments.inference_get', InferenceGet,
                       '空参读取推理草稿。查进度、是否结束或结果摘要时，query=current 核对本次，'
-                      'latest 核对上次提交。只读，不打开报告、不切换焦点或执行预测。',
+                      'latest 核对上次提交。要求导出时加 export_card=true，仅展示已核实结果卡，由用户选择保存位置。只读，不打开报告、不切换焦点或执行预测。',
                       lambda args: (dialogue.tool_view(owner_session.get()) if args.query == 'draft'
                                     else dialogue.observe_run(owner_session.get(), args.query)))
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',

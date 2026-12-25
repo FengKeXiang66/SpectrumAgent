@@ -162,6 +162,21 @@ def _historical_result(tool, result):
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}
+    if tool == 'experiments.tables_list' and 'tables_json' in result:
+        # Membership changes independently of the conversation. Keep identity
+        # and order for follow-up references, never replay full metadata.
+        try:
+            items = json.loads(result['tables_json'])
+        except (TypeError, ValueError):
+            return {'historical': True, 'refresh': tool}
+        if not isinstance(items,list) or not all(isinstance(t,dict) for t in items):
+            return {'historical': True, 'refresh': tool}
+        result = {'historical': True, 'refresh':tool, 'count':len(items),
+                  'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind') if k in t}
+                                       for t in items[:32]]), 'truncated':len(items)>32}
+    if tool == 'experiments.explain_result' and 'answer' in result:
+        result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error')}
+        result.update(historical=True, refresh=tool)
     if tool == 'datasets.list':
         result = {k:v for k,v in result.items() if not k.endswith('_workflow_status')}
     if tool == 'annotations.observe':
@@ -212,7 +227,8 @@ def _pending_configuration(db, sid, current_request, machine):
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
-          AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare')
+          AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',
+                         'experiments.paired_training_prepare','experiments.draft_resume','experiments.study_adopt')
         ORDER BY e.seq DESC LIMIT 1""", (sid, current_request, current_request)).fetchone()
     if not row or json.loads(row[3]).get('continue_planning') is not True:
         return None
@@ -224,7 +240,56 @@ def _pending_configuration(db, sid, current_request, machine):
     goal, = _hide_user_paths([goal])
     if len(goal['content']) > 512 or _egress_blocked(goal):
         return None
-    return goal, {'role':'system', 'content':f'历史目标关联训练草稿第 {row[1]} 版。仅建稿已核实，后续配置待核对。以最新请求为准，历史消息不授予执行权限。'}
+    return goal, {'role':'system', 'content':f'历史目标关联训练草稿第 {row[1]} 版。草稿已核实，后续配置待核对。以最新请求为准，历史消息不授予执行权限。'}
+
+
+def _older_exchange(messages):
+    """Compress only complete old exchanges. Keep original user constraints in order."""
+    calls = {}
+    summary = []
+    retained = []
+    for msg in messages:
+        if msg.get('tool_calls'):
+            calls.update({c['id']: c['function']['name'] for c in msg['tool_calls']})
+        elif msg['role'] == 'tool':
+            try:
+                value = json.loads(msg['content'])
+            except (TypeError, ValueError):
+                return messages
+            if not isinstance(value, dict) or msg.get('tool_call_id') not in calls:
+                return messages
+            item = {k:v for k,v in value.items() if k in {
+                'revision','state','run_status','error','topic','status','historical','refresh',
+                'archived_experiment_id','adopted_candidate_id','adopted_study_id','training_revision',
+                'table_id','draft_changed','task_type','method','images','regions','target_kind'}}
+            summary.append(dict(tool=calls[msg['tool_call_id']], **item))
+        elif msg['role'] == 'assistant' and calls:
+            continue
+        else:
+            retained.append(msg)
+    if summary:
+        retained.append({'role':'system','content':_json({'historical_steps':summary})})
+    return retained if len(_json(retained)) < len(_json(messages)) else messages
+
+
+def _sampling_progress(db, sid, machine):
+    from .request_recovery import sampling_context
+    from .llm import _hide_user_paths
+    tools = getattr(machine,'tools',None)
+    if not getattr(tools,'service',None) or getattr(tools,'work',True):
+        return
+    item = sampling_context(db,sid,tools.service)
+    if not item:
+        return
+    original, receipt = item
+    goal = _message('user',original)
+    if not goal:
+        return
+    safe, = _hide_user_paths([goal])
+    if len(safe['content']) > 512 or _egress_blocked(safe):
+        return
+    return goal, safe, {'role':'system','content':_json({'verified_progress':receipt,
+            'policy':'历史目标仅供续办核对，先确认当前用户目标。不可重复采样或复用授权。'})}
 
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
@@ -246,7 +311,12 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             # one bounded sequence rather than duplicating the execution ledger.
             identity = request or 'legacy'
             if key is not None and identity != key:
-                groups.append(list(reversed(group)))
+                exchange = list(reversed(group))
+                if len(groups) >= 3:
+                    reduced = _older_exchange(exchange)
+                    size -= len(_json(exchange)) - len(_json(reduced))
+                    exchange = reduced
+                groups.append(exchange)
                 group = []
             if identity != key and status in {'failed', 'interrupted'}:
                 note = {'role': 'system', 'content': _json({'prior_request_status': status,
@@ -299,8 +369,10 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             group.extend(reversed(batch))
             size += length
         if group:
-            groups.append(list(reversed(group)))
+            exchange = list(reversed(group))
+            groups.append(_older_exchange(exchange) if len(groups)>=3 else exchange)
         pending = _pending_configuration(db, session_id, current_request, machine) if truncated else None
+        sampling = _sampling_progress(db, session_id, machine) if found else None
     if not found:
         return None
     # Keep the newest complete exchange, including corrections or cancellation.
@@ -315,6 +387,13 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
         if retained or (not groups and remaining >= 0):
             groups = [*retained, list(pending)]
     messages = [message for request in reversed(groups) for message in request]
+    if sampling:
+        goal, safe, state = sampling
+        if goal in messages:
+            if len(_json(messages))+len(_json(state)) <= budget:
+                messages.append(state)
+        elif truncated and len(_json(messages))+len(_json([safe,state])) <= budget:
+            messages[:0] = [safe,state]
     if truncated:
         messages.insert(0, {'role': 'system', 'content': '较早对话超出上下文预算；当前任务引用与实时状态另行提供。缺少的信息应查询或澄清，不得猜测。'})
     return messages

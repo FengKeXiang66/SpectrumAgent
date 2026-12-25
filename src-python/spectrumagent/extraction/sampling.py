@@ -49,8 +49,6 @@ class SamplingDraft(Closed):
             raise ValueError('请填写表名并使用奇数块边长')
         if bool(self.image_refs)!=bool(self.annotation_refs) or (self.image_refs and self.cube_ids is not None):
             raise ValueError('请选择工作台样品或同时提供外部原图和标注引用')
-        if self.target_kind=='regression' and self.image_refs:
-            raise ValueError('逐区域录入实测值仅支持工作台已保存标注')
         if any(v==[] or v and len(set(v))!=len(v) for v in (self.cube_ids,self.image_refs,self.annotation_refs)):
             raise ValueError('选择不能为空或重复')
         return self
@@ -116,9 +114,17 @@ class Sampling:
             row=db.execute('SELECT state_json FROM sampling_review WHERE session_id=?',(caller.session_id,)).fetchone()
         return json.loads(row[0]) if row else {}
 
-    def save(self,caller,state):
+    def save(self,caller,state,*,request_id=None):
         with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
             self.service.protocol._scope(db,caller)
+            if request_id:
+                from spectrumagent.agent.observations import digest
+                stamp=digest(['sampling',state['card']['review_token']])
+                if not db.execute("""UPDATE agent_request_progress SET phase='sampling',stamp=?
+                    WHERE session_id=? AND request_id=? AND stopped=0 AND phase='acting'""",
+                    (stamp,caller.session_id,request_id)).rowcount:
+                    fail('当前请求已变更，请重新核对采样方案。')
             db.execute("""INSERT INTO sampling_review VALUES(?,?) ON CONFLICT(session_id)
                 DO UPDATE SET state_json=excluded.state_json""",(caller.session_id,json.dumps(state,ensure_ascii=False)))
 
@@ -142,24 +148,30 @@ class Sampling:
         if missing:fail('请先在本项目保存所选图像的标注')
         return [dict(cube_id=i,annotation_version_id=saved[i]) for i in ids],None
 
-    def draft(self,owner,args):
+    def draft(self,owner,args,*,request_id=None):
         caller=self.caller(owner)
         with self.lock:
             old=self.read(caller).get('card',{})
             patch=args.model_dump(exclude_unset=True)
             if old.get('status')=='review' and not patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
                 args=SamplingDraft.model_validate({**old['spec'],**patch})
-            card=self.prepare(caller,args)
+            card=self.prepare(caller,args,request_id=request_id)
             summary=dict(status='review',method=args.method,images=card['images'],regions=card['regions'])
             if args.target_kind=='regression':
                 summary['target_kind']='regression'
             return summary
 
-    def prepare(self,caller,spec):
+    def prepare(self,caller,spec,*,request_id=None):
         if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
         selected,pairs=self.select(caller,spec)
         targets=[]
-        names=self.service.sessions.registry.display_names() if spec.target_kind=='regression' else {}
+        names={}
+        if spec.target_kind=='regression':
+            if pairs:
+                from pathlib import Path
+                names={p['source_id']:f"配对 {i} · {Path(p['hdr']).name}" for i,p in enumerate(pairs,1)}
+            else:
+                names=self.service.sessions.registry.display_names()
         with (external_frozen(pairs) if pairs else frozen(self.service.sessions,selected)) as (rasters,fixed):
             classes=set()
             regions=0
@@ -178,8 +190,10 @@ class Sampling:
         card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
                   regions=regions,classes=sorted(classes),external=bool(pairs))
         if targets:
+            if len({row['key'] for row in targets}) != regions:
+                fail('区域标识重复，请先核对原图和标注配对。')
             card['target_rows']=targets
-        self.save(caller,dict(card=card,selected=selected,external=pairs,fixed=fixed))
+        self.save(caller,dict(card=card,selected=selected,external=pairs,fixed=fixed),request_id=request_id)
         return card
 
     def action(self,caller,action):

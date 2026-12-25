@@ -23,8 +23,8 @@ KIT_HELP = {
     'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
     'results': '查已完成的历史训练结果与归档模型列表、查看或对比历史实验、解释指标或推理结果、实物评价',
     'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
-    'annotation': '工作台标注、SAM 轮廓对比、内缩和面积试算、带入指定方案并核对范围、波段试算和已保存开发标注资格核验、冻结方案定量验证和误差回看、自动方案与重试预览、标签和映射、任务与参考查询及参考方案',
-    'preprocess_recipe': '影像、训练草稿及项目开发表的预处理试算、算子目录、光谱曲线、连续调参、影像配方和处理记录',
+    'annotation': '标注、SAM 内缩及面积试算、波段试算与冻结验证、自动标注预览和重试、标签映射、任务和参考方案',
+    'preprocess_recipe': '影像、草稿与项目表预处理试算、算子目录、光谱曲线、调参、配方和记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',
 }
@@ -46,6 +46,40 @@ def unavailable_analysis_kits(available_names):
     # Shared reads (dataset discovery, operator catalogue) never unlock a kit.
     return {kit for kit, members in ANALYSIS_KITS.items()
             if not any(V2_POLICIES[name].experiment for name in members & available_names)}
+
+
+def compact_schema(node):
+    """Project generated schemas without touching validation adapters or property names."""
+    if isinstance(node, list):
+        return [compact_schema(child) for child in node]
+    if not isinstance(node, dict):
+        return node
+    result = {}
+    for key, value in node.items():
+        if key == 'default' and value is None:
+            continue
+        if key == 'properties':
+            result[key] = {field: compact_schema(sub) for field, sub in value.items()}
+        elif key in ('items', 'anyOf', 'oneOf', 'allOf', 'additionalProperties'):
+            result[key] = compact_schema(value)
+        else:
+            result[key] = value
+    props = result.get('properties', {})
+    if props.get('op', {}).get('const') == 'savgol' and 'derivative' in props:
+        from .tools.experiments import SG_OPERATIONS
+        props['derivative'] = {'type':'string', 'enum':list(SG_OPERATIONS),
+            'description':'求导次数独立于多项式阶数。平滑选 smooth，仅要求求导时选对应导数。'}
+    # JSON Schema type arrays preserve explicit null as well as omission.
+    options = result.get('anyOf', [])
+    if len(options) == 2 and options[1] == {'type': 'null'}:
+        first = options[0]
+        if (isinstance(first.get('type'), str) and not (first.keys() & result.keys())
+                and first.keys() <= {'type','description','minimum','maximum','exclusiveMinimum',
+                                     'exclusiveMaximum','minLength','maxLength','pattern','items',
+                                     'minItems','maxItems','properties','additionalProperties','required'}):
+            result.pop('anyOf')
+            result.update(first, type=[first['type'], 'null'])
+    return result
 
 
 class ToolOffer:
@@ -121,7 +155,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True):
+    def snapshot(self, *, workspace_parameters=True, table_bound=False, empty_pipeline=False):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -148,6 +182,27 @@ class ToolOffer:
                     fn['description'] += '；当前实验组 ' + ('、'.join(sorted(self.groups)) or '无')
                 else:
                     props.pop('group', None)
+            if name.startswith('experiments.'):
+                fn = tool['function']
+                schema = compact_schema(fn['parameters'])
+                if name == 'experiments.draft_update':
+                    props = schema['properties']
+                    # A one-element list represents the singular operation too.
+                    if 'preprocessing_edits' in props:
+                        props.pop('preprocessing_edit', None)
+                    fn = {**fn, 'description': fn['description'].replace(
+                        'preprocessing_edit 或按序提交 preprocessing_edits', '有序 preprocessing_edits')}
+                    if empty_pipeline:
+                        # No steps exist to patch. An ordered list expresses every
+                        # new pipeline, including a single append.
+                        props.pop('preprocessing_edits', None)
+                        fn['description'] = '单独修改训练草稿，核对 expected_revision。当前预处理为空，新步骤依次填入 preprocessing。'
+                    if table_bound:
+                        # A table's partitions are changed via csv_split. New local
+                        # attachments and explicit group discovery retain the full form.
+                        for field in ('train', 'test', 'reset'):
+                            props.pop(field, None)
+                tool = {**tool, 'function': {**fn, 'parameters': schema}}
             result.append(tool)
         return result
 
