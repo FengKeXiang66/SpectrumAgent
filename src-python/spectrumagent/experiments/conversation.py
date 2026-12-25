@@ -345,12 +345,16 @@ def draft_changes(previous, current):
             changes.append(title+'输入已更新')
 
     if previous.get('workspace_selection') and current.get('workspace_selection'):
-        refs = {row['roi_ref']: row['number'] for row in current['workspace_selection']}
+        before = [r['number'] for r in previous.get('inference_reserve', [])]
+        after = [r['number'] for r in current.get('inference_reserve', [])]
+        if before != after:
+            changes.append('仅推理图片 · ' + ' → '.join('、'.join(map(str, nums)) or '无' for nums in (before, after)))
         def _side_nums(doc, role):
+            refs = {row['roi_ref']: row['number'] for row in doc['workspace_selection']}
             return sorted(refs[m['roi_ref']] for m in (doc.get(role) or {}).get('members', []) if m['roi_ref'] in refs)
         before_train, after_train = _side_nums(previous, 'train'), _side_nums(current, 'train')
         before_test, after_test = _side_nums(previous, 'test'), _side_nums(current, 'test')
-        if before_test != after_test:
+        if before_test != after_test or before != after:
             fmt = lambda nums: '、'.join(map(str, nums)) if nums else '无'
             if len(before_train) != len(after_train):
                 changes.append(f'训练图片数 · {len(before_train)} → {len(after_train)}')
@@ -362,7 +366,8 @@ def draft_changes(previous, current):
                 changes.append(f'训练集新增 · {fmt(moved_to_train)}')
             if moved_to_test:
                 changes.append(f'测试集新增 · {fmt(moved_to_test)}')
-            changes.append(f'测试图片 · {fmt(before_test)} → {fmt(after_test)}')
+            if before_test != after_test:
+                changes.append(f'测试图片 · {fmt(before_test)} → {fmt(after_test)}')
     labels = {'name':'实验名称', 'axis':'波长轴', 'classes':'类别映射', 'model':'模型参数',
               'test_usage':'测试用途', 'additional_metrics':'附加指标'}
     for field, title in labels.items():
@@ -996,6 +1001,7 @@ class ExperimentDialogue:
             except DataError as error:
                 raise DraftIssue(error.payload.detail) from None
             document['workspace_evidence'] = workspace_evidence.evidence(document)
+            document.pop('inference_reserve', None)
             for key in ('workspace_audit', 'mapping_version', 'mapping_receipt', 'isolation_goal',
                         'split_seed', 'development_only'):
                 document.pop(key, None)
@@ -1617,12 +1623,16 @@ class ExperimentDialogue:
         partitions = {m['roi_ref']: m['region_split'] for m in document.get('train', {}).get('members', [])
                       if m.get('region_split')}
         if partitions:
-            return [dict(number=r['number'], class_counts=r['counts'], role='region_split',
+            selection = [dict(number=r['number'], class_counts=r['counts'], role='region_split',
                          regions=p['total'], test_regions=len(p['test_ids']), **({'spatial': p['spatial']} if p.get('spatial') else {'seed': p['seed']}))
                     for r in rows for p in [partitions[r['roi_ref']]]]
-        test_refs = {item['roi_ref'] for item in (document.get('test') or {}).get('members', [])}
-        return [{'number': item['number'], 'class_counts': item['counts'],
-                 'role': 'test' if item['roi_ref'] in test_refs else 'train'} for item in rows]
+        else:
+            test_refs = {item['roi_ref'] for item in (document.get('test') or {}).get('members', [])}
+            selection = [{'number': item['number'], 'class_counts': item['counts'],
+                          'role': 'test' if item['roi_ref'] in test_refs else 'train'} for item in rows]
+        selection.extend(dict(number=r['number'], class_counts=r['counts'], role='inference')
+                         for r in document.get('inference_reserve', []))
+        return sorted(selection, key=lambda item: item['number'])
 
     def _saved_sides(self, document, session_id):
         if document.get('workspace_selection'):
@@ -1694,6 +1704,9 @@ class ExperimentDialogue:
         workspace = bool(document.get('workspace_selection'))
         partitions = [m['region_split'] for m in document.get('train', {}).get('members', []) if m.get('region_split')]
         if partitions:
+            original_numbers = {r['roi_ref']:r['number'] for r in document.get('workspace_selection', [])}
+            display_partitions = [(original_numbers.get(m['roi_ref'], i), m['region_split'])
+                                  for i, m in enumerate(document['train']['members'], 1) if m.get('region_split')]
             held = sum(len(p['test_ids']) for p in partitions)
             total = sum(p['total'] for p in partitions)
             policy = ('空间分界线 · 按区域重心整体归组' if partitions[0].get('spatial') else
@@ -1702,12 +1715,12 @@ class ExperimentDialogue:
                 summary = [f"图内空间分界线保留训练侧 · 训练 {total-held} 区域 · 留出 {held} 区域（不作测试评估，仅保留用于推理）",
                            f"{policy} · 仅训练拟合定型，按{unit}评价"]
                 pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 留出推理 {len(p['test_ids'])} 区域"
-                            for i, p in enumerate(partitions, 1)]
+                            for i, p in display_partitions]
             else:
                 summary = [f"图内按完整标注区域固定划分 · 训练 {total-held} 区域 · 测试 {held} 区域",
                            f"{policy} · 同图探索性验证，非独立测试，按{unit}评价"]
                 pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 测试 {len(p['test_ids'])} 区域"
-                            for i, p in enumerate(partitions, 1)]
+                            for i, p in display_partitions]
         elif document.get('test') and (counts or workspace or detail):
             from .split_detail import describe_split, image_split
             if workspace:
@@ -1744,6 +1757,10 @@ class ExperimentDialogue:
         elif usage and not partitions:
             summary.append({'development_regression': '测试用途：开发复现核验', 'independent_test': '测试用途：独立测试',
                             'none': '测试用途：不设测试集（仅训练拟合定型）'}.get(usage, '测试用途：待补充'))
+        reserved = document.get('inference_reserve', [])
+        if reserved:
+            numbers = '、'.join(str(r['number']) for r in reserved)
+            summary.append(f'仅推理 {len(reserved)} 幅（编号 {numbers}）· 不参与本方案体检、寻优、训练和测试')
         draft_model = document.get('model') or {}
         if draft_model.get('kind') in ('svm', 'svr') and draft_model.get('kernel') == 'rbf':
             from .study import svm_rbf_sample_warning
@@ -1797,6 +1814,17 @@ class ExperimentDialogue:
             result['draft_awaiting_edit'] = True
         if preview:
             result['study_preview_retained'] = True
+        if workspace:
+            result['draft_workspace'] = True
+            if not partitions:
+                from .split_detail import display
+                items = {r['number']: r for r in document['workspace_selection'] + reserved}
+                roles = self.workspace_selection(session_id, document=document)
+                result['draft_image_roles'] = [
+                    dict(number=r['number'], name=display(items[r['number']]['name'])[:48],
+                         label=display('、'.join(r['class_counts']))[:32], role=r['role'],
+                         fixed=r['role']=='inference' and 'member' not in items[r['number']])
+                    for r in roles]
         if detail and document.get('test'):
             result['draft_split_detail'] = detail
         result.update(input_kind=(document.get('train') or {}).get('kind'),
@@ -2079,6 +2107,7 @@ class ExperimentDialogue:
         undo = patch.pop('undo', False)
         patch.pop('replace_preprocessing', False)
         test_numbers = patch.pop('test_numbers', None)
+        inference_numbers = patch.pop('inference_numbers', None)
         isolation_goal = patch.pop('isolation_goal', None)
         edit = patch.pop('preprocessing_edit', None)
         edits = patch.pop('preprocessing_edits', None) or ([edit] if edit else [])
@@ -2116,11 +2145,21 @@ class ExperimentDialogue:
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
         base = deepcopy({} if reset else record['document'])
         split_files = None
+        if inference_numbers is not None:
+            if not training_editable(record):
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '请先回到训练方案编辑，再修改图片用途。')
+            if reset or not base.get('workspace_selection'):
+                raise DataError('TOOL_ARGS_INVALID', '仅工作台整图方案支持预留推理图片。')
+            from . import workspace_training, workspace_evidence
+            workspace_training.reserve_images(base, inference_numbers, [] if patch.get('test_usage') == 'none' else test_numbers)
+            if not test_numbers:
+                test_numbers = None
+                split_files = workspace_evidence.check_files({**record, 'document': base}, check=check)
         if test_numbers is not None or isolation_goal is not None:
             if reset or not base.get('workspace_selection'):
                 raise DataError('TOOL_ARGS_INVALID', '仅工作台训练草稿支持按整图编号直接划分。')
             from . import workspace_evidence, workspace_training
-            split_files = workspace_evidence.check_files(record, check=check)
+            split_files = workspace_evidence.check_files({**record, 'document': base}, check=check)
             source_doc = workspace_evidence.legacy_sources(base, record['sources'], split_files)
             used = workspace_evidence.history_for_goal(self.database, source_doc, isolation_goal)
             candidate, details, reason = workspace_training.image_plan(
@@ -2161,7 +2200,7 @@ class ExperimentDialogue:
                 base['development_only'] = patch['test_usage'] == 'development_regression'
             with connect_database(self.database) as db:
                 report = refresh(base, exposed=history(db, base))
-            if ('test_usage' not in patch and test_numbers is None
+            if ('test_usage' not in patch and test_numbers is None and inference_numbers is None
                     and base.get('test_usage') != record['document'].get('test_usage')
                     and base.get('test')):
                 raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'])

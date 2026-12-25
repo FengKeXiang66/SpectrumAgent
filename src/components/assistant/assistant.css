@@ -350,6 +350,15 @@
 }
 .training-selection::backdrop { background: #102d4145; }
 .training-selection h3 { margin: 0; font-size: 17px; }
+.image-roles > p { margin: 8px 0; font-size: 12px; color: #556d7d; }
+.image-role-list { overflow: auto; max-height: min(42vh, 420px); margin-block: 10px; border-block: 1px solid #dce6ed; }
+.image-role-list > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding-block: 7px; }
+.image-role-list > div + div { border-top: 1px solid #eef2f5; }
+.image-role-list span { overflow-wrap: anywhere; font-size: 13px; }
+.image-role-list small { display: block; color: #556d7d; }
+.image-role-list [role=group] { display: flex; gap: 3px; }
+.image-role-list button { padding: 5px 9px; font-size: 12px; }
+.image-role-list button[aria-pressed=true] { background: #0e6e8c; border-color: #0e6e8c; color: white; font-weight: 600; }
 .training-selection p { margin: 8px 0; font-size: 12px; line-height: 1.65; color: #556d7d; }
 .training-toolbar, .training-selection footer { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 16px; }
 .training-toolbar button:last-child { margin-left: auto; }

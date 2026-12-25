@@ -33,7 +33,7 @@ export type ExperimentScore = {r2?:number;rmse?:number;mae?:number;bias?:number;
   kappa?:number|null;weighted_f1?:number|null;balanced_accuracy?:number|null;evaluation_unit:string;purpose:string;
   confusion:number[][];confusion_labels:number[];macro_labels:number[];confusion_unclassified?:number[];unclassified?:number;
   per_class:{label:number;name:string;support:number;precision:number|null;recall:number|null;f1:number|null}[]};
-export type ExperimentResult = {task_type?:'classification'|'regression';experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
+export type ExperimentResult = {reserved_image_count?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
   processed_wavelengths_nm?:number[];
   wavelength_importance?:{method:string;band_count:number;above_one_count?:number|null;
     top_wavelengths:{rank:number;wavelength_nm:number;vip?:number;score?:number}[];selected_wavelengths_nm?:number[]}|null;

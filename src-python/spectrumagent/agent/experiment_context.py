@@ -60,11 +60,14 @@ def image_summary(document, *, with_selection=False):
     if not rows:
         return {'image_count': 0}
     by_ref = {row['roi_ref']: row['number'] for row in rows}
-    result = {'image_count': len(rows), 'independence': '数据独立性未验证'}
+    reserved = [r['number'] for r in document.get('inference_reserve', [])]
+    result = {'image_count': len(rows) + len(reserved), 'independence': '数据独立性未验证'}
+    if reserved:
+        result.update(inference_count=len(reserved), inference_numbers=reserved[:64])
     if report := document.get('workspace_audit'):
         result.update(independence=report['summary'], goal=report['goal'], group_count=len(report['groups']),
                       mapping_version=report['mapping_version'], missing_objects=len(report['unknown']))
-    result['valid_range'] = [min(by_ref.values()), max(by_ref.values())]
+    result['valid_range'] = [min([*by_ref.values(), *reserved]), max([*by_ref.values(), *reserved])]
     if not with_selection:
         result['classes_by_number'] = {str(r['number']): list(r['counts']) for r in rows[:64]}
     for role in ('train', 'test'):
@@ -363,11 +366,16 @@ class ExperimentContext:
             self.blocked.add('experiments.draft_cancel')
         selected_archive = (self.initial_training['selected'][0]
                             if self.initial_training and self.initial_training['selected'] else None)
+        focus = bool(facts.focus and facts.focus[0] == 'experiment')
         has_explicit_uuid = bool(re.search(
             r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', PATHS.sub(' ', self.raw)))
-        if (not document and not (facts.focus and facts.focus[0] == 'experiment')
-                and not selected_archive and not has_explicit_uuid):
+        if not document and not focus and not selected_archive and not has_explicit_uuid:
             self.blocked.add('experiments.draft_resume')
+        has_project_data = bool(facts.has_saved_annotations or facts.has_project_tables
+                                or (facts.intake and facts.intake.ready_count))
+        if (not document and not focus and not selected_archive
+                and not self.paths and not self.sources['experiment'] and has_project_data):
+            self.blocked.add('experiments.draft_update')
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
         if not self.infer or self.closed_inference or 'inference' in busy:
@@ -379,7 +387,6 @@ class ExperimentContext:
             self.groups.add(group)
             self.reasons.add(reason)
 
-        focus = facts.focus and facts.focus[0] == 'experiment'
         if (focus or selected_archive) and not document:
             # A selected archive is an editable source in its own right. The
             # service still validates ownership and restores a new revision.

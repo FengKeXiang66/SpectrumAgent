@@ -47,6 +47,14 @@ def registry_version(db, cube):
 
 def check_versions(db, document):
     result = []
+    reserve = document.get('inference_reserve')
+    if reserve:
+        active = document['workspace_selection']
+        graph = source_use.Graph(db, active + reserve)
+        goal = document.get('isolation_goal', 'object')
+        protected = set().union(*(graph.group(r, goal) for r in reserve))
+        if any(protected.intersection(graph.group(r, goal)) for r in active):
+            raise DataError('INVALID_SPLIT', '仅推理图片与训练或测试图片属于同一来源或关联组，请整组留出。')
     for row in document['workspace_selection']:
         cube = row['cube_id']
         projects.require(db, 'cube', cube)
@@ -172,7 +180,11 @@ def evidence(document):
     rows = document['workspace_selection']
     sides = {role: [m['roi_ref'] for m in (document.get(role) or {}).get('members', [])]
              for role in ('train', 'test')}
+    # A model may reuse the registered originals, never the reserved masks or draft source aliases.
+    reserve = [{k: r[k] for k in ('number', 'cube_id', 'name', 'counts', 'source_hash', 'header_hash', 'registry_version')}
+               for r in document.get('inference_reserve', [])]
     return dict(version=1, selection=rows, audit=report, sides=sides,
+                **({'inference_reserve': reserve} if reserve else {}),
                 seed=document.get('split_seed'), mapping=document.get('mapping_receipt'),
                 development_only=document.get('development_only', False),
                 bindings={ref: [m['header_ref'], m['data_ref']] for ref, m in by_ref.items()})
@@ -183,6 +195,8 @@ def restore(document, sources):
     saved = document.pop('workspace_evidence', None)
     if not saved:
         return
+    if saved.get('inference_reserve'):
+        document['inference_reserve'] = saved['inference_reserve']
     refs = {Path(sources[ref]).stem: ref for ref in members(document)}
     document.update(workspace_selection=[{**row, 'roi_ref': refs[row['cube_id']]} for row in saved['selection']],
                     mapping_version=saved['audit']['mapping_version'], mapping_receipt=saved.get('mapping'),

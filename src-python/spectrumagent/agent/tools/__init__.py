@@ -317,16 +317,32 @@ class ToolRegistry:
             return tool.adapter.validate_python(arguments, strict=True)
         except ValidationError as error:
             # No raw arguments, coordinate arrays or provider text in errors.
-            failure = validation_error("TOOL_ARGS_INVALID", error)
-            if name == 'experiments.inference_update':
-                nested = {'mapping_window_nm', 'nearest_tolerance_nm', 'quality', 'foreground',
-                          'wavelength_unit', 'source_refs', 'exclusions', 'exclusions_ref', 'region'}
-                fields = failure.payload.context.get('fields')
-                if isinstance(fields, list):
+            model = getattr(tool.adapter, '_type', None)
+            allowed = tuple(getattr(model, 'model_fields', ()))
+            failure = validation_error("TOOL_ARGS_INVALID", error, allowed)
+            fields = failure.payload.context.get('fields')
+            if isinstance(fields, list):
+                if allowed and any(isinstance(item, dict) and item.get('rule') == 'extra_forbidden' for item in fields):
+                    failure.payload.context['declared_fields'] = list(allowed[:24])
+                if name == 'experiments.inference_update':
+                    nested = {'mapping_window_nm', 'nearest_tolerance_nm', 'quality', 'foreground',
+                              'wavelength_unit', 'source_refs', 'exclusions', 'exclusions_ref', 'region'}
                     for item in fields:
                         if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
                                 and item.get('field') in nested):
                             item['message'] = '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'
+                elif name == 'experiments.workspace_split':
+                    spatial_fields = {'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
+                    for item in fields:
+                        if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
+                                and item.get('field') in spatial_fields):
+                            item['message'] = '空间分界线字段属于 spatial 对象，请放入 experiments.workspace_split 的 spatial 内'
+                elif name == 'experiments.workspace_split_preview':
+                    spatial_fields = {'spatial', 'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
+                    for item in fields:
+                        if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
+                                and item.get('field') in spatial_fields):
+                            item['message'] = '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview'
             raise failure from None
 
     def invoke(self, name, arguments):

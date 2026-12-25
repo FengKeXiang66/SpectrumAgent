@@ -424,6 +424,63 @@ class InferenceDialogue:
             shown['input']['exclusions_ref'] = raw['exclusions_ref']
         return shown
 
+    def prepare_reserved(self, owner, model_id, *, check=None, revision=None):
+        """Bind only the archived, project-owned original images. Never load their annotations."""
+        from .workspace_evidence import pin, registry_version
+        from spectrumagent.data.readers import open_envi
+
+        before = self.read(owner)
+        if revision is not None and (before or {}).get('revision', 0) != revision:
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。')
+        if self.service.has_active(owner) or (before and before['active'] and not before['run_id']
+                                             and before['document'].get('input')):
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '请先完成或取消当前推理方案，再使用仅推理图片。')
+        if not self.archived_model(owner, model_id):
+            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。')
+        config = self.base.service.get(model_id)['config']
+        reserved = (config.get('workspace_evidence') or {}).get('inference_reserve', [])
+        if not reserved:
+            raise DataError('INFERENCE_INPUT_INVALID', '此模型没有预留仅推理整图。')
+        paths, stamps = [], {}
+        def verify(db, item):
+            projects.require(db, 'cube', item['cube_id'])
+            if registry_version(db, item['cube_id']) != item['registry_version']:
+                raise DataError('INFERENCE_SOURCE_CHANGED', '仅推理图片的登记信息已变化，请重新核对。')
+        with connect_database(self.database) as db:
+            for item in reserved:
+                if check:
+                    check()
+                verify(db, item)
+                dataset, _ = self.registry.readable(item['cube_id'], raw=True, db=db)
+                header, data = Path(dataset.header_path), Path(dataset.data_path)
+                if not header.is_file() or Path(open_envi(header, raw=True).data_path).resolve() != data.resolve():
+                    raise DataError('INFERENCE_SOURCE_CHANGED', '推理原图配对与登记记录不一致。')
+                for path, field in ((header, 'header_hash'), (data, 'source_hash')):
+                    stamps[path], digest = pin(path, check)
+                    if digest != item[field]:
+                        raise DataError('INFERENCE_SOURCE_CHANGED', '仅推理原图与建稿时不同，未替换推理输入。')
+                paths.append(str(header))
+        sources = source_aliases({}, paths, 'I')
+        if len(sources) != len(reserved):
+            raise DataError('INFERENCE_INPUT_INVALID', '推理清单中存在重复图片。')
+        document = dict(model_id=model_id, input=dict(kind='envi', source_refs=list(sources)))
+        with self.lock, connect_database(self.database) as db:
+            from .inputs import file_snapshot
+            db.execute('BEGIN IMMEDIATE')
+            projects.require(db, 'session', owner)
+            projects.require(db, 'experiment', model_id)
+            for item in reserved:
+                verify(db, item)
+            if any(file_snapshot(path) != stamp for path, stamp in stamps.items()):
+                raise DataError('INFERENCE_SOURCE_CHANGED', '核对期间仅推理图片已变化。')
+            if self.read(owner, db) != before:
+                raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。')
+            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)', (owner,))
+            self.replace_document(db, owner, self.read(owner, db), document)
+            db.execute('UPDATE inference_draft SET sources_json=? WHERE session_id=?',
+                       (json.dumps(sources, ensure_ascii=False), owner))
+        return len(sources)
+
     def prepare_csv(self, owner, table_id, model_id=None, *, check=None):
         from spectrumagent.csv_store.store import CsvStore
         from .csv_inference import alignment
@@ -699,6 +756,9 @@ class InferenceDialogue:
                 raise validation_error('TOOL_ARGS_INVALID',error) from None
 
     def update(self, owner, args, *, validate_inline=False, probe_id=None):
+        if args.input and args.input.kind == 'reserved_images':
+            self.prepare_reserved(owner, args.model_id, revision=args.expected_revision)
+            return self.view(owner)
         with self.lock:
             row = self.read(owner)
             if not row or args.expected_revision != row['revision']:

@@ -311,10 +311,12 @@ class DraftUpdate(ToolInput):
         description='仅当用户明确要求设为“严格独立测试(independent_test)”、“开发验证(development_regression)”或“不设测试集(none)”时填写；普通整图划分或常规改参须省略，工作台草稿会按独立性审计自动确定用途。',
     )
     sample_evaluation: SampleDefinition | None = None
-    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = Field(
+    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=1000)] | None = Field(
         default=None,
-        description='仅工作台草稿使用：直接按整图编号指定测试图片（其余训练），可与预处理、模型、波段、取谱同次原子更新。',
+        description='仅工作台草稿使用：直接按整图编号指定测试图片（除仅推理外其余训练），可与预处理、模型、波段、取谱同次原子更新。',
     )
+    inference_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=1000)] | None = Field(
+        default=None, description='工作台整图仅推理编号全集，与训练和测试隔离。省略保留，[] 显式清空。可同时指定 test_numbers。')
     isolation_goal: Literal['object', 'batch'] | None = Field(
         default=None,
         description='仅工作台草稿配合 test_numbers 使用：指定按实物或按批次隔离目标。',
@@ -324,9 +326,14 @@ class DraftUpdate(ToolInput):
     def one_preprocessing_operation(self):
         if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
             raise ValueError('撤销上一步修改须单独提交，不能同时修改其他参数或重置方案')
-        if self.test_numbers is not None and self.test_usage == 'none':
+        if self.inference_numbers is not None and (self.reset or len(set(self.inference_numbers)) != len(self.inference_numbers)
+                or set(self.inference_numbers).intersection(self.test_numbers or [])):
+            raise ValueError('仅推理编号不能重复、与测试重叠或与重置方案同时提交')
+        if self.test_numbers == [] and self.inference_numbers is None:
+            raise ValueError('请指定测试图片编号，或同时明确仅推理清单')
+        if self.test_numbers and self.test_usage == 'none':
             raise ValueError('同时指定测试图片编号时不能将测试用途设为 none')
-        if self.isolation_goal is not None and self.test_numbers is None:
+        if self.isolation_goal is not None and not self.test_numbers:
             raise ValueError('仅指定 test_numbers 时可设置隔离目标')
         if self.replace_preprocessing and 'preprocessing' not in self.model_fields_set:
             raise ValueError('replace_preprocessing=true 须同时提供完整的 preprocessing 列表（清空时传空列表 []）')
@@ -407,7 +414,7 @@ class SpatialPreview(ToolInput):
     shift: Annotated[FiniteFloat, Field(gt=-1, lt=1)] | None = None
     basis: Literal['annotations', 'image'] | None = None
     test_side: Literal['before', 'after'] | None = None
-    image_number: Annotated[int, Field(ge=1)] | None = None
+    image_number: Annotated[int, Field(ge=1, description='仅微调单张图片分界线时传正整数图号；对全部图片统一分界时必须省略，切勿传字符串或数组。')] | None = None
 
     @model_validator(mode='after')
     def validate_move(self):
@@ -553,7 +560,10 @@ class WorkspaceSplitPreview(ToolInput):
 
 class WorkspaceSplit(ToolInput):
     goal: Literal['object', 'batch'] | None = Field(default=None, description='仅固定图片可指定，默认沿用草稿隔离目标。')
-    spatial: SpatialPreview | None = None
+    spatial: SpatialPreview | None = Field(
+        default=None,
+        description='图内空间分界线预览参数（仅预览，不改草稿）。全批统一分界传 axis、position（或 shift）、test_side，并省略 image_number。',
+    )
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
     region_test_fraction: Annotated[float, Field(gt=0, lt=1)] | None = None
     seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
@@ -851,7 +861,7 @@ def register_experiments(registry, dialogue):
                       '空参数读草稿。query 单独只读查工作台正式或候选参数、合法范围、依赖和修正依据，不生成预览。',
                       get_draft)
     registry.register('experiments.workspace_split_preview', WorkspaceSplitPreview,
-                      '仅在用户主动要求先预览/先看看效果（不改草稿）、补录实物/批次映射（mapping）、按组自动试算（group）、或查看数据独立性与冲突详情（audit）时调用，不改正式草稿。普通参数或组合修改请直接调用 experiments.draft_update。放弃已有预览候选用 mode=discard 和 based_on。',
+                      '仅在用户主动要求先预览/先看看效果（不改草稿）、补录实物/批次映射（mapping）、按组自动试算（group）、或查看数据独立性与冲突详情（audit）时调用，不改正式草稿。不含空间分界线预览（空间分界线请改用 experiments.workspace_split 的 spatial 参数）。普通参数或组合修改请直接调用 experiments.draft_update。放弃已有预览候选用 mode=discard 和 based_on。',
                       lambda args: workspace_split_preview(dialogue, args))
     registry.register('experiments.workspace_split', WorkspaceSplit,
                       '单独保存整图划分用 test_numbers，其余训练。先看效果用 workspace_split_preview，不用此工具应用旧预览。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',

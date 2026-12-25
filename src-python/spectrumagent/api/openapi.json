@@ -16786,6 +16786,7 @@
                   "image_number": {
                     "anyOf": [
                       {
+                        "description": "仅微调单张图片分界线时传正整数图号；对全部图片统一分界时必须省略，切勿传字符串或数组。",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -16826,7 +16827,8 @@
                   {
                     "type": "null"
                   }
-                ]
+                ],
+                "description": "图内空间分界线预览参数（仅预览，不改草稿）。全批统一分界传 axis、position（或 shift）、test_side，并省略 image_number。"
               },
               "test_numbers": {
                 "anyOf": [
@@ -17889,6 +17891,9 @@
                 "$ref": "#/components/schemas/WorkspaceRepreview"
               },
               {
+                "$ref": "#/components/schemas/WorkspaceImageRoles"
+              },
+              {
                 "$ref": "#/components/schemas/ImageSplitAction"
               },
               {
@@ -17979,6 +17984,7 @@
                 "inference_cancel": "#/components/schemas/InferenceCancel",
                 "inference_confirm": "#/components/schemas/ConfirmAction",
                 "inference_from_csv": "#/components/schemas/InferenceFromCsvAction",
+                "inference_from_reserve": "#/components/schemas/ArchiveAction",
                 "inference_probe": "#/components/schemas/InferenceProbe",
                 "inference_restart": "#/components/schemas/InferenceRestart",
                 "inference_view_latest": "#/components/schemas/InferenceView",
@@ -18005,6 +18011,7 @@
                 "study_from_archive": "#/components/schemas/ArchiveAction",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
                 "wavelength_adopt": "#/components/schemas/WavelengthAdopt",
+                "workspace_image_roles": "#/components/schemas/WorkspaceImageRoles",
                 "workspace_repreview": "#/components/schemas/WorkspaceRepreview",
                 "workspace_split_apply": "#/components/schemas/ImageSplitAction",
                 "workspace_split_discard": "#/components/schemas/ImageSplitAction"
@@ -18862,7 +18869,8 @@
             "type": "string",
             "enum": [
               "experiment_explain",
-              "study_from_archive"
+              "study_from_archive",
+              "inference_from_reserve"
             ],
             "title": "Kind"
           },
@@ -36237,6 +36245,50 @@
           "cube_id"
         ],
         "title": "Workspace"
+      },
+      "WorkspaceImageRoles": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "workspace_image_roles",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "test_numbers": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Test Numbers"
+          },
+          "inference_numbers": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Inference Numbers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "revision",
+          "test_numbers",
+          "inference_numbers"
+        ],
+        "title": "WorkspaceImageRoles"
       },
       "WorkspaceRepreview": {
         "properties": {

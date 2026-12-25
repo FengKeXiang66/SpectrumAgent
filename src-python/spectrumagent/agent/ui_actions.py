@@ -156,8 +156,22 @@ class ApplyExplicitBandsAction(ToolInput):
         return self
 
 
+class WorkspaceImageRoles(ToolInput):
+    kind: Literal['workspace_image_roles']
+    revision: Positive
+    test_numbers: Annotated[list[Positive], Field(max_length=1000)]
+    inference_numbers: Annotated[list[Positive], Field(max_length=1000)]
+
+    @model_validator(mode='after')
+    def distinct(self):
+        numbers = self.test_numbers + self.inference_numbers
+        if len(numbers) != len(set(numbers)) or len(numbers) > 1000:
+            raise ValueError('图片用途不得重复或超出范围')
+        return self
+
+
 class ArchiveAction(ToolInput):
-    kind: Literal['experiment_explain', 'study_from_archive']
+    kind: Literal['experiment_explain', 'study_from_archive', 'inference_from_reserve']
     experiment_id: Uuid
 
 
@@ -308,7 +322,7 @@ UiAction = Annotated[
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
-    WorkspaceRepreview | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
+    WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),
@@ -322,6 +336,7 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'workspace_image_roles': '更新训练、测试与仅推理图片', 'inference_from_reserve': '用本模型的仅推理图片建方案',
     'workspace_repreview': '重新预览工作台分组', 'workspace_split_apply': '确认应用工作台预览', 'workspace_split_discard': '放弃工作台预览',
     'experiment_cancel': '取消训练草稿', 'experiment_resume': '回到训练方案编辑',
     'study_cancel': '取消寻优', 'inference_cancel': '取消推理草稿',
@@ -451,18 +466,19 @@ def dispatch(machine, action):
         return band_action(machine, action)
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
-    if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'} and getattr(machine.tools, 'work', False):
+    if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel', 'inference_from_reserve'} and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
     if kind in annotation_actions.KINDS:
         from .annotation_dialogue import generate
         return generate(machine, content, ui_action=action)
-    if kind in ('csv_start_training', 'inference_from_csv', 'intake_start_training', 'study_from_archive'):
+    if kind in ('csv_start_training', 'inference_from_csv', 'inference_from_reserve', 'intake_start_training', 'study_from_archive'):
         from .session_facts import machine_facts
         from .workflow_rules import decide, subjects
         from .workflow_display import describe
         from .router import _answer
         domain, source = {'csv_start_training': ('training', 'csv'), 'inference_from_csv': ('inference', 'archive'),
+                          'inference_from_reserve': ('inference', 'archive'),
                           'intake_start_training': ('training', 'workspace'),
                           'study_from_archive': ('study', 'archive')}[kind]
         facts = machine_facts(machine)
@@ -471,7 +487,7 @@ def dispatch(machine, action):
         gate = decide(facts, 'prepare', entry)
         if gate.phase in ('blocked', 'needs_input', 'choose'):
             return _answer(machine, content, describe(gate))
-    if kind in ('apply_explicit_bands', 'spatial_apply', 'spatial_move', 'workspace_split_apply',
+    if kind in ('workspace_image_roles', 'apply_explicit_bands', 'spatial_apply', 'spatial_move', 'workspace_split_apply',
                 'workspace_split_discard', 'workspace_repreview') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
     if kind == 'data_profile_run':

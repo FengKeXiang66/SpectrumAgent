@@ -174,6 +174,7 @@ def create_app(paths, identity):
     app.state.agent_sessions.rebuild_dialogue = dialogue
     dialogue.csv_import = ChatCsvImport(dialogue, app.state.csv_intake)
     from spectrumagent.experiments.data_profile import DataProfiles
+    dialogue.inference.registry = app.state.annotation_sessions.registry
     dialogue.data_profiles = DataProfiles(dialogue, app.state.csv_intake.store, app.state.annotation_sessions)
     from spectrumagent.extraction.service import ExtractionService
     from spectrumagent.extraction.api import router as extraction_router

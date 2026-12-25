@@ -101,7 +101,7 @@ def named_selection(db, project, *, class_names=None, folder_names=None):
     return list(ids)
 
 
-def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None):
+def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None, all_project=False):
     from spectrumagent.experiments.session_state import _intake_document
     from .experiment_authorization import snapshot
     sid = tools.session_id
@@ -131,7 +131,7 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         source,ids = '所选范围',list(selected)
     elif resume:
         source,ids = '原方案',prior
-    elif re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):
+    elif all_project or re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):
         source,ids = '当前项目',project_ids
     elif batch and '本次标注范围' in text:
         source,ids = '本次标注',batch

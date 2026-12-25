@@ -602,6 +602,7 @@ class DataProfiles:
                 document = json.loads(raw)
                 refs = {m['roi_ref'] for m in (document.get('test') or {}).get('members', [])}
                 held.update(r['cube_id'] for r in document['workspace_selection'] if r['roi_ref'] in refs)
+                held.update(r['cube_id'] for r in document.get('inference_reserve', []))
             if held.intersection(cubes):
                 raise DataError('DATA_PROFILE_INPUT_INVALID', '全部标注包含已留出的图片，请使用对应训练草稿的训练侧体检。')
             label_rows = db.execute(

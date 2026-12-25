@@ -35,6 +35,8 @@ export type AnnotationAction =
   | {kind:'annotation_round'; card_ref:string; operation:'use'|'renew'; code:string};
 
 export type UiAction =
+  | {kind:'workspace_image_roles';revision:number;test_numbers:number[];inference_numbers:number[]}
+  | {kind:'inference_from_reserve';experiment_id:string}
   | {kind:'band_validation_start';preparation:string;manual:number[];background:number[]}
   | {kind:'band_trial_select';group:string;letter:'A'|'B'|'C'}
   | {kind:'band_trial_apply';group:string;letter:'A'|'B'|'C';apply_ref:string}
@@ -99,6 +101,8 @@ export function actionLabel(action: UiAction): string {
       expected:'使用已确认的图片类别',defaults:'恢复默认设置',previous:'上一页',next:'下一页',use_all:'使用已授权参考样本',
       replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
     case 'workspace_repreview': return '重新预览工作台分组';
+    case 'workspace_image_roles': return '更新训练、测试与仅推理图片';
+    case 'inference_from_reserve': return '用本模型的仅推理图片建方案';
     case 'workspace_split_apply': return '确认应用工作台预览';
     case 'workspace_split_discard': return '放弃工作台预览';
     case 'spatial_apply': return '应用空间划分';

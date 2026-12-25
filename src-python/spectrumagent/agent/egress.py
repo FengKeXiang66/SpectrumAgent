@@ -7,10 +7,11 @@ import json
 import re
 
 
-# A slash between words, a ratio and a field followed by ':' are ordinary
-# prose. A drive needs a separator. Match POSIX roots after punctuation too.
+# A slash between words, a ratio, a numeric list (e.g. 3\5\7 from Chinese IME)
+# and a field followed by ':' are ordinary prose. A drive needs a separator.
+# Match POSIX roots after punctuation too; block any non-numeric backslash.
 DENY_TEXT = re.compile(
-    r"(?<![a-z0-9_])[a-z]:[\\/]|\\|(?<![\w/])/(?=[^\s/])|(?<![\w:/])//(?=\S)|(?:^|[^\w])(?:~|\.{1,2})/"
+    r"(?<![a-z0-9_])[a-z]:[\\/]|(?<!\d)\\|\\(?!\d)|(?<![\w/])/(?=[^\s/])|(?<![\w:/])//(?=\S)|(?:^|[^\w])(?:~|\.{1,2})/"
     # A Han character is a word character too. In location phrases the
     # slash starts a root, regardless of the alphabet or suffix of its tail.
     r"|(?:路径|目录|文件夹|文件名|位置)\s*(?:是|为|在|位于)/(?=\S)"

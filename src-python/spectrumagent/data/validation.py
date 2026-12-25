@@ -64,11 +64,18 @@ _MESSAGES = {
     '边缘亮度上下界或探测波长不合法': ('foreground_bounds', 'ordered bounds and unique bands', '边缘亮度下限须小于上限，探测波长不得重复'),
     '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层': (
         'nested_input', 'input object', '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'),
+    '空间分界线字段属于 spatial 对象，请放入 experiments.workspace_split 的 spatial 内': (
+        'nested_spatial', 'spatial object', '空间分界线字段属于 spatial 对象，请放入 experiments.workspace_split 的 spatial 内'),
+    '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview': (
+        'wrong_spatial_tool', 'experiments.workspace_split', '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview'),
 }
 _SEGMENTS = frozenset('''
     pipeline steps params op version window polyorder mode order zero_std method code name description note
     query topic target field page show category plan_ref based_on changes preprocessing_edits clear_preprocessing restore
     extraction region_method erosion_radius non_overlapping tolerance_nm explicit
+    spatial position shift test_side image_number region_test_fraction goal declaration same_numbers rows fraction number region_id
+    isolation_goal undo replace_preprocessing continue_planning all_project_images class_names folder_names cube_ids no_defaults
+    reuse_study_id sampling svr_epsilon svr_max_iter cap_per_class source_kind
     recipe recipe_id recipe_version_id source_recipe_version_id cube_id annotation_version_id annotation_version_no
     retry_of_submission run_id items members source_ref draft_id expected_revision revision action snv sg_smooth
     operation scope categories images plans letters repeat schemes protocol objective group directory exclude source image_class use_reference single radius density minimum

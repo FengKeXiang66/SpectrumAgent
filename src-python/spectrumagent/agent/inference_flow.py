@@ -110,6 +110,13 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             else:
                 yield from finish('当前没有待取消的推理草稿。')
             return
+        if kind == 'inference_from_reserve':
+            control = getattr(machine, 'control', None)
+            if control:
+                control.begin('tool')
+            count = dialogue.prepare_reserved(owner, ui_action['experiment_id'], check=control.check if control else None)
+            yield from present(f'已绑定本模型预留的 {count} 张仅推理原图，不读取标注。\n')
+            return
         if kind == 'inference_from_csv':
             control = getattr(machine,'control',None)
             if control is not None:

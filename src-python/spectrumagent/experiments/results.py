@@ -55,8 +55,11 @@ class ExperimentResults:
             split_text += f" 工作台映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组。" + audit['summary']
             if audit['eligible'] and record['config']['test_usage'] == 'independent_test':
                 split_text += '该留出集已完成评价，继续调参须另留独立测试组。'
+        reserve = (record['config'].get('workspace_evidence') or {}).get('inference_reserve', [])
+        if reserve:
+            split_text += ' 仅推理图片（未参与本方案训练与测试）：' + '、'.join(str(r['number']) for r in reserve) + '。'
         optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
-        return {**optional, 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
+        return {**optional, 'reserved_image_count': len(reserve), 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',

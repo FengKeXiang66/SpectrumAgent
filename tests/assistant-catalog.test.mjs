@@ -304,6 +304,17 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         return renderToStaticMarkup(createElement(Probe));
       }
       const html = render(prefix);
+      const workspace = {...review, draft_workspace:true, draft_image_roles:[
+        {number:1, name:'PE_01', label:'PE', role:'train'},
+        {number:2, name:'PP_01', label:'PP', role:'test'},
+        {number:3, name:'PP_02', label:'PP', role:'inference'},
+      ]};
+      for (const detail of [undefined, {train_total:1,test_total:1,train_items:[],test_items:[]}]) {
+        const current = render([user('选择图片'), receipt('experiments.draft_presentation',
+          {...workspace,draft_split_detail:detail}), reply]);
+        assert.match(current,/手动改参<\/button><button[^>]*>另选图片建新方案/);
+        assert.match(current,/设置图片用途 · 训练 1 \/ 测试 1 \/ 仅推理 1/);
+      }
       assert.doesNotMatch(render(prefix,false,null), /<button[^>]*>确认训练<\/button>/);
       const read = receipt('experiments.study_result', {study_id:id, show_card:false});
       const open = receipt('experiments.study_result', {study_id:id, show_card:true});

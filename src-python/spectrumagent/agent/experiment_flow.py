@@ -305,6 +305,13 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 workspace_training.split(dialogue, session, spatial_id=ui_action['preview_id'])
                 yield from present({'draft_changed': True})
             return
+        if kind == 'workspace_image_roles':
+            from .tools.experiments import DraftUpdate
+            row = store.new_round(session, content, [], 'running')
+            update = DraftUpdate(expected_revision=ui_action['revision'], test_numbers=ui_action['test_numbers'],
+                                 inference_numbers=ui_action['inference_numbers'])
+            yield from present(dialogue.update(session, update, check=check))
+            return
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')

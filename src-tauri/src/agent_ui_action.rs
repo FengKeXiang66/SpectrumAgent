@@ -88,6 +88,8 @@ pub enum UiAction {
     BandValidationStart { preparation: String, manual: Vec<u64>, background: Vec<u64> },
     BandTrialSelect { group: String, letter: BandTrialLetter },
     BandTrialApply { group: String, letter: BandTrialLetter, apply_ref: String },
+    WorkspaceImageRoles { revision: u64, test_numbers: Vec<u64>, inference_numbers: Vec<u64> },
+    InferenceFromReserve { experiment_id: String },
     WorkspaceSplitApply { preview_id: String },
     WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
@@ -504,6 +506,14 @@ impl UiAction {
                 }
                 Ok(())
             }
+            Self::WorkspaceImageRoles { revision, test_numbers, inference_numbers } => {
+                let mut seen = std::collections::HashSet::new();
+                boundary((1..=MAX_SAFE_INTEGER).contains(revision)
+                    && test_numbers.len() + inference_numbers.len() <= 1000
+                    && test_numbers.iter().chain(inference_numbers).all(|n|
+                        (1..=MAX_SAFE_INTEGER).contains(n) && seen.insert(*n)))
+            }
+            Self::InferenceFromReserve { experiment_id } => canonical_id(experiment_id),
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
             | Self::SpatialApply { preview_id } => canonical_id(preview_id),
@@ -698,6 +708,19 @@ mod band_tests {
             assert_eq!(serde_json::from_value::<UiAction>(body).unwrap().validate().is_ok(), valid);
         }
         assert!(serde_json::from_value::<UiAction>(json!({"kind":"spatial_apply","preview_id":id,"position":0.1})).is_err());
+    }
+
+    #[test]
+    fn reserved_image_actions() {
+        let mut roles = json!({"kind":"workspace_image_roles","revision":3,"test_numbers":[1,4],"inference_numbers":[3]});
+        let valid = |v| serde_json::from_value::<UiAction>(v).is_ok_and(|a| a.validate().is_ok());
+        assert!(valid(roles.clone()));
+        for numbers in [json!([0]), json!([3,3]), json!([4])] {
+            roles["inference_numbers"] = numbers;
+            assert!(!valid(roles.clone()));
+        }
+        assert!(!valid(json!({"kind":"inference_from_reserve","experiment_id":"bad"})));
+        assert!(valid(json!({"kind":"inference_from_reserve","experiment_id":"01234567-1234-4123-8123-123456789abc"})));
     }
 
     #[test]

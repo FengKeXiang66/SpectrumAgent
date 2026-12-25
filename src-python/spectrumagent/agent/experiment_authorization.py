@@ -200,7 +200,7 @@ def _describe(name, args, state):
     elif name == SPLIT:
         if args.get('test_numbers'):
             numbers = '、'.join(map(str, args['test_numbers']))
-            detail = f'图片 {numbers} 作测试，其余训练，隔离目标按' + {
+            detail = f'图片 {numbers} 作测试，保留仅推理图片，其余训练，隔离目标按' + {
                 None: '原设置', 'object': '实物', 'batch': '批次'}[args.get('goal')]
         else:
             detail = f"按图内完整区域随机留出 {args['region_test_fraction']:.6%}，种子 {args.get('seed', 42)}，仅供开发验证"
@@ -235,7 +235,7 @@ def describe_fields(patch):
               'polyorder': '多项式阶数', 'derivative': '导数阶数', 'preprocessing_edits': '按序修改预处理',
               'kind': '类型', 'action': '操作', 'op': '算子', 'step': '参数', 'to_index': '目标步骤',
               'preprocessing': '替换预处理', 'replace_preprocessing': '完整替换预处理',
-              'test_numbers': '测试图片', 'isolation_goal': '隔离目标',
+              'test_numbers': '测试图片', 'inference_numbers': '仅推理图片', 'isolation_goal': '隔离目标',
               'train': '训练侧', 'test': '测试侧', 'sampling': '取谱',
               'region_method': '区域取谱', 'index': '步骤', 'folds': '折数', 'test_usage': '测试用途',
               'undo': '撤销上一步'}
@@ -365,12 +365,28 @@ class Edit:
             require(not ids or set(ids) == {state['archive']}, '当前方案与指定归档不一致，请明确指定要恢复的归档编号。')
         elif self.name == UPDATE:
             from .workflow_rules import training_editable
-            require(not state['record'].get('document') or training_editable(state['record']) or args.get('reset'),
-                    '当前训练方案已停用，请先恢复原方案。')
-            require(args.get('reset') or args.get('undo') or (state['record'].get('document') and args.get('unapplied_requests'))
-                    or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset', 'undo'},
-                    '未收到具体变更，草稿保持原样。')
             document = state['record'].get('document') or {}
+            has_focus = bool(state.get('focus') and state['focus'][0] == 'experiment')
+            has_selected = bool(state.get('selected') and state['selected'][0])
+            has_external = bool(context.paths or context.sources['experiment'])
+            require(not document or training_editable(state['record']) or args.get('reset'),
+                    '当前训练方案已停用，请先恢复原方案。')
+            has_changes = bool(args.get('reset') or args.get('undo') or (document and args.get('unapplied_requests'))
+                               or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset', 'undo'})
+            if not document and not has_focus and not has_selected:
+                substantive = bool(args.get('reset')
+                                   or args.keys() - {'expected_revision', 'advice', 'unapplied_requests',
+                                                     'reset', 'undo', 'name'})
+                if not substantive:
+                    raise EditDenied('当前没有训练草稿。用已标注数据新建训练方案请用 experiments.workspace_training_prepare，'
+                                     '项目光谱表请用 experiments.csv_training_prepare。')
+                if not has_external and (args.get('train') or args.get('test')):
+                    raise EditDenied('当前未附带外部输入文件，无法通过 draft_update 指定 train/test。'
+                                     '用工作台已标注图片建稿请调用 experiments.workspace_training_prepare，'
+                                     '用项目光谱表建稿请调用 experiments.csv_training_prepare。')
+            if not document and not has_changes:
+                raise EditDenied('当前没有训练草稿，请先新建训练方案。')
+            require(has_changes, '未收到具体变更，草稿保持原样。')
             if (document.get('csv_selection') and not args.get('reset')
                     and args.keys() & {'preprocessing', 'preprocessing_edit', 'preprocessing_edits'}):
                 from spectrumagent.experiments.csv_training import check_native_pipeline, preview_grid_pipeline
@@ -391,7 +407,9 @@ class Edit:
             self.handoff_scope = {key: tuple(args[field]) for field, key in (
                 ('cube_ids', 'selected'), ('class_names', 'class_names'), ('folder_names', 'folder_names'))
                 if args.get(field) is not None}
-            require(len(self.handoff_scope) <= 1, '请按类别、文件夹或指定图片中的一种方式选择训练范围。')
+            if args.get('all_project_images'):
+                self.handoff_scope['all_project'] = True
+            require(len(self.handoff_scope) <= 1, '请按类别、文件夹、指定图片或全项目中的一种方式选择训练范围。')
             # Offline handoffs already have a checked source (batch/project). Keep its original stamp.
             stamp = getattr(self.tools, 'handoff_stamp', None)
             if stamp:

@@ -150,7 +150,7 @@ def _scalar_summary(value):
             'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename',
+            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_image_roles', 'draft_summary', 'path', 'filename',
                             'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref',
                             'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id','probe_id','foreground_group',
                             'retained_study_preview_id', 'inference_card_json', 'restart_token'}
@@ -297,6 +297,7 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
     included_rounds = set()
     local_adoptions = set()
     local_queries = set()
+    egress_blocked = set()
     with connect_database(database) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session_event'").fetchone():
             return None
@@ -325,6 +326,12 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 size += len(_json(note))
             key = identity
             payload = json.loads(raw)
+            if request and kind == 'error' and payload.get('code') == 'EGRESS_BLOCKED':
+                egress_blocked.add(request)
+                group.clear()
+                continue
+            if request in egress_blocked:
+                continue
             if request and (kind == 'done' and payload.get('topic') in ('task_query','task_control')
                             or kind=='step' and payload.get('tool')=='task.control'):
                 local_queries.add(request)
@@ -357,6 +364,10 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                             name = names.get(message['tool_call_id'])
                             message['content'] = _json(_historical_result(name, json.loads(message['content'])))
             message = _message(kind, payload) if projected is None else None
+            if message and message['role'] == 'user':
+                from .llm import _hide_user_paths
+                if _egress_blocked(_hide_user_paths([message])[0]):
+                    message = {'role': 'user', 'content': '[该条历史消息含未外发内容，已跳过]'}
             batch = projected if projected is not None else [message] if message else []
             if not batch:
                 continue

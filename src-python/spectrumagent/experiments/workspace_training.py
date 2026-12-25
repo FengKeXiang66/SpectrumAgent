@@ -348,6 +348,59 @@ def region_holdout(document):
     return True
 
 
+def reserve_images(document, numbers, test_numbers):
+    """Remove reserved whole images from the working set before any file checks or training."""
+    if region_holdout(document):
+        raise DataError('INVALID_SPLIT', '当前为图内区域划分，请先切换到整图划分再指定仅推理图片。')
+    reserved = set(numbers)
+    old = {r['number']: r for r in document.get('inference_reserve', [])}
+    rows = {r['number']: r for r in document['workspace_selection']}
+    if len(reserved) != len(numbers) or not reserved <= rows.keys() | old.keys():
+        raise DataError('INVALID_SPLIT', '仅推理图片编号重复或超出当前方案范围。')
+    if reserved.intersection(test_numbers or []):
+        raise DataError('INVALID_SPLIT', '同一张图片不能同时用于测试和仅推理。')
+    if reserved == old.keys() and (test_numbers != [] or not document.get('test')):
+        return
+    members = workspace_audit.members(document)
+    test_refs = {m['roi_ref'] for m in (document.get('test') or {}).get('members', [])}
+    for number in old.keys() - reserved:
+        row = old.pop(number)
+        if 'member' not in row:
+            raise DataError('INVALID_SPLIT', '归档仅保留推理清单，需另选图片建新方案才能把原留出图片用于训练。')
+        members[row['roi_ref']] = row.pop('member')
+        rows[number] = row
+    for number in reserved - old.keys():
+        row = rows.pop(number)
+        if not all(row.get(k) for k in ('header_hash', 'source_hash', 'registry_version')):
+            raise DataError('INVALID_SPLIT', '旧方案缺少原图校验信息，请另选图片建新方案再预留推理图片。')
+        old[number] = dict(row, member=members[row['roi_ref']])
+    active = [rows[n] for n in sorted(rows)]
+    tests = set(test_numbers) if test_numbers is not None else {
+        r['number'] for r in active if r['roi_ref'] in test_refs}
+    if not active or not rows.keys() - tests:
+        raise DataError('INVALID_SPLIT', '请至少保留一张训练图片。')
+    labels = {name for r in active if r['number'] not in tests for name in r['counts']}
+    if missing := {c['name'] for c in document['classes']} - labels:
+        raise DataError('INVALID_SPLIT', '训练集缺少类别：' + '、'.join(sorted(missing)) + '。请保留对应训练图片。')
+    document['workspace_selection'] = active
+    if old:
+        document['inference_reserve'] = [old[n] for n in sorted(old)]
+    else:
+        document.pop('inference_reserve', None)
+    document.pop('study_selection', None)
+    document.pop('split_seed', None)
+    for role in ('train', 'test'):
+        if not document.get(role):
+            continue
+        # A simultaneous test_numbers update is partitioned by image_plan below.
+        keep = [members[r['roi_ref']] for r in active
+                if (test_numbers != [] and r['roi_ref'] in test_refs) == (role == 'test')]
+        if role == 'test' and not keep:
+            document.pop('test')
+        else:
+            document[role]['members'] = keep
+
+
 def image_plan(document, test_numbers, *, goal=None, exposed=()):
     """Calculate both sides from the same immutable numbered selection."""
     rows = document['workspace_selection']

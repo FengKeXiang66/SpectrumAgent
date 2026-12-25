@@ -1,7 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 import { readSummaries, type Summary } from '../annotation/overview';
 import { displayName, type DatasetReference } from '../datasets/types';
+import type { SendAction } from './ui-actions';
 import type { AssistantSession } from './useSession';
+
+const roleNames = {train:'训练',test:'测试',inference:'仅推理'};
+type Role = keyof typeof roleNames;
+export type RoleItem = {number:number;name:string;label:string;role:Role;fixed:boolean};
+
+export function ImageRoles({items, revision, send, disabled}:{
+  items:RoleItem[]; revision:number; send:SendAction; disabled:boolean;
+}) {
+  const [changes,setChanges]=useState<Record<number,Role>>({});
+  const selected=(row:RoleItem)=>changes[row.number]??row.role;
+  const numbers=(role:Role)=>items.filter(row=>selected(row)===role).map(row=>row.number);
+  const train=numbers('train'),test=numbers('test'),inference=numbers('inference');
+  const dirty=items.some(row=>selected(row)!==row.role);
+  return <details className="draft-details image-roles">
+    <summary>设置图片用途 · 训练 {train.length} / 测试 {test.length} / 仅推理 {inference.length}</summary>
+    <p>仅推理图片不参与本方案体检、寻优、训练或测试。模型归档后可直接用这些原图建推理方案。</p>
+    {items.some(row=>row.fixed)&&<p>归档预留图片已锁定。如需将其用于训练，请另选图片建新方案。</p>}
+    <div className="image-role-list">
+      {items.map(row=><div key={row.number}>
+        <span>#{row.number} · {row.name}<small>{row.label}</small></span>
+        <div role="group" aria-label={'第 '+row.number+' 张用途'}>
+          {(Object.keys(roleNames) as Role[]).map(role=><button type="button" key={role}
+            disabled={disabled||row.fixed} aria-pressed={selected(row)===role}
+            onClick={()=>setChanges(prev=>({...prev,[row.number]:role}))}>{roleNames[role]}</button>)}
+        </div>
+      </div>)}
+    </div>
+    <div className="work-actions">
+      <button type="button" disabled={!dirty||disabled} onClick={()=>setChanges({})}>重置选择</button>
+      <button type="button" disabled={!dirty||disabled||!train.length} onClick={()=>send({
+        kind:'workspace_image_roles',revision,test_numbers:test,inference_numbers:inference
+      })}>应用图片用途</button>
+      {!train.length&&<small>请保留训练图片</small>}
+      {dirty&&<small>以上为待应用选择，保存后仍需单独确认训练。</small>}
+    </div>
+  </details>;
+}
 
 type Image = {id:string; name:string; label:string; classId:string; directory:string; directoryId:string; stamp:string};
 type GroupBy = 'classId' | 'directoryId';

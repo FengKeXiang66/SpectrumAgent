@@ -39,7 +39,7 @@ import SamTrialCard from './SamTrialCard';
 import SpectrumCurves from './SpectrumCurves';
 import ImageSplitCard from './ImageSplitCard';
 import DataProfileCard from './DataProfileCard';
-import TrainingSelection from './TrainingSelection';
+import TrainingSelection, {ImageRoles, type RoleItem} from './TrainingSelection';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
@@ -146,15 +146,17 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
     {active&&<div className="work-actions">
       <button disabled={!canAct} onClick={onPreprocess}>编辑预处理参数</button>
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
+      {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
+        onClick={onSelectTraining}>另选图片建新方案</button>}
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>取消草稿</button>
       {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
         {typeof folds==='number'?'直接运行当前方案':'确认训练'}</button>}
     </div>}
+    {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
+      <ImageRoles key={revision} items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct}/>}
     {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
-      {active&&!!card.draft_workspace_notes&&<button type="button" disabled={!canAct}
-        onClick={onSelectTraining}>另选图片建新方案</button>}
     </details>}
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>

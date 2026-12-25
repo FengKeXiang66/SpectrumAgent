@@ -920,6 +920,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             not observing and not write_attempted and not continuation
                             and selected <= offer.eligible and (
                                 selected <= PLANNING or single and selected <= FOLLOW_UP))):
+                    if (ENABLE_KIT in selected and len(reply.tool_calls) > 1 and not discovery_replanned
+                            and not (observing or continuation or business_started or write_attempted)):
+                        discovery_replanned = True
+                        correction = '请先单独调用 tools.enable_kit 展开所需工具组，不要与后续操作混在同一批；收到新工具定义后再执行后续步骤。'
+                        calls = None
+                        continue
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
@@ -958,7 +964,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if selected & {'experiments.draft_cancel','experiments.study_cancel','experiments.inference_cancel'}:
                         raise DataError('EXPERIMENT_TOOL_PROTOCOL', '取消操作须单独发起，本组未执行。')
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
-                if single and any(preview_call(c) for c in reply.tool_calls):
+                preview_locked_this_batch = bool(single and not single.context.image_read_only
+                                                 and any(preview_call(c) for c in reply.tool_calls))
+                if preview_locked_this_batch:
                     single.context.image_read_only = True
                 # A text-only draft invitation is not an edit. Give the model
                 # one chance to supply a preview from the original user turns.
@@ -1288,8 +1296,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         'TOOL_GROUP_UNAVAILABLE', 'AGENT_NO_PROGRESS'}), None):
                     raise blocked
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
-                    # Never retry a typed preview with different user-supplied values.
-                    if IMAGE_PREVIEW in names and not (
+                    # Never retry a typed preview with different user-supplied values;
+                    # allow one structural correction for extra_forbidden fields or wrong spatial tool.
+                    param_fields = retryable_parameter.payload.context.get('fields') or []
+                    extra_only = bool(param_fields) and all(
+                        isinstance(f, dict) and f.get('rule') == 'extra_forbidden' for f in param_fields)
+                    wrong_spatial_tool = extra_only and any(
+                        '改用 experiments.workspace_split' in f.get('message', '') for f in param_fields)
+                    if IMAGE_PREVIEW in names and not extra_only and not (
                             len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。'):
                         yield from parameter_reply(retryable_parameter)
                         return
@@ -1299,6 +1313,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             for _, _, err, _ in rejected):
                         yield from parameter_reply(retryable_parameter)
                         return
+                    if wrong_spatial_tool and preview_locked_this_batch and single:
+                        single.context.image_read_only = False
                     correction_used = True
                     correction = SingleLoop.correction_hint(retryable_parameter)
                     if observing:
@@ -1383,11 +1399,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                edit.name, edit.revision)
                     else:
                         edit.readback(json.loads(step['result_summary']))
-                    if prepared_text_retry or prepared_reads:
-                        model_note = ''
-                    elif reads.answers:
-                        model_note = reads.final()[0]
-                    elif unsupported_reply(model_note):
+                    if prepared_text_retry or prepared_reads or unsupported_reply(model_note):
                         model_note = ''
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:

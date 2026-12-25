@@ -65,7 +65,9 @@ class SingleLoop:
         if (error.payload.detail in (RESULT_TOPIC_HINT, MODEL_HINT, TABLE_HINT, '续改请引用当前候选。') or
                 error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源', '当前草稿已有 '))):
             detail = error.payload.detail
-        return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail
+        declared = error.payload.context.get('declared_fields')
+        extra = f' 本工具允许的顶层字段为：{"、".join(declared)}。' if isinstance(declared, list) and declared else ''
+        return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail + extra
 
     def rejected_group(self, names, rejected, retryable, invalid, turn, check):
         """Return a presentation or a parameter error, never issue a replacement call."""

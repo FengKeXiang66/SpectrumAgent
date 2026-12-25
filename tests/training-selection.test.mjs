@@ -7,7 +7,7 @@ import {createServer} from 'vite';
 test('training picker preserves project order and only shows saved, usable class members',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
-    const {trainingImages,TrainingChoices}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
+    const {trainingImages,TrainingChoices,ImageRoles}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
     const {default:Welcome}=await server.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
     const records=Array.from({length:8},(_,i)=>({id:String(i),display_name:'图'+i}));
     const summaries=records.map(({id})=>({
@@ -28,6 +28,11 @@ test('training picker preserves project order and only shows saved, usable class
     assert.match(html,/按类别.*按文件夹.*全选可用图片/s);
     assert.match(html,/红波旁.*1 \/ 2 张.*图0.*图2.*第二批.*卡蒂姆.*1 \/ 1 张.*图1/s);
     assert.doesNotMatch(html,/图[3-7]/);
+    const roles=renderToStaticMarkup(createElement(ImageRoles,{revision:2,disabled:false,items:
+      ['train','test','inference'].map((role,i)=>({number:i+1,name:'图'+i,label:'标签',role,fixed:i===2}))}));
+    assert.match(roles,/训练 1 \/ 测试 1 \/ 仅推理 1/);
+    assert.match(roles,/第 3 张用途.*disabled="" aria-pressed="true">仅推理/s);
+    assert.match(roles,/应用图片用途/);
     const session={records,projectId:'coffee',projects:[{id:'coffee',name:'咖啡豆'}],canSend:true,state:{}};
     for (const conversationTitle of [undefined,'对话']) {
       const header=renderToStaticMarkup(createElement(Welcome,{session,conversationTitle,onSelectTraining(){}}));

@@ -201,6 +201,9 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <div role="group" aria-label="后续操作">
       {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
         <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}
+      {onAction&&!!result.reserved_image_count&&<button disabled={!enabled||bandsDisabled}
+        onClick={()=>onAction({kind:'inference_from_reserve',experiment_id:result.experiment_id})}>
+        用预留的 {result.reserved_image_count} 张图片建推理方案</button>}
       {onInfer&&<button disabled={!enabled} onClick={()=>onInfer(result.model.model_id)}>使用此模型推理</button>}
     </div>
     {message&&<p role="status">{message}</p>}

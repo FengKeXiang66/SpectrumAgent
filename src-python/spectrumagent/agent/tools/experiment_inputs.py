@@ -53,9 +53,10 @@ class WorkspaceTrainingPrepare(ToolInput):
         description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
     test_usage: Literal['none'] | None = Field(default=None,
         description='仅当用户明确要求不设测试集、只拟合时传 none。未指定则保留待划分状态。')
-    cube_ids: Annotated[list[Reference], Field(min_length=1, description='指定图片时用 datasets.list 返回的 D 引用。与类别、文件夹选择三选一。')] | None = None
+    cube_ids: Annotated[list[Reference], Field(min_length=1, description='指定图片时用 datasets.list 返回的 D 引用。与类别、文件夹、全项目选择互斥。')] | None = None
     class_names: list[str] | None = Field(default=None, min_length=1, description='按已保存标注的前景类别名选图，分类至少需要两个类别。')
     folder_names: list[str] | None = Field(default=None, min_length=1, description='按已登记图片的直接父目录名选图，支持中文；同名目录请改用 D 引用。')
+    all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部已保存标注图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
     no_defaults: bool = False
 
 
@@ -224,7 +225,7 @@ def register_tools(registry, dialogue):
     registry.register('experiments.paired_training_prepare', PairedTrainingPrepare,
                       '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
     registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
-                      '使用当前项目已确认的区域标注新建草稿。限定范围用 class_names、folder_names 或 cube_ids 之一；未限定才省略。'
+                      '使用当前项目已确认的区域标注新建草稿。限定范围用 class_names、folder_names、cube_ids 之一；用户明确要求使用整个项目全部图片时传 all_project_images=true；未限定才全省略。'
                       '用户要求不用默认值时传 no_defaults=true。只建草稿，等待用户另行确认，不启动训练。', workspace_training)
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)

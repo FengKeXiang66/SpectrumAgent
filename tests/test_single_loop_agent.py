@@ -2358,3 +2358,89 @@ def test_unavailable_group_recovers_and_after_read_data_error_surfaces_detail(si
     assert blocked[-1][0] == 'done' and blocked[-1][1].get('reply_status') == 'needs_input', blocked
     reply = blocked[-1][1]['content']
     assert '当前业务状态不提供该工具组' in reply and '后续操作未完成，请核对当前目标和授权' not in reply, reply
+
+
+def test_egress_numeric_backslash_history_isolation_spatial_and_all_project(single_app, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.agent.egress import blocked as egress_blocked
+    from spectrumagent.agent.conversation import journal_messages
+
+    # 1. Numeric backslash lists pass egress; real paths remain blocked.
+    assert not egress_blocked('SG窗口用3\\5\\7,去掉15，归一化去掉无', '')
+    for unsafe in (r'D:\data\123', r'\\server\share', r'dir\123', r'123\dir', r'123\456.hdr', r'.\123'):
+        assert egress_blocked(unsafe, ''), unsafe
+
+    # 2. Historical EGRESS_BLOCKED turn must never poison subsequent turns in the same session.
+    sid_draft, base = workspace_draft(single_app, tmp_path, count=4)
+    single_app.state.agent_sessions.activate(sid_draft)
+    with connect_database(base.database) as db:
+        seq = (db.execute("SELECT COALESCE(MAX(seq),0) FROM agent_session_event WHERE session_id=?", (sid_draft,)).fetchone()[0])
+        ts = '2026-12-25T00:00:00Z'
+        db.execute("INSERT INTO agent_session_request(session_id,request_id,payload_hash,input_kind,boot_id,status,created_at,events_complete) VALUES (?,?,?,?,?,?,?,1)",
+                   (sid_draft, 'bad-req-1', '0'*64, 'content', single_app.state.agent_sessions.boot_id, 'failed', ts))
+        db.execute("INSERT INTO agent_session_event(session_id,seq,request_id,kind,payload_json,created_at,origin,source_key) VALUES (?,?,?,?,?,?,?,?)",
+                   (sid_draft, seq + 1, 'bad-req-1', 'user', json.dumps({'content': r'泄露 dir\secret\x.hdr'}), ts, 'live', 'u:bad1'))
+        db.execute("INSERT INTO agent_session_event(session_id,seq,request_id,kind,payload_json,created_at,origin,source_key) VALUES (?,?,?,?,?,?,?,?)",
+                   (sid_draft, seq + 2, 'bad-req-1', 'error', json.dumps({'code': 'EGRESS_BLOCKED', 'detail': 'blocked'}), ts, 'live', 'e:bad1'))
+        db.execute("INSERT INTO agent_session_event(session_id,seq,request_id,kind,payload_json,created_at,origin,source_key) VALUES (?,?,?,?,?,?,?,?)",
+                   (sid_draft, seq + 3, None, 'user', json.dumps({'content': 'legacy [[1, 2]]'}), ts, 'live', 'u:bad2'))
+    msgs = journal_messages(base.database, sid_draft)
+    assert msgs is not None and not egress_blocked(msgs, '')
+    assert all('secret' not in str(m.get('content', '')) for m in msgs)
+
+    # 3. Calling workspace_split_preview(spatial=...) self-corrects to workspace_split(spatial=...) in one turn.
+    spatial_events = send(
+        single_app, sid_draft, '全部图按水平分界线0.7下侧测试',
+        Model(
+            tool('experiments.workspace_split_preview', {'spatial': {'axis': 'horizontal', 'position': 0.7, 'test_side': 'after'}}),
+            tool('experiments.workspace_split', {'spatial': {'axis': 'horizontal', 'position': 0.7, 'test_side': 'after'}}),
+        ),
+    )
+    assert card(spatial_events, 'experiments.workspace_split') is not None, spatial_events
+
+    # 4. Annotated project without draft blocks draft_update in draft group; empty project blocks shell name-only draft;
+    #    preparatory reads do not pollute the subsequent DraftCard; read + mixed enable_kit recovers with all_project_images=True.
+    sid_new = owner(single_app)
+    single_app.state.agent_sessions.activate(sid_new)
+
+    def check_no_draft_update(messages, tools):
+        assert 'experiments.draft_update' not in names(tools), names(tools)
+        return say('请用工作台已标注图片新建训练方案。')
+
+    blocked_draft = send(
+        single_app, sid_new, '整个项目',
+        Model(tool('tools.enable_kit', {'kit': 'experiment', 'group': 'draft'}), check_no_draft_update),
+    )
+    assert blocked_draft[-1][0] == 'done' and base._read(sid_new) is None, blocked_draft
+
+    mixed_batch = tool('tools.enable_kit', {'kit': 'experiment', 'group': 'inputs'})
+    mixed_batch.tool_calls.extend(tool('experiments.workspace_training_prepare', {'all_project_images': True}).tool_calls)
+    created = send(
+        single_app, sid_new, '全都要，建方案',
+        Model(
+            tool('workspace.current', {}),
+            tool('experiments.draft_get', {}),
+            mixed_batch,
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'inputs'}),
+            tool('experiments.workspace_training_prepare', {'all_project_images': True}),
+        ),
+    )
+    pres = card(created, 'experiments.draft_presentation')
+    assert pres is not None and base._read(sid_new)['revision'] == 1, created
+    assert '当前没有训练草稿' not in str(pres.get('draft_notes', '')) and '当前项目共' not in str(pres.get('draft_notes', ''))
+    assert '当前没有训练草稿' not in created[-1][1].get('question', '')
+
+    from spectrumagent import projects
+    empty_project = projects.Projects(base.database).create('空项目测试')['id']
+    projects.Projects(base.database).select(empty_project)
+    sid_empty = single_app.state.agent_sessions.create(project_id=empty_project)['id']
+    single_app.state.agent_sessions.activate(sid_empty)
+    shell_blocked = send(
+        single_app, sid_empty, '全项目训练方案',
+        Model(
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'draft'}),
+            tool('experiments.draft_update', {'expected_revision': 0, 'name': '全项目训练方案'}),
+        ),
+    )
+    assert shell_blocked[-1][0] == 'clarify' and '当前没有训练草稿' in shell_blocked[-1][1]['question'], shell_blocked
+    assert base._read(sid_empty) is None

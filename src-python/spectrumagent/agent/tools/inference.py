@@ -77,12 +77,22 @@ class InferenceGet(ToolInput):
         return self
 
 
+class ReservedImages(ToolInput):
+    kind: Literal['reserved_images']
+
+
 class InferenceUpdate(ToolInput):
     advice: DraftAdvice | None = None
     expected_revision: Annotated[int,Field(ge=0)]
     reset: bool = False
     model_id: Reference | None = None
-    input: Annotated[Union[NPZDraft,ENVIDraft,CsvDraft],Field(discriminator='kind')] | None = None
+    input: Annotated[Union[NPZDraft,ENVIDraft,CsvDraft,ReservedImages],Field(discriminator='kind')] | None = None
+
+    @model_validator(mode='after')
+    def reserved_model(self):
+        if isinstance(self.input, ReservedImages) and not (self.model_id and self.reset):
+            raise ValueError('使用仅推理图片须明确模型编号并新建推理方案。')
+        return self
 
 
 class InlineInferenceAdjustment(ToolInput):

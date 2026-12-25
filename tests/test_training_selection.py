@@ -17,9 +17,10 @@ from test_single_loop_agent import Model, card, enable, journaled, owner, send, 
 
 
 @pytest.fixture
-def project_images(single_app, tmp_path):
-    images, annotations = source(tmp_path, 9)
-    for i in range(9):
+def project_images(single_app, tmp_path, request):
+    size = getattr(request, 'param', 9)
+    images, annotations = source(tmp_path, size)
+    for i in range(size):
         folder = images / ('甲组', '乙组', '丙组')[i % 3]
         folder.mkdir(exist_ok=True)
         for path in images.glob(f'plastic{i}.*'):
@@ -42,13 +43,146 @@ def project_images(single_app, tmp_path):
     local(f'使用已配对标注 {intake}')
     with connect_database(base.database) as db:
         ids = workspace_training.confirmed_cube_ids(db)
-    assert len(ids) == 9
+    assert len(ids) == size
     return base, ids
+
+
+@pytest.mark.parametrize('project_images', [12], indirect=True)
+def test_whole_image_reserve_end_to_end(single_app, project_images, monkeypatch):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.data import DataError
+    from spectrumagent.experiments import workspace_evidence
+    from pathlib import Path
+
+    base, ids = project_images
+    sid = owner(single_app)
+    result = build(single_app, sid, '用三类所有已保存图片新建训练方案', cube_ids=ids)
+    presentation = card(result, 'experiments.draft_presentation')
+    assert presentation and len(presentation['draft_image_roles']) == 12, result[-1]
+    record = base._read(sid)
+    rows = record['document']['workspace_selection']
+    excluded = {'plastic6', 'plastic7', 'plastic8'}
+    test = [r['number'] for r in rows if r['name'] in {'plastic3', 'plastic4', 'plastic5'}]
+    reserved = [r['number'] for r in rows if r['name'] in excluded]
+    pin = workspace_evidence.pin
+    def guard(path, check=None):
+        assert Path(path).stem not in excluded
+        return pin(path, check)
+    monkeypatch.setattr(workspace_evidence, 'pin', guard)
+    def action(**fields):
+        return journaled(single_app, sid, {'ui_action':fields}, Model())
+    params = dict(kind='workspace_image_roles', revision=record['revision'], test_numbers=test, inference_numbers=reserved)
+    result = action(**params)
+    presentation = card(result, 'experiments.draft_presentation')
+    assert presentation and presentation['draft_split_detail']['train_total']==6, result[-1]
+    assert [r['number'] for r in presentation['draft_image_roles'] if r['role']=='inference'] == reserved
+    current = base._read(sid)
+    assert current['revision'] == record['revision']+1
+    action(**params)
+    with pytest.raises(DataError):
+        base.update(sid, DraftUpdate(expected_revision=current['revision'], inference_numbers=[999]))
+    assert base._read(sid)['revision']==current['revision']
+    with pytest.raises(DataError):
+        base.data_profiles.run(sid, 'workspace_annotations')
+    profile = base.data_profiles.run(sid, 'active_draft')
+    assert len(base.data_profiles.summary(sid, profile['profile_id'])['annotation_previews']) == 6
+    cfg = base._config(current)
+    assert len(cfg.train.members)==6 and len(cfg.test.members)==3
+    assert not excluded.intersection(Path(m.header_path).stem for m in cfg.train.members+cfg.test.members)
+    assert [r['number'] for r in cfg.workspace_evidence['inference_reserve']] == reserved
+    base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'], normalizations=['none'],
+                                                        components_min=1, components_max=1))
+    study_card = card(send(single_app,sid,'确认探索性寻优',Model()), 'experiments.study')
+    assert study_card
+    assert until(base.study,sid,study_card['study_id'])['status']=='succeeded'
+    base.resume_training(sid, expected_revision=current['revision'])
+    review = base.presented(sid,str(uuid4()))
+    assert review['can_run'], review['question']
+    assert card(send(single_app,sid,'确认训练',Model()),'experiments.run')
+    task = wait_task(base.tasks,sid,base.tasks.latest(sid))
+    assert task['status']=='succeeded', task
+    model = task['experiment_id']
+    archive = base.service.get(model)['config']['workspace_evidence']
+    assert len(archive['selection'])==9 and len(archive['inference_reserve'])==3
+    monkeypatch.setattr(workspace_evidence, 'pin', pin)
+    result = action(kind='inference_from_reserve', experiment_id=model)
+    draft = base.inference.read(sid)
+    assert draft and not draft['run_id'], result[-1]
+    assert {Path(path).stem for path in draft['sources'].values()} == excluded
+    assert draft['document']['model_id'] == model
+    assert not base.inference.service.has_active(sid)
+    assert card(result, 'experiments.inference_presentation'), result[-1]
+    with pytest.raises(DataError,match='取消当前推理方案'):
+        base.inference.prepare_reserved(sid, model)
+    other = owner(single_app)
+    base.resume_training(other, archive_id=model)
+    restored = base._read(other)
+    assert len(restored['document']['inference_reserve']) == 3
+    assert not excluded.intersection(Path(path).stem for path in restored['sources'].values())
+    from spectrumagent.agent.tools.inference import InferenceUpdate
+    base.inference.update(other, InferenceUpdate(expected_revision=0, reset=True, model_id=model,
+                                                input={'kind':'reserved_images'}))
+    assert set(base.inference.read(other)['sources'].values()) == set(draft['sources'].values())
+    Path(next(iter(draft['sources'].values()))).write_text('changed', encoding='utf-8')
+    empty = owner(single_app)
+    with pytest.raises(DataError):
+        base.inference.prepare_reserved(empty, model)
+    assert not base.inference.read(empty)
+    registry = projects.Projects(base.database)
+    foreign = registry.create('另一项目',output_root=str(Path(next(iter(draft['sources'].values()))).parents[2]/'other'))['id']
+    registry.select(foreign)
+    with pytest.raises(DataError):
+        base.inference.prepare_reserved(owner(single_app), model)
 
 
 def build(app, sid, text, **scope):
     model = Model(enable('experiment','inputs'),tool('experiments.workspace_training_prepare', scope))
     return send(app, sid, text, model)
+
+
+def test_reserve_edit_preserves_numbers_and_excludes_by_default(single_app, project_images):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.experiments import spatial_split
+    from spectrumagent.data import DataError
+    from pydantic import ValidationError
+
+    base, ids = project_images
+    sid = owner(single_app)
+    build(single_app, sid, '使用三类全部图片建方案', cube_ids=ids)
+    initial = base._read(sid)
+    rows = initial['document']['workspace_selection']
+    by_name = {r['name']:r['number'] for r in rows}
+    reserved = sorted(by_name[f'plastic{i}'] for i in range(3))
+    tests = sorted(by_name[f'plastic{i}'] for i in range(3,6))
+    train = sorted(by_name[f'plastic{i}'] for i in range(6,9))
+    def update(**fields):
+        return base.update(sid,DraftUpdate(expected_revision=base._read(sid)['revision'], **fields))
+    with pytest.raises(ValidationError):
+        update(inference_numbers=tests, test_numbers=tests)
+    with pytest.raises(DataError, match='训练集缺少类别'):
+        update(inference_numbers=[by_name[f'plastic{i}'] for i in (0,3,6)])
+    assert base._read(sid)['revision']==initial['revision']
+    args = dict(expected_revision=initial['revision'], inference_numbers=reserved, test_numbers=tests)
+    events = send(single_app,sid,f'第{reserved}张仅推理，第{tests}张测试，其余训练',
+                  Model(tool('experiments.draft_update',args)))
+    view = card(events,'experiments.draft_presentation')
+    assert view and '仅推理' in view['draft_changes'], events[-1]
+    update(test_numbers=train)
+    def numbers(role):
+        return [r['number'] for r in base.workspace_selection(sid) if r['role']==role]
+    assert numbers('inference')==reserved and numbers('train')==tests
+    with pytest.raises(DataError):
+        update(test_numbers=reserved)
+    with pytest.raises(DataError):
+        spatial_split.preview(base, sid, dict(image_number=reserved[0],position=.5))
+    assert spatial_split.preview(base, sid, dict(position=.5))['image_numbers']==sorted(train+tests)
+    update(test_usage='none')
+    assert numbers('inference')==reserved and numbers('train')==sorted(train+tests)
+    assert base._config(base._read(sid)).test is None
+    update(inference_numbers=[])
+    assert numbers('inference')==[] and len(numbers('train'))==9
+    update(undo=True)
+    assert numbers('inference')==reserved and len(numbers('train'))==6
 
 
 def test_selected_classes_only_reach_training_study_and_profile(single_app, project_images, monkeypatch):
