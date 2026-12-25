@@ -110,12 +110,30 @@ class ToolOffer:
             group = next(g for g in EXPERIMENT_GROUPS if g in (self.groups or self.options))
         return kit, group
 
-    def snapshot(self):
+    def discovery_hint(self, target):
+        kit, group = target
+        members = GROUP_MEMBERS[group] if group else KIT_MEMBERS[kit]
+        visible = '、'.join(sorted(members & self.names))
+        label = f'{kit} / {group}' if group else kit
+        hint = f'{label} 已展开。请从当前工具中选择下一步，勿重复展开。可用工具有 {visible}。'
+        other = self.options - self.groups
+        if group and other:
+            hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
+        return hint
+
+    def snapshot(self, *, workspace_parameters=True):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
                 continue
-            if name == ENABLE_KIT:
+            if name == 'experiments.draft_get' and not workspace_parameters:
+                # ParameterQuery depends on a saved image selection. Do not
+                # advertise that branch or its definitions for table drafts.
+                tool = deepcopy(tool)
+                fn = tool['function']
+                fn['description'] = '空参数读取当前训练草稿摘要。已有修订和参数可直接用于修改。'
+                fn['parameters'] = {'type': 'object', 'properties': {}, 'additionalProperties': False}
+            elif name == ENABLE_KIT:
                 # Narrow only the wire copy. Validation still checks the live policy.
                 tool = deepcopy(tool)
                 fn = tool['function']

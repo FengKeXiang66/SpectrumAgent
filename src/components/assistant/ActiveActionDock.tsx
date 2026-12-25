@@ -51,6 +51,9 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   const buttons:Dock['buttons']=[];
   const dock=(title:string)=>({title,buttons,disabled:busy});
   if(!view&&stage.endsWith('_running'))return null;
+  if(!view && c.train && t?.active && t.run_status==='idle' && stage==='training_draft_ready'
+     && t.revision===c.train.draft_revision && !access.current)
+    return dock('训练方案 · 修订 '+t.revision+' · 请重新核对');
   if(c.train&&t&&access.current){
     if(access.confirm){
       buttons.push({label:'确认训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});

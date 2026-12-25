@@ -24,6 +24,8 @@ Ref = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
 
 
 class SamplingDraft(Closed):
+    target_kind: Literal['classification','regression'] = Field(default='classification',
+        description='工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。')
     cube_ids: list[str] | None = None
     image_refs: list[Ref] | None = None
     annotation_refs: list[Ref] | None = None
@@ -47,6 +49,8 @@ class SamplingDraft(Closed):
             raise ValueError('请填写表名并使用奇数块边长')
         if bool(self.image_refs)!=bool(self.annotation_refs) or (self.image_refs and self.cube_ids is not None):
             raise ValueError('请选择工作台样品或同时提供外部原图和标注引用')
+        if self.target_kind=='regression' and self.image_refs:
+            raise ValueError('逐区域录入实测值仅支持工作台已保存标注')
         if any(v==[] or v and len(set(v))!=len(v) for v in (self.cube_ids,self.image_refs,self.annotation_refs)):
             raise ValueError('选择不能为空或重复')
         return self
@@ -72,6 +76,10 @@ class Confirm(Closed):
     kind: Literal['sampling_confirm']
     review_token: str
     ordinary_without_complete_batches: Literal[True]
+    # Values belong to the local review, never to the model's SamplingDraft.
+    regression_targets: dict[str, Annotated[float, Field(strict=True, allow_inf_nan=False,
+        ge=-(2**53-1), le=2**53-1)]] | None = None
+    target_unit: Annotated[str, Field(min_length=1,max_length=40)] | None = None
 
 
 class SamplingAction(Closed):
@@ -142,11 +150,16 @@ class Sampling:
             if old.get('status')=='review' and not patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
                 args=SamplingDraft.model_validate({**old['spec'],**patch})
             card=self.prepare(caller,args)
-            return dict(status='review',method=args.method,images=card['images'],regions=card['regions'])
+            summary=dict(status='review',method=args.method,images=card['images'],regions=card['regions'])
+            if args.target_kind=='regression':
+                summary['target_kind']='regression'
+            return summary
 
     def prepare(self,caller,spec):
         if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
         selected,pairs=self.select(caller,spec)
+        targets=[]
+        names=self.service.sessions.registry.display_names() if spec.target_kind=='regression' else {}
         with (external_frozen(pairs) if pairs else frozen(self.service.sessions,selected)) as (rasters,fixed):
             classes=set()
             regions=0
@@ -158,9 +171,14 @@ class Sampling:
                     if region['op']=='add' and region['region_id'] in visible:
                         regions+=1
                         classes.add(doc['classes'][region['class_index']]['name'])
+                        if spec.target_kind=='regression':
+                            targets.append(dict(key=r.source_id+':'+region['region_id'],
+                                name=names[r.source_id],region=region['region_id'],source_id=r.source_id))
             if not regions:fail('没有已标注区域')
         card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
                   regions=regions,classes=sorted(classes),external=bool(pairs))
+        if targets:
+            card['target_rows']=targets
         self.save(caller,dict(card=card,selected=selected,external=pairs,fixed=fixed))
         return card
 
@@ -174,9 +192,19 @@ class Sampling:
             if isinstance(action,Update):return self.prepare(caller,action.spec)
             if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')
             spec=SamplingDraft.model_validate(card['spec'])
+            target=dict(target_kind=spec.target_kind)
+            if spec.target_kind=='regression':
+                keys={row['key'] for row in card.get('target_rows',())}
+                if not keys or len(keys)!=card['regions'] or keys!=set(action.regression_targets or {}):
+                    fail('请逐一填写当前卡片全部区域的实测值，不能沿用其他图片或区域。')
+                if action.target_unit is not None and not action.target_unit.strip():
+                    fail('请填写有效单位或明确留空。')
+                target.update(regression_targets=action.regression_targets,target_unit=action.target_unit)
+            elif action.regression_targets is not None or action.target_unit is not None:
+                fail('分类采样不能附带回归实测值或单位。')
             body=Prepare(session_id=caller.session_id,client_request_id=action.review_token,
                 inputs=state['selected'],name=spec.name,method=spec.method,standalone=True,new_import_intent=True,
-                ordinary_without_complete_batches=True,parameters=dict(target_kind='classification',grouping_basis='source',
+                ordinary_without_complete_batches=True,parameters=dict(**target,grouping_basis='source',
                     grouping_scope_id=caller.project_id,**spec.params()))
             review=self.service.prepare(caller,body,external=state['external'],expected=state['fixed'])
             if not review.get('review_token'):fail('采样参数未齐备，请重新核对方案')
@@ -201,7 +229,8 @@ class Sampling:
                 zeros={(s,r):v.zero_norm_removed for s,r,v in zip(doc.rows.source_ids,doc.rows.region_ids,doc.support)
                        if getattr(v,'zero_norm_removed',0)}
                 card.update(status='succeeded',table_id=table_id,shape=list(data.X.shape),
-                    counts=Counter(doc.targets.classes.get(y,y) for y in data.table.y),
+                    counts=Counter(doc.targets.classes.get(y,y) for y in data.table.y) if doc.targets.kind=='classification' else {},
+                    target_unit=doc.targets.unit,
                     zero_removed=sum(zeros.values()),wavelengths=[min(waves),max(waves)] if waves else None)
         except Exception as error:
             card.update(status='failed',error=error.payload.detail if isinstance(error,DataError) else '采样失败，请检查来源与参数')

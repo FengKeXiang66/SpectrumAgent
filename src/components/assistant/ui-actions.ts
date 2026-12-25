@@ -1,7 +1,8 @@
 import { labelListText } from './label-names.ts';
 /** Desktop card actions have a separate wire format. */
 export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
-  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel';
+  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel'
+  | 'intake_preview_auto' | 'intake_preview_folders';
 
 export type InlineAdjustment = {
   probe_id?: string;
@@ -22,11 +23,12 @@ export type ApplyExplicitBandsAction = {
 
 export type AnnotationOperation = 'labels'|'permission'|'freeze'|'reuse'|'cancel'|'cancel_auto'
   |'start'|'verify'|'resegment'|'retry'|'single'|'multiple'|'interior'|'samples'|'expected'|'defaults'
+  |'scope'|'intake'|'chosen'|'project'|'screen'|'sam'|'bright'|'dark'|'auto'|'trim'
   |'previous'|'next'|'use_all'|'replace'|'close';
 export type TaskOperation = 'progress'|'stop'|'errors'|'results'|'retry_failed'|'resume'|'retry_empty'|'verify_task';
 export type ReferencePurpose = 'reference'|'exclude'|'test'|'revoke';
 export type AnnotationAction =
-  | {kind:'annotation_card'; card_ref:string; operation:AnnotationOperation; declare?:boolean}
+  | {kind:'annotation_card'; card_ref:string; operation:AnnotationOperation; declare?:boolean; radius?:number}
   | {kind:'annotation_catalog'; operation:'catalog'|'rounds'}
   | {kind:'annotation_task'; control_ref:string; operation:TaskOperation}
   | {kind:'annotation_regions'; card_ref:string; samples:string[]; batch?:string; object_id?:string; purpose?:ReferencePurpose}
@@ -91,6 +93,8 @@ export function actionLabel(action: UiAction): string {
     case 'annotation_card': return (action.declare?'确认参考实物编号真实，待处理图片中没有参考实物的重复采集，':'') + {
       labels:'确认创建标签',permission:'确认参考用途',freeze:'确认生成参考轮次',reuse:'确认使用参考轮次',cancel:'取消当前方案',
       cancel_auto:'取消当前自动标注方案',start:'确认开始自动标注',verify:'确认重新核验',resegment:'确认重新分割',retry:'确认重试',
+      scope:'修改标注范围',intake:'自动标注当前导入批次',chosen:'自动标注已选图片',project:'自动标注整个项目',
+      screen:'自动筛选单波段阈值',sam:'使用 SAM 自动分割',bright:'亮目标',dark:'暗目标',auto:'自动判断明暗',trim:'剪边 '+action.radius+' 像素',
       single:'每张图只有一个主体',multiple:'一张图可能有多个物体',interior:'使用内部取样提纯',samples:'使用人工参考样本提纯',
       expected:'使用已确认的图片类别',defaults:'恢复默认设置',previous:'上一页',next:'下一页',use_all:'使用已授权参考样本',
       replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
@@ -117,6 +121,7 @@ export function actionLabel(action: UiAction): string {
     default: return {
       intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
       intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
+      intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
       intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
       annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',

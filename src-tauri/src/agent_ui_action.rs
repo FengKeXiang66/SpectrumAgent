@@ -12,6 +12,8 @@ pub enum UiAction {
         operation: AnnotationCardOperation, card_ref: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         declare: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        radius: Option<u8>,
     },
     AnnotationTask { operation: AnnotationTaskOperation, control_ref: String },
     AnnotationRound { operation: AnnotationRoundOperation, card_ref: String, code: String },
@@ -26,6 +28,8 @@ pub enum UiAction {
     },
     AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
+    IntakePreviewAuto { intake_id: String },
+    IntakePreviewFolders { intake_id: String },
     IntakeUsePaired { intake_id: String },
     IntakeAdjustAnnotations { intake_id: String },
     IntakeViewIssues { intake_id: String },
@@ -82,8 +86,8 @@ pub enum UiAction {
         test_numbers: Option<Vec<u64>>,
     },
     BandValidationStart { preparation: String, manual: Vec<u64>, background: Vec<u64> },
-    BandTrialSelect { group: String, letter: String },
-    BandTrialApply { group: String, letter: String, apply_ref: String },
+    BandTrialSelect { group: String, letter: BandTrialLetter },
+    BandTrialApply { group: String, letter: BandTrialLetter, apply_ref: String },
     WorkspaceSplitApply { preview_id: String },
     WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
@@ -201,6 +205,14 @@ pub enum UiAction {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum BandTrialLetter {
+    A,
+    B,
+    C,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnnotationCatalogOperation {
     Catalog,
@@ -223,6 +235,16 @@ pub enum AnnotationCardOperation {
     Single,
     Multiple,
     Interior,
+    Scope,
+    Intake,
+    Chosen,
+    Project,
+    Screen,
+    Sam,
+    Bright,
+    Dark,
+    Auto,
+    Trim,
     Samples,
     Expected,
     Defaults,
@@ -475,12 +497,12 @@ impl UiAction {
                 }
                 Ok(())
             }
-            Self::BandTrialSelect { group, letter } | Self::BandTrialApply { group, letter, .. } => {
+            Self::BandTrialSelect { group, .. } | Self::BandTrialApply { group, .. } => {
                 canonical_id(group)?;
                 if let Self::BandTrialApply { apply_ref, .. } = self {
                     canonical_id(apply_ref)?;
                 }
-                boundary(matches!(letter.as_str(), "A" | "B" | "C"))
+                Ok(())
             }
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
@@ -497,7 +519,7 @@ impl UiAction {
                 }))
             }
             Self::AnnotationCatalog { .. } => Ok(()),
-            Self::AnnotationCard { operation, card_ref, declare } => {
+            Self::AnnotationCard { operation, card_ref, declare, radius } => {
                 let execute = matches!(
                     operation,
                     AnnotationCardOperation::Start
@@ -505,7 +527,9 @@ impl UiAction {
                         | AnnotationCardOperation::Resegment
                         | AnnotationCardOperation::Retry
                 );
-                boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false)))
+                let trim = matches!(operation, AnnotationCardOperation::Trim);
+                boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false))
+                    && trim == radius.is_some() && radius.unwrap_or_default() <= 10)
             }
             Self::AnnotationTask { control_ref, .. } => boundary(lower_hex(control_ref, 32)),
             Self::AnnotationRound { card_ref, code, .. } => boundary(lower_hex(card_ref, 32)
@@ -524,6 +548,8 @@ impl UiAction {
             }
             Self::IntakeCheckSameDir { intake_id }
             | Self::IntakeUsePaired { intake_id }
+            | Self::IntakePreviewAuto { intake_id }
+            | Self::IntakePreviewFolders { intake_id }
             | Self::IntakeAdjustAnnotations { intake_id }
             | Self::IntakeViewIssues { intake_id }
             | Self::IntakeEnterAnnotation { intake_id }
@@ -637,6 +663,18 @@ mod annotation_tests {
         let valid = |body| serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok());
         let id = "a".repeat(32);
         assert!(valid(json!({"kind":"annotation_card","operation":"start","card_ref":id,"declare":true})));
+        for op in ["scope", "intake", "chosen", "project", "screen", "sam", "bright", "dark", "auto"] {
+            assert!(valid(json!({"kind":"annotation_card","operation":op,"card_ref":id})));
+            assert!(!valid(json!({"kind":"annotation_card","operation":op,"card_ref":id,"radius":0})));
+        }
+        for radius in [0, 10] {
+            assert!(valid(json!({"kind":"annotation_card","operation":"trim","card_ref":id,"radius":radius})));
+        }
+        for radius in [json!(-1), json!(11), json!("3"), json!(true), json!(null)] {
+            assert!(!valid(json!({"kind":"annotation_card","operation":"trim","card_ref":id,"radius":radius})));
+        }
+        assert!(!valid(json!({"kind":"annotation_card","operation":"trim","card_ref":id})));
+        assert!(!valid(json!({"kind":"annotation_card","operation":"trim","card_ref":"stale","radius":3})));
         assert!(valid(json!({"kind":"annotation_task","operation":"retry_empty","control_ref":id})));
         assert!(valid(json!({"kind":"annotation_regions","card_ref":id,"samples":["R0123456789"],"purpose":"test"})));
         assert!(valid(json!({"kind":"annotation_round","card_ref":id,"operation":"renew","code":"B0123456789"})));

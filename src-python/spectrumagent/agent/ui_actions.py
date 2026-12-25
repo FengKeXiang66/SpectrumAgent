@@ -21,7 +21,8 @@ LabelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 class IntakeAction(ToolInput):
     kind: Literal['intake_check_same_dir', 'intake_use_paired', 'intake_adjust_annotations', 'intake_view_issues',
-                  'intake_enter_annotation', 'intake_start_training', 'intake_cancel']
+                  'intake_enter_annotation', 'intake_start_training', 'intake_cancel',
+                  'intake_preview_auto', 'intake_preview_folders']
     intake_id: Uuid
 
 
@@ -315,6 +316,7 @@ UiAction = Annotated[
 
 INTAKE_COMMANDS = {
     'intake_check_same_dir': '检查同目录标注', 'intake_use_paired': '使用已配对标注',
+    'intake_preview_auto': '预览本批自动标注', 'intake_preview_folders': '按文件夹创建标签',
     'intake_adjust_annotations': '调整标注路径', 'intake_view_issues': '查看导入异常',
     'intake_enter_annotation': '进入人工标注', 'intake_start_training': '配置预处理与训练',
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
@@ -504,6 +506,11 @@ def dispatch(machine, action):
         intake = machine.tools.data_intake
         if not intake:
             raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
+        if kind in {'intake_preview_auto','intake_preview_folders'}:
+            from .annotation_dialogue import generate
+            if machine.tools.work:
+                raise DataError('SESSION_SCOPE_MISMATCH','请在原项目的全局会话预览导入批次。')
+            return generate(machine, content, expected_intake=action['intake_id'], ui_action=action)
         if kind=='intake_create_labels':
             from .annotation_dialogue import generate
             current = intake.read(machine.session_id)

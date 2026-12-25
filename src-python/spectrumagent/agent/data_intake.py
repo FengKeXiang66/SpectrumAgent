@@ -138,12 +138,12 @@ class DatasetIntake:
                     return self.generate(machine,content,'查看导入异常',state)
                 if state['imported_ids'] and text in {'按标签查看','查看分类结果','只看未分类','查看未分类'}:
                     return self.generate(machine,content,'unassigned' if '未分类' in text else 'groups',state)
-                if state['stage']=='imported' and support.FOLDER_LABELS.fullmatch(text):
+                if local and state['stage']=='imported' and support.FOLDER_LABELS.fullmatch(text):
                     if getattr(machine,'allow_annotation_planning',False) and state.get('mode')=='unlabeled':
                         from .annotation_dialogue import generate
                         return generate(machine,content)
                     return self.generate(machine,content,'suggest',state)
-                if state['stage']=='imported' and text in {'帮我自动分类','AI自动创建标签','建议标签','帮我建议标签'}:
+                if local and state['stage']=='imported' and text in {'帮我自动分类','AI自动创建标签','建议标签','帮我建议标签'}:
                     return self.generate(machine,content,'suggest',state)
             if text in {'继续上次导入','只重试失败项','重试失败项','重试导入'} and state.get('images'):
                 return self.generate(machine,content,'resume',state)
@@ -159,7 +159,7 @@ class DatasetIntake:
         label_names = LABEL_NAMES.fullmatch(content.strip())
         # Opening an empty label form is local even when a planner is configured.
         if label_names and label_names[1].strip():
-            if planning and state and state['stage']!='cancelled' and not re.search(
+            if local and planning and state and state['stage']!='cancelled' and not re.search(
                     r'按|依据|根据|对应表|[?？]|不要|如何|是否|怎么|[/\\]',label_names[1]):
                 from .annotation_dialogue import generate
                 names=[n.strip(' “”—"‘’') for n in re.split(r'[、,，;；\r\n]+',label_names[1].strip('。！! ')) if n.strip()]
@@ -227,7 +227,7 @@ class DatasetIntake:
             if active and '标注' in text and not choice:
                 return self.generate(machine, content, 'collect', state, paths=paths)
             state = dict(id=str(uuid4()), stage='need_images', mode=None, images=[], annotations=[],
-                         preview_only=preview_only,
+                         preview_only=preview_only or not paths,
                          created_at=now(), issues=[], pairs=[], imported_ids=[], ready_ids=[])
             return self.generate(machine, content, 'start', state, paths=paths, choice=choice)
         return None

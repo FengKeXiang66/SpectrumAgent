@@ -87,7 +87,6 @@ def test_old_form_cannot_create_labels_for_a_new_batch(application, tmp_path):
 
 @pytest.mark.parametrize('entry', ['text', 'button'])
 def test_delayed_label_form_does_not_bind_to_replacement_batch(application, entry):
-    from spectrumagent.agent.annotation_dialogue import live
     from spectrumagent.agent.ui_actions import dispatch
     from test_experiment_conversation import machine_for
 
@@ -105,7 +104,7 @@ def test_delayed_label_form_does_not_bind_to_replacement_batch(application, entr
     replaced = dict(intake.read(sid), id=str(uuid4()))
     intake.save(sid, replaced)
     assert '失效' in list(pending)[-1][1]['content']
-    assert not live(service, sid).get('annotation_card')
+    assert not service.detail(sid, include_live=True).get('annotation_card')
     assert intake.read(sid) == replaced
     assert not rows(application) and not model.requests
 
@@ -131,7 +130,7 @@ def test_batch_rolls_back_on_mid_write_failure_and_concurrent_requests_reuse(app
 
 
 def test_http_form_submission_and_history_work_with_an_offline_model(application):
-    from spectrumagent.agent.annotation_dialogue import live
+    service = application.state.agent_sessions
     application.state.agent_llm_factory = lambda sid: ScriptedModel()
     identity = application.state.testing_identity
     with TestClient(application, headers={'Authorization': 'Bearer '+identity.token}) as client:
@@ -145,9 +144,9 @@ def test_http_form_submission_and_history_work_with_an_offline_model(application
         card = post({'content': '创建标签', 'request_id': str(uuid4())})['data_intake']
         body = {'content': f'创建导入标签 {card["id"]} ["PE","PET","PP"]', 'request_id': str(uuid4())}
         preview = post(body)
-        ref = live(application.state.agent_sessions, sid)['annotation_card']['review_ref']
+        ref = service.detail(sid, include_live=True)['annotation_card']['review_ref']
         assert post(body) == preview and not rows(application)
-        assert live(application.state.agent_sessions, sid)['annotation_card']['review_ref'] == ref
+        assert service.detail(sid, include_live=True)['annotation_card']['review_ref'] == ref
         confirmation = {'content':'确认创建标签 #'+ref, 'request_id':str(uuid4())}
         created = post(confirmation)
         repeated = post(confirmation)
@@ -156,7 +155,8 @@ def test_http_form_submission_and_history_work_with_an_offline_model(application
         assert any(e['kind'] == 'done' and len(e['payload'].get('data_intake', {}).get('labels', [])) == 3 for e in history)
 
 
-def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(application, tmp_path):
+@pytest.mark.parametrize('preview', [False, True])
+def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(application, tmp_path, preview):
     """A project label request must precede generic dataset clarification."""
     from spectrumagent.agent.state import AgentStore
 
@@ -176,9 +176,16 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
             events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
             return events[-1]
 
-        card = post(f'导入路径"{images}"下的数据，之后新建标签')['data_intake']
-        assert card['stage'] == 'choose_mode'
-        imported = post(f'选择导入方式 {card["id"]} 未标注')['data_intake']
+        # The mode picker belongs to the explicit preview flow. Direct
+        # imports with no annotation sidecars register images immediately.
+        if preview:
+            card = post(f'先检查路径"{images}"下的数据，之后新建标签')['data_intake']
+            assert card['stage'] == 'choose_mode'
+            assert card['imported_count'] == 0 and not rows(application)
+            imported = post(f'选择导入方式 {card["id"]} 未标注')['data_intake']
+        else:
+            card = imported = post(f'导入路径"{images}"下的数据，之后新建标签')['data_intake']
+        assert imported['stage'] == 'imported' and not rows(application)
         assert imported['imported_count'] == 11
         context = store.context(sid)
         assert len(context['dataset_catalog']) == 11

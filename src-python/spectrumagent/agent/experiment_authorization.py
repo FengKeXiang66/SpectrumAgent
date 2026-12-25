@@ -141,51 +141,6 @@ def pin(context):
         return snapshot(db, context.dialogue, context.owner)
 
 
-def _direct(text, name, args, state):
-    """Round-trip a complete, losslessly renderable command. Never parse a free-form request."""
-    record = state['record']
-    doc = record.get('document') or {}
-    if state['study'] or state['claimed'] or not record.get('active') or record.get('run_status') != 'idle':
-        return False
-    if state['preview'] or doc.get('study_selection') or doc.get('split_preview'):
-        return False
-    if name == SPLIT and (numbers := args.get('test_numbers')):
-        if any(m.get('region_split') for m in (doc.get('train') or {}).get('members', [])):
-            return False
-        available = {r['number'] for r in doc.get('workspace_selection', [])}
-        rendered = '、'.join(map(str, numbers))
-        return (not args.get('goal') and len(set(numbers)) == len(numbers) and set(numbers) < available
-                and text == f'直接把第{rendered}张设为测试，其余训练')
-    if name != UPDATE:
-        return False
-    patch = {k: v for k, v in args.items() if k not in ('expected_revision', 'advice')}
-    if patch.get('reset') is False:
-        del patch['reset']
-    if len(patch) != 1:
-        return False
-    model = patch.get('model') or {}
-    trees = model.get('n_estimators')
-    kind = (doc.get('model') or {}).get('kind')
-    if trees and kind in ('rf', 'rfr') and model in ({'n_estimators': trees}, {'kind': kind, 'n_estimators': trees}):
-        return text in (f'保持划分不变，只把随机森林改为{trees}棵', f'随机森林树数改为{trees}')
-    if kind and model.get('kind', kind) == kind:
-        values = [(key, value) for key, value in model.items() if key != 'kind']
-        if len(values) == 1 and type(values[0][1]) in (int, float):
-            field, value = values[0]
-            if field in doc['model'] and text == f'把{field}改为{value}':
-                return True
-    edit = patch.get('preprocessing_edit') or {}
-    window = (edit.get('step') or {}).get('window')
-    indices = [i for i, step in enumerate(doc.get('preprocessing') or [], 1) if step['op'] == 'savgol']
-    if (window and len(indices) == 1 and edit == dict(action='update', index=indices[0],
-                                                       step=dict(op='savgol', window=window))):
-        return text in (f'SG窗口改为{window}', f'窗口换成{window}，其他保持不变')
-    if (doc.get('workspace_selection') and not (doc.get('train') or {}).get('max_per_class')
-            and patch == {'train': {'kind': 'roi_images', 'region_method': 'region_mean'}}):
-        return text == '按区域平均取谱'
-    return False
-
-
 def _describe(name, args, state):
     record = state['record']
     revision = record.get('revision', 0)
@@ -241,9 +196,15 @@ def _describe(name, args, state):
 def describe_fields(patch):
     labels = {'model': '模型', 'n_estimators': '树数', 'sg_windows': 'SG 窗口', 'window': '窗口',
               'model_kinds': '模型范围', 'svm_kernels': 'SVM 核', 'preprocessing_edit': '预处理修改',
+              'axis': '波长轴', 'start_nm': '起点 nm', 'stop_nm': '终点 nm', 'step_nm': '间隔 nm',
+              'polyorder': '多项式阶数', 'derivative': '导数阶数', 'preprocessing_edits': '按序修改预处理',
+              'kind': '类型', 'action': '操作', 'op': '算子', 'step': '参数',
               'preprocessing': '替换预处理', 'train': '训练侧', 'test': '测试侧', 'sampling': '取谱',
               'region_method': '区域取谱', 'index': '步骤', 'folds': '折数', 'test_usage': '测试用途'}
-    def render(value):
+    values = {('op', 'savgol'): 'SG 滤波（savgol）', ('op', 'snv'): '标准正态变量变换（SNV）',
+              ('kind', 'grid'): '等间隔网格', ('action', 'append'): '追加',
+              ('action', 'insert'): '插入', ('action', 'update'): '修改', ('action', 'remove'): '移除'}
+    def render(value, key=None):
         if isinstance(value, dict):
             return '（' + describe_fields(value) + '）'
         if isinstance(value, list):
@@ -251,9 +212,9 @@ def describe_fields(patch):
         if value is None:
             return '空值'
         if isinstance(value, str):
-            return json.dumps(value, ensure_ascii=False)
+            return values.get((key, value), json.dumps(value, ensure_ascii=False))
         return str(value)
-    return '，'.join(labels.get(k, k) + '=' + render(v) for k, v in patch.items())
+    return '，'.join(labels.get(k, k) + '=' + render(v, k) for k, v in patch.items())
 
 
 def candidate(dialogue, owner, args, text, state, *, ui=False):
@@ -288,10 +249,35 @@ def candidate(dialogue, owner, args, text, state, *, ui=False):
     return digest([status, result])
 
 
+def grid_alternative(context, args):
+    """Return the actual crop endpoints and one equivalent range edit on the saved grid."""
+    axis = args.get('axis') or {}
+    if axis.get('kind') != 'crop' or args.get('reset'):
+        return
+    document = (context.initial_training['record'].get('document') or {})
+    operations = (document.get('csv_selection') or {}).get('axis_operations', [])
+    grid = next((op for op in reversed(operations) if op['kind'] == 'resample'), None)
+    if not grid:
+        return
+    start, stop = axis['start_nm'], axis['stop_nm']
+    waves = document['wavelengths_nm']
+    if start < waves[0] or stop > waves[-1]:
+        return
+    kept = [value for value in waves if start-1e-9 <= value <= stop+1e-9]
+    if len(kept) < 2 or abs(kept[0]-start) < 1e-9:
+        return
+    replacement = dict(axis, kind='grid', step_nm=grid['step_nm'], method=grid['method'])
+    feedback = (f'尚未写入。crop 只会保留 {kept[0]:g}–{kept[-1]:g} nm。'
+                f'修改当前网格范围应以 {start:g} 为起点，stop_nm={stop:g}，使用 grid，'
+                f"step_nm={grid['step_nm']:g}，method={grid['method']}。"
+                '仅当用户明确要求只筛选现有通道、不改变采样点时才再次选择 crop。其余参数原样保留。')
+    return feedback, replacement
+
+
 class Edit:
     """Created after group preflight. Consumed once by the scoped registry, checked again in SQL."""
 
-    def __init__(self, machine, context, call, content, *, review=None, ui=False):
+    def __init__(self, machine, context, call, content, *, review=None, ui=False, preview_only=False):
         self.tools = machine.tools
         self.dialogue, self.owner = context.dialogue, context.owner
         self.name, args = call['name'], call['arguments']
@@ -327,16 +313,19 @@ class Edit:
             from .workflow_rules import training_editable
             require(not state['record'].get('document') or training_editable(state['record']) or args.get('reset'),
                     '当前训练方案已停用，请先恢复原方案。')
-            require(args.get('reset') or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset'},
+            require(args.get('reset') or (state['record'].get('document') and args.get('unapplied_requests'))
+                    or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset'},
                     '未收到具体变更，草稿保持原样。')
             document = state['record'].get('document') or {}
             if (document.get('csv_selection') and not args.get('reset')
-                    and (args.get('axis') or {}).get('kind') == 'grid'
                     and args.keys() & {'preprocessing', 'preprocessing_edit', 'preprocessing_edits'}):
-                from spectrumagent.experiments.csv_training import preview_grid_pipeline
+                from spectrumagent.experiments.csv_training import check_native_pipeline, preview_grid_pipeline
                 try:
-                    target, rule = preview_grid_pipeline(document, args)
-                    self.csv_grid = target, rule, len(document['csv_selection'].get('axis_operations', []))
+                    if (args.get('axis') or {}).get('kind') == 'grid':
+                        target, rule = preview_grid_pipeline(document, args)
+                        self.csv_grid = target, rule, len(document['csv_selection'].get('axis_operations', []))
+                    elif not args.get('axis'):
+                        check_native_pipeline(document, args)
                 except DataError as exc:
                     raise EditDenied(exc.payload.detail + ' 未修改草稿。') from exc
         elif self.name == STUDY and args.get('edit'):
@@ -360,11 +349,17 @@ class Edit:
             self.verify(db)
         if review:
             require(self.binding == review['binding'] and self.name == review['name'])
-        # Draft/preview edits carry full revision/scope/state verification and never
-        # launch numerical runs directly; apply immediately without verbal double-confirmation.
-        self.direct = False
-        self.authorized = True
+        self.authorized = not preview_only
         self.expected_document = None
+        if preview_only:
+            # Only the recovery call is a proposal. Ordinary valid edits keep
+            # their direct path. Never build a patch from assistant prose.
+            require(self.name == UPDATE and not (review or ui), DENIED)
+            self.question = _describe(self.name, args, state) + '。' + invitation(LABELS[self.name])
+            self.proposal = dict(name=self.name, arguments=args, request=self.tools.request_id,
+                                 binding=self.binding, expires=self.expires, shown=digest(self.question))
+            route_trace.experiment('proposed', self.name, self.revision)
+            return
         route_trace.experiment('authorized', self.name, self.revision)
 
     def verify(self, db):
@@ -429,7 +424,8 @@ class Edit:
         require(self.used)
         record = self.dialogue._read(self.owner) or {}
         after = record.get('revision', 0)
-        if self.name in (UPDATE, ADOPT, RESUME, SPLIT, 'experiments.workspace_training_prepare'):
+        if self.name in (UPDATE, ADOPT, RESUME, SPLIT, 'experiments.workspace_training_prepare',
+                          'experiments.csv_training_prepare'):
             require(record.get('active') and result.get('revision') == after,
                     '操作已返回，但当前草稿已变化。请核对最新修订，勿重复提交。')
         if self.name == ADOPT:

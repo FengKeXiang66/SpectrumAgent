@@ -388,6 +388,7 @@ class WorkflowFacts:
     intake: Intake | None = None
     intake_document: dict | None = None
     sampling_spec: dict | None = field(default=None, repr=False)
+    has_project_tables: bool = False
 
     @property
     def training_needs_input(self):
@@ -638,6 +639,9 @@ def read_workflow_in(db, session_id, *, include_document=False):
         error.status_code = 404
         raise error
     facts = WorkflowFacts(project, session_id, tables=tables)
+    if include_document and 'spectral_table' in tables:
+        facts.has_project_tables = db.execute(
+            'SELECT 1 FROM spectral_table WHERE project_id=? LIMIT 1', (project,)).fetchone() is not None
     if 'experiment_result_focus' in tables:
         focus = db.execute('SELECT flow,model_id,run_id FROM experiment_result_focus WHERE session_id=?',
                            (session_id,)).fetchone()

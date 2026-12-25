@@ -44,7 +44,13 @@ def test_explicit_archive_and_unlabelled_inference(application, tmp_path, kind):
     owner = AgentStore(service.paths.database).create_session()["id"]
     req = InferenceConfig(model_id=mid, input=dict(kind="npz", paths=[str(path)], spectra_key="X",
         wavelengths_key="wavelengths_nm", input_stage="spectra", neighborhood=1, evaluation_unit="spectrum"))
-    run = inf.submit(owner, req, inf.inspect(req))["inference_run_id"]
+    with pytest.raises(DataError) as blocked:
+        inf.submit(owner, req, inf.inspect(req))
+    assert blocked.value.code == "INFERENCE_CONFIRMATION_REQUIRED"
+    from test_regression_workflow import _submit_confirmed_inference
+    run = _submit_confirmed_inference(application.state.agent_tools.experiment_dialogue, owner, mid, path,
+        dict(kind="npz", spectra_key="X", wavelengths_key="wavelengths_nm", input_stage="spectra",
+             neighborhood=1, evaluation_unit="spectrum"))
     assert wait(inf, mid, run)["status"] == "succeeded"
     with np.load(inf.artifact(mid, run, "0.npz")) as pred:
         np.testing.assert_allclose(pred["prediction"], model.predict(X, waves))

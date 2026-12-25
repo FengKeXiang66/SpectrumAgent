@@ -19,7 +19,8 @@ from test_project_storage import make_project
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    assert llm.OPEN_ACCESS == workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    from spectrumagent.agent.open_access import OPEN_ACCESS
+    assert OPEN_ACCESS == workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
     monkeypatch.setenv("SPECTRUMAGENT_PERMANENT_ROOT", str(tmp_path / "settings"))
     monkeypatch.setattr(llm, "_credentials", llm._Credentials())
 
@@ -199,12 +200,24 @@ def test_raw_structures_all_roles_and_limits(application, mode):
         assert_private([tuple(row) for row in conn.execute("SELECT * FROM llm_call")], auth, token)
 
 
-def test_real_kits_preserve_schema_and_references(application):
+def test_real_kits_preserve_schema_and_references(application, monkeypatch):
+    from spectrumagent.agent.tool_catalog import KIT_MEMBERS
+
     db = application.state.experiments.paths.database
     configure(db)
-    for kit in [None, *sorted(workflow.unified.KITS | workflow.unified.WORKSPACE_ADDITIONS)]:
+    native = []
+    wire = llm._workflow_wire
+
+    def record(messages, tools, available_names):
+        native.append(copy.deepcopy(tools))
+        return wire(messages, tools, available_names)
+
+    monkeypatch.setattr(llm, "_workflow_wire", record)
+    for kit in [None, *sorted(KIT_MEMBERS)]:
         sid = application.state.agent_sessions.create()["id"]
+        application.state.agent_sessions.activate(sid)
         calls = []
+        native.clear()
 
         def respond(request):
             payload = json.loads(request.content)
@@ -221,7 +234,10 @@ def test_real_kits_preserve_schema_and_references(application):
         machine = machine_for(application, sid, client)
         events = list(machine.message(content="你好"))
         assert events[-1][0] == "done" and len(calls) == (2 if kit else 1)
-        expected = workflow.request_tools(machine.tools.snapshot(), {kit} if kit else set())
+        assert len(native) == len(calls)
+        expected = native[-1]
+        if kit:
+            assert {t["function"]["name"] for t in expected} & KIT_MEMBERS[kit]
         actual = calls[-1]["tools"]
         assert len(actual) == len(expected) > 0
         for original, mapped in zip(expected, actual):
@@ -244,6 +260,7 @@ def test_bound_paths_stay_local_across_turns(application, tmp_path):
     db = application.state.experiments.paths.database
     configure(db)
     sid = application.state.agent_sessions.create()["id"]
+    application.state.agent_sessions.activate(sid)
     token = marker()
     directory = tmp_path / token
     directory.mkdir()
@@ -256,7 +273,7 @@ def test_bound_paths_stay_local_across_turns(application, tmp_path):
         messages = json.loads(request.content)["messages"]
         requests.append(messages)
         if len(requests) == 1:
-            call = dict(name="sa_tools__enable_kit", arguments='{"kit":"experiment"}')
+            call = dict(name="sa_experiments__input_inspect", arguments='{"source_ref":"S1"}')
             reply = dict(content=None, tool_calls=[dict(id="bind", type="function", function=call)])
             finish = "tool_calls"
         else:
@@ -268,7 +285,9 @@ def test_bound_paths_stay_local_across_turns(application, tmp_path):
     for text in (f'创建数值分类实验。训练 "{train}"，测试 "{test}"', "再核对一下当前信息"):
         assert list(machine.message(content=text))[-1][0] == "done"
     assert len(requests) == 3
-    assert any(m["role"] == "user" and "训练 S1，测试 S2" in m["content"] for m in requests[1])
+    assert any(m["role"] == "user" and
+               "训练 同一输入源（推理引用 I1；实验引用 S1），测试 同一输入源（推理引用 I2；实验引用 S2）" in m["content"]
+               for m in requests[1])
     assert any(m.get("tool_call_id") == "bind" for m in requests[2])
     dialogue = application.state.agent_tools.experiment_dialogue
     sources = dialogue._read(sid)["sources"]
@@ -416,6 +435,7 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
 def test_legacy_replay_goes_through_gateway(application):
     db = application.state.experiments.paths.database
     sid = application.state.agent_sessions.create()["id"]
+    application.state.agent_sessions.activate(sid)
     configure(db)
     token = marker()
     store = AgentStore(db)
@@ -433,7 +453,8 @@ def test_legacy_replay_goes_through_gateway(application):
     sent = []
     client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(lambda r: sent.append(1)))
     events = list(machine_for(application, sid, client).message(content="你好"))
-    assert events[-1][0] == "error" and events[-1][1]["code"] == "EGRESS_BLOCKED"
+    assert events[-1][0] == "error"
+    assert events[-1][1]["code"] == "EGRESS_BLOCKED"
     assert not sent
     last_call(client, "blocked", "EGRESS_BLOCKED")
     assert_private(events, token)

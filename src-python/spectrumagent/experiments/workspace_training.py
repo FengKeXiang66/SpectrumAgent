@@ -107,7 +107,8 @@ def _label_map(snapshot):
         return archive['label_map']
 
 
-def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False, authorize=None, request_id=None):
+def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
+            fit_only=False, authorize=None, request_id=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -240,7 +241,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     document = dict(name='当前标注 PLS-DA', train=settings, classes=[dict(label=i, name=name) for i, name in enumerate(names, 1)],
                     class_colors={class_numbers[key]: catalog[key][2] for key in used},
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000), additional_metrics=['kappa'],
-                    test_usage='development_regression', workspace_selection=summaries, mapping_version=0,
+                    test_usage='none' if fit_only else 'development_regression',
+                    workspace_selection=summaries, mapping_version=0,
                     notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
     if no_defaults:
         document.pop('preprocessing', None)

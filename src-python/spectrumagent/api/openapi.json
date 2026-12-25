@@ -12410,6 +12410,22 @@
                 ],
                 "title": "Source"
               },
+              "polarity": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "bright",
+                      "dark",
+                      "auto"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Polarity"
+              },
               "method": {
                 "anyOf": [
                   {
@@ -12419,7 +12435,8 @@
                       "samples",
                       "brush",
                       "preset",
-                      "previous"
+                      "previous",
+                      "screen"
                     ],
                     "type": "string"
                   },
@@ -14372,6 +14389,7 @@
             "additionalProperties": false,
             "properties": {
               "topic": {
+                "description": "progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。筛选字段仅用于 references。",
                 "enum": [
                   "progress",
                   "results",
@@ -14385,7 +14403,7 @@
               },
               "page": {
                 "default": 1,
-                "description": "仅明细及目录，从 1 开始",
+                "description": "仅 errors、empty、references、rounds，从 1 开始",
                 "maximum": 100000,
                 "minimum": 1,
                 "title": "Page",
@@ -14621,6 +14639,16 @@
           "experiments.sampling_draft": {
             "additionalProperties": false,
             "properties": {
+              "target_kind": {
+                "default": "classification",
+                "description": "工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。",
+                "enum": [
+                  "classification",
+                  "regression"
+                ],
+                "title": "Target Kind",
+                "type": "string"
+              },
               "cube_ids": {
                 "anyOf": [
                   {
@@ -16184,6 +16212,7 @@
               },
               "SGDraft": {
                 "additionalProperties": false,
+                "description": "新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。",
                 "properties": {
                   "op": {
                     "const": "savgol",
@@ -16210,6 +16239,7 @@
                         "type": "null"
                       }
                     ],
+                    "description": "局部拟合多项式的阶数。二阶平滑取 2。",
                     "title": "Polyorder"
                   },
                   "derivative": {
@@ -16221,6 +16251,7 @@
                         "type": "null"
                       }
                     ],
+                    "description": "求导次数。平滑取 0，只有明确要求求导时才取正数。",
                     "title": "Derivative"
                   },
                   "delta_nm": {
@@ -17936,6 +17967,8 @@
                 "intake_check_same_dir": "#/components/schemas/IntakeAction",
                 "intake_create_labels": "#/components/schemas/IntakeLabels",
                 "intake_enter_annotation": "#/components/schemas/IntakeAction",
+                "intake_preview_auto": "#/components/schemas/IntakeAction",
+                "intake_preview_folders": "#/components/schemas/IntakeAction",
                 "intake_select_mode": "#/components/schemas/IntakeSelect",
                 "intake_start_training": "#/components/schemas/IntakeAction",
                 "intake_use_paired": "#/components/schemas/IntakeAction",
@@ -18326,7 +18359,17 @@
               "next",
               "use_all",
               "replace",
-              "close"
+              "close",
+              "scope",
+              "intake",
+              "chosen",
+              "project",
+              "screen",
+              "sam",
+              "bright",
+              "dark",
+              "auto",
+              "trim"
             ],
             "title": "Operation"
           },
@@ -18334,6 +18377,19 @@
             "type": "boolean",
             "title": "Declare",
             "default": false
+          },
+          "radius": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius"
           }
         },
         "additionalProperties": false,
@@ -22318,6 +22374,35 @@
             "type": "boolean",
             "const": true,
             "title": "Ordinary Without Complete Batches"
+          },
+          "regression_targets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number",
+                  "maximum": 9007199254740991.0,
+                  "minimum": -9007199254740991.0
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regression Targets"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
           }
         },
         "additionalProperties": false,
@@ -26327,7 +26412,9 @@
               "intake_view_issues",
               "intake_enter_annotation",
               "intake_start_training",
-              "intake_cancel"
+              "intake_cancel",
+              "intake_preview_auto",
+              "intake_preview_folders"
             ],
             "title": "Kind"
           },
@@ -31060,6 +31147,16 @@
       },
       "SamplingDraft": {
         "properties": {
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression"
+            ],
+            "title": "Target Kind",
+            "description": "工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。",
+            "default": "classification"
+          },
           "cube_ids": {
             "anyOf": [
               {

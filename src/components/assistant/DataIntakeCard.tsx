@@ -114,7 +114,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     finally { setPicking(false); }
   };
   const importUnlabeled =
-    <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>{card.imported_count ? '只保留原图' : '只导原图'}</button>;
+    <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>{card.imported_count ? '只保留原图' : '按未标注直接导入'}</button>;
   const viewIssues = card.issue_count > 0 &&
     <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看接入异常</button>;
   const cancel = active && <button disabled={!canAct} onClick={() => act('intake_cancel')}>取消本次导入</button>;
@@ -128,15 +128,15 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   const annotate = standard && remaining > 0 && !manualFirst;
   const createFirst = annotate && !hasLabels && !card.ready_count;
   const trainFirst = standard && !remaining && !manualFirst;
-  const folderLabels = mapping && message && !mappingReview && !hideMapping && remaining>0 &&
+  const folderLabels = mapping && !mappingReview && !hideMapping && remaining>0 &&
     <button type="button" className={createFirst ? 'draft-primary' : undefined}
-      disabled={!canAct||mappingBusy} onClick={()=>message('按文件夹创建标签')}>按文件夹创建标签</button>;
+      disabled={!canAct||mappingBusy} onClick={()=>act('intake_preview_folders')}>按文件夹创建标签</button>;
   const labelsButton = <button type="button" className={createFirst && !folderLabels ? 'draft-primary' : undefined}
     disabled={!canAct||mappingBusy} aria-expanded={labelForm}
     onClick={() => { setError(''); setLabelForm(true); }}>{hasLabels ? '管理标签' : folderLabels ? '手动创建' : '创建标签'}</button>;
-  const preview = canPreview && remaining>0 && !retryPaired && !hideMapping && !labelForm && message &&
+  const preview = canPreview && remaining>0 && !retryPaired && !hideMapping && !labelForm &&
     <button className={annotate && !createFirst ? 'draft-primary' : undefined} disabled={!canAct||mappingBusy}
-      onClick={()=>message('自动标注当前导入批次')}>预览本批自动标注</button>;
+      onClick={()=>act('intake_preview_auto')}>预览本批自动标注</button>;
   const manual = !hasNextActions && <button className={manualFirst ? 'draft-primary' : undefined} disabled={!canAct||mappingBusy}
     onClick={() => act('intake_enter_annotation')}>进入人工标注</button>;
   const train = card.ready_count > 0 && <button className={trainFirst ? 'draft-primary' : undefined}
@@ -203,8 +203,9 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     </>}
     {card.stage === 'imported' && <>
       {!mappingReview && <div className="intake-status" title={card.image_names.join('、')}>
-        <span>{projectName && projectName+' · '}共 {card.imported_count} 张{card.ready_count>0 && ' · 已保存标注 '+card.ready_count+' 张'}{remaining>0 && ' · 待标注 '+remaining+' 张'}</span>
+        <span>{projectName && projectName+' · '}共 {card.imported_count} 张 · 已保存 {card.ready_count} 张{remaining>0 && ' · 待标注 '+remaining+' 张'}</span>
       </div>}
+      {!mappingReview && !!card.labels?.length && <details><summary>已有标签 · {card.labels.length}</summary>{card.labels.map(label=>label.name).join('、')}</details>}
       {retryPaired && <p className="draft-todo">标签已补齐，请重新接入已配对的 ROI 标注。</p>}
       {!labelForm && <div className="work-actions intake-actions">
         {children}
@@ -234,7 +235,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
             {card.ready_count > 0 && <button type="button" disabled={!canAct}
               onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
             {!hideMapping && !card.annotation_retry &&
-              <button disabled={!canAct || mappingBusy} onClick={() => act('intake_adjust_annotations')}>补充标注文件</button>}
+              <details><summary>已有区域标注文件？</summary><button disabled={!canAct || mappingBusy} onClick={() => act('intake_adjust_annotations')}>补充标注文件</button></details>}
             {mapping && !hideMapping && !mappingPaused && !inspectMapping &&
               <button disabled={!canAct || mappingBusy} onClick={()=>setInspectMapping(true)}>分类详情</button>}
           </div>}

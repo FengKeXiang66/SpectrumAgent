@@ -1413,7 +1413,7 @@ class ExperimentDialogue:
             source = record['base_experiment_id']
             question = ('已切回训练方案编辑（原归档结果保留）。'
                         + (f'原实验 {source[:8]} 已完成。' if source else '')
-                        + '恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。')
+                        + '恢复后尚未修改。可查看原结果，或修改预处理、模型等设置生成新修订后再确认训练。')
         elif record['run_status'] != 'idle':
             question = {'succeeded': '本方案已经完成，可查询实验结果；如需重新实验，请明确新建实验。',
                         'running': '本方案已提交，尚无已核验终态；不会自动重复训练。',
@@ -1872,6 +1872,8 @@ class ExperimentDialogue:
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
             before = [step for step in steps[:first_aggregate] if step['op'] != 'savgol']
             if len(before) < first_aggregate:
+                if verify and document.get('csv_selection'):
+                    raise DataError('TOOL_ARGS_INVALID', '当前波长轴非等距，无法应用 SG。本轮预处理未写入，请核对网格。')
                 document['preprocessing'] = before + steps[first_aggregate:]
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))

@@ -235,8 +235,8 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
           ? [action('按分组编号划分测试集', '其余分组用于训练。用于测试的分组编号：')] : []),
         action('发起 Study 寻优', '用当前项目 CSV 的训练数据发起 Study 寻优'));
     }
-    if (draft_ready === true) return reviewed
-      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', action('查看训练方案'), tune)
+    if (draft_ready === true) return reviewed || !!draft.data.result_summary.draft_review_token
+      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', ...(reviewed ? [action('确认执行训练','确认训练')] : [action('查看训练方案')]), tune)
       : guide('training_draft_incomplete', 2, '请重新审阅当前训练方案。', backToTraining);
     const suggestions: GuideAction[] = [];
     const wavelengthProposal = typeof wavelength_label === 'string' && typeof draft_revision === 'number';
@@ -250,7 +250,7 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     return guide('training_draft_incomplete', 2, todo || '请核对训练方案缺项。', ...suggestions);
   }
   if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
-    action('查询寻优结果'), action('采用最佳候选，先不要训练'), backToTraining);
+    action('查询寻优结果'), action('采用最高分候选，先不要训练'), backToTraining);
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
     action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
     backToTraining,
@@ -288,6 +288,11 @@ const progressLabels = ['导入', '标注', '配方案', '寻优/训练', '解�
 function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[], phase: string | undefined,
   entries: readonly ChatEntry[]): Guide {
   const {stage, training_draft:train, study, inference, data_intake:intake, latest_experiment_id:id} = snapshot;
+  // Legacy sidebar suggestions only fill the composer. Require the current
+  // review binding even when the original card is outside the visible page.
+  const auth=snapshot.active_confirmation;
+  const trainingReady=auth?.kind==='experiment' && train?.active && train.ready && train.run_status==='idle'
+    && auth.revision===train.revision && !!auth.review_token && auth.review_token===train.review_token;
   switch (stage) {
     case 'sampling_review':
       return guide('intake_active',2,'请在采样卡中核对来源与普通表声明，确认后才会开始采样。');
@@ -300,6 +305,8 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
       return guide('inference_draft', 4, inference?.cancel_requested ? '已请求停止推理，可追问“停下来了吗？”' : '正在推理，可直接查询进度或要求停止这次推理。');
     case 'study_preview':
       return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
+        ...(auth?.kind==='study' && study?.preview_pending && auth.review_token===study.study_id
+          && auth.revision===train?.revision ? [action(study.exploratory?'确认探索性寻优':'确认寻优')] : []),
         action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, action('取消寻优'));
     case 'study_completed':
       return guide('archived_result', 4, '原训练方案已停用。可恢复原方案或在寻优结果中采用有效候选，核对后再单独确认训练。',
@@ -319,6 +326,9 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
       const inputs = action('补充推理数据目录', '推理数据目录为 ');
       const ready = stage === 'inference_draft_ready';
       return guide('inference_draft', 4, ready ? '请审阅推理方案，确认后开始推理。' : '请补充推理输入或筛选参数。',
+        ...(ready && inference?.active && inference.ready && inference.run_status==='idle'
+            && auth?.kind==='inference' && auth.revision===inference.revision
+            && !!auth.review_token && auth.review_token===inference.review_token ? [action('确认推理')] : []),
         inputs,
         ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, action('取消推理'));
     }
@@ -336,7 +346,9 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
           train?.active && train.run_status==='idle' && entry.data.result_summary.draft_active!==false &&
           entry.data.result_summary.draft_revision === train.revision && entry.data.result_summary.draft_ready === train.ready &&
           (!train.ready || (!!train.review_token && entry.data.result_summary.draft_review_token===train.review_token)))
-        return deriveLegacyStage(records, phase, [entry], {}, train.ready);
+        return deriveLegacyStage(records, phase, [entry], {}, !!trainingReady);
+      if (stage==='training_draft_ready' && trainingReady)
+        return guide(stage,2,'请在当前对话核对训练方案。',action('确认执行训练','确认训练'),backToTraining);
       if (stage === 'training_draft_ready')
         return guide(stage, 2, '请重新打开当前训练方案，核对后再确认。', backToTraining);
       if (train?.needs_test && train.input_kind === 'csv')

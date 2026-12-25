@@ -2033,6 +2033,26 @@ mod streaming_tests {
     }
 
     #[test]
+    fn measured_sampling_preserves_review_and_zero_targets() -> Result<(), ForwardError> {
+        let payload = json!({
+            "session_id":"00000000-0000-0000-0000-000000000001",
+            "ui_action":{
+                "kind":"sampling_confirm",
+                "review_token":"00000000-0000-0000-0000-000000000002",
+                "ordinary_without_complete_batches":true,
+                "regression_targets":{"image-a:r-0001":0.0,"image-b:r-0001":12.5},
+                "target_unit":"%"
+            }
+        });
+        let request = parse_request(json!({"op":"extractions","action":"prepare","body":payload}))?;
+        let (url, method, body) = request.destination(1234)?;
+        assert_eq!(url.path(), "/api/v1/agent/extractions/prepare");
+        assert_eq!(method, Method::POST);
+        assert_eq!(body, Some(payload));
+        Ok(())
+    }
+
+    #[test]
     fn extraction_routes_are_fixed_scoped_and_not_arbitrary_handlers() -> Result<(), ForwardError> {
         let sid="00000000-0000-0000-0000-000000000001";
         for action in ["inputs","current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"] {

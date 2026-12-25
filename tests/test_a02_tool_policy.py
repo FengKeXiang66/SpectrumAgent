@@ -6,10 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from spectrumagent.agent import annotation_dialogue, execution, mapping_tools, regression_plan, single_loop, workflow
+from spectrumagent.agent import annotation_planner, execution, regression_plan, tool_catalog, workflow
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
-from spectrumagent.agent.state import StateMachine
-from spectrumagent.agent.tool_policy import KIT_NAMES, V2_POLICIES, index_policies, is_retired
+from spectrumagent.agent.tool_policy import CORE_TOOLS, KIT_NAMES, PLANNING, V2_POLICIES, index_policies, is_retired
 from spectrumagent.agent.tools import ENABLE_KIT, NoArguments, ToolRegistry, build_registry
 from spectrumagent.data import DataError
 from test_experiment_conversation import ScriptedModel, application, machine_for, tool, workspace
@@ -51,7 +50,7 @@ def test_complete_and_independent_catalogues(assemble):
     snapshot = first.snapshot()
     original = dict(first._tools)
     assert original.keys() == V2_POLICIES.keys() == POLICIES.keys()
-    assert set(single_loop.KITS | single_loop.WORKSPACE_ADDITIONS) == set(KIT_NAMES)
+    assert set(tool_catalog.ANALYSIS_KITS | tool_catalog.WORKSPACE_KITS) == set(KIT_NAMES)
     assert set(first.resolve(ENABLE_KIT).adapter.json_schema()["properties"]["kit"]["enum"]) == set(KIT_NAMES)
     assert first.hidden_names == {name for name, p in V2_POLICIES.items() if p.hidden}
     assert names(snapshot) == original.keys() - first.hidden_names
@@ -62,8 +61,8 @@ def test_complete_and_independent_catalogues(assemble):
         assert item.human_check == p.human_check
         assert (name in workflow.READ_TOOLS) == (p.count_as == "read")
         assert (name in execution.NUMERICAL_RUNS) == p.numerical
-        assert (name in workflow.CORE_TOOLS) == bool(p.core)
-        assert workflow.tool_kits(name) == set(p.kits)
+        assert (name in CORE_TOOLS) == bool(p.core)
+        assert tool_catalog.tool_kits(name) == set(p.kits)
     with pytest.raises(TypeError):
         POLICIES["datasets.list"] = "public"
     with pytest.raises(FrozenInstanceError):
@@ -73,16 +72,20 @@ def test_complete_and_independent_catalogues(assemble):
     partial = build_registry(catalogue_version=2)
     custom = ToolRegistry()
     custom.register("test.write", NoArguments, "test", lambda _: {"ok": True}, human_check=True)
-    planner = annotation_dialogue.registry_for(None)
-    mapping = mapping_tools.MappingTools(None).registry
+    # Annotation and mapping now share the main registry, with visibility
+    # scoped to the live planning request.
+    assert {'labels.plan', 'mapping.plan'} <= PLANNING == annotation_planner.TOOLS.keys()
+    assert PLANNING <= names(snapshot)
+    assert not names(tool_catalog.request_tools(snapshot, {'annotation'})) & PLANNING
+    assert names(tool_catalog.request_tools(snapshot, {'annotation'}, planning=PLANNING,
+                                           expanded=True)) & PLANNING == PLANNING
     assert legacy.catalogue_version == 1 and "annotations.draft_add_region" in names(legacy.snapshot())
     assert partial._tools.keys() < original.keys() and "workspace.current" not in partial._tools
     assert not partial.resolve("datasets.list").ready
     assert "annotations.draft_add_region" not in names(partial.snapshot())
     assert all(item.policy is V2_POLICIES[name] for name, item in partial._tools.items())
-    assert "labels.plan" in names(planner.snapshot()) and "mapping.preview" in names(mapping.snapshot())
     assert custom.resolve("test.write").human_check and custom.invoke("test.write", {}) == {"ok": True}
-    for independent in (legacy, custom, planner, mapping):
+    for independent in (legacy, custom):
         assert all(item.policy is None for item in independent._tools.values())
     second = assemble(b)
     assert snapshot == first.snapshot() == second.snapshot()
@@ -162,7 +165,7 @@ def test_production_cannot_fall_back_to_partial(assemble):
 
 def test_hidden_retired_and_unknown_tools_never_offered(assemble):
     base = assemble(Mock())
-    service = SimpleNamespace(annotation_epoch=0, scope=lambda _: {"scope_kind": "global"})
+    service = SimpleNamespace(annotation_epoch=0, active_session="test", scope=lambda _: {"scope_kind": "global"})
     scoped = ScopedToolRegistry(base, service, "test")
     retired = {"annotations.ensure_labels", "labels.create", "labels.update", "labels.delete", "labels.merge",
                "labels.samples", "versions.new", "training_sets.confirm", "training_sets.list",
@@ -174,7 +177,7 @@ def test_hidden_retired_and_unknown_tools_never_offered(assemble):
     assert scoped.resolve("labels.continuous_create").ready
     spy = Mock()
     for name in blocked:
-        assert not scoped.allowed(name) and not workflow.tool_kits(name)
+        assert not scoped.allowed(name) and not tool_catalog.tool_kits(name)
         with pytest.raises((ValueError, DataError)):
             base.register(name, NoArguments, "invalid", spy)
         for registry in (base, scoped):
@@ -182,7 +185,7 @@ def test_hidden_retired_and_unknown_tools_never_offered(assemble):
                 registry.resolve(name)
     # Even an unsanitized list cannot make a hidden handler model-visible via its kit.
     forged = [{"function": {"name": n}} for n in blocked | base.hidden_names]
-    assert not workflow.request_tools(forged, set(KIT_NAMES))
+    assert not tool_catalog.request_tools(forged, set(KIT_NAMES))
     assert not names(scoped.snapshot()) & base.hidden_names
     assert all(scoped.resolve(n).ready for n in base.hidden_names)
     assert not scoped.allowed("experiments.run")
@@ -197,9 +200,8 @@ def test_hidden_retired_and_unknown_tools_never_offered(assemble):
 
 
 def test_numerical_confirmation_summaries(application, monkeypatch):
-    # Resume an already stored plan through the compatibility loop. No new
-    # tool offer, model request, or execution is needed to inspect the gate.
-    service = application.state.agent_sessions
+    # Inspect the actual confirmation builder even for hidden legacy tools.
+    # The replay test below uses real project references for authorization.
     registry = application.state.agent_tools
     invoke = Mock()
     monkeypatch.setattr(registry, "invoke", invoke)
@@ -213,34 +215,41 @@ def test_numerical_confirmation_summaries(application, monkeypatch):
     }
     assert execution.NUMERICAL_RUNS == cases.keys()
     for name, (arguments, summary) in cases.items():
-        sid = service.create()["id"]
-        machine = StateMachine(service.store, sid, ScriptedModel(), registry)
         call = dict(id="saved", name=name, arguments=registry.validate(name, arguments).model_dump(mode="json"))
-        row = machine.store.new_round(sid, "旧计划", [call], "plan_check")
-        plan = machine.store.preflight(sid, plan_id=row["id"])
-        events = list(machine._generate(continuation=plan, plan=("approve", None, None)))
-        assert events[-1][0] == "human_check" and events[-1][1]["tool"] == name
-        assert events[-1][1]["summary"] == summary
-        check = machine.store.preflight(sid, check_id=events[-1][1]["check_id"])
-        assert list(machine._generate(continuation=check, decision="reject"))[-1][0] == "done"
-        assert not machine.llm.requests and not machine.store.pending(sid)
+        assert execution.confirmation_for(registry.resolve(name), call).public == summary
     invoke.assert_not_called()
 
 
-def test_regress_proposal_waits_for_user(prepared, monkeypatch):
+@pytest.mark.parametrize("resume", [False, True])
+def test_regress_proposal_waits_for_user(prepared, monkeypatch, resume):
     p = prepared
     fit = Mock()
     monkeypatch.setattr(p["app"].state.training_runs, "regress", fit)
     args = dict(preprocess_run_ids=p["runs"], target_schema_id=p["schema"], cv_folds=2, n_components=1)
     model = ScriptedModel(tool(ENABLE_KIT, {"kit": "regression"}), tool("modeling.regress", args))
     machine = machine_for(p["app"], p["sid"], model)
-    events = list(workflow.generate(machine, content="请按当前数据执行回归训练"))
+    if resume:
+        sid = p["sid"]
+        enable = dict(id="discovery", name=ENABLE_KIT, arguments={"kit": "regression"})
+        first = machine.store.new_round(sid, "旧计划", [enable])
+        machine.store.add_step(first, ENABLE_KIT, enable["arguments"], "ok", {"enabled": True, "kit": "regression"},
+                               0, tool_call_id=enable["id"])
+        machine.store.round_status(first["id"], "done")
+        values = machine.tools.validate("modeling.regress", args).model_dump(mode="json")
+        call = dict(id="saved", name="modeling.regress", arguments=values)
+        row = machine.store.new_round(sid, "旧计划", [call], "plan_check", turn_id=first["turn_id"])
+        plan = machine.store.preflight(sid, plan_id=row["id"])
+        events = list(workflow.generate(machine, continuation=plan, plan=("approve", None, None)))
+        assert not model.requests
+    else:
+        events = list(workflow.generate(machine, content="请按当前数据执行回归训练"))
     assert events[-1][0] == "human_check", events
     check = events[-1][1]
     assert check["tool"] == "modeling.regress"
     assert check["summary"]["preprocess_run_ids_count"] == len(p["runs"])
     assert check["summary"]["target_schema_id"] == p["schema"]
     assert list(machine.message(check_id=check["check_id"], decision="reject"))[-1][0] == "done"
+    assert not machine.store.pending(p["sid"])
     fit.assert_not_called()
 
 
@@ -260,8 +269,9 @@ def test_retired_numerical_receipt_and_pending_card(application, monkeypatch, na
     store.round_status(done["id"], "done")
     row = store.new_round(sid, "旧确认", [call])
     check = store.add_step(row, name, {}, "human_check_pending", {}, 0, tool_call_id="old")
-    events = list(machine.message(check_id=check["id"], decision="approve"))
-    assert events[-1][0] == "error" and events[-1][1]["code"] == "SESSION_SCOPE_MISMATCH"
+    with pytest.raises(DataError) as blocked:
+        list(machine.message(check_id=check["id"], decision="approve"))
+    assert blocked.value.code == "PROJECT_RECONFIRM_REQUIRED"
     assert store.pending(sid)[1] == check["id"]
     assert list(machine.message(check_id=check["id"], decision="reject"))[-1][0] == "done"
     assert not store.pending(sid)

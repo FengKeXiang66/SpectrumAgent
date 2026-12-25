@@ -8,6 +8,7 @@ import {requestError} from './sse';
 
 const methods={stride:'单像元',patch_mean:'完整块均值',region_mean:'区域均值',region_median:'区域中位数',eroded_mean:'腐蚀后均值',region_cluster:'区域聚类'};
 type Spec={
+  target_kind?:'classification'|'regression';
   method:keyof typeof methods;name:string;step:number;patch_size:number;seed:number;
   max_per_class:number|null;max_per_region:number|null;finite_spectrum:boolean;
   radius:number;minimum_retained_pixels:number;n_clusters:number;
@@ -15,10 +16,24 @@ type Spec={
   cube_ids?:string[]|null;image_refs?:string[]|null;annotation_refs?:string[]|null;
 };
 type Card={status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
+  target_rows?:{key:string;source_id:string;name:string;region:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
   shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number};
 type SamplingAction={kind:'sampling_open'}|{kind:'sampling_update';spec:Spec;review_token:string}|
-  {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true};
+  {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true;
+    regression_targets?:Record<string,number>;target_unit?:string|null};
+
+export function measuredTargets(card:Card, values:Record<string,string>){
+  const rows=card.target_rows??[];
+  if(!rows.length||rows.length!==card.regions||new Set(rows.map(r=>r.key)).size!==rows.length)return null;
+  const result:Record<string,number>={};
+  for(const row of rows){
+    const raw=values[row.key]?.trim();
+    if(!raw||!Number.isFinite(Number(raw))||Math.abs(Number(raw))>Number.MAX_SAFE_INTEGER)return null;
+    result[row.key]=Number(raw);
+  }
+  return result;
+}
 
 function samplingStorage(id:string, field:'hidden'|'anchor', value?:string|null){
   const key='spectrumagent.sampling-'+field+'.'+id;
@@ -145,6 +160,9 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
   onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState('');
+  const [values,setValues]=useState<Record<string,string>>({}),[unit,setUnit]=useState('');
+  const regression=s.target_kind==='regression';
+  const targets=regression?measuredTargets(card,values):null;
   const mode=samplingMode(s.method);
   const dirty=JSON.stringify(s)!==JSON.stringify(card.spec);
   const update=(change:Partial<Spec>)=>setSpec({...s,...change});
@@ -173,6 +191,10 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
         {label}<small>{['1×1 / 3×3 / 5×5','每区域 1 条','每区域 K 条'][i]}</small></button>)}</div>
       <div className="sample-fields">
         <label>项目表名<input maxLength={100} value={s.name} onChange={e=>update({name:e.target.value})}/></label>
+        {!card.external&&<label>目标类型<select value={s.target_kind??'classification'}
+          onChange={e=>update({target_kind:e.target.value as Spec['target_kind']})}>
+          <option value="classification">分类标签</option><option value="regression">连续实测值回归</option>
+        </select></label>}
         {mode===0&&<>
           <label>空间范围<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
             <option value="stride">1×1 单像元</option><option value="patch_mean">无重叠完整块</option></select></label>
@@ -194,15 +216,28 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
       <p>{title(s)} · 仅采集最终有效标注区域，按原图分组。</p>
       {dirty?<><button className="draft-primary" disabled={!validSpec(s)} onClick={()=>void act({kind:'sampling_update',spec:s,review_token})}>应用修改并核对</button>
         {!validSpec(s)&&<p role="alert">请检查表名和整数范围，块边长须为 ≥ 3 的奇数。</p>}</>:<>
+        {regression&&<>
+          <p>每个标注区域填写一个实测值，区域内所有光谱共用该值。修改采样方案后需重新填写。</p>
+          <label>实测单位<input value={unit} maxLength={40} placeholder="未知可留空" onChange={e=>setUnit(e.target.value)}/></label>
+          <div className="sample-fields" style={{maxHeight:'18rem',overflowY:'auto'}}>
+            {card.target_rows?.map(row=><label key={row.key}>
+              {row.name} · {row.source_id.slice(0,8)} · {row.region}
+              <input required type="number" step="any" value={values[row.key]??''}
+                onChange={e=>setValues({...values,[row.key]:e.target.value})}/>
+            </label>)}
+          </div>
+          {!targets&&<p role="status">请核对全部区域的实测值。</p>}
+        </>}
         <label><input type="checkbox" checked={ordinary} onChange={e=>setOrdinary(e.target.checked)}/>确认按普通表保存，采集批次与实物关系未知</label>
-        <button className="draft-primary" disabled={!ordinary} onClick={()=>void act({kind:'sampling_confirm',review_token,ordinary_without_complete_batches:true})}>确认执行采样</button>
+        <button className="draft-primary" disabled={!ordinary||(regression&&!targets)} onClick={()=>void act({kind:'sampling_confirm',review_token,
+          ordinary_without_complete_batches:true,...(targets?{regression_targets:targets,target_unit:unit.trim()||null}:{})})}>确认执行采样</button>
       </>}
     </fieldset>:<p>{card.spec.name} · {title(card.spec)}</p>}
     {card.status==='running'&&<p role="status"><progress/> 正在核验、取谱并发布项目表…</p>}
     {card.error&&<p role="alert">{card.error}</p>}
     {table_id&&card.shape&&<>
       <strong>{card.shape[0]} 条光谱 × {card.shape[1]} 波段</strong>
-      <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
+      <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {regression?'连续目标回归'+(card.target_unit??''):Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       <div className="work-actions">
         {card.status==='succeeded'&&onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看提取数据</button>}
