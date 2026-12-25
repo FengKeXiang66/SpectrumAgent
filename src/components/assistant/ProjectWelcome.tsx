@@ -21,23 +21,29 @@ export default function ProjectWelcome({session, pickerId, onImport, onImportFil
     </div>
     {welcome ? <>
     <h2>今天想分析什么数据？</h2>
-    <p>从光谱数据导入到模型训练，告诉我你想做什么。</p>
+
     <div className="welcome-tasks">
       <button type="button" disabled={disabled} popoverTarget={pickerId}>
         <SidebarIcon name="folder" size={21}/>
-        <strong>导入数据</strong><span>目录或光谱文件</span>
+        <strong>导入数据</strong>
       </button>
       <button type="button" disabled={disabled} onClick={()=>suggest('开始自动标注')}>
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 4h6l12 12-6 6L3 10z" transform="translate(0 -1)"/><circle cx="7.5" cy="7.5" r="1.2"/>
         </svg>
-        <strong>智能标注</strong><span>预览自动标注方案</span>
+        <strong>自动标注</strong>
+      </button>
+      <button type="button" disabled={disabled} onClick={()=>suggest('手动标注')}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+          <path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/>
+        </svg>
+        <strong>手动标注</strong>
       </button>
       <button type="button" disabled={disabled} onClick={()=>suggest('使用当前已标注数据新建训练方案')}>
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
           <path d="M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM12 8v4m-6 4v-4h12v4"/>
         </svg>
-        <strong>分类建模</strong><span>用已标注数据训练</span>
+        <strong>分类建模</strong>
       </button>
     </div>
     </> : <span className="conversation-title" title={conversationTitle}>{conversationTitle}</span>}

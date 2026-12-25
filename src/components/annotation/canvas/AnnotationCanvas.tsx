@@ -17,6 +17,7 @@ export type PromptMode = 'point' | 'box' | 'doodle';
 type Layer = 'base' | 'superpixels' | 'candidates' | 'confirmed';
 type Frame = { layer: Layer; image: HTMLImageElement; png: Png; focusBounds?: ReviewPreview['focus_bounds'] };
 type Props = {
+  compact?:boolean; originalOnly?:boolean;
   shape: [number, number, number]; base: Preview | null; segmentation: Png | null; working: Working | null;
   segments: SegmentsMap | null; labels: Label[];
   manualStretch: boolean; lut: LutParameters;
@@ -80,7 +81,7 @@ export default function AnnotationCanvas(props: Props) {
     layout.current = next;
     setViewport(current => layoutViewport(current, previous, next, bounds));
   }, [size, lines, samples, props.adjusting, props.overview, props.focusRef, bounds]);
-  const [visible, setVisible] = useState<Record<Layer, boolean>>({ base: true, superpixels: true, candidates: true, confirmed: false });
+  const [visible, setVisible] = useState<Record<Layer, boolean>>({ base: true, superpixels: true, candidates: true, confirmed: !!props.compact });
   const [frames, setFrames] = useState<Frame[]>([]), [error, setError] = useState('');
   const combined = !!props.candidateOverlay?.erase_key;
   const erasing = tool === 'erase' && props.inspection === 'edit' && !props.bandBrush;
@@ -183,7 +184,7 @@ export default function AnnotationCanvas(props: Props) {
     let cancelled = false;
     setError('');
     // Only working.queue supplies the candidate layer. Never diffuse.candidates.
-    const selected = working?.queue.filter(item => !selectedKey || candidateKey(item) === selectedKey) ?? [];
+    const selected = props.compact ? [] : working?.queue.filter(item => !selectedKey || candidateKey(item) === selectedKey) ?? [];
     const images: { layer: Layer; png: Png; focusBounds?: ReviewPreview['focus_bounds'] }[] = [
       ...(base ? [{ layer: 'base' as const, png: base }] : []),
       ...(segmentation ? [{ layer: 'superpixels' as const, png: segmentation }] : []),
@@ -211,7 +212,7 @@ export default function AnnotationCanvas(props: Props) {
         }
       });
     return () => { cancelled = true; };
-  }, [base, segmentation, working, selectedKey, props.candidateOverlay, combined]);
+  }, [base, segmentation, working, selectedKey, props.candidateOverlay, combined, props.compact]);
 
   const baseImage = frames.find(item => item.layer === 'base' && item.png === base)?.image;
   const mappedBase = useMemo(() => {
@@ -246,7 +247,7 @@ export default function AnnotationCanvas(props: Props) {
     const cut = erasing && (drag.current?.eraser ?? pendingErase?.stroke);
     for (const frame of frames) {
       if (!currentBand && (frame.layer === 'base' || props.samMode)) continue;
-      if (!visible[frame.layer]) continue;
+      if (!visible[frame.layer] || (props.originalOnly && frame.layer!=='base')) continue;
       if (props.bandBrush && frame.layer !== 'base') continue;
       if (props.onBandRendered && (!currentBand || (frame.layer === 'candidates' && frame.png !== props.candidateOverlay))) continue;
       // Render the authoritative PNGs, including their backend hatch styles.
@@ -315,7 +316,7 @@ export default function AnnotationCanvas(props: Props) {
         ctx.strokeStyle = '#17242c'; ctx.lineWidth = 1.5; ctx.stroke();
       });
     }
-  }, [frames, visible, viewport, bounds, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame, polygonDrawing, closingPolygon, cursorPosition, panHeld, base, props.candidateOverlay, props.onBandRendered, props.bandBrush, (props.bandBrush || erasing) && pointer, erasing, combined, props.eraseRadius, pendingErase]);
+  }, [frames, props.originalOnly, visible, viewport, bounds, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame, polygonDrawing, closingPolygon, cursorPosition, panHeld, base, props.candidateOverlay, props.onBandRendered, props.bandBrush, (props.bandBrush || erasing) && pointer, erasing, combined, props.eraseRadius, pendingErase]);
 
   const location = (event: { clientX: number; clientY: number }) => {
     const box = canvas.current!.getBoundingClientRect();
@@ -323,15 +324,17 @@ export default function AnnotationCanvas(props: Props) {
   };
   return <div className="annotation-canvas-panel">
     <div className="annotation-layers" aria-label="画布图层">
-      <Popup title="图层" icon="layers" className="aw-layers">
+      {!props.compact && <Popup title="图层" icon="layers" className="aw-layers">
       {([['base', '底图'], ['superpixels', '超像素轮廓/编号'], ['candidates', combined ? '标注区域' : '候选高亮'], ['confirmed', '已确认/不确定/留白']] as const).map(([key, label]) =>
         combined && key==='confirmed' ? null :
         <label key={key}><input type="checkbox" checked={visible[key]} onChange={event => setVisible({ ...visible, [key]: event.target.checked })}/>{label}</label>)}
-      </Popup>
+      </Popup>}
       <button type="button" aria-label="缩小" onClick={() => setViewport(zoomAt(viewport, size.width/2, size.height/2, .8))}><Icon name="minus"/></button>
       <span>{viewport.scale.toFixed(2)}×</span>
       <button type="button" aria-label="放大" onClick={() => setViewport(zoomAt(viewport, size.width/2, size.height/2, 1.25))}><Icon name="plus"/></button>
       <button type="button" title="适合窗口" aria-label="适合窗口" onClick={() => setViewport(fitViewport(size.width, size.height, lines, samples))}><Icon name="fit"/></button>
+      {props.compact && polygonDrawing && !!polygon.length &&
+        <button type="button" onClick={()=>setPolygon([])}>取消绘制</button>}
     </div>
     <div ref={host} className="annotation-canvas-host">
       <canvas ref={canvas} aria-label="标注画布：滚轮缩放，空格或中键平移" style={{ cursor: panHeld ? 'grab' : closingPolygon ? 'pointer' : 'crosshair' }}
@@ -481,7 +484,7 @@ export default function AnnotationCanvas(props: Props) {
         onPointerLeave={() => { setPointer(null); setCursorPosition(null); }} />
       {!base && <p className="annotation-canvas-empty">正在读取底图…</p>}
     </div>
-    <div className="annotation-canvas-foot">
+    {!props.compact && <div className="annotation-canvas-foot">
       <span>{pointer ? `像素 [行 ${pointer[0]}, 列 ${pointer[1]}]` : '移入画布查看坐标'}</span>
       {hoverId !== null && props.segments && working && <span>{blockBadge(hoverId, props.segments.counts, working.blocks, props.labels)}</span>}
       <span>滚轮缩放 · 空格/中键平移</span>
@@ -496,7 +499,7 @@ export default function AnnotationCanvas(props: Props) {
         (combined ? visible.candidates : visible.confirmed) ? '正在同步标注…' : '请先打开标注图层' : '橡皮 · 按住左键涂擦'}</span>}
       {props.inspection === 'edit' && tool === 'click' && <span>点选：左键标注 · 右键擦除 · Shift+左键不确定 · 拖拽平移</span>}
       {props.inspection === 'edit' && tool === 'brush' && <span>{props.brushPrompt ? '画笔：涂鸦提示，仅生成候选；选标签后确认' : '画笔：手绘闭合轮廓选择区域，单击选一个像素；再确认标签'}</span>}
-    </div>
+    </div>}
     {error && <p role="alert">{error}</p>}
     {segmentsError && <p role="alert">{segmentsError}</p>}
     {mappedBase.error && <p role="alert">{mappedBase.error}</p>}

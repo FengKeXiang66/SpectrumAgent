@@ -267,6 +267,8 @@ export type WorkflowState = {
 };
 export type AutomaticProgress = {
   images?:{id:string;name:string;ref:string}[];
+  review_saved?:number;
+  missing_images?:{id:string;name:string;ref:string}[];
   job_ref:string; control_ref:string; scheme:string; description:string; operation:'start'|'retry'|'verify'|'resegment';
   status:'queued'|'running'|'canceling'|'completed'|'failed'|'canceled'|'interrupted';
   total:number; attempt:number; done:number; ready:number; empty:number; failed:number; pending:number;

@@ -1,3 +1,5 @@
+import { displayName as recordName } from '../datasets/types';
+import type { ChatScope } from './chat-annotation';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
 import { liveTask } from './workflow-actions';
@@ -96,6 +98,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const inFlight = useRef(false);
   const epoch = useRef(0);
   const [active, setActive] = useState<SessionDetail | null>(null);
+  const [annotationLocked,setAnnotationLocked]=useState(false);
+  const [chatScope,setChatScope] = useState<ChatScope>();
+  const openChatScope = (scope?:ChatScope) => {
+    setAnnotationLocked(false);
+    setChatScope(scope);
+  };
   const activeRef = useRef<SessionDetail | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsCursor, setSessionsCursor] = useState<string | null>(null);
@@ -277,6 +285,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     setRecoveryFailed(false); setSyncError(null); setStopError(null); setStopping(false);
     stopRequested.current=false; stopInFlight.current=false; refreshing.current=false;
     sessionId.current=null; activeRef.current=null; setActive(null);
+    openChatScope();
     dispatch({type:'reset'}); setContent(''); setBatchCards([]); setTaskCards([]);
     callbacks.current.onBatchReset?.(); onWorkspaceChange?.({}); onSessionReset?.();
     historyRows.current=[]; localEntries.current=[]; setHistoryBefore(null);
@@ -326,7 +335,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally { if (currentTicket(ticket)) setLoading(false); }
   };
   function beginSessionChange(sameProject=false) {
-    if (!enabled || loading || archivingSessionId || sessionOperation.current || restoringSession.current) return null;
+    if (annotationLocked || !enabled || loading || archivingSessionId || sessionOperation.current || restoringSession.current) return null;
     if (sameProject && !projectRef.current) return null;
     if (!sameProject && (state.busy || inFlight.current || submitted.current.size ||
         activeRef.current?.request?.status==='running' || sessionRows.current.some(row=>row.request?.status==='running'))) return null;
@@ -483,7 +492,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     }
   };
   const selectCube = async (cube: string | null) => {
-    if (!sessionId.current || inFlight.current || sessionOperation.current || state.pending || loading || !enabled) return false;
+    if (annotationLocked || !sessionId.current || inFlight.current || sessionOperation.current || state.pending || loading || !enabled) return false;
+    openChatScope();
     const id=sessionId.current, ticket=++epoch.current;
     refreshing.current=false;
     // Selection invalidates old card actions; App retains an already-open
@@ -513,6 +523,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   // A new engine invalidates transient cards, then restores the explicit last id.
   useEffect(() => {
     ++epoch.current;
+    openChatScope();
     localEntries.current=[];
     pendingBand.current=null;setBandApplying(false);setBandRevision(undefined);
     latestRequest.current = null;
@@ -662,6 +673,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止回复尚未确认：'+requestError(error)+'。请核对会话状态。');}}
     finally{if(currentTicket(ticket))stopInFlight.current=false;}
   };
+  const manualScope = (ids:string[]) => openChatScope({items:ids.map(id=>{
+    const row = recordIndex.get(id);
+    return {id,name:row ? recordName(row) : '图片'};
+  })});
   const choices = useMemo(() => datasetChoices(state.entries, records), [state.entries, records]);
   const recordIndex = useMemo(() => new Map(records.map(record => [record.id, record])), [records]);
   const selected = workspace.cube_id ? recordIndex.get(workspace.cube_id) : undefined;
@@ -683,6 +698,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return true;
   };
   const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void; fromComposer?: boolean } = {}) => {
+    if (annotationLocked) {setSyncError('请先完成或取消画布中的操作。');return;}
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
     const local = 'content' in body && localCommandPattern.test(body.content.trim());
@@ -811,6 +827,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       // catalog reload first so that it cannot be replaced by that narrow read.
       await catalogRefresh;
       if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
+      const inlineEntry=result.events.some(event=>event.event==='done' &&
+        !!event.data.data_intake && !!event.data.annotation_target_cube_ids?.length);
       for (const event of result.events) if (event.event === 'workspace') validateWorkspaceEvent(event.data);
       dispatch({ type: 'events', events: buffered, requestId });
       for (const event of result.events) if(event.event==='step'&&event.data.status==='ok') {
@@ -838,8 +856,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         onWorkspaceChange?.({ cube_id: event.data.cube_id, ...(event.data.gesture_ref ? { gesture_ref: event.data.gesture_ref } : {}) });
         onWorkspaceDisplayChange?.(event.data);
         lastWorkspace = event.data;
-        if (needsCanvas || event.data.stage === 'preprocess' || result.events.some(item => item.event === 'done'
-            && item.data.data_intake?.stage === 'imported')) onWorkspaceNavigate?.(event.data);
+        if (!inlineEntry && (needsCanvas || event.data.stage === 'preprocess' || result.events.some(item => item.event === 'done'
+            && item.data.data_intake?.stage === 'imported'))) onWorkspaceNavigate?.(event.data);
       }
       if (cards.length) {
         const last = cards.at(-1)!;
@@ -852,11 +870,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (bandAction) reconcileBand(requestSessionId,requestId,result.events);
       const changed = bandAction ? [] : changedCubes(result.events, requestWorkspace);
       if (changed.length) onDataChanged?.(changed);
-      // The intake button resolves its exact scope on the server, then opens
-      // the workbench directly. Opening never starts segmentation or a task.
-      const annotationEntry = 'ui_action' in body && body.ui_action.kind === 'intake_enter_annotation'
-        ? result.events.filter(event => event.event === 'done' && !!event.data.data_intake
-          && !!event.data.annotation_target_cube_ids?.length).at(-1) : undefined;
+      // Only the validated intake receipt may select this batch for editing.
+      const annotationEntry = result.events.filter(event => event.event === 'done' && !!event.data.data_intake
+        && !!event.data.annotation_target_cube_ids?.length).at(-1);
+      const reviewImages=result.events.find(event=>event.event==='step' && event.data.status==='ok' &&
+        event.data.result_summary.review_images===true);
       const id=requestSessionId;
       try {
         const detail=await agent.getSession(id);
@@ -868,6 +886,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
               detail.workflow_state?.inference?.revision===body.ui_action.expected_revision+1 &&
               result.events.some(event=>event.event==='step' && event.data.tool==='experiments.inference_presentation' &&
                 event.data.status==='ok' && event.data.result_summary.adjustment_saved===true))setInferenceEdit();
+          const task=detail.automatic_task;
+          if(!chatScope && reviewImages?.event==='step' && task?.images?.length &&
+            reviewImages.data.result_summary.receipt_ref===task.job_ref){
+            openChatScope({batch:task.job_ref,items:task.images});
+          }
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
           hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
         }
@@ -888,7 +911,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             const detail=await agent.selectCube(requestSessionId, targets[0]);
             if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) {
               setSessionDetail(detail);
-              onAnnotationOpen?.(targets, 'automatic');
+              manualScope(targets);
             }
           } catch (error) {
             if (currentTicket(requestEpoch)) setSyncError('工作台打开失败，请重试：'+requestError(error));
@@ -966,14 +989,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     callbacks.current.onBatchOpen?.({result,epoch:epoch.current,generation,targetCubeIds,onDemand:true,authorizationId:card.authorizationId??result.authorizationId});
   };
   const openAnnotation = async (cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic' = 'automatic') => {
-    if (!enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !recordIndex.has(cube))) return;
+    if (annotationLocked || !enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !recordIndex.has(cube))) return;
     const ticket = epoch.current;
     try {
       const id = await ensureSession();
       const detail=await agent.selectCube(id, cubeIds[0]);
       if (currentTicket(ticket) && sessionId.current === id) {
         setSessionDetail(detail);
-        onAnnotationOpen?.(cubeIds, method);
+        if (method==='superpixels') onAnnotationOpen?.(cubeIds, method);
+        else manualScope(cubeIds);
       }
     } catch (failure) { if (currentTicket(ticket)) setSyncError(requestError(failure)); }
   };
@@ -1024,15 +1048,20 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
-    sessionSwitchDisabled:!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
-    sessionControlsDisabled:!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
+    sessionSwitchDisabled:annotationLocked||!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
+    sessionControlsDisabled:annotationLocked||!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
     stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
     recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
     editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
     continueRequest:()=>recoveryId && request({recover_request_id:recoveryId},{preserveComposer:true}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
-    readAutomatic, openAnnotationOverview:onAnnotationOverview,
+    readAutomatic, openAnnotationOverview:onAnnotationOverview, chatScope, openChatScope, annotationLocked, setAnnotationLocked,
+    annotationChanged:(ids:string[])=>{onDataChanged?.(ids);},
+    annotationSaved:async (ids:string[])=>{
+      onDataChanged?.(ids);
+      await Promise.all([refreshSession(), refreshProjectCounts(), onCatalogChanged?.()]);
+    },
     taskCards, taskActive, openTask, retriedTask, startAnnotation, prepareCube, focusCanvas, bootId, ensureSession, openAnnotation };
 }
 

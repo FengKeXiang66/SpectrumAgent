@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ShellPanels } from '../shell/AppShell';
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useSampling} from '../components/assistant/SamplingCard';
 import AssistantBar from '../components/assistant/AssistantBar';
 import type { AssistantSession } from '../components/assistant/useSession';
@@ -22,7 +23,9 @@ type WorkTab = keyof typeof tabs;
 export default function S01({ session, initialTab = 'guide',onResults }: { session: AssistantSession; initialTab?: 'guide' | 'tables';onResults(run?:string):void }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>(initialTab);
-  const [collapsed,setCollapsed] = useState(false);
+  const panels=useContext(ShellPanels);
+  const collapsed=!panels.guide;
+  const menuOpen=panels.left || !session.projectId && !session.loading;
   const sidebarResize = useSidebarResize(collapsed);
   const [viewer,setViewer] = useState<{owner:string|undefined;project:typeof session.projectId;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
@@ -48,14 +51,14 @@ export default function S01({ session, initialTab = 'guide',onResults }: { sessi
   const previousSession = useRef(sessionId);
   useEffect(()=>{
     if (previousSession.current && previousSession.current!==sessionId) {
-      if(!projectView){setViewer(null);setTab('guide');setCollapsed(false);}
+      if(!projectView){setViewer(null);setTab('guide');}
     }
     previousSession.current=sessionId;
   },[sessionId]);
   const sessionButtonsDisabled = session.sessionControlsDisabled || session.sessionsLoading || !session.projectId;
   function openTab(next:WorkTab) {
     setTab(next);
-    setCollapsed(false);
+
     if(next==='history'&&!sessionId&&!sessionButtonsDisabled)session.startNew();
   }
   const sendFromTab: typeof session.sendAction = action => {
@@ -79,13 +82,18 @@ export default function S01({ session, initialTab = 'guide',onResults }: { sessi
     });
   }
   const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
-  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section ref={sidebarResize.rootRef} style={sidebarResize.style} className="assistant-s01" data-drawer={collapsed?'closed':'compact'} data-resizing={sidebarResize.resizing||undefined} aria-label="S01 全屏助手">
-    <AssistantSidebar session={session} sessionButtonsDisabled={sessionButtonsDisabled} />
-    <div className="assistant-s01-mid">
-        <nav className="work-tabs" aria-label="工作区视图">
+  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section ref={sidebarResize.rootRef} style={sidebarResize.style} className="assistant-s01" data-menu={menuOpen?'open':'closed'} data-drawer={collapsed?'closed':'compact'} data-resizing={sidebarResize.resizing||undefined} aria-label="S01 全屏助手">
+    <AssistantSidebar session={session} sessionButtonsDisabled={sessionButtonsDisabled}>
+      <details className="studio-tools">
+        <summary>分析工具</summary>
+        <nav aria-label="工作区视图">
           {Object.entries(tabs).map(([key,title])=><button key={key} aria-pressed={tab===key}
             onClick={()=>openTab(key as WorkTab)}>{title}</button>)}
         </nav>
+      </details>
+    </AssistantSidebar>
+    <div className="assistant-s01-mid">
+      {tab!=='guide' && <header className="studio-subhead"><button onClick={()=>openTab('guide')}>← 返回对话</button>{tabs[tab]}</header>}
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
         <AssistantBar session={session} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
           sampling={sampling} onOpenExtraction={openSampling}/>
@@ -129,17 +137,16 @@ export default function S01({ session, initialTab = 'guide',onResults }: { sessi
         </>}
         </div>}
     </div>
-    {collapsed&&<button className="work-drawer-toggle" aria-expanded={false} onClick={()=>setCollapsed(false)}>算子模板</button>}
     <div className="assistant-sidebar-frame" hidden={collapsed}>
     {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
-      <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
+      <header className="work-tabs"><strong>操作指引</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button></header>
       <div className="work-panel">
         <section aria-label="从项目结果继续">
           {session.active?.regression_rebuild&&<button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>
             {session.active.regression_rebuild.status==='assembled'?'查看原任务与完整回归方案':'查看原任务并继续回归重建'} · 修订 {session.active.regression_rebuild.revision}
           </button>}
-          <button onClick={()=>onResults()}>选择历史训练结果</button>
+          {session.projectId && !session.chatScope && <button onClick={()=>onResults()}>选择历史训练结果</button>}
         </section>
         <WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
         tasks={tasks} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>

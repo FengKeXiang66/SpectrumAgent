@@ -7,8 +7,8 @@ import './sidebar.css';
 
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
-export default function AssistantSidebar({ session, sessionButtonsDisabled: fallbackDisabled }: {
-  session: AssistantSession; sessionButtonsDisabled: boolean;
+export default function AssistantSidebar({ session, sessionButtonsDisabled: fallbackDisabled,children }: {
+  session: AssistantSession; sessionButtonsDisabled: boolean; children?: React.ReactNode;
 }) {
   const sessionButtonsDisabled = session.sessionSwitchDisabled ?? fallbackDisabled;
   const { state } = session;
@@ -17,6 +17,7 @@ export default function AssistantSidebar({ session, sessionButtonsDisabled: fall
 
   return <aside className="assistant-s01-left" aria-label="会话">
     <ProjectManager session={session} />
+    {children}
     <header className="side-heading"><h3><SidebarIcon name="chat" size={18} />项目对话</h3></header>
     {session.projectId && <button type="button" className="agent-primary side-new-session" disabled={sessionButtonsDisabled}
       onClick={session.startNew}><SidebarIcon name="plus" size={17} />新建对话</button>}

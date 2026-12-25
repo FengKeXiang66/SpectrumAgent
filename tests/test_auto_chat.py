@@ -1,5 +1,5 @@
 """Automatic annotation from a live chat, with no model or SAM dependency."""
-from pathlib import Path
+import pytest
 import json
 import time
 from uuid import uuid4
@@ -11,7 +11,8 @@ from backend.database import connect_database
 from test_experiment_conversation import workspace, application
 
 
-def test_automatic_chat(application,tmp_path,monkeypatch):
+@pytest.mark.parametrize('repair',[False,True])
+def test_automatic_chat(application,tmp_path,monkeypatch,repair):
     images=tmp_path/'images'
     for index,folder in enumerate(('01','02')):
         (images/folder).mkdir(parents=True)
@@ -43,12 +44,17 @@ def test_automatic_chat(application,tmp_path,monkeypatch):
         assert card().get('guide')=='scope',card()
         say('确认开始')
         assert not service.preparation.read(None,owner=sid)
+        say('自动标注本批，单波段阈值，剪边 2 像素，最小区域 12 像素')
+        assert card().get('trim')==2 and card().get('minimum')==12 and card()['total']==2,card()
+        say('修改标注范围')
         say('文件夹 01')
         assert card().get('guide')=='method' and card()['total']==1,card()
         say('剪边 2 像素')
         assert card().get('guide')=='method',card()
         say('自动筛选单波段阈值，剪边 2 像素')
         assert card().get('trim')==2 and card()['total']==1,card()
+        say('文件夹 02，用单波段，剪边 1 像素')
+        assert card().get('trim')==1 and card()['total']==1 and '02' in card()['note'],card()
         say('修改标注范围')
         assert card().get('guide')=='scope'
         say('自动标注当前导入批次')
@@ -96,6 +102,30 @@ def test_automatic_chat(application,tmp_path,monkeypatch):
         with connect_database(dbpath) as db:
             task=service.preparation._load(projects.current(db),job['job_ref'])
             ids=[row['cube_id'] for row in task['items']]
+        if repair:
+            # The same draft must survive switching from automatic to manual edits in chat.
+            url=f'/api/v1/datasets/{ids[0]}/annotations/'
+            ref=task['items'][0]['auto_job_ref']
+            def post(path,body=None):
+                response=client.post(url+path,json=body)
+                assert response.status_code==200,response.text[:400]
+                return response.json()
+            def decide(action,**values):
+                frame=post('auto/preview',dict(job_ref=ref))
+                return post('auto/decide',dict(action=action,job_ref=ref,revision=frame['revision'],
+                                              erase_key=frame['erase_key'],**values))
+            decide('remove_region',point=[22,22])
+            post('undo')
+            decide('erase',erase_runs=[[20,17,6]])
+            label=post('auto/read',dict(job_ref=ref))['image_label_id']
+            post('regions',dict(action='confirm',label_id=label,geometry=dict(polygon=[[3,3],[3,8],[8,8],[8,3]])))
+            revision=post('auto/preview',dict(job_ref=ref))['revision']
+            assert revision>0
+            # Manual corrections invalidate earlier whole-image confirmation.
+            blocked=save.summary(service.automatic,ids[0],save.Selection(
+                cube_ids=ids,batch_ref=job['job_ref'],include_suggestions=True))
+            assert not blocked['operation']
+            post('auto/decide',dict(action='finalize',job_ref=ref,revision=revision))
         plan=save.summary(service.automatic,ids[0],save.Selection(
             cube_ids=ids,batch_ref=job['job_ref'],include_suggestions=True))
         print('SAVE',str(plan['items'][0])[:350])
@@ -106,6 +136,7 @@ def test_automatic_chat(application,tmp_path,monkeypatch):
         with connect_database(dbpath) as db:
             assert db.execute('select count(*) from annotation_version').fetchone()[0]==len(ids)
         assert not progress(service,sid)['images']
+        assert progress(service,sid)['review_saved'] == job['ready']
         say('开始自动标注')
         say('本批全部')
         say('自动筛选单波段阈值')
@@ -114,4 +145,8 @@ def test_automatic_chat(application,tmp_path,monkeypatch):
         assert not card()
         for cube in ids:
             mask=application.state.annotation_sessions.working(cube)['label_map']>=0
-            assert mask.sum()==36*36
+            if repair and cube==ids[0]:
+                assert mask[4,4] and mask[22,22]
+                assert not mask[20,17:23].any()
+            else:
+                assert mask.sum()==36*36

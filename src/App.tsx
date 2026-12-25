@@ -86,7 +86,7 @@ export default function App() {
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
-  const [screen, setScreen] = useState<Screen>('s02');
+  const [screen, setScreen] = useState<Screen>('s01');
   const [assistantCanvas,setAssistantCanvas]=useState<string>();
   const [focusDatasetSearch, setFocusDatasetSearch] = useState(false);
   const clearDatasetSearchFocus = useCallback(() => setFocusDatasetSearch(false), []);
@@ -269,7 +269,7 @@ export default function App() {
     setWorkspace({}); setRecords([]); setRefreshVersions({}); setOverviewVersions({}); setNavigation(null); setWorkspaceName(''); setPreviewCandidates({});
     localDisplay.current = {};
     annotationBatchRef.current = null; setAnnotationBatch(null);
-    setScreen('s02'); setFocusDatasetSearch(false); setSelected(null); setNavigationError(''); setResultSelection(null);
+    setScreen('s01'); setFocusDatasetSearch(false); setSelected(null); setNavigationError(''); setResultSelection(null);
     workbenchTicket.current++;setWorkbenchProject(null);
     openingTicket.current++; setOpening(false); catalogController.reset(status.generation_id);
   }, [status.generation_id, catalogController]);
@@ -320,6 +320,12 @@ export default function App() {
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   });
+  useEffect(() => {
+    if (!session.annotationLocked) {
+      setNavigationError(current => current === '请先在对话中确认或取消当前标注操作。' ? '' : current);
+    }
+  }, [session.annotationLocked]);
+
   if (status.phase === 'Starting') return <div className="app" data-phase="Starting">
     <main className="failure-page" aria-busy="true">
       <h1>光谱数据 AI Agent</h1>
@@ -371,6 +377,7 @@ export default function App() {
   };
   const openScreen = (next: Screen, record?: DatasetReference, run?: string, tab: 'guide' | 'tables' = 'guide') => {
     if (!navigationCurrent()) return;
+    if (session.annotationLocked) { setNavigationError('请先在对话中确认或取消当前标注操作。'); return; }
     if (session.bandApplying) { setNavigationError('请等待波段操作回执。'); return; }
     if (next==='s01' && screen==='s05' && selected && workspace.band_canvas && !workspace.band_canvas.unfinished) {
       setAssistantCanvas(selected.id); setAssistantTab(tab); setNavigationError(''); setScreen(next); return;
