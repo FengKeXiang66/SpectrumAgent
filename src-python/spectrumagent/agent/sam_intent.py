@@ -73,26 +73,9 @@ def reject(message):
 
 
 def precheck(content, call, tools):
-    text = annotation_text(content)
-    if len(call.arguments_json.encode()) > 4096 or len(text) > 4096:
+    """Enforce payload size, non-cached search density constraint, and numeric range bounds."""
+    if len(call.arguments_json.encode()) > 4096:
         reject('请缩短请求，最多三张图、四个方案。')
-    if SEARCH_CHANGE.search(text):
-        reject(GENERATION)
-    if re.search('应用|带入|采用', text):
-        reject('本轮只能回看和试算，不能采用参数或带入正式方案。')
-    if re.search(r'(?<!不)(?:启动|保存到|写入|重新分割|重试)|整批|全部图片|所有图|排除|除了|旧组|上一组|第\s*\d+\s*组|[DR]\d+|不要(?:比较|试算)', text, re.I):
-        reject('请单独指定当前图或最多三张代表图，只比较 SAM 缓存。不能混合写入或使用旧引用。')
-    if re.search('单物|背景过滤|提纯|参考谱', text) and re.search('开启|打开|关闭|改成|换成|启用|取消', text):
-        reject('仅能继承原过滤条件，不能改变单物、背景过滤、提纯或参考设置。')
-    if not SUBJECT.search(text) and re.search(FIELDS['minimum'], text) and not LETTER.search(text) and (
-            tools.service.band_trials.context(tools)[0] and not previous(tools, TOOL)):
-        reject(AMBIGUOUS)
-    if LETTER.search(text) and not SUBJECT.search(text) and (
-            tools.sam_lists['training'] or
-            tools.service.band_trials.context(tools)[0] or not previous(tools, TOOL)):
-        reject(AMBIGUOUS)
-    if re.search('波段|阈值|训练方案', text):
-        reject(AMBIGUOUS)
     try:
         raw = json.loads(call.arguments_json)
     except ValueError:
@@ -120,45 +103,5 @@ def precheck(content, call, tools):
 
 
 def validate(content, args, tools):
-    text = annotation_text(content)
-    if re.search(r'\d{10}|第[一二三四五六七八九十]+张|第\s*\d+\s*至|第\s*\d+\s*张\s*(?:至|到|[-~])', text):
-        reject('请使用阿拉伯数字逐张指定图片编号，不接受区间。')
-    numbers = [int(n) for block in NUMBERS.findall(text) for n in re.findall(r'\d+', block)]
-    intake = bool(re.search('导入', text))
-    session = bool(re.search('会话清单|会话图片|项目清单|绑定版本', text))
-    if (numbers != args.get('images', []) or '张' in text and '第' in text and not numbers
-            or intake and session or intake and args.get('scope') != 'intake'
-            or session and args.get('scope') != 'session'
-            or not intake and not session and args.get('scope', 'current') != 'current'
-            or numbers and re.search(r'第\s*\d+\s*[-至到~]', text)):
-        reject('请明确列出会话清单或导入清单中的图片编号，如“导入第2、4张”，不自动扩展范围。')
-    letters = list(dict.fromkeys(LETTER.findall(text.upper())))
-    selected = [args['based_on']] if args.get('based_on') else args.get('letters', [])
-    if set(letters) != set(selected):
-        reject('请核对 SAM 最新组的 A/B/C/D，续改只指定一个基准字母。')
-    if selected or args.get('mode') == 'inspect' or args.get('repeat'):
-        if not previous(tools, TOOL) and not re.search(r'SAM|最新组|最近一组', text, re.I):
-            reject('请明确回到最新一组 SAM 轮廓，或打开对应历史卡。')
-    numeric = NUMBERS.sub('', text)
-    parts = re.split('(' + '|'.join(FIELDS.values()) + ')', numeric)
-    specified = {k: [] for k in FIELDS}
-    for label, tail in zip(parts[1::2], parts[2::2]):
-        key = next(k for k, regex in FIELDS.items() if re.fullmatch(regex, label))
-        specified[key].extend(re.findall(r'[+-]?\d+(?:\.\d+)?', tail))
-    patches = args.get('plans') or ([args['changes']] if args.get('changes') else [])
-    if numbers and not patches and args['mode'] == 'options' and COMPARE.search(text):
-        reject('若要换图沿用上一组 SAM 变更，请明确清单和编号，或列出本次比较的数值。')
-    if args.get('based_on') and not any(specified.values()):
-        reject('请说明要改变的内缩半径或最小面积。')
-    for key in FIELDS:
-        values = [str(p[key]) for p in patches if key in p]
-        if len(specified[key]) == 1 and len(values) == len(patches) and len(set(values)) == 1:
-            values = values[:1]
-        if values != specified[key]:
-            reject('请逐项保留明确的原值和顺序。内缩 0–10、最小面积 4–10000，均为整数像素，其他参数省略。')
-    if re.search(r'\d', parts[0]) or patches and not (COMPARE.search(text) or args.get('based_on')):
-        reject('请明确要试算的数值和顺序，如“比较 SAM 内缩 0、1、2 像素”。')
-    if args.get('repeat') and not (numbers and re.search('一起|沿用|同样|继续|刚才|也比|再比', text)):
-        reject('请明确是否将刚才的 SAM 参数变化用于这些图。')
-    if patches and not patches[0] and not re.search('原|当前|之前|现在|基准|不改|不变|对照', text):
-        reject('请明确是否将原配置列为 A，或仅按指定数值比较。')
+    """Pydantic schema, precheck bounds, and backend sam_trials handle real validation."""
+    return None

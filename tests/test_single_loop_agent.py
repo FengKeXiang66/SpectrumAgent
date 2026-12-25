@@ -1489,20 +1489,30 @@ def test_read_then_inference_draft(single_app, tmp_path, reader, args):
 
 
 def test_parameter_consultation_stays_read_only(single_app, tmp_path):
-    sid, base, _, _ = seeded(single_app, tmp_path)
+    sid, base, config, _ = seeded(single_app, tmp_path)
     single_app.state.agent_sessions.activate(sid)
     before = base._read(sid)
+    # Pure parameter inquiry still answers cleanly without mutating the draft.
     query = tool('experiments.draft_get', {'query': {'topic': 'model'}})
     model = Model(query, say('参数说明'))
-    send(single_app, sid, '模型有哪些可调参数？', model)
+    events = send_request(single_app, sid, '模型有哪些可调参数？', model)
     assert len(model.requests) == 2
-    visible = names(model.requests[1][1])
-    assert 'tools.enable_kit' in visible
-    assert not visible & {'experiments.draft_update', 'experiments.inference_update', 'experiments.sampling_draft'}
-    edit = tool('experiments.draft_update', {'expected_revision': before['revision'], 'name': '越权改名'})
-    events = send(single_app, sid, '模型参数有哪些？', Model(query, edit))
-    assert not card(events, 'experiments.draft_update')
+    assert events[-1][1].get('content') == '参数说明'
     assert base._read(sid) == before
+
+    # Checking parameters (even if a query field is unsupported) must NOT confiscate draft_update in the same turn.
+    waves = config['wavelengths_nm']
+    start_nm, stop_nm = float(waves[1]), float(waves[-2])
+    step_nm = float(waves[1] - waves[0])
+    bad_query = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'axis'}})
+    edit = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'axis': {'kind': 'grid', 'start_nm': start_nm, 'stop_nm': stop_nm, 'step_nm': step_nm},
+    })
+    events = send_request(single_app, sid, f'波段用{start_nm:g}-{stop_nm:g}', Model(bad_query, edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert '参数查询未授权修改' not in str(events[-1]), events
+    assert base._read(sid)['revision'] == before['revision'] + 1
 
 
 def test_read_does_not_replay_mixed_draft_or_admit_cancellation(single_app):
@@ -1710,3 +1720,58 @@ def test_closed_inference_shows_card_after_read_and_restarts_by_text(single_app,
     assert editable_card['editable'] and editable_card['ready'], editable_card
     after = inference.read(sid)
     assert after['revision'] == closed_row['revision'] + 1 and after['active'] == 1 and after['run_id'] is None
+
+
+def test_foreground_preview_allows_plain_phrasing_and_runs_after_reads(single_app, tmp_path):
+    from spectrumagent.agent.session_history import SessionHistory
+    from spectrumagent.agent.scope import ScopedToolRegistry
+    from spectrumagent.agent.state import StateMachine
+
+    def send_full(sid, text, model):
+        def create(request_id):
+            store = AgentStore(single_app.state.experiments.paths.database)
+            tools = ScopedToolRegistry(
+                single_app.state.agent_tools, single_app.state.agent_sessions, sid,
+                annotations=single_app.state.annotation_sessions, request_id=request_id,
+            )
+            return StateMachine(store, sid, model, tools)
+        return list(SessionHistory(single_app.state.agent_sessions).execute(sid, dict(content=text), create, str(uuid4())))
+
+    identifier, inference = train(single_app, tmp_path, image=True)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    path = tmp_path / 'preview_scene.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+
+    # Build an active, editable ENVI inference draft with explicit foreground settings.
+    setup = Model(
+        enable('inference'),
+        tool('experiments.inference_update', {
+            'expected_revision': 1, 'model_id': identifier,
+            'input': {'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                      'mapping_window_nm': 5, 'nearest_tolerance_nm': 2,
+                      'quality': {'min_mean': 0, 'min_std': 0, 'max_zero_fraction': 1, 'saturation': None},
+                      'foreground': {'mode': 'brightness_edges', 'wavelengths_nm': [1105.0, 1120.0, 1135.0],
+                                     'threshold': 0.1, 'left_min': 0, 'right_min': 0,
+                                     'edge_search_columns': 0, 'edge_bad_fraction': 0.5,
+                                     'edge_low': 0.0, 'edge_high': 10.0}}}),
+    )
+    events = send_full(sid, f'使用模型 {identifier} 推理 "{path}"', setup)
+    assert card(events, 'experiments.inference_presentation') is not None, events
+
+    # 1. Plain phrasing "给我看看前景预览图" (without the magic word "掩膜") must NOT be rejected by LAYER regex.
+    preview_model = Model(tool('experiments.inference_foreground_preview', {'mode': 'compare', 'show': 'mask'}))
+    events = send_full(sid, '给我看看前景预览图', preview_model)
+    fg_step = card(events, 'experiments.inference_foreground_preview')
+    assert fg_step is not None and fg_step.get('foreground_group'), events
+    assert '请明确要查看的图层' not in str(events[-1]), events
+
+    # 2. Reading inference_get + session_summary first, then calling inference_foreground_preview
+    #    must execute cleanly instead of dumping raw draft plan text + "已保留核对结果，其他操作尚未执行。".
+    read_batch = tool('experiments.inference_get', {})
+    read_batch.tool_calls.extend(tool('experiments.session_summary', {}).tool_calls)
+    after_read_model = Model(read_batch, tool('experiments.inference_foreground_preview', {'mode': 'parameters'}))
+    events = send_full(sid, '有什么图层', after_read_model)
+    assert card(events, 'experiments.inference_foreground_preview') is not None, events
+    assert '已保留核对结果，其他操作尚未执行' not in str(events[-1]), events
+    assert '推理草稿第' not in str(events[-1]), events

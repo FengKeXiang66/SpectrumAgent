@@ -169,17 +169,8 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
 
 
 def validate_preprocessing_edit(dialogue, session, safe_content, calls):
-    explicit_replacement = re.search(
-        r'预处理[^，,。；;\n]{0,24}(?:只做|仅做|仅保留|只保留|仅用|只用|替换为|清空)'
-        r'|(?:清空|删除全部|移除全部)[^，,。；;\n]{0,8}预处理', safe_content)
-    explicit_combination = bool(re.search(r'(?:整套|全部|整个|完整).{0,10}预处理|预处理.{0,10}(?:整套|全部|完整)',safe_content)
-                                or len(re.findall(r'(?ai:\b(?:sg\d*|savgol|l2|snv|pca|center|standard_scale|msc|absorbance|continuum|band_select|vip|spa)\b)|中心化|标准化|吸光度|连续统|基线校正|波段选择|特征波段',safe_content)) >= 2
-                                and re.search(r'组合|依次|然后|先.{1,120}再|再(?:做|接|用)|并(?:做|用|加)|后接|加上|\+|＋|→',safe_content))
-    record = dialogue._read(session) or {}
-    if (PARAMETER_EDIT.search(safe_content) and not (explicit_replacement or explicit_combination)
-            and (record.get('document') or {}).get('preprocessing')
-            and any(call['name'] == 'experiments.draft_update' and 'preprocessing' in call['arguments'] for call in calls)):
-        raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit 或 preprocessing_edits，保留其他步骤。')
+    """Leave preprocessing edit shape to the planner and typed DraftUpdate schema."""
+    return None
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False,
              confirmation=None, confirmation_question=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,

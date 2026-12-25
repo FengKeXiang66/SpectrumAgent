@@ -153,7 +153,7 @@ def rules(request, context, facts):
     groups, kits = request.offer.groups, request.offer.kits
     names, add = request.names, request.add
     if 'experiments.draft_get' in names and (facts.training_document or {}).get('workspace_selection'):
-        add('workspace.parameters', '问范围、依赖、错误或选项区别只调用 experiments.draft_get 的 query，topic 选 model、preprocessing（step 从1起）或 extraction，field 可缩小范围。追问候选须 target=candidate 并传当前 plan_ref 核验，失效停下，不回退。默认值、指定值、等距修正均不代表效果更好，等用户选择后再续改。')
+        add('workspace.parameters', '问范围、依赖、错误或选项区别可调用 experiments.draft_get 的 query，topic 选 model、preprocessing（step 从1起）或 extraction，field 可缩小范围；修改波长范围请直接调用 experiments.draft_update 的 axis（如 kind="crop" 或 kind="grid"），勿用 draft_get 的 query 查询波长轴。追问候选须 target=candidate 并传当前 plan_ref 核验，失效停下，不回退。默认值、指定值、等距修正均不代表效果更好，等用户选择后再续改。')
     if request.read_only:
         add('workspace.read_only', '本轮只读，仅查询或预检，不修改正式草稿。不可用时说明缺少清单、权限或任务占用，禁止改走其他入口。')
         _workspace(request, context, facts)
