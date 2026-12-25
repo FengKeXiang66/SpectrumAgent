@@ -12,6 +12,7 @@ const labels = (result:InferenceResult) => Object.keys(result.classes).sort((a,b
 const path = (row:Row) => row.relative_path || row.name;
 const num = (value:number) => value.toLocaleString();
 const none = '无已分类样本';
+const percent = (part:number,total:number) => total > 0 ? (100*part/total).toFixed(2)+'%' : '—';
 
 function majority(row:Row, ids:string[]) {
   let best: string|null = null;
@@ -47,6 +48,7 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
   const noVote = result.kind==='envi'?'无已分类像元':none;
   return <section aria-label="推理批次汇总">
     <p><strong>{num(result.files.length)} 个文件</strong> · 已分类 {num(classified)} · 未分类 {num(excluded)}{unit}</p>
+    {result.kind==='envi' && <p>已分类覆盖率 <strong>{percent(classified,classified+excluded)}</strong> · 按全部输入像元计算。多数票仅汇总已分类像元，不能用作准确率。</p>}
     {result.training_unit_note&&<p>{result.training_unit_note}</p>}
     {Object.keys(excludedByReason).length>0&&<p>未分类原因 · {Object.entries(excludedByReason)
       .map(([key,value])=>(reasons[key]??key)+' '+num(value)).join('，')}</p>}
@@ -65,12 +67,16 @@ export function InferenceFileTable({result,rows,onSelect,selected}:{result:Infer
     {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.total} 条预测</li>)}</ul>;
   const ids = labels(result);
   return <div className="experiment-table"><table><caption>按文件统计的分类数量</caption>
-    <thead><tr><th>文件</th><th>多数票</th><th>总数</th><th>已分类</th><th>未分类</th>{ids.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
+    <thead><tr><th>文件</th><th>多数票</th>
+      {result.kind==='envi'&&<><th title="最高票类别占该图已分类像元的比例">最高票占比</th><th title="已分类像元占该图总像元的比例">覆盖率</th></>}
+      <th>总数</th><th>已分类</th><th>未分类</th>{ids.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
     <tbody>{rows.map(row=>{
       const winner = majority(row,ids);
       return <tr key={row.file_index}><th>{onSelect
         ?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>
-        :path(row)}</th><td> {winner===null?(result.kind==='envi'?'无已分类像元':none):result.classes[winner]}</td><td>{num(row.total)}</td>
+        :path(row)}</th><td> {winner===null?(result.kind==='envi'?'无已分类像元':none):result.classes[winner]}</td>
+        {result.kind==='envi'&&<><td>{winner===null?'—':percent(row.counts[winner],row.classified)}</td><td>{percent(row.classified,row.total)}</td></>}
+        <td>{num(row.total)}</td>
         <td>{num(row.classified)}</td><td>{num(row.excluded)}</td>{ids.map(id=><td key={id}>{num(row.counts[id]??0)}</td>)}</tr>;
     })}</tbody>
   </table></div>;

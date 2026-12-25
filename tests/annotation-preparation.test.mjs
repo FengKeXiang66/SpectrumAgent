@@ -548,3 +548,41 @@ test('old archive preferences are ignored and cannot assign a class',async()=>{
     else delete globalThis.localStorage;
   }
 });
+
+test('expected mapping keeps the spectral scheme selectable outside purification mode',()=>{
+  const activeScheme={id:'single',version:1,name:'单波段阈值',class_source:'folder_spectral',steps:[
+    {id:'spectral_index_threshold',version:'1',params:{operator:'single',bands:[0]}},
+    {id:'connected_components',version:'1',params:{components:'all'}},
+    {id:'spatial_check',version:'1',params:{}},
+    {id:'folder_spectral',version:'1',params:{}}]};
+  const slots=[],pending=[];let at=0;
+  const hooks={
+    useState(initial){const i=at++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;
+      return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
+    useRef(initial){const i=at++;return slots[i]??(slots[i]={current:initial});},
+    useEffect(fn,deps){const i=at++,prev=slots[i];if(!prev||deps.some((d,j)=>!Object.is(d,prev.deps[j])))
+      pending.push(()=>{prev?.cleanup?.();slots[i]={deps,cleanup:fn()};});}
+  };
+  const picker=compile('../src/components/annotation/SchemePicker.tsx',name=>name==='react'?hooks:
+    name.includes('scheme-api')?{...compile('../src/components/annotation/scheme-api.ts',()=>({invoke:()=>{throw Error('Unexpected IPC');}})),
+      schemes:{catalog:async()=>({schemes:[],sam_available:true})}}:
+    {describeAnnotationError:e=>String(e)}).default;
+  const base={id:'one',project:'p',records:[],ids:['one'],source:'folder_spectral',refs:false,
+    single:true,radius:1,minimum:16,locked:false,open:false,setOpen:()=>{},purify:()=>{},apply:()=>{}};
+  function render(extra){
+    at=0;
+    const tree=picker({...base,...extra});
+    while(pending.length)pending.shift()();
+    const found=[];
+    (function walk(node){if(!node||typeof node!=='object')return;if(Array.isArray(node)){node.forEach(walk);return;}
+      found.push(node);walk(node.props?.children);})(tree);
+    return {scheme:found.find(n=>n.props?.['aria-label']==='轮廓方案'),
+      edit:found.find(n=>n.type==='button'&&/试选光谱方案|调整与试运行/.test(String(n.props?.children)))};
+  }
+  const mapped=render({purifying:false,active:activeScheme});
+  assert.equal(mapped.scheme.props.value,'single');
+  assert.ok(mapped.edit);
+  const purifying=render({purifying:true,active:undefined});
+  assert.equal(purifying.scheme.props.value,'sam_purify');
+  assert.equal(purifying.edit,undefined);
+});

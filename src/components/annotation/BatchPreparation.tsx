@@ -346,6 +346,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       <button className="aw-link" disabled={locked} onClick={()=>setReferencesOpen(true)}>管理参考样本与授权</button>
       {projectId && <SchemePicker key={projectId} id={id} project={projectId} ids={included} records={records}
         active={combined?undefined:plan} previous={job?.scheme} locked={locked} source={assignment}
+        purifying={combined}
         single={folderMode && singleObject} refs={!!samples.selected.length} radius={radius} minimum={minimum}
         open={editingScheme} setOpen={setEditingScheme}
         purify={()=>{

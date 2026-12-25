@@ -74,12 +74,74 @@ def test_blank_session_does_not_load_sampling(application):
     model = ScriptedModel(say('你好。'))
     list(machine_for(application, owner(application), model).message(content='你好'))
     names = {t['function']['name'] for t in model.requests[0][1]}
-    assert names == CORE_TOOLS and len(names) == 5
+    from spectrumagent.agent import observations
+    assert names == CORE_TOOLS | observations.READS | {'experiments.data_profile'}
+    discovery = next(t['function'] for t in model.requests[0][1] if t['function']['name'] == 'tools.enable_kit')
+    assert 'sampling' in discovery['parameters']['properties']['group']['enum']
     assert 'experiments.sampling_draft' not in names
 
 
+def test_sampling_recovery_follows_exact_card_and_completed_table(saved):
+    from test_model_planning import stream
+    from uuid import uuid4
+    app, service, caller, *_ = saved
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    request = str(uuid4())
+    body = dict(content='已保存标注，提取区域均值后再用这张表建稿，先不训练。')
+    model = ScriptedModel(enable_kit('experiment','sampling'),
+                          tool('experiments.sampling_draft',dict(method='region_mean')))
+    pending = stream(app,sid,body,model,request)
+    try:
+        for kind,payload in pending:
+            if kind=='step' and payload['tool']=='experiments.sampling_draft':
+                assert payload['status']=='ok'
+                break
+        else:
+            pytest.fail('没有收到采样写入回执')
+    finally:
+        pending.close()
+    sampling = service.sampling
+    card = sampling.read(caller)['card']
+    assert card['status']=='review'
+    empty = ScriptedModel()
+    # Disconnect after commit but before the presentation or terminal reply.
+    from spectrumagent.agent.llm import ChatResult
+    replay = list(stream(app,sid,body,empty,request))
+    assert replay[-1][0]=='done' and '待确认' in replay[-1][1]['content']
+    assert not empty.requests and card['review_token'] not in str(replay)
+    def recover():
+        events = list(stream(app,sid,dict(recover_request_id=request),empty,str(uuid4())))
+        assert not empty.requests and card['review_token'] not in str(events)
+        return events[-1][1]['content']
+    assert '待确认' in recover()
+    assert sampling.read(caller)['card']==card
+    assert sampling.action(caller,confirm(card))['status']=='running'
+    for _ in range(600):
+        current=sampling.read(caller)['card']
+        if current['status']!='running':break
+        time.sleep(.05)
+    assert current['status']=='succeeded'
+    assert '采样已完成' in recover() and sampling.read(caller)['card']==current
+    detour = ScriptedModel(ChatResult(content='SNV 是逐条光谱标准化。',finish_reason='stop'))
+    list(stream(app,sid,dict(content='先解释一下什么是 SNV。'),detour,str(uuid4())))
+    def resume(messages):
+        assert any(m['role']=='user' and '先不训练' in m['content'] for m in messages)
+        assert card['review_token'] not in str(messages)
+        assert any('verified_progress' in m.get('content','') and current['table_id'] in m['content']
+                   for m in messages if m['role']=='system')
+        return tool('experiments.tables_list',{})
+    follow = ScriptedModel(resume,ChatResult(content='已核对光谱表。',finish_reason='stop'))
+    result = list(stream(app,sid,dict(content='继续刚才那个任务，先核对表。'),follow,str(uuid4())))
+    assert any(k=='step' and v['tool']=='experiments.tables_list' and v['status']=='ok' for k,v in result)
+    assert sampling.read(caller)['card']==current
+    again=sampling.action(caller,Open(kind='sampling_open'))
+    assert '已变化' in recover()
+    assert list(stream(app,sid,body,empty,request))[-1][0]=='error'
+    assert sampling.read(caller)['card']==again
+
+
 def test_sampling_review_enables_experiment_on_reopen(saved):
-    from spectrumagent.agent.workflow_messages import CORE_PROMPT
     from spectrumagent.agent.session_summary import session_summary
 
     app, service, caller, *_ = saved
@@ -94,7 +156,7 @@ def test_sampling_review_enables_experiment_on_reopen(saved):
     summary = session_summary(app.state.agent_tools.experiment_dialogue, caller.session_id)
     assert summary['pending_count'] == 1 and '采样 · 待确认' in summary['pending_json']
     assert initial['review_token'] not in str(summary)
-    assert '必须调用 experiments.sampling_draft 重新弹出卡片' in CORE_PROMPT
+    assert initial['review_token'] not in str(first.requests)
 
     again = ScriptedModel(tool(name, {}))
     events = list(machine_for(app, caller.session_id, again).message(content='重新设置采样卡'))
@@ -103,10 +165,13 @@ def test_sampling_review_enables_experiment_on_reopen(saved):
     assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
     reopened = service.sampling.read(caller)['card']
     assert reopened['status'] == 'review' and reopened['review_token'] != initial['review_token']
+    assert initial['review_token'] not in str(again.requests)
+    with pytest.raises(DataError):
+        service.sampling.action(caller, confirm(initial))
+    assert service.sampling.read(caller)['card']['review_token'] == reopened['review_token']
 
 
 def test_empty_sampling_form_preserves_training_draft(saved):
-    from spectrumagent.agent.workflow_messages import CORE_PROMPT
     from spectrumagent.agent.tools.experiments import DraftUpdate
     app, service, caller, *_ = saved
     dialogue = app.state.agent_tools.experiment_dialogue
@@ -114,13 +179,15 @@ def test_empty_sampling_form_preserves_training_draft(saved):
     dialogue.capture(owner, '新建实验方案')
     dialogue.update(owner, DraftUpdate(expected_revision=0, name='保留的训练方案'))
     before = dialogue._read(owner)
-    model = ScriptedModel(tool('experiments.sampling_draft', {}))
+    name = 'experiments.sampling_draft'
+    model = ScriptedModel(tool(name, {}), tool(name, {}))
     events = list(machine_for(app, owner, model).message(content='从已标注原图提取轻数据'))
-    assert len(model.requests) == 1
-    description = next(t['function']['description'] for t in model.requests[0][1]
-                       if t['function']['name'] == 'experiments.sampling_draft')
-    for prompt in (CORE_PROMPT, description):
-        assert all(key in prompt for key in ('参数不全也直接', '{}', '交互式采样表单', '不要长篇追问'))
+    assert len(model.requests) == 2
+    assert name not in {t['function']['name'] for t in model.requests[0][1]}
+    assert any(d.get('result_summary', {}).get('error') == 'TOOL_KIT_NOT_ENABLED' for _, d in events)
+    schema = next(t['function']['parameters'] for t in model.requests[1][1] if t['function']['name'] == name)
+    assert not schema.get('required')
+    assert sum(d.get('tool') == name and d.get('status') == 'ok' for _, d in events) == 1
     card = service.sampling.read(caller)['card']
     assert card['status'] == 'review' and card['images'] == 1
     assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
@@ -130,7 +197,8 @@ def test_empty_sampling_form_preserves_training_draft(saved):
     assert (after['revision'], after['document']) == (before['revision'], before['document'])
 
 
-def test_native_external_roundtrip(saved,tmp_path):
+@pytest.mark.parametrize('measured', [False, True])
+def test_native_external_roundtrip(saved,tmp_path,measured):
     app,service,caller,*_=saved
     s=service.sampling
     folder=tmp_path/'private-set'
@@ -143,6 +211,8 @@ def test_native_external_roundtrip(saved,tmp_path):
     ann.write_text(json.dumps(dict(source_hdr=str(hdr),imageHeight=8,imageWidth=8,shapes=[
         dict(label=name,shape_type='rectangle',points=[[0,i],[7,i+3]]) for name,i in [('A',0),('B',4)]])))
     args=dict(image_refs=['S1'],annotation_refs=['S2'],method='region_cluster',n_clusters=3)
+    if measured:
+        args['target_kind']='regression'
     model=ScriptedModel(enable_kit('experiment'),tool('experiments.sampling_draft',args))
     events=list(machine_for(app,caller.session_id,model).message(content=f'采样提取光谱 "{hdr}" 和标注 "{ann}"'))
     card=s.read(caller)['card']
@@ -150,13 +220,32 @@ def test_native_external_roundtrip(saved,tmp_path):
     assert any(d.get('tool')=='experiments.sampling_presentation' for _,d in events)
     for secret in (str(folder),hdr.name,ann.name,str(a[0,0,0]),card['review_token']):
         assert secret not in str(model.requests)
-    assert s.action(caller,confirm(card))['status']=='running'
+    action=confirm(card)
+    if measured:
+        rows=card['target_rows']
+        assert len(rows)==2 and all(hdr.name in row['name'] for row in rows)
+        assert all(row['key'] not in str(model.requests) for row in rows)
+        targets={row['key']:value for row,value in zip(rows,[0.0,43.25])}
+        for bad in ({rows[0]['key']:2}, {**targets,'other':1}):
+            with pytest.raises(DataError):
+                s.action(caller,action.model_copy(update=dict(regression_targets=bad)))
+        action=Confirm.model_validate({**action.model_dump(),'regression_targets':targets,'target_unit':'%'})
+    assert s.action(caller,action)['status']=='running'
+    with pytest.raises(DataError):
+        s.action(caller,action)
     for _ in range(600):
         card=s.read(caller)['card']
         if card['status']!='running':break
         time.sleep(.05)
     assert card['status']=='succeeded',card
     table=card['table_id']
+    if measured:
+        data=service.store.read(table)
+        assert card['target_unit']=='%' and not card['counts']
+        assert sorted(data.table.y)==[0.0]*3+[43.25]*3
+        assert list(data.table.y)==[targets[sid+':'+rid] for sid,rid in zip(
+            data.metadata.rows.source_ids,data.metadata.rows.region_ids)]
+        return
     assert 'cluster_id,cluster_size' in service.store.export_readable_csv(table).decode('utf-8-sig')
     raw=service.store.download(table,'data.npz')
     with np.load(BytesIO(raw),allow_pickle=False) as data:
@@ -190,7 +279,9 @@ def test_native_measured_sampling_is_local_and_revision_bound(saved,client):
     with pytest.raises(ValidationError):
         SamplingDraft(target_kind='regression',regression_targets={key:10.5})
     with pytest.raises(ValidationError):
-        SamplingDraft(target_kind='regression',image_refs=['S1'],annotation_refs=['S2'])
+        SamplingDraft(target_kind='regression',image_refs=['S1'],annotation_refs=['S2'],regression_targets={key:10.5})
+    with pytest.raises(ValidationError):
+        SamplingDraft(target_kind='regression',image_refs=['S1'])
     first=act('sampling_open')
     with pytest.raises(DataError):
         service.sampling.action(caller,Confirm(kind='sampling_confirm',review_token=first['review_token'],

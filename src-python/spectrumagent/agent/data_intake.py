@@ -604,7 +604,8 @@ class DatasetIntake:
                                         or DATASET_REF.search(content) or named or '当前项目' in content) else None
                 with reading(machine.tools) as (db,project):
                     checked = inspect(db,machine.tools,project,content,selected=selection)
-                if not checked.ready:
+                refresh = checked.refresh_candidate if action == '标注后配置' else None
+                if not checked.ready and not refresh:
                     yield finish(checked.answer,card=False)
                     return
                 def authorize(db):
@@ -617,11 +618,12 @@ class DatasetIntake:
                             or read_in(db,sid)!=plan or inspect(db,machine.tools,project,content,selected=selection).stamp!=checked.stamp):
                         raise DataError('EXPERIMENT_DRAFT_CONFLICT','标注、权限或草稿已变化，请重新核对。')
                 prepare(dialogue,self.registry,self.sessions,sid,checked.ids,check,no_defaults=no_defaults,
-                        authorize=authorize,request_id=machine.tools.request_id)
+                        authorize=authorize,request_id=machine.tools.request_id,refresh=refresh)
                 record = dialogue._read(sid)
                 view = dialogue.presented(sid, row['turn_id'], check=check)
                 yield step('experiments.draft_presentation',dialogue.draft_presentation(sid,view,check))
-                yield finish(configuration(record)+'仅建立方案，未执行训练。\n'+view['question'],card=False)
+                note = '已更新标注并保留原参数。' if refresh else ''
+                yield finish(note+configuration(record)+'仅建立方案，未执行训练。\n'+view['question'],card=False)
                 return
             if action == 'list':
                 from . import context as memory
@@ -718,8 +720,7 @@ class DatasetIntake:
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'本批共 {len(targets)} 张图片。请进入工作台点选或编辑区域，核对类别后保存。'
-                    '如需批量生成轮廓，也可以在对话里预览自动标注方案。')
+                answer = finish(f'本批 {len(targets)} 张。选好类别后直接在图上补画或擦除，核对后保存。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return

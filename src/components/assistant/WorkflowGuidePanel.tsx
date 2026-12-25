@@ -27,9 +27,12 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
    (!workflowStage||workflowStage==='data_intake');
  const review=session.active?.annotation_card;
  const manual=inIntake && !review && isManualIntakeReply(session.state.entries.at(-1),intake.id);
- const advice=inIntake && review?.kind==='automatic' && review.blocked
+ const advice=review?.guide==='scope'?'选择本次要处理的图片。已保存的图片会跳过。'
+   :review?.guide==='method'?'背景均匀可试单波段阈值，有复杂纹理可试 SAM。'
+   :review?.chat_method?'剪边只收缩标注轮廓，细小目标建议先试 0 或 1 像素。'
+   :inIntake && review?.kind==='automatic' && review.blocked
    ? '自动标注暂时无法启动。请查看方案中的原因，补充条件后重新预览。'
-   : manual ? '进入工作台，选中或绘制区域，核对类别后保存。' : note;
+   : manual ? '直接在对话里编辑区域，核对类别后保存。' : note;
  const sampling=(!view||showInteraction(objectFor(view,'sampling','entry',undefined,'workspace'),'prepare')) &&
    workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
@@ -81,6 +84,15 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     disabled={disabled||!hasInput} fill={fill}/>
  </section>);
  const shortcuts=(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>;
+ if(session.chatScope)return <section className="workflow-guide">
+   <h3>如何修正轮廓</h3>
+   <p>漏标时选「手绘补标」，沿目标描一圈。边界清晰的物体也可以逐点画多边形。</p>
+   <p>可说“橡皮调到 8 像素”修边。删除自动选区时，点中目标后再确认。手画区域可圈选删除。</p>
+   <p>修改先写入草稿。请确认修正后的轮廓再保存，批量保存会跳过已有标注。</p>
+   <h3>点一下填入对话框</h3>
+   <div className="work-actions">{['下一张','上一张','手绘补标','橡皮','删除区域','撤销','保存本图','核对并保存'].map(text=>
+     <button key={text} disabled={disabled} onClick={()=>fill(text)}>{text}</button>)}</div>
+ </section>;
  return <div className="workflow-guide" data-stage={stage}>
   {session.content===lastFill?.prompt&&<div className="guide-fill-note" role="status">
     <span>已填入输入框，可直接编辑或按回车发送</span>

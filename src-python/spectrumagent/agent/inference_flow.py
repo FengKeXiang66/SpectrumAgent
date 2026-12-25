@@ -17,7 +17,7 @@ def task_answer(result):
     if status == 'cancel_requested':
         return prefix + '已请求取消，等待后台任务在数据批次边界停止。', 'working'
     if status in ('queued', 'running', 'registered'):
-        return prefix + '推理任务正在排队或执行，可直接问进度或说“停止这次推理”。停止回复不会取消推理。', 'working'
+        return prefix + '推理任务已受理，最新进度和结果见任务卡。可说“停止这次推理”。停止回复不会取消推理。', 'working'
     if status in ('needs_reconciliation', 'completed'):
         return prefix + '推理结果尚待核对，请在原任务卡查看执行记录。', 'needs_input'
     if status == 'succeeded':

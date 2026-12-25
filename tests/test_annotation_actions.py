@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from pydantic import TypeAdapter, ValidationError
 import pytest
 
-from spectrumagent.agent import annotation_actions as buttons, automatic_dialogue
+from spectrumagent.agent import annotation_actions as buttons, automatic_chat, automatic_dialogue
 from spectrumagent.agent.ui_actions import UiAction, label
 from spectrumagent.data import DataError
 
@@ -25,9 +25,15 @@ def turn(kind, **fields):
 @pytest.mark.parametrize('operation', buttons.ADJUST)
 def test_adjustments_only_plan(operation):
     body = action('card', operation=operation, card_ref=REF)
-    decision, (_, (tool, args)) = buttons.resolve(turn('automatic', review_ref=REF), body)
+    active = turn('automatic', review_ref=REF)
+    with pytest.raises(DataError):
+        buttons.resolve(active, body)
+    active.state.current = lambda: SimpleNamespace(ref=REF)
+    decision, (_, (tool, args)) = buttons.resolve(active, body)
     assert decision is None and tool == 'automatic.plan'
-    assert args == automatic_dialogue.SHORT[label(body)]
+    state = SimpleNamespace(peek=lambda: SimpleNamespace(kind='automatic', data={}))
+    text = label(body)
+    assert args == (automatic_chat.parse(text, state) or automatic_dialogue.SHORT[text])
     with pytest.raises(DataError):
         buttons.resolve(turn('automatic', review_ref='b'*32), body)
 

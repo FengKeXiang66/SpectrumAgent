@@ -15229,6 +15229,11 @@
                 ],
                 "title": "Query",
                 "type": "string"
+              },
+              "export_card": {
+                "default": false,
+                "title": "Export Card",
+                "type": "boolean"
               }
             },
             "title": "InferenceGet",

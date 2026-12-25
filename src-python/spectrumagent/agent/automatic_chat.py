@@ -7,16 +7,18 @@ RESULTS = {'保存本批自动标注','核对并保存','保存自动标注结�
 PROGRESS = {'自动标注进度','查看自动标注进度','自动标注完成了吗'}
 
 START = {'自动标注','开始自动标注','帮我自动标注','帮我开始自动标注','预览自动标注','修改标注范围','选择标注范围'}
-SCOPE = {'自动标注当前导入批次':'intake','自动标注剩余图片':'intake','自动标注整个项目':'project',
+SCOPE = {'自动标注本批':'intake','自动标注本批图片':'intake','本批自动标注':'intake','自动标注当前导入批次':'intake','自动标注剩余图片':'intake','自动标注整个项目':'project',
          '自动标注已选图片':'chosen','处理刚才选择的数据':'chosen','自动标注当前图片':'current',
          '本批待标注图片':'intake','本批全部':'intake','整个项目':'project','已选图片':'chosen',
          '本批图片':'intake','本批':'intake','这批图片':'intake'}
 METHOD = {'使用 SAM 自动分割':'sam','SAM':'sam','SAM 自动选区':'sam','使用内部取样提纯':'interior',
           'SAM 提纯':'interior','单波段阈值':'screen','自动筛选单波段阈值':'screen',
           '使用自动筛选单波段阈值':'screen','单波段自动标注':'screen','自动选波段':'screen','自动选择单波段阈值':'screen','用单波段阈值':'screen',
-          '使用单波段阈值':'screen','单波段':'screen','用 SAM':'sam','用SAM':'sam'}
+          '用单波段':'screen','用自动筛选单波段阈值':'screen','使用单波段阈值':'screen','单波段':'screen','用 SAM':'sam','用SAM':'sam'}
 OTHER = {'每张图只有一个主体':dict(single=True),'一张图可能有多个物体':dict(single=False),
          '单主体':dict(single=True),'多目标':dict(single=False),'不剪边':dict(radius=0),
+         '保留多个目标':dict(single=False),'只保留主体':dict(single=True),'不去边':dict(radius=0),
+         '目标比背景亮':dict(polarity='bright'),'目标比背景暗':dict(polarity='dark'),
          '亮目标':dict(polarity='bright'),'暗目标':dict(polarity='dark'),'自动判断明暗':dict(polarity='auto')}
 FOLDER = re.compile(r'(?:只|仅)?(?:自动标注|标注|处理)?(?:文件夹|目录)\s*[:：]?\s*([^\s，,。？！?、/\\]{1,80})')
 NUMBERS = re.compile(r'(?:只|仅)?(?:自动标注|标注|处理)?\s*(D\d+(?:[、，, ]+D\d+)*)',re.I)
@@ -44,12 +46,18 @@ def parse(content, state):
             return dict(operation='start',scope='intake',images=re.findall(r'D\d+',match[1],re.I))
     args={}
     parts = re.split('[，,。；;]',text)
+    # Only parse a complete sequence of known clauses. Never turn a partial
+    # match (especially a negation or an approval) into a plan.
+    if len(parts)>1 and parts[0].strip() in START:
+        parts=parts[1:]
     for part in parts:
         key = part.strip()
         if key in METHOD and 'method' not in args:
             args.update(method=METHOD[key],use_reference=False)
         elif key in SCOPE and 'scope' not in args:
             args['scope']=SCOPE[key]
+        elif 'scope' not in args and (folder:=FOLDER.fullmatch(key)):
+            args.update(scope='intake',directory=folder[1])
         elif key in OTHER and not args.keys() & OTHER[key].keys():
             args.update(OTHER[key])
         elif match:=TRIM.fullmatch(key):
@@ -60,6 +68,8 @@ def parse(content, state):
         else:
             return None
     if editing or 'method' in args and ('单波段' in text or '自动标注' in text):
+        if 'scope' in args and not args.get('method') and len(parts)>1:
+            return None
         return args
 
 
@@ -98,26 +108,29 @@ def prompt(turn,stage,project,total=0,description=''):
     return dict(stage='preview',kind='automatic',total=total,message=question)
 
 
-def ready_images(service,sid,row):
+def review_images(service,sid,row):
     """Only expose candidates of this session's latest verified job to the UI."""
     from backend.database import connect_database
     from spectrumagent.annotation.progress import owned_batch_in
     from spectrumagent.data import DataError
     from .reference_dialogue import allowed
-    if not row.get('ready') or row['status'] in ('queued','running','canceling'):
-        return []
+    if row['status'] in ('queued','running','canceling'):
+        return [], [], 0
     try:
         with connect_database(service.database) as db:
             db.execute('BEGIN')
             bound = owned_batch_in(db,sid,service.preparation,allowed(db,sid))
             if not bound or bound[0]['job_ref']!=row['job_ref']:
-                return []
+                return [], [], 0
             job,_ = bound
             saved = {r[0] for r in db.execute(
                 'SELECT cube_id FROM annotation_version WHERE cube_id IN (SELECT value FROM json_each(?))',
                 (json.dumps(job['request']['cube_ids']),))}
-            return [dict(id=item['cube_id'],name=item['display_name'],ref=item['auto_job_ref'])
-                    for item in job['items'] if item['status']=='ready' and item.get('auto_job_ref')
-                    and item['cube_id'] not in saved]
+            def group(status):
+                return [dict(id=item['cube_id'],name=item['display_name'],ref=item['auto_job_ref'])
+                        for item in job['items'] if item['status']==status and item.get('auto_job_ref')
+                        and item['cube_id'] not in saved]
+            saved_count = sum(item['status']=='ready' and item['cube_id'] in saved for item in job['items'])
+            return group('ready'), group('no_candidates'), saved_count
     except DataError:
-        return []
+        return [], [], 0

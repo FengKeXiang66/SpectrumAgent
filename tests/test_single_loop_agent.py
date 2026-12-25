@@ -173,22 +173,25 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     paths = [config[role]['paths'][0] for role in ('train', 'test')]
 
     def cold(messages, tools):
-        assert names(tools) == CORE_TOOLS == {
-            'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', 'tools.enable_kit',
-        }
-        assert all(term in system_messages(messages) for term in (
-            '预览自动标注', '明确要求人工点选', '才打开指定图片', '禁止默认打开第一张', '或把批量标注转成超像素准备'))
-        assert 'experiments.archive_split' in system_messages(messages)
+        offered = names(tools)
+        assert {'tools.enable_kit', 'experiments.input_inspect', 'experiments.archive_split'} <= offered
+        assert not offered & (HIDDEN_NAMES | {'annotations.open', 'annotations.prepare', 'experiments.draft_update'})
+        assert 'draft' in next(t['function']['parameters']['properties']['group']['enum']
+                               for t in tools if t['function']['name'] == 'tools.enable_kit')
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert all(path not in str(messages) for path in paths)
-        return enable('experiment')
+        return enable('experiment', 'draft')
 
     def active(messages, tools):
-        assert names(tools) == KIT_MEMBERS['experiment'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert {'experiments.draft_update', 'experiments.draft_get', 'tools.enable_kit'} <= names(tools)
+        assert not names(tools) & HIDDEN_NAMES
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
-        assert next(m['content'] for m in reversed(messages) if m['role'] == 'user').endswith('训练 S1，测试 S2')
-        assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
-        assert 'experiments.archive_split' in system_messages(messages)
+        user = next(m['content'] for m in reversed(messages) if m['role'] == 'user')
+        train, test = user.split('训练 ')[-1].split('，测试 ')
+        assert 'S1' in train and 'S2' in test and 'S1' not in test and 'S2' not in train
+        sources = next(json.loads(m['content'])['input_sources'] for m in messages
+                       if m['role'] == 'system' and '"input_sources":' in m['content'])
+        assert sources['S1'] == sources['S2'] == 'npz'
         return tool('experiments.draft_update', patch)
 
     model = Model(cold, active)
@@ -209,7 +212,8 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     assert result['status'] == 'succeeded'
     project = projects.session_project(base.database, sid)
     assert snapshot(base.database, sid, project_id=project)['stage'] == 'experiment_archived'
-    resumed = list(machine.message(ui_action={'kind': 'experiment_resume'}))
+    resumed = journaled(single_app, sid, {'ui_action': {'kind': 'experiment_resume',
+                        'revision': base._read(sid)['revision']}}, no_model)
     assert not card(resumed, 'experiments.draft_presentation')['draft_ready']
     state = snapshot(base.database, sid, project_id=project)
     assert state['stage'] == 'training_draft_incomplete'
@@ -321,10 +325,10 @@ def test_workspace_training_uses_native_tool(single_app, tmp_path, command):
     assert not (base._read(sid) or {}).get('document')
     model = Model(enable('experiment', 'inputs'), tool('experiments.workspace_training_prepare', {}))
     events = send_request(single_app, sid, '使用整个项目已保存标注建稿，' + command, model)
-    assert '确认建立工作台训练草稿' in events[-1][1].get('question', ''), events
-    assert not (base._read(sid) or {}).get('document')
-    events = send_request(single_app, sid, '确认建立工作台训练草稿', Model())
-    assert card(events, 'experiments.draft_presentation'), events
+    receipt = card(events, 'experiments.workspace_training_prepare')
+    review = card(events, 'experiments.draft_presentation')
+    assert receipt and review and review['draft_revision'] == receipt['revision'] == base._read(sid)['revision'], events
+    assert not card(events, 'experiments.run') and not card(events, 'experiments.study_prepare')
     assert base._read(sid)['document']['workspace_selection']
     assert base.study.latest(sid) is None and base.tasks.latest(sid) is None
     assert len(model.requests) == 2
@@ -709,12 +713,14 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     identifier = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
     def cold(messages, tools):
         assert 'ui.show' not in names(tools)
-        prompt = system_messages(messages)
-        assert all(term in prompt for term in ('PLS-DA 回归系数/VIP', '随机森林波段重要性', '线性 SVM 波段权重', 'experiments.explain_result'))
+        assert 'experiments.explain_result' not in names(tools)
+        discovery = next(t['function'] for t in tools if t['function']['name'] == 'tools.enable_kit')
+        assert 'results' in discovery['parameters']['properties']['kit']['enum']
         return enable('results')
 
     def explain(messages, tools):
-        assert names(tools) == KIT_MEMBERS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert KIT_MEMBERS['results'] <= names(tools)
+        assert not names(tools) & (HIDDEN_NAMES | {'experiments.draft_update', 'experiments.inference_update'})
         return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'coefficients'})
 
     model = Model(cold, explain)
@@ -729,10 +735,14 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         def continuation(messages, tools):
             assert name in names(tools)
             assert not names(tools) & HIDDEN_NAMES
-            assert all(term in system_messages(messages) for term in (
-                'annotations.open', 'SAM 不需要超像素', '不得隐式调用 prepare', '不能猜材料类别', '不能代为保存'))
-            assert WORKSPACE_KITS[kit] <= names(tools)
-            assert 'SAM 2.1 Tiny' in system_messages(messages)
+            from spectrumagent.agent.tool_policy import PLANNING, TRIAL_READS
+            assert WORKSPACE_KITS[kit] - PLANNING - TRIAL_READS <= names(tools)
+            assert not names(tools) & TRIAL_READS
+            assert ('annotations.open' in names(tools)) == (kit == 'annotation')
+            if kit == 'annotation':
+                assert all(term in system_messages(messages) for term in ('不默认打开首图', '保存须用户', 'SAM 无需超像素', '轮廓分数不表示材质'))
+            else:
+                assert 'SAM 无需超像素' not in system_messages(messages)
             return tool(name, {}) if kit != 'annotation' else say('标注工具已展开，请选择原图。')
 
         replies = [enable(kit), continuation] + ([say('已核对工具结果。')] if kit != 'annotation' else [])
@@ -806,6 +816,7 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     requests = []
     calls = [(enable_wire, {'kit': 'results'}), (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
+             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
              (enable_wire, {'kit': 'results'}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id[:8]}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id})]
@@ -824,15 +835,18 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     assert card(first, 'experiments.explain_result')['archived_experiment_id'] == experiment_id
     events = send(single_app, sid, '再看一下回归系数和 VIP', model)
     assert card(events, 'experiments.explain_result')['archived_experiment_id'] == experiment_id
-    assert not any(event == 'step' and row['status'] == 'rejected' for event, row in events)
+    assert [row['status'] for event, row in events if event == 'step' and
+            row['tool'] == 'experiments.explain_result'] == ['rejected', 'ok']
+    assert 'TOOL_KIT_NOT_ENABLED' in str(requests[3]['messages'])
+    assert wire in names(requests[3]['tools'])
     assert wire not in names(requests[2]['tools'])
     assert any(call['function']['name'] == wire for message in requests[2]['messages']
                for call in message.get('tool_calls', []))
-    assert len(requests) == 3
+    assert len(requests) == 4
     assert 'VIP' in events[-1][1]['content']
     events = send(single_app, sid, '再解释一下波段权重', model)
-    assert any('仅重试一次' in (message.get('content') or '') for message in requests[5]['messages'])
-    assert len(requests) == 6
+    assert any('仅重试一次' in (message.get('content') or '') for message in requests[6]['messages'])
+    assert len(requests) == 7
     answer = events[-1][1]['content']
     assert experiment_id[:8] in answer and '潜变量 2' in answer
     assert f"{importance['above_one_count']} / {importance['band_count']}" in answer

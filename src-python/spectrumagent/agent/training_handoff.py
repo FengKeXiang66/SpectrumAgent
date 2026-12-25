@@ -19,6 +19,8 @@ def intent(content):
         return None
     if re.fullmatch(r'(?:请)?继续(?:之前|上次|原来|刚才)?的?训练方案(?:继续)?|接着上次的训练方案继续', text):
         return 'resume'
+    if text in ('打开训练草稿卡开始配置', '请打开训练草稿卡开始配置'):
+        return 'prepare'
     parts = text.split('，')
     status = re.fullmatch(r'(?:现在|我|已经|已|都|全部|全都)*(?:对(?:这批)?数据)?标注?(?:完成|完毕|完|好)了?|(?:请)?(?:检查|核对|看看)(?:一下)?标注情况',parts[0])
     if status and (len(parts)==1 or len(parts)==2 and parts[1].rstrip('？?') in ('接下来呢','下一步呢')):
@@ -66,6 +68,7 @@ class Assessment:
     answer: str
     ready: bool = False
     reuse: bool = False
+    refresh_candidate: dict | None = None
 
 
 def named_selection(db, project, *, class_names=None, folder_names=None):
@@ -128,7 +131,7 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         source,ids = '所选范围',list(selected)
     elif resume:
         source,ids = '原方案',prior
-    elif '整个项目' in text or '当前项目全部' in text:
+    elif re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):
         source,ids = '当前项目',project_ids
     elif batch and '本次标注范围' in text:
         source,ids = '本次标注',batch
@@ -202,7 +205,28 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
             if not all(r.get('annotation_version') and r.get('registry_version') for r in doc['workspace_selection']):
                 raise ValueError()
         except (DataError,OSError,KeyError,ValueError):
-            return reply('原草稿的标注版本或来源已变化，请核对原方案，未覆盖配置。')
+            # Only an explicit annotation-complete action can consume this candidate.
+            # General chat, old plans, changed files and held-out samples stay read-only.
+            candidate = None
+            if (selected is not None and len(prior)==len(ids) and record.get('active')
+                    and record.get('run_status')=='idle' and not record.get('base_experiment_id')
+                    and not any(existing.get(k) for k in ('claimed','study','review','preview'))
+                    and not doc.get('test') and len(doc.get('train',{}).get('members',[]))==len(ids)):
+                versions = {cube: state[:2] for cube,state,_ in rows}
+                registry = {cube: version for cube,_,version in rows}
+                members = doc['workspace_selection']
+                same_sources = all(m.get('annotation_version') and m.get('annotation_sha256') and m.get('stamps')
+                                   and m.get('registry_version') == registry[m['cube_id']] for m in members)
+                changed_masks = any((m.get('annotation_version'),m.get('annotation_sha256')) != versions[m['cube_id']]
+                                    for m in members)
+                if same_sources and changed_masks:
+                    try:
+                        workspace_evidence.check_stamps(record)
+                        candidate = record
+                    except (DataError,OSError,KeyError,ValueError):
+                        pass
+            return reply('原草稿的标注或来源已变化，已保留原方案。可在新对话中用最新标注创建训练方案。',
+                         refresh_candidate=candidate)
         if not record.get('active') or record.get('run_status')!='idle' or existing['claimed']:
             return reply(configuration(record)+'原方案已关闭或曾提交，可先查看原结果或明确要求恢复方案。')
         return reply(configuration(record)+'已保留原设置，可继续调整划分、取谱、预处理或模型。正式训练需另行确认。',reuse=True)

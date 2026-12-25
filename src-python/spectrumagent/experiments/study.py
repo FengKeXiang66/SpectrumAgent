@@ -1553,5 +1553,7 @@ class StudyService:
             revision = self.dialogue._read(owner, db)['revision']
             from .sources import adoption
             adoption(db, owner, revision, identifier, choice, document, state)
+            if edit:
+                edit.checkpoint_draft(db, revision)
         return {'adopted_study_id': identifier, 'adopted_candidate_id': choice, 'draft_notice': notice,
                 'revision': revision}

@@ -1,5 +1,5 @@
 import type { InlineAdjustment, SendAction } from './ui-actions';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 const quality = [
   {key:'min_mean',label:'最低均值',hint:'无量纲反射率 · 光谱均值须高于此值'},
@@ -31,6 +31,8 @@ export default function InferenceAdjustmentForm({edit,conflict,save,canAct,send,
   edit:InferenceEdit;conflict:boolean;save:(edit:InferenceEdit)=>void;canAct:boolean;send:SendAction;onCancel:()=>void;
 }) {
   const {revision,probeId,values}=edit;
+  const panel=useRef<HTMLFormElement>(null);
+  useEffect(()=>{panel.current?.scrollIntoView({behavior:'smooth',block:'nearest'});},[]);
   const saturationMode=values.saturationMode??'keep';
   const foregroundMode=values.foregroundMode??'keep';
   const [error,setError]=useState('');
@@ -65,7 +67,7 @@ export default function InferenceAdjustmentForm({edit,conflict,save,canAct,send,
     void send({kind:'inference_adjust',expected_revision:revision,...(probeId?{probe_id:probeId}:{}),
       ...(Object.keys(q).length?{quality:q}:{}), ...(fg?{foreground:fg}:{})});
   };
-  return <form className="inference-adjustment" aria-label="微调推理参数" onSubmit={submit}
+  return <form ref={panel} className="inference-adjustment" aria-label="微调推理参数" onSubmit={submit}
     onChange={event=>{
       const field:EventTarget=event.target;
       if(!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement))return;

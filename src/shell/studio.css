@@ -1,0 +1,147 @@
+/* Chat-first shell. All layout sizes are relative to the available workspace. */
+.app-main {
+  --paper:#fff; --surface:#fafafa; --side:#f5f8fa; --radius:12px;
+  font:16px/1.6 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  color:var(--ink);background:var(--surface);accent-color:var(--brand);
+}
+.app-main :focus-visible {outline:2px solid #1583a2;outline-offset:2px}
+.app-main .p-top {min-height:58px;padding:9px 18px;gap:10px;background:var(--paper);border-bottom:1px solid var(--line);font-size:15px}
+.p-top>[aria-label="产品版本"] {display:none}
+.app-main .p-top>button,.studio-menu button,.app-main .studio-subhead button {
+  background:none;border:0;color:var(--ink-soft);padding:7px 10px;line-height:1.5;border-radius:10px;
+  font:inherit;display:inline-flex;align-items:center;gap:8px;cursor:pointer;
+}
+.app-main .p-top>button:hover,.studio-menu button:hover,.studio-subhead button:hover {background:var(--side);color:var(--ink)}
+.app-main .p-top .studio-brand {font-weight:650;font-size:18px;color:var(--brand);letter-spacing:-.45px}
+.studio-brand svg {color:var(--brand)}
+.studio-brand span {font-weight:400;font-size:16px;align-self:start;color:var(--ink-soft)}
+.p-top .studio-toggle[aria-expanded=true] {background:var(--side);color:var(--ink)}
+.studio-menu {position:fixed;inset:54px auto auto 18px;padding:8px;margin:0;width:232px;
+  background:var(--paper);border:1px solid var(--line);box-shadow:0 12px 42px #0c32451a;border-radius:16px}
+.studio-menu button {width:100%;margin:0;font-size:15px}
+.studio-menu button[aria-current] {color:var(--brand);background:var(--brand-soft)}
+.studio-menu button span {width:24px}
+.studio-menu small {display:block;padding:8px 12px 2px;font-size:12px;color:var(--ink-muted)}
+.app-main[data-current-screen=s01] .p-body {padding:0;overflow:hidden;display:flex;flex-direction:column}
+.app-main[data-current-screen=s01] .p-body>pre {margin:0;max-height:15vh;overflow:auto}
+.app-main .assistant-s01 {
+  --assistant-left-width:clamp(228px,19vw,286px); --assistant-sidebar-gap:0px;
+  grid-template-columns:var(--left-size,var(--assistant-left-width)) minmax(0,1fr) var(--guide-size,var(--assistant-sidebar-width,280px));
+  gap:0;flex:1;min-width:0;line-height:1.6; color:var(--ink);font-size:16px;
+}
+.app-main .assistant-s01[data-drawer=closed] {--guide-size:0px;grid-template-columns:var(--left-size,var(--assistant-left-width)) minmax(0,1fr) 0}
+.app-main .assistant-s01[data-menu=closed] {--left-size:0px}
+.assistant-s01[data-menu=closed]>.assistant-s01-left,.app-main .assistant-sidebar-frame[hidden] {display:none}
+.app-main .assistant-s01-mid {grid-column:2;grid-row:1}
+.app-main .assistant-sidebar-frame {grid-column:3;grid-row:1;position:relative}
+.app-main .assistant-s01-left,.app-main .assistant-s01-right {
+  border:0;border-radius:0;background:var(--paper);box-shadow:none;font-size:15px;color:var(--ink);
+}
+.app-main .assistant-s01-left {grid-column:1;grid-row:1;padding:18px 14px 12px;gap:12px;border-right:1px solid var(--line)}
+.app-main .assistant-s01-right {border-left:1px solid var(--line)}
+.app-main .assistant-s01-right .work-panel {padding:14px 16px;background:transparent;font-size:15px;color:var(--ink-soft)}
+.app-main .assistant-s01-right .work-tabs,.studio-subhead {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;
+  color:var(--ink);font-size:16px;border-bottom:1px solid var(--line);background:transparent;
+}
+.studio-subhead {justify-content:flex-start}
+.app-main .assistant-s01 :is(h3,h4,.side-heading h3) {color:var(--ink);font-size:16px;font-weight:600}
+.app-main .assistant-s01 .side-heading h3 {font-size:14px;color:var(--ink-soft)}
+.app-main .assistant-s01 :is(.side-heading,.project-scope-label,.project-management,.agent-session-item,.project-help,.agent-session-scroll,.side-empty) {
+  background:transparent;box-shadow:none;border-color:var(--line);color:var(--ink-soft)
+}
+.app-main .assistant-s01 .project-scope-label select {font-size:16px;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:12px}
+.app-main .assistant-s01 :is(.agent-session-name,.agent-session-item button,.project-help,.side-empty p,.project-data-count,.side-tools button) {font-size:14px;color:var(--ink-soft)}
+.app-main .assistant-s01 .agent-session-name {font-size:15px;color:var(--ink)}
+.app-main .assistant-s01 .agent-session-item small {font-size:12px;color:var(--ink-muted)}
+.app-main .assistant-s01 .agent-session-item[data-active=true] {background:#eaf5f8;border-radius:12px}
+.app-main .assistant-s01 .agent-session-item .agent-session-open {background:transparent;border:0;box-shadow:none}
+.app-main .assistant-s01 :is(.side-heading svg,.project-scope svg,.side-empty svg,.project-data-count b,.project-help summary) {color:var(--ink-soft)}
+.studio-tools {font-size:15px;flex:none;color:var(--ink-soft);border-block:1px solid var(--line);padding:9px 4px}
+.studio-tools summary {cursor:pointer;list-style:none;display:flex;justify-content:space-between}
+.studio-tools summary::after {content:'＋'}
+.studio-tools[open] summary::after {content:'−'}
+.app-main .studio-tools nav {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.app-main .assistant-s01 .studio-tools button {font-size:14px;background:transparent;border:0;padding:4px 6px;color:var(--ink)}
+.app-main .assistant-s01 .studio-tools button[aria-pressed=true] {color:var(--brand);background:var(--brand-soft)}
+.app-main .assistant-s01 :is(.workflow-guide,.guide-note,.guide-priority,.guide-actions,.guide-operators,.guide-operators summary,.workflow-guide p) {
+  font-size:15px;line-height:1.7;color:var(--ink-soft);background:transparent;border-color:var(--line)
+}
+.app-main .assistant-s01 .workflow-guide {display:flex;flex-direction:column;gap:12px}
+.app-main .workflow-guide .guide-progress {display:none}
+.app-main .assistant-s01 .guide-priority {padding:12px;background:var(--paper);border-radius:12px}
+.app-main .assistant-sidebar-resizer {left:-4px}
+.app-main .assistant-s01 :is(.assistant-chat-view,.assistant-s01-mid,.assistant-bar,.assistant-messages){
+  color:var(--ink);border:0;border-radius:0;box-shadow:none
+}
+.app-main .assistant-s01 :is(.assistant-conversation,.assistant-messages) {font-size:17px;line-height:1.8}
+.app-main .assistant-s01 .assistant-conversation {--chat-width:min(830px,91cqi);padding-inline:0}
+.app-main .assistant-s01 .assistant-conversation:has(.chat-editor-entry) {--chat-width:min(950px,94cqi)}
+.app-main .assistant-s01 .project-welcome {display:flex;flex-direction:column;align-items:center}
+.app-main .assistant-s01 .project-welcome .welcome-brand,.app-main .assistant-s01 .conversation-header .welcome-brand {display:none}
+.app-main .assistant-s01 .project-welcome h2 {font-size:clamp(24px,4.4cqi,37px);font-weight:550;letter-spacing:-.02em;color:#132f40;line-height:1.5;margin:0;padding:0 0 27px}
+.app-main .assistant-s01 .conversation-header {padding:12px 0 6px}
+.app-main .assistant-s01 .conversation-title {font-size:15px;color:var(--ink-soft);margin:0;padding:0;border:0}
+.app-main .assistant-s01 .welcome-tasks {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:0 0 22px}
+.app-main .assistant-s01 .assistant-bar button,.app-main .assistant-s01 .assistant-s01-right button {
+  font-size:15px;line-height:1.5;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:7px 13px;box-shadow:none;
+}
+.app-main .assistant-s01 .welcome-tasks button {display:inline-flex;gap:7px;padding:9px 16px;border-radius:22px;align-items:center}
+.app-main .assistant-s01 .welcome-tasks button svg {color:var(--brand);height:19px;width:19px}
+.app-main .assistant-s01 .welcome-tasks strong {color:var(--ink);font-size:15px;font-weight:500}
+.app-main .assistant-s01 .assistant-bar :is(button:hover:not(:disabled),button[aria-pressed=true]),.app-main .assistant-s01-right button:hover:not(:disabled) {
+  background:var(--brand-soft);border-color:var(--brand-line);color:var(--brand-d)
+}
+.app-main .assistant-s01 .assistant-bar :is(.draft-primary,.annotation-primary,button[type=submit]),.app-main .assistant-s01-left .agent-primary {
+  background:var(--brand);color:white;border-color:var(--brand);font-weight:550;box-shadow:none;font-size:15px;
+}
+.app-main .assistant-s01-left .side-new-session {background:var(--brand);border-color:var(--brand);border-radius:12px;padding:10px}
+.app-main .assistant-s01 .agent-msg {margin-bottom:24px}
+.app-main .assistant-s01 .agent-bubble {font-size:17px;line-height:1.85;color:var(--ink)}
+.app-main .assistant-s01 .agent-msg-user .agent-bubble {background:#def1f5;color:#123f51;padding:11px 18px;border-radius:20px 20px 5px 20px}
+.app-main .assistant-s01 .agent-msg-ai .agent-bubble {background:transparent;min-width:0}
+.app-main .assistant-s01 .agent-msg-ai::before {background-color:transparent;filter:none}
+.app-main .assistant-s01 :is(.agent-name,.agent-log summary, .agent-log,.assistant-hint,.agent-logs summary,.agent-busy,.draft-review small,.welcome-project,.welcome-keys){color:var(--ink-soft);font-size:14px}
+.app-main .assistant-s01 :is(.draft-review,.intake-card,.work-card) {font-size:16px;min-width:0;padding:12px 14px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:15px}
+.app-main .assistant-s01 :is(.draft-review p,.draft-review label,.intake-card p,.draft-review strong,.draft-review summary,.intake-more summary) {line-height:1.7;font-size:15px;color:var(--ink)}
+.app-main .assistant-s01 .work-actions {gap:8px;display:flex;align-items:center;flex-wrap:wrap;margin-block:9px}
+.app-main .assistant-s01 .assistant-conversation>form {
+  padding:16px 18px 14px;border:1px solid #bfd4df;box-shadow:0 4px 22px #1644630c,0 1px 3px #16446308;
+  background:var(--paper);border-radius:24px;gap:8px
+}
+.app-main .assistant-s01 .assistant-conversation>form:focus-within {border-color:#418da5;box-shadow:0 0 0 3px #1185a410}
+.app-main .assistant-s01 .assistant-conversation:not([data-welcome])>form {margin-bottom:18px}
+.app-main .assistant-s01 .assistant-conversation textarea {font-size:17px;line-height:1.65;color:var(--ink);background:transparent}
+.app-main .assistant-s01 .assistant-conversation textarea::placeholder {color:#708494}
+.app-main .assistant-s01 .assistant-conversation>form :is(.welcome-add,button[type=submit],.agent-stop) {border-radius:24px}
+.app-main .assistant-s01 .assistant-conversation>form button[type=submit] {padding:8px 22px}
+.app-main .assistant-s01 .assistant-conversation>form button[type=submit]:disabled {background:#e9f4f7;border-color:transparent;opacity:1;color:#526475}
+.app-main .assistant-s01 .assistant-conversation>form button[type=submit]:enabled:hover {background:var(--brand-d);color:white}
+.app-main .assistant-s01 .chat-canvas .cc-tools button[aria-pressed=true] {background:var(--brand-soft);border-color:var(--brand-line);color:var(--brand)}
+@media (max-width:780px) {
+  .app-main .assistant-s01 {--left-size:0px;--guide-size:0px}
+  .app-main .assistant-s01-left,.app-main .assistant-sidebar-frame {position:absolute;z-index:5;inset:0 auto 0 0;width:min(84vw,300px);box-shadow:8px 0 28px #0c324512;}
+  .app-main .assistant-sidebar-frame {inset:0 0 0 auto}
+  .app-main .p-top {gap:3px;padding-inline:5px;font-size:14px}
+  .app-main .p-top .studio-brand {font-size:15px}
+}
+@media(max-height:800px){
+  .app-main .assistant-s01 .assistant-conversation:not([data-welcome])>form {margin-bottom:8px;padding:10px 14px}
+  .app-main .assistant-s01 .assistant-conversation:not([data-welcome]) textarea {min-height:34px;height:38px}
+}
+
+.app-main .assistant-events .agent-msg-ai .agent-bubble:has(>.draft-review) {border:0;padding:0;box-shadow:none}
+.app-main .assistant-s01 .side-add,.app-main .assistant-s01 .project-management .side-tools button:hover {background:var(--brand-soft);color:var(--brand);border-color:var(--brand-line)}
+.app-main .assistant-s01 .side-add svg {color:currentColor}
+.app-main .assistant-s01 .agent-msg-ai .agent-bubble:has(.draft-review)>fieldset {margin-inline:0;max-width:100%;box-sizing:border-box;}
+.app-main .assistant-s01 .agent-msg .rich-message {font-size:17px;color:var(--ink);line-height:1.85}
+
+.app-main .workflow-guide :is(p,h3) {margin:0}
+.app-main .assistant-s01 .draft-review select {font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:9px;padding:6px 8px;}
+.app-main .assistant-conversation textarea:focus-visible {outline:none}
+.app-main .assistant-s01 .assistant-s01-left .side-new-session:hover {background:#0a5670;color:white}
+.app-main .assistant-s01 .assistant-s01-left .agent-session-open:focus-visible {outline-offset:-2px}
+
+.app-main .auto-job-card fieldset {border:0;padding:0;margin:6px 0 0}
+.app-main .auto-job-card fieldset:not(:has(button)) {display:none}
+.app-main .assistant-s01 .auto-job-card .draft-primary {margin:6px 0 2px}

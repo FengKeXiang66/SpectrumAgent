@@ -15,6 +15,15 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
+def test_offline_open_training_card_is_a_draft_request_only():
+    from spectrumagent.agent.training_handoff import intent
+    assert intent('打开训练草稿卡开始配置') == 'prepare'
+    assert intent('请打开训练草稿卡开始配置。') == 'prepare'
+    for text in ('如何打开训练草稿卡开始配置？', '不要打开训练草稿卡开始配置',
+                 '打开训练草稿卡开始配置，直接训练', '打开训练草稿卡开始配置并执行'):
+        assert intent(text) is None
+
+
 def test_finish_opens_exact_scope_and_replays_without_running(application, client, tmp_path, monkeypatch):
     sid, base, _ = imported(application, tmp_path, 3, prepare_training=False)
     no_llm(monkeypatch)
@@ -27,7 +36,7 @@ def test_finish_opens_exact_scope_and_replays_without_running(application, clien
     request_id = str(uuid4())
     events = action(client, sid, 'annotation_complete', request_id, cube_ids=cubes)
     assert step(events, 'experiments.draft_presentation')['draft_revision'] >= 1
-    assert '已打开预处理与训练配置' in events[-1]['content']
+    assert '训练草稿第' in events[-1]['content'] and '未执行训练' in events[-1]['content']
     record = base._read(sid)
     assert [r['cube_id'] for r in record['document']['workspace_selection']] == cubes
     assert action(client, sid, 'annotation_complete', request_id, cube_ids=cubes)[-1] == events[-1]
@@ -38,8 +47,9 @@ def test_finish_opens_exact_scope_and_replays_without_running(application, clien
         {'content':'标注完成，配置预处理与训练'}]
 
 
-def test_repeat_finish_preserves_edited_configuration(application, client, tmp_path, monkeypatch):
-    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+@pytest.mark.parametrize('protected', [None, 'split', 'source'])
+def test_repeat_finish_preserves_edited_configuration(application, client, tmp_path, monkeypatch, protected):
+    sid, base, _ = imported(application, tmp_path, 4 if protected == 'split' else 2, prepare_training=False)
     no_llm(monkeypatch)
     cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
     action(client, sid, 'annotation_complete', cube_ids=cubes)
@@ -47,10 +57,14 @@ def test_repeat_finish_preserves_edited_configuration(application, client, tmp_p
                                 preprocessing=[{'op':'l2'}], model={'n_components':2}))
     before = base._read(sid)
     events = action(client, sid, 'annotation_complete', cube_ids=list(reversed(cubes)))
-    assert '保留已修改的参数' in events[-1]['content']
+    assert '已保留原设置' in events[-1]['content'] and 'l2' in events[-1]['content']
     after = base._read(sid)
     assert after['revision'] == before['revision'] and after['document'] == before['document']
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    if protected == 'split':
+        from spectrumagent.experiments.workspace_training import split
+        split(base, sid, [1])
+        after = base._read(sid)
     # A later saved pixel edit requires fresh immutable training masks.
     sessions = application.state.annotation_sessions
     saved = sessions.drafts.get(cubes[0])
@@ -59,10 +73,24 @@ def test_repeat_finish_preserves_edited_configuration(application, client, tmp_p
     document['regions'][0]['geometry']['rows'].sort()
     sessions.drafts.replace(cubes[0], document, saved['revision'])
     sessions.save(cubes[0])
+    if protected == 'source':
+        from pathlib import Path
+        member = after['document']['train']['members'][0]
+        path = Path(after['sources'][member['header_ref']])
+        path.write_bytes(path.read_bytes()+b'\n')
     refreshed = action(client, sid, 'annotation_complete', cube_ids=cubes)
-    assert '已打开预处理与训练配置' in refreshed[-1]['content']
+    if protected:
+        assert not any(e.get('tool') == 'experiments.draft_presentation' for e in refreshed)
+        current = base._read(sid)
+        assert current['revision'] == after['revision'] and current['document'] == after['document']
+        assert base.tasks.latest(sid) is None
+        return
+    assert '训练草稿第' in refreshed[-1]['content'] and '未执行训练' in refreshed[-1]['content']
     fresh = base._read(sid)
     assert fresh['revision'] > after['revision']
+    for key in ('preprocessing', 'model'):
+        assert fresh['document'][key] == after['document'][key]
+    assert base.tasks.latest(sid) is None
     old_pixels = sum(sum(row['counts'].values()) for row in after['document']['workspace_selection'])
     new_pixels = sum(sum(row['counts'].values()) for row in fresh['document']['workspace_selection'])
     assert new_pixels == old_pixels + 1
@@ -103,7 +131,7 @@ def test_finish_explains_insufficient_classes(application, client, tmp_path, mon
     # Select one image with two foreground ROIs of the same class.
     cubes=cubes[:1]
     events = action(client, sid, 'annotation_complete', cube_ids=cubes)
-    assert '两个名称互异' in events[-1]['content']
+    assert '有效前景类别 1 个' in events[-1]['content'] and '至少需要两个不同' in events[-1]['content']
     assert base._read(sid) is None
 
 

@@ -108,11 +108,17 @@ def _label_map(snapshot):
 
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
-            fit_only=False, authorize=None, request_id=None):
+            fit_only=False, authorize=None, request_id=None, refresh=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
     cube_ids = list(dict.fromkeys(cube_ids))
+    if refresh:
+        ordered = [row['cube_id'] for row in refresh['document']['workspace_selection']]
+        if not authorize or len(ordered)!=len(cube_ids) or set(cube_ids)!=set(ordered):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT','图片范围已变化，已保留原方案。')
+        workspace_evidence.check_files(refresh, check=check)
+        cube_ids = ordered
     missing, _ = check_inputs('training', 'workspace', images=bool(cube_ids))
     if missing:
         raise DataError('ANNOTATION_REQUIRED', '请先保存至少一张图片的区域标注。')
@@ -253,12 +259,26 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         document['notes'] += '无前景标注像素的标签未纳入：'+'、'.join(omitted)+'。'
     if axes and len(axes[0]) >= 2 and all(np.array_equal(axis, axes[0]) for axis in axes) and np.all(np.diff(axes[0]) > 0):
         document['axis'] = dict(kind='saved_native', wavelengths=axes[0].tolist(), declared_unit=settings.get('wavelength_unit'))
+    if refresh:
+        # Rebuild the saved pixel masks, never the user's model or preprocessing.
+        old = refresh['document'].copy()
+        old.pop('workspace_audit', None)
+        stable = ('cube_id','header_hash','source_hash','registry_version')
+        if (not old.keys() <= document.keys() or
+                any(old.get(k)!=document.get(k) for k in ('axis','classes','mapping_version')) or
+                any(left.get(k)!=right.get(k) for left,right in zip(old['workspace_selection'],summaries) for k in stable) or
+                [m['roi_ref'] for m in old['train']['members']] != [r['roi_ref'] for r in old['workspace_selection']]):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT','数据、分类或划分已变化，已保留原方案。请在新对话中建立训练方案。')
+        document = dict(old, train=dict(old['train'],members=members), workspace_selection=summaries)
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         check()
         dialogue._check_training_change(db,owner)
         if authorize:
             authorize(db)
+        if refresh:
+            workspace_evidence.check_stamps(refresh)
+            workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
         workspace_evidence.recheck(db, document)
         book = Sources(db, owner=owner)

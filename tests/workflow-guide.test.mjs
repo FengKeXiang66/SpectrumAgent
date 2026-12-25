@@ -141,7 +141,14 @@ test('the panel fills only the composer and preserves the original input across 
     const html = renderToStaticMarkup(createElement(S01, {session:{...session, ...initial, state:session.state,
       projects:[{id:'project',name:'塑料'}]}}));
     assert.match(html, /aria-pressed="true"[^>]*>对话/);
-    assert.match(html, /data-drawer="compact"/);
+    assert.match(html, /data-drawer="closed"/);
+    assert.match(html, /class="assistant-sidebar-frame" hidden/);
+    const {ShellPanels} = await server.ssrLoadModule('/src/shell/AppShell.tsx');
+    const expanded = renderToStaticMarkup(createElement(ShellPanels.Provider, {
+      value:{left:true,guide:true,showLeft:assert.fail,showGuide:assert.fail}
+    },createElement(S01, {session:{...session,...initial,state:session.state,projects:[{id:'project',name:'塑料'}]}})));
+    assert.match(expanded, /data-drawer="compact"/);
+    assert.match(expanded, /class="assistant-sidebar-resizer"/);
     const sidebar = html.slice(html.indexOf('<aside class="assistant-s01-right"'));
     assert.doesNotMatch(sidebar, /工作流模式|CSV \/ 回归流程/);
     const progress=sidebar.match(/<ol class="guide-progress" aria-label="工作进度">(.*?)<\/ol>/s)[1];

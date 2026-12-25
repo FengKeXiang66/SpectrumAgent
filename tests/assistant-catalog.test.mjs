@@ -246,7 +246,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(html,/本次已确定的数据，共 3 张/);
       assert.doesNotMatch(html,/请选择标注方式|逐张生成超像素|提前生成全部|SAM 智能选物（推荐）/);
     });
-    await t.test('one intake button resolves server scope and opens the workbench without preparing segmentation', async () => {
+    await t.test('manual intake selects the first image in chat without opening a separate workbench or starting segmentation', async () => {
       let session, opened, selected;
       const targetIds=rows.slice(2,5).map(r=>r.id);
       function Probe(){
@@ -260,9 +260,11 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       agent.selectCube=async(_sid,cube)=>{selected=cube;return {};};
       agent.startAnnotation=async()=>{throw Error('Opening must not start segmentation');};
       await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
-      assert.equal(selected,targetIds[0]);assert.deepEqual(opened,{ids:targetIds,method:'automatic'});
+      assert.equal(selected,targetIds[0]);assert.equal(opened,undefined);
       opened=undefined;selected=undefined;
       await session.request({content:'看看当前数据'}); // An unrelated reply/history never auto-opens the workbench.
+      assert.equal(opened,undefined);assert.equal(selected,undefined);
+      await session.sendAction({kind:'intake_enter_annotation',intake_id:rows[0].id});
       assert.equal(opened,undefined);assert.equal(selected,undefined);
       agent.sendMessage=async()=>({events:[{event:'done',data:{content:'开始数据标注',step_count:0,
         data_intake:{id,stage:'imported'},annotation_target_cube_ids:['10000000-0000-4000-8000-000000000099']}}]});
@@ -337,6 +339,24 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       }
       assert.match(render([user('生成方案'), receipt('experiments.draft_presentation', {...review, study_folds:3}), reply]),
         /<button class="draft-primary">直接运行当前方案<\/button>/);
+      const inf = {revision:1, envi:true, editable:true, ready:false, probe_id:'probe-a',
+        todo:'选择前景', groups:[], changes:[], raw:'{}', science:''};
+      const present = card => receipt('experiments.inference_presentation',{inference_card_json:JSON.stringify(card)});
+      const probing = [user('使用模型建稿'),receipt('experiments.foreground_probe',
+        {foreground_probe:true,probe_id:'probe-a'}),present(inf),reply];
+      const pending = {id,workflow_state:{stage:'inference_draft_incomplete',
+        inference:{active:true,ready:false,revision:1,run_status:'idle'}}};
+      const pendingHtml = render(probing,false,pending);
+      assert.match(pendingHtml,/推理方案 · 修订 1 · 待选择前景.*aria-label="推理方案".*正在读取前景探查预览.*重新探查前景/s);
+      assert.equal(pendingHtml.split('正在读取前景探查预览').length,2);
+      assert.doesNotMatch(pendingHtml,/>确认推理</);
+      const reviewed = [...probing,user('采用前景建议'),
+        present({...inf,revision:2,ready:true,probe_id:undefined,review_token:'token-2',foreground_enabled:true}),reply];
+      const after = render(reviewed,false,{id,workflow_state:{stage:'inference_draft_ready',
+        inference:{active:true,ready:true,revision:2,review_token:'token-2',run_status:'idle'}}});
+      assert.match(after,/data-draft="history".*推理方案 · 修订 2 · 待确认.*>确认推理</s);
+      assert.doesNotMatch(after,/正在读取前景探查预览/);
+      assert.equal(after.split('>确认推理<').length,2);
     });
   } finally { await server.close(); }
 });

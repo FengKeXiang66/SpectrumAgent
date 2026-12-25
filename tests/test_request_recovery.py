@@ -60,6 +60,19 @@ def test_failed_content_recovery_does_not_turn_edit_into_read_only_summary(csv_e
     assert base._read(owner) == before
 
 
+def test_continuation_without_interruption_goes_to_model(csv_env):
+    app, _, caller = csv_env
+    owner = caller.session_id
+    app.state.agent_sessions.activate(owner)
+    model = ScriptedModel(ChatResult(content='请说明要继续的任务。',finish_reason='stop'))
+    rid = str(uuid4())
+    list(SessionHistory(app.state.agent_sessions).execute(owner, {'content':'接着做'},
+        lambda _: machine_for(app,owner,model,rid),rid))
+    assert len(model.requests)==1
+    assert any(m['role']=='user' and m['content']=='接着做' for m in model.requests[0][0])
+    assert not app.state.agent_tools.experiment_dialogue.tasks.latest(owner)
+
+
 def test_model_split_tail_per_class_updates_csv_draft(csv_env, tmp_path):
     app, worker, caller = csv_env
     base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id

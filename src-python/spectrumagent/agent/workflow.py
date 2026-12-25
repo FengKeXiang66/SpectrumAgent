@@ -34,13 +34,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
                     '列表第几项传 ordinal。标注目录翻页用 follow_up=true。过期、指代有歧义时先澄清。')
     if observations.READS & request.names and not offer.observation:
-        request.add('queries', '按用户目标组合必要的只读查询。依赖前一步时收到结果后再选工具。同批不夹带写入。'
-                    '用户说标注已完成时核对工作台保存状态和已有草稿。仅声明完成时只建议下一步。'
-                    '用户要求准备训练时先核对范围，保留已有方案，独立建稿，正式执行另行确认。'
-                    '需要核对训练摘要时用 experiments.draft_get 空参。'
-                    '推理按需启用 inference，使用推理工具核对模型和输入。'
-                    '查看已完成的历史训练结果或归档模型请启用 results 套件（如 experiments.history_list）。')
-    if 'datasets.describe' in request.names and 'experiments.data_profile' in offer.eligible:
+        request.add('queries', '标注完成须核对保存状态和已有草稿。仅声明完成时只建议下一步。建稿前核对范围，保留已有方案。训练摘要用 experiments.draft_get 空参，推理用 inference，归档用 results。')
+    if 'datasets.describe' in request.names and 'experiments.data_profile' in request.names:
         request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，可与 datasets.list 同批核对。'
                     'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
                     'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
@@ -180,6 +175,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         options = {}
         if planning and context_pending and not business_started and not (single and single.context.image_read_only):
             eligible, preferred = planning.candidates(facts)
+            if not reads.issues and any(key[0]=='workspace.current' for key in reads.answers):
+                # A real imported batch now has a verified workspace receipt.
+                # Offer the preview, never a start/save capability.
+                if (planning.intake.get('stage') == 'imported' and planning.intake.get('imported_ids')
+                        and not planning.task and 'automatic.plan' in eligible):
+                    preferred.add('automatic.plan')
             options = dict(planning=eligible, preferred=preferred, expanded='annotation' in enabled_kits)
             if planning.sam_transfer:
                 return ToolOffer(tools, (), only={'automatic.plan'}, **options)
@@ -202,6 +203,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 active.add('inference')
         offer = ToolOffer(tools, active | context.kits, groups,
                           blocked=blocked, only=only, **options)
+        if ('csv_draft' in context.reasons and 'inputs' not in enabled_groups and not context.paths
+                and not catalogue_seen and not any(key[0]=='experiments.tables_list' for key in reads.answers)):
+            # Frozen CSV training snapshots are internal NPZ files, not new user attachments.
+            offer.names.difference_update({'experiments.archive_split','experiments.input_inspect'})
+            if not facts.workflow.intake:
+                offer.names.discard('experiments.workspace_training_prepare')
         # A verified form already has a focused result kit, workspace and task reads.
         # Expanding another kit restores the general cross-workflow queries.
         focused_form = context.form and offer.kits == {'results'}
@@ -210,6 +217,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             offer.names.update(offer.eligible & {'experiments.data_profile'})
             if facts.workflow.has_project_tables:
                 offer.names.update(offer.eligible & {'experiments.tables_list'})
+            if (not reads.issues and 'experiments.sampling_draft' in offer.eligible
+                    and any(type(result.get(key)) is int and result[key] > 0
+                            for result in reads.cache.values() for key in ('saved', 'annotated_count'))):
+                offer.names.add('experiments.sampling_draft')
         return offer
 
     def expand(target):
@@ -754,7 +765,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if recovering_edit or range_options or revision_retry:
                     edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
                     offer.names = {edits.UPDATE}
-                offered_tools = offer.snapshot(workspace_parameters=bool(single and single.context.workspace_revision is not None))
+                table_bound = bool(single and not single.context.paths and 'draft' not in enabled_groups
+                                   and (facts.workflow.training_document or {}).get('csv_selection'))
+                offered_tools = offer.snapshot(
+                    workspace_parameters=bool(single and single.context.workspace_revision is not None),
+                    table_bound=table_bound,
+                    empty_pipeline=bool(table_bound and not facts.workflow.training_document.get('preprocessing')))
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
@@ -814,12 +830,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if prepared and not selected and not prepared_text_retry and edits.UPDATE in offer.names:
                     # The model requested further configuration. Text alone has no write receipt.
                     prepared_text_retry = True
-                    correction = (f"只有建稿回执，修订 {prepared[1]['revision']}。尚未应用后续配置。"
+                    correction = (f"已核实草稿修订 {prepared[1]['revision']}。尚未应用后续配置。"
                                   "如原请求已给出参数，请用 draft_update 一次提交。缺少必要信息则停止。")
                     continue
                 if prepared and (not selected or not selected <= offer.names or
                                  (len(reply.tool_calls) != 1 and not lookup and not selected & observations.READS)):
-                    yield from prepared_card('已建稿，未收到可应用的后续参数。请核对当前草稿。')
+                    yield from prepared_card('已核实草稿，未收到可应用的后续参数。请核对当前草稿。')
                     return
                 if recovering_edit or ((range_options or revision_retry) and reply.tool_calls):
                     edits.require(len(reply.tool_calls) == 1 and selected == {edits.UPDATE}, edits.NO_PROPOSAL)
@@ -1399,7 +1415,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if error and error.code in SOURCE_ERRORS and effect is Effect.READ:
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if (not error and single and single.context.edit and not continuation
-                        and call['name'] in {'experiments.csv_training_prepare', 'experiments.workspace_training_prepare'}
+                        and call['name'] in edits.CONTINUABLE
                         and call['arguments'].get('continue_planning') is True):
                     # The prior write stays accounted for. Pin only its verified result, never a
                     # later replacement. The next edit must pass the full request checks again.
@@ -1408,7 +1424,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     single.context.initial_training = pinned
                     single.context.edit = None
                     prepared = call, result
-                    correction = f"建稿已完成，修订 {result['revision']}。继续原请求的配置，不重建、不启动训练。"
+                    correction = f"已核实训练草稿修订 {result['revision']}。只继续原请求的配置，不重建、不启动训练。"
                     break
                 if single and (yield from present(single.after_tool(
                         call, result, error, last=index==len(calls)-1, turn=turn_id, note=model_note, check=check_request))):

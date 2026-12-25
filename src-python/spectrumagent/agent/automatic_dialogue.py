@@ -130,9 +130,10 @@ def progress(service,sid,*,request_id=None):
 
 def present_progress(service, sid, epoch, row):
     if row:
-        from .automatic_chat import ready_images
-        if row.get('ready') and row['status'] not in ACTIVE:
-            row = dict(row,images=ready_images(service,sid,row))
+        from .automatic_chat import review_images
+        if (row.get('ready') or row.get('empty')) and row['status'] not in ACTIVE:
+            ready, missing, saved_count = review_images(service,sid,row)
+            row = dict(row, images=ready, missing_images=missing, review_saved=saved_count)
         state = service.annotation_dialogue.get(sid) or session_state(service,sid)
         control = state.control
         if control and control[0]==row['job_ref']:
@@ -329,7 +330,7 @@ PARAMETERS = {
 }
 
 
-PARAMETER_NAMES = {'minimum': '最小面积|最小区域|最小像素', 'radius': '内缩|半径',
+PARAMETER_NAMES = {'minimum': '最小面积|最小区域|最小像素', 'radius': '内缩|半径|剪边|去边|裁边',
                    'density': '搜索密度|每边点数'}
 
 
@@ -605,7 +606,7 @@ def preview(turn,args):
         raise invalid('请先选方案，例如“自动筛选单波段阈值，剪边 2 像素”。')
     if draft and turn.before.data.get('sam') and args.operation not in ('start','defaults'):
         raise invalid('此方案已绑定试算参数。要改内缩或面积请先继续试算，再指定要用的方案。')
-    if not draft and args.operation == 'adjust' and args.model_fields_set & PARAMETERS.keys():
+    if not draft and not args.method and args.operation == 'adjust' and args.model_fields_set & PARAMETERS.keys():
         if not re.search('标注|分割|SAM|单波段', text, re.I):
             raise invalid('没有有效的自动标注方案。请先选择范围并重新预览。')
     config = configuration(turn,args,draft)

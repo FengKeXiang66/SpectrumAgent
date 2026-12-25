@@ -120,17 +120,27 @@ def test_http_local_dialogue(application,tmp_path,monkeypatch):
 def test_file_picker_dedup_and_numeric_folders(application,tmp_path):
     images,_=source(tmp_path,3)
     folder=images.rename(tmp_path/'01')
-    _,send=session(application)
+    # This scenario checks local routing, with no model configured.
+    from test_experiment_conversation import machine_for
+    sid,_=session(application)
+    def send(text):
+        events = list(machine_for(application, sid, None).message(content=text))
+        assert events[-1][0]=='done',events
+        return events[-1][1],events
     assert send('导入数据')[0]['data_intake']['stage']=='need_images'
     selected=' '.join(f'"{folder / name}"' for name in ('plastic1.dat','plastic0.hdr','plastic1.hdr'))
-    reply=send('原图位置为 '+selected)[0]
+    preview=send('原图位置为 '+selected)[0]['data_intake']
+    assert preview['stage']=='choose_mode' and preview['imported_count']==0
+    reply=send('只导原图')[0]
     assert reply['data_intake']['imported_count']==2, reply
     assert '只有编号' in send('建议标签')[0]['content']
     assert '1 个标签，匹配 2 张' in send('按文件夹分类')[0]['content']
     with connect_database(application.state.experiments.paths.database) as db:
         assert not db.execute('select name from label').fetchall()
     assert send('再导一批')[0]['data_intake']['stage']=='need_images'
-    reply=send(str(folder/'plastic2.hdr'))[0]
+    preview=send(str(folder/'plastic2.hdr'))[0]['data_intake']
+    assert preview['stage']=='choose_mode' and preview['imported_count']==0
+    reply=send('只导原图')[0]
     assert reply['data_intake']['imported_count']==1,reply
     assert application.state.dataset_registry.catalog()['total']==3
 

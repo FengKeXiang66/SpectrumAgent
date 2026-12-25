@@ -64,17 +64,21 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     </fieldset>;
     if (card.chat_method) return <fieldset className="draft-review" aria-label="核对自动标注方案" disabled={disabled}>
       <strong>{card.note}</strong>
-      <p>{lines.join(' · ')}</p>
-      {card.chat_method==='screen' && <p>逐图选择波段。检测到多个相似目标时，会过滤大小或形状异常的区域，请核对结果。</p>}
+      <p>{[lines[0],lines[1],lines.at(-1)].filter(Boolean).join(' · ')}</p>
       {!!card.issues?.length && <details open={card.blocked}><summary>查看跳过原因</summary>
         {card.issues.map((issue,i)=><p key={i}>{issue}</p>)}</details>}
       <div className="work-actions">
         <label>向内剪边 <select value={card.trim} onChange={e=>card_ref && send({kind:'annotation_card',operation:'trim',card_ref,radius:Number(e.target.value)})}>
           {Array.from({length:11},(_,n)=><option key={n} value={n}>{n?n+' 像素':'不剪边'}</option>)}
         </select></label>
+        <label>最小区域 <select value={card.minimum} onChange={e=>void session.request({content:'最小区域 '+e.target.value+' 像素'},{preserveComposer:true})}>
+          {[...new Set([4,8,16,32,64,128,256,card.minimum??16])].sort((a,b)=>a-b)
+            .map(n=><option key={n} value={n}>{n} 像素</option>)}
+        </select></label>
         {scope}
       </div>
-      <small>剪边只收缩标注轮廓，保留原图。细小目标建议少剪或不剪。</small>
+      <small>细小目标建议少剪或不剪。剪边不改变原图。</small>
+      {card.chat_method==='screen' && <p>{lines[2]}</p>}
       <details className="intake-more">
         <summary>换方案或调整目标</summary>
         <div className="work-actions">{methods}</div>
@@ -83,7 +87,8 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
           {card.chat_method==='screen' && ([['bright','亮目标'],['dark','暗目标'],['auto','自动判断明暗']] as const).map(([op,t])=>
             <button key={t} onClick={()=>act(op)}>{t}</button>)}
         </div>
-        <p>还可以说“最小区域 16 像素”或“整批标为 黄芪”。</p>
+        {card.chat_method==='screen' && <p>检测到多个相似目标时，会过滤大小或形状异常的区域。</p>}
+        <p>也可以说“整批标为 黄芪”或指定最小区域大小。</p>
       </details>
       <div className="work-actions">
         {!card.blocked && <button className="draft-primary" onClick={()=>act(operation)}>{action}</button>}

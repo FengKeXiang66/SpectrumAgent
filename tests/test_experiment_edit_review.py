@@ -292,7 +292,12 @@ def test_invalid_call_cannot_write_or_create_a_receipt(training, failure):
     if failure == 'multiple':
         call.tool_calls.extend(tool('experiments.draft_cancel', {}).tool_calls)
     events = run(app, owner, RANGE, ScriptedModel(call))
-    assert events[-1][0] == 'clarify' and not steps(events) and not reviews(app, owner), events
+    if failure == 'multiple':
+        # A mixed cancellation violates the protocol before validating any edit.
+        assert events[-1][0] == 'error' and events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL', events
+    else:
+        assert events[-1][0] == 'clarify', events
+    assert not steps(events) and not reviews(app, owner), events
     assert base._read(owner) == before
 
 

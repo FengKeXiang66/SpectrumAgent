@@ -27,7 +27,7 @@ INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或�
 
 INFERENCE_EDIT = """仅用户明确要编辑正式推理草稿时用 experiments.inference_update 增量保存已知项。试算、比较、选字母、未要求生效均不得更新或应用旧建议，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
 NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
-ENVI 用 HDR 或目录，无需 ROI；ROI 区域取谱（region_mean、region_median、eroded_mean）模型同样支持 ENVI 整图及子区域逐像元（1×1）染色推理。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立；ENVI 的 wavelength_unit、mapping_window_nm、nearest_tolerance_nm、quality、foreground 全部放在 input 对象内，工具顶层只放 expected_revision、model_id、input、reset、advice，不要把映射、质量或前景字段放到顶层。例如补全映射与质量：{"expected_revision":2,"model_id":"<模型编号>","input":{"kind":"envi","source_refs":["I1"],"wavelength_unit":"nm","mapping_window_nm":5,"nearest_tolerance_nm":2,"quality":{"min_mean":0,"min_std":0,"max_zero_fraction":1,"saturation":null}}}。关闭前景筛选省略 foreground（默认关闭），启用时在 input.foreground 传 mode=brightness_edges 及完整参数，不加 enabled 等未声明字段。子区域推理传 region：继承模型空间分界线留出侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
+ENVI 用 HDR 或目录，无需 ROI；ROI 区域取谱（region_mean、region_median、eroded_mean）模型同样支持 ENVI 整图及子区域逐像元（1×1）染色推理。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立；ENVI 的 wavelength_unit、mapping_window_nm、nearest_tolerance_nm、quality、foreground 全部放在 input 对象内，工具顶层只放 expected_revision、model_id、input、reset、advice，不要把映射、质量或前景字段放到顶层。例如补全映射与质量：{"expected_revision":2,"model_id":"<模型编号>","input":{"kind":"envi","source_refs":["I1"],"wavelength_unit":"nm","mapping_window_nm":5,"nearest_tolerance_nm":2,"quality":{"min_mean":0,"min_std":0,"max_zero_fraction":1,"saturation":null}}}。明确关闭或不启用前景筛选须传 input.foreground={"mode":"none"}。未提及才省略，可能沿用已有配置或进入探查，不能称为默认关闭。启用时在 input.foreground 传 mode=brightness_edges 及完整参数，不加 enabled 等未声明字段。子区域推理传 region：继承模型空间分界线留出侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
 RESULTS_PROMPT = """用 experiments.explain_result 核对事实。topic=result 解释成绩、过拟合或训练测试差异，不必先打开报告。可省略当前 experiment_id，不能用 experiment_task_id 替代。按指标原名和数值回答，Macro-F1 不等于准确率，分类混淆行是真值，counts 按 labels 顺序。回归比较 R²、RMSE、MAE、Bias、RPD，残差为预测减实测，正 Bias 表示平均高估。分数不能单独证明原因。
 topic=coefficients 查 PLS 系数/VIP、随机森林重要性或线性 SVM 权重，RBF SVR 与 1D-CNN 无直接线性波段权重。topic=inference 追溯上次推理时省略 experiment_id，依该次 model_id、training_method 和核实候选解释，勿用最新实验或草稿替代。效果看覆盖率、类别分布和排除原因，无真值不报准确率，不用训练分数替代。"""
@@ -98,7 +98,7 @@ def _draft(request, facts):
 
 def _sampling(request):
     names, add = request.names, request.add
-    add('sampling', '采样导出与训练取谱分开。外部来源绑定已核对的 S 引用和用途，不能借用工作台图片编号。')
+    add('sampling', '采样导出与训练取谱分开。外部来源绑定已核对的 S 引用和用途，不能借用工作台图片编号。工作台或外部配对的逐区域实测值用 target_kind=regression，仅在本地审阅卡填写。')
     if 'experiments.sampling_draft' in names:
         add('sampling.card', '每次要求提取、采样或重设都用 experiments.sampling_draft 打开新卡。续改继承审阅卡，仅传变化项。首次参数不全可传 {}，默认全部已保存标注，指定图片先核对 ID。外部 ENVI 与 JSON 用 image_refs/annotation_refs。1×1 用 stride，3×3/5×5 用 patch_mean 和 patch_size，每区域一条用 region_mean、region_median 或 eroded_mean，每区域 K 条用 region_cluster 和 n_clusters。提示在卡片调整方式并确认执行。')
     if 'experiments.pairing_preview' in names:
@@ -151,6 +151,8 @@ def _inference(request, context):
             add('inference.edit', '当前推理草稿已执行或已关闭为只读。若用户要求修改、继承或新建推理方案，调用 experiments.inference_update 展示带「新建推理方案」入口的推理方案卡（不会改动已执行记录），或提示用户点击/回复「新建推理方案」。')
         else:
             add('inference.edit', INFERENCE_EDIT)
+            if context.paths:
+                add('inference.prepare', '用户明确要用指定模型对所附输入建稿或推理时，核对本轮 I 引用后，已知项直接用 experiments.inference_update 建稿。没有草稿不妨碍建稿。目录默认按整目录核对，不追问导出模式，不提交推理。仅询问或试算时不建稿。')
             if context.projected and context.paths:
                 add('inference.binding', '本轮 I 引用尚未保存，直接更新时 expected_revision 用绑定后的 input_revision。')
     if 'experiments.inference_cancel' in names:
@@ -182,15 +184,18 @@ def rules(request, context, facts):
         add('edit', '普通训练方案修改（含多参数组合修改）直接调用 experiments.draft_update 原子更新，无需额外预检。提问、比较和假设只查询。仅当用户明确要求先预览时才用预览工具。服务端核对授权后直接应用普通草稿修改，按真实回执说明是否生效；关闭/重置草稿等高影响操作按系统提示确认。禁止自行编造草稿修改确认口令。正式训练、寻优和推理另行确认。')
     if groups & {'draft', 'workspace', 'study', 'inputs'}:
         add('isolation', 'test_usage 要区分 independent_test 和 development_regression；仅当用户明确不设测试集、只训练拟合导出模型时才设 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
-    if 'inputs' in groups:
+    if 'inputs' in groups and names & {'experiments.csv_probe', 'experiments.csv_training_prepare',
+            'experiments.workspace_training_prepare', 'experiments.csv_split', 'experiments.archive_split',
+            'experiments.csv_import_draft', 'experiments.data_profile', 'experiments.input_inspect'}:
         _inputs(request, context)
-    if 'workspace' in groups:
+    if 'workspace' in groups and names & {IMAGE_PREVIEW, 'experiments.workspace_split'}:
         _workspace(request, context, facts)
     if 'draft' in groups:
         _draft(request, facts)
-    if 'sampling' in groups:
+    if names & {'experiments.sampling_draft', 'experiments.pairing_preview',
+            'experiments.group_split_preview', 'experiments.paired_training_prepare'}:
         _sampling(request)
-    if 'study' in groups:
+    if 'study' in groups and any(name.startswith('experiments.study_') for name in names):
         _study(request)
     if 'results' in kits:
         _results(request)

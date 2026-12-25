@@ -44,7 +44,12 @@ def admit(db,sid,rid,body,service):
                 AND NOT EXISTS(SELECT 1 FROM agent_request_progress z JOIN agent_session_request a USING(session_id,request_id)
                     WHERE z.session_id=r.session_id AND z.root=COALESCE(p.root,r.request_id)
                     AND z.request_id<>z.root AND a.status='completed') LIMIT 2""",(sid,)).fetchall()
-            if len(candidates)==1:
+            # Do not resume an unrelated failure over a newer dialogue.
+            last = db.execute("""SELECT COALESCE(p.root,r.request_id),r.status
+                FROM agent_session_request r LEFT JOIN agent_request_progress p USING(session_id,request_id)
+                WHERE r.session_id=? AND r.request_id<>? ORDER BY r.rowid DESC LIMIT 1""",
+                (sid,rid)).fetchone()
+            if len(candidates)==1 and last and last[0]==candidates[0][0] and last[1] in ('failed','interrupted'):
                 root = candidates[0][0]
     db.execute('INSERT INTO agent_request_progress(session_id,request_id,root,scope_hash) VALUES(?,?,?,?)',
                (sid,rid,root,scope_hash(db,sid,service)))
@@ -65,7 +70,7 @@ def checkpoint(machine,phase,*,stamp=None,row=None,bindings=None,facts=None):
     with connect_database(machine.store.database) as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute("""UPDATE agent_request_progress SET phase=?,stamp=COALESCE(?,stamp)
-            WHERE session_id=? AND request_id=? AND phase<>'draft' AND (phase<>'acting' OR ?='acting')""",
+            WHERE session_id=? AND request_id=? AND phase NOT IN ('draft','sampling') AND (phase<>'acting' OR ?='acting')""",
             (phase,stamp,machine.session_id,request,phase))
         if row:
             db.execute('INSERT INTO agent_request_read VALUES(?,?,?,?)',(machine.session_id,request,row['id'],json.dumps(saved)))
@@ -119,6 +124,76 @@ def verify_handoff(db,tools,text):
     require(match and match[0]==scope_hash(db,tools.session_id,tools.service) and match[1]==tools.handoff_stamp)
 
 
+def sampling_status(db, sid, stamp):
+    """Read only the current review, without projecting its token, targets or local files."""
+    row = db.execute("""SELECT json_extract(state_json,'$.card.review_token'),
+        json_extract(state_json,'$.card.status') FROM sampling_review WHERE session_id=?""", (sid,)).fetchone()
+    if row and row[0] and observations.digest(['sampling', row[0]]) == stamp:
+        return row[1]
+
+
+def sampling_context(db, sid, service):
+    """Join a prior goal to a live sampling review. No capability leaves the service."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sampling_review'").fetchone():
+        return
+    row = db.execute("""SELECT p.stamp,p.scope_hash,e.payload_json,r.status,
+            json_extract(s.state_json,'$.card.table_id'),e.seq
+        FROM agent_request_progress p JOIN agent_session_request r USING(session_id,request_id)
+        JOIN agent_session_event e USING(session_id,request_id)
+        JOIN sampling_review s USING(session_id)
+        WHERE p.session_id=? AND p.phase='sampling' AND p.stopped=0 AND e.kind='user'
+          AND r.input_kind='content' AND r.status<>'running' AND e.origin='live'
+        ORDER BY e.seq DESC LIMIT 1""", (sid,)).fetchone()
+    if not row or row[1] != scope_hash(db,sid,service):
+        return
+    state = sampling_status(db,sid,row[0])
+    if state not in ('review','running','succeeded','failed'):
+        return
+    receipt = dict(domain='sampling', status=state, request_status=row[3],
+                   next={'review':'await_user_review','running':'wait_for_task',
+                         'failed':'check_project_tables','succeeded':'verify_table'}[state])
+    if state=='succeeded':
+        table = db.execute("""SELECT t.id FROM spectral_table t JOIN agent_session s
+            ON t.project_id=s.project_id WHERE s.id=? AND t.id=?""", (sid,row[4])).fetchone()
+        if not table:
+            return
+        current = db.execute("""SELECT json_extract(document_json,'$.csv_selection.table_id')
+            FROM experiment_dialogue WHERE session_id=?""", (sid,)).fetchone()
+        if current and current[0]==table[0]:
+            return
+        if db.execute("""SELECT 1 FROM agent_session_event WHERE session_id=? AND seq>?
+                AND kind='step' AND json_extract(payload_json,'$.status')='ok'
+                AND json_extract(payload_json,'$.tool')='experiments.csv_training_prepare'
+                AND json_extract(payload_json,'$.result_summary.table_id')=?""",(sid,row[5],table[0])).fetchone():
+            return
+        receipt['table_id'] = table[0]
+    return json.loads(row[2]), receipt
+
+
+SAMPLING_NOTES = {
+    'review':'已核实采样方案待确认，请在当前卡片核对。',
+    'running':'采样正在执行，请查看任务进度。',
+    'succeeded':'采样已完成，请核对项目光谱表后继续。',
+    'failed':'采样任务已中断或失败，请先核对项目光谱表。',
+}
+
+
+def interrupted_receipt(db, sid, request, service):
+    """A committed checkpoint can precede the first visible step."""
+    row = db.execute("""SELECT phase,stamp,revision,scope_hash FROM agent_request_progress
+        WHERE session_id=? AND request_id=? AND phase IN ('sampling','draft')""", (sid,request)).fetchone()
+    if not row or row[3] != scope_hash(db,sid,service):
+        return
+    if row[0] == 'sampling':
+        status = sampling_status(db,sid,row[1])
+        if status in SAMPLING_NOTES:
+            return done(SAMPLING_NOTES[status]+'本次没有重新开卡或执行采样。', ask=status in ('review','failed'))
+    elif row[2] is not None:
+        current = db.execute("SELECT revision FROM experiment_dialogue WHERE session_id=?", (sid,)).fetchone()
+        if current and current[0] >= row[2]:
+            return done(f'原请求已核实训练草稿第 {row[2]} 版，当前第 {current[0]} 版。请核对当前方案，未重新执行。')
+
+
 def restore(machine,history):
     from .training_handoff import configuration, intent, respond as handoff
     from .session_facts import machine_facts
@@ -135,6 +210,7 @@ def restore(machine,history):
         events = [(kind,json.loads(raw)) for kind,raw in db.execute("""SELECT kind,payload_json FROM agent_session_event
             WHERE session_id=? AND request_id=? AND origin='live' ORDER BY seq""",(sid,root))]
         changed = original['scope_hash'] and original['scope_hash']!=scope_hash(db,sid,tools.service)
+        sampling = sampling_status(db, sid, original['stamp']) if original['phase']=='sampling' else None
         draft = db.execute("""SELECT revision FROM agent_request_progress WHERE session_id=? AND root=?
             AND phase='draft' ORDER BY rowid LIMIT 1""",(sid,root)).fetchone()
         record = tools.experiment_dialogue._read(sid,db) if draft and not tools.work else None
@@ -147,6 +223,10 @@ def restore(machine,history):
         return
     tools.recovery_root = root
     route_trace.observation('restore',reason='restore',conclusion=original['status'])
+    if original['phase']=='sampling':
+        yield done(SAMPLING_NOTES.get(sampling, '原采样卡已变化，请核对当前方案。')+'本次没有重新开卡或执行采样。',
+                   ask=sampling not in ('running','succeeded'))
+        return
     if draft:
         note = configuration(record) if record and record['revision']==draft[0] else '当前草稿已变化，保留后续修改。'
         yield done(f'已核实原请求写入第 {draft[0]} 版。'+note+'本次没有再次建稿或启动训练。')

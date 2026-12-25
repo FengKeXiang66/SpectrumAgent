@@ -145,3 +145,17 @@ def test_latest_restart_choice_and_viewing_results_preserve_old_run(application,
         assert db.execute('SELECT count(*) FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()[0] == 0
     assert dialogue.read(owner) == before
     assert files(dialogue, model, run) == artifacts
+
+
+def test_projected_inference_revision_conflict_reports_latest():
+    from spectrumagent.agent.experiment_context import ExperimentContext
+    from spectrumagent.data.validation import safe_error
+
+    context = object.__new__(ExperimentContext)
+    context.image_read_only = False
+    context.captured = set()
+    context.projected = {'revision': 1, 'sources': {'I1': 'x'}, 'document': {'model_id': 'm'}}
+    with pytest.raises(DataError) as failure:
+        ExperimentContext.bind(context, 'experiments.inference_update', {'expected_revision': 0})
+    assert failure.value.code == 'INFERENCE_DRAFT_CONFLICT'
+    assert safe_error(failure.value)['latest_revision'] == 1
