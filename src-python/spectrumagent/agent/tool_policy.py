@@ -332,6 +332,33 @@ READ_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.count_as == 
 NUMERICAL_RUNS = frozenset(name for name, p in V2_POLICIES.items() if p.numerical)
 
 
+def call_effect(call) -> Effect:
+    """Evaluate a raw model tool call against its dynamic ToolPolicy without static read assumptions."""
+    import json
+
+    policy = V2_POLICIES.get(call.name)
+    if policy is None:
+        return Effect.WRITE
+    if policy.count_as == "read" and call.name != "experiments.workspace_split_preview":
+        return Effect.READ
+    try:
+        args = json.loads(call.arguments_json) if isinstance(call.arguments_json, str) else call.arguments_json
+    except ValueError:
+        return Effect.WRITE
+    if not isinstance(args, dict):
+        return Effect.WRITE
+    if policy.count_as == "task" and "action" not in args:
+        return Effect.CONTROL
+    return policy.effect(args)
+
+
+def call_is_read_only(call, *, exclude=()) -> bool:
+    """True only when the call is outside excluded reads and its dynamic effect never writes."""
+    if call.name in exclude or call.name not in V2_POLICIES:
+        return False
+    return not call_effect(call).writes
+
+
 def validated_arguments(tools, name, raw):
     """Share the wire representation across dispatch, scope checks and replay keys."""
     model = tools.validate(name, raw)

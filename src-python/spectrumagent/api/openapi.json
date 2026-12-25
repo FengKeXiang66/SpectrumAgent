@@ -15841,7 +15841,8 @@
                       "update",
                       "insert",
                       "remove",
-                      "append"
+                      "append",
+                      "move"
                     ],
                     "title": "Action",
                     "type": "string"
@@ -15858,6 +15859,19 @@
                       }
                     ],
                     "title": "Index"
+                  },
+                  "to_index": {
+                    "anyOf": [
+                      {
+                        "description": "仅 move 使用，目标步骤序号（从 1 开始）",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "To Index"
                   },
                   "step": {
                     "anyOf": [

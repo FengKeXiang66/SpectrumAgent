@@ -56,6 +56,14 @@ class StudySpec(InputModel):
     sample_mode: Literal['IMAGE', 'MAPPED', 'MIXED'] | None = None
     sample_minimum_valid: Annotated[int, Field(ge=1, le=1000000)] | None = None
 
+    @model_validator(mode='before')
+    @classmethod
+    def reject_training_extraction_fields(cls, data):
+        if isinstance(data, dict) and data.keys() & {'sampling_stride', 'max_per_class', 'sampling_seed'}:
+            raise ValueError('采样步长、每类上限和抽样种子需要在训练方案中修改，寻优会继承这些设置。'
+                             '寻优本身支持通过 sampling 单独调整取谱方式（pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit）。')
+        return data
+
 
 class ArchiveInput(InputModel):
     kind: Literal["npz"]

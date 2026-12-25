@@ -545,8 +545,9 @@ def dispatch(machine, action):
         ref = 'training' if category == 'entry' else action.get('study_preview_id') or action.get('study_id')
         target = next((n.target for n in subjects(facts) if n.target.domain == domain
                        and n.target.kind == category and (ref is None or ref == n.target.reference)), None)
+        explicit_revision = action.get('revision')
         if target:
-            if action.get('revision') is not None and action['revision'] != target.revision:
+            if explicit_revision is not None and explicit_revision != target.revision:
                 return _answer(machine, content, '原修订已变化，请重新查看对应方案。')
             gate = decide(facts, operation, target)
             if gate.phase in ('blocked', 'needs_input', 'choose'):
@@ -555,12 +556,13 @@ def dispatch(machine, action):
                 action = {**action, 'revision': target.revision}
                 if domain == 'study':
                     action['study_preview_id'] = target.reference
-        elif not (kind == 'study_adopt' or kind == 'experiment_resume' and action.get('revision') is None):
+        elif not (kind == 'study_adopt' or kind == 'experiment_resume' and explicit_revision is None):
             return _answer(machine, content, '原方案已变化或关闭，请核对当前卡片。')
         if kind in ('experiment_resume', 'study_adopt'):
             from .workflow import generate
             from .experiment_authorization import RESUME, ADOPT
-            edit = (RESUME, {'revision': action.get('revision')}) if kind == 'experiment_resume' else (ADOPT, {
+            resume_args = {'revision': explicit_revision} if explicit_revision is not None else {}
+            edit = (RESUME, resume_args) if kind == 'experiment_resume' else (ADOPT, {
                 'study_id': action['study_id'], 'candidate_id': action.get('candidate_id')})
             return generate(machine, content=content, edit_action=edit)
         # Older Study archives are outside the live window. Their exact ID

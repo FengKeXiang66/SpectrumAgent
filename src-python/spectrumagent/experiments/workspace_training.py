@@ -420,7 +420,7 @@ def _partition(original, selected, plans, *, no_test=False):
 def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
-    if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
+    if dialogue.tasks.active(owner) or dialogue.study.has_active(owner) or (record and record['run_status'] == 'running'):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
     if record is not original and not record['document'].get('workspace_selection'):
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
@@ -456,8 +456,10 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     else:
         used = workspace_evidence.history_for_goal(dialogue.database, source_doc, goal)
         document, details, reason = image_plan(source_doc, selected, goal=goal, exposed=used)
-        if document and details['audit']['band_tuned'] and not document.get('development_only'):
-            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '请在预览中明确确认开发用途。')
+        if (document and details['audit']['band_tuned']
+                and source_doc.get('test_usage') == 'independent_test'
+                and not source_doc.get('development_only')):
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
         if reason:
             if details.get('alternatives'):
                 reason += '请先预览，核对冲突组和可选的测试图片。'

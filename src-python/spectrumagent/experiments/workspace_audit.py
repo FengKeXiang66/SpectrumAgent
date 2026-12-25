@@ -163,6 +163,70 @@ def audit(document, *, exposed=()):
                 mapping_version=document.get('mapping_version', 0))
 
 
+def brief_notices(report, document=None):
+    """Concise, user-facing risk notices for the main draft card without internal audit jargon."""
+    if not report:
+        return []
+    notices = []
+    has_test = bool((document or {}).get('test')) if document is not None else bool(
+        (report.get('counts') or {}).get('test', {}).get('images'))
+    no_test = not has_test and (document or {}).get('test_usage') == 'none'
+    if report.get('protected'):
+        notices.append('部分图片已封存或已用于独立测试，不能参与训练或开发验证，请调整划分。')
+    if not report.get('shared') and not no_test:
+        conflicts = report.get('conflicts') or []
+        if report.get('shared_objects') or any(c.get('kind') == 'object' for c in conflicts):
+            notices.append('发现相同实物同时进入训练集和测试集，请调整划分。')
+        elif any(c.get('kind') == 'source' for c in conflicts):
+            notices.append('发现重复数据来源同时进入训练集和测试集，请调整划分。')
+        elif report.get('crossed'):
+            notices.append('发现关联组跨训练集和测试集，请调整划分。')
+    if (report.get('missing') or {}).get('train'):
+        notices.append('训练集缺少部分类别，请将对应类别留在训练集中。')
+    if report.get('shared'):
+        notices.append('仅训练定型，本次不产生留出测试成绩。' if no_test
+                       else '训练与测试共用原图，本次仅作探索性验证。')
+    elif no_test:
+        notices.append('仅训练定型，本次不产生留出测试成绩。')
+    if has_test and (report.get('band_tuned') or report.get('exposed')):
+        notices.append('部分测试数据已参与开发，本次结果仅作开发验证。')
+    if report.get('unknown'):
+        notices.append('未提供完整实物编号，暂无法验证实物独立性。')
+    if report.get('goal') == 'batch' and report.get('no_batch'):
+        notices.append('按批次隔离缺少完整采集批次编号，请补齐后再做跨批次验证。')
+    if has_test and (report.get('missing') or {}).get('test'):
+        notices.append('测试集缺少部分类别，指标仅反映已覆盖类别。')
+    return list(dict.fromkeys(notices))
+
+
+def independence_detail(report):
+    """Detailed independence breakdown kept inside a collapsible section unless requested."""
+    if not report:
+        return ''
+    counts = report.get('counts') or {}
+    goal = '实物及批次隔离' if report.get('goal') == 'batch' else '实物隔离'
+    level = {'blocked': '存在阻断冲突', 'high': '仅作探索/开发验证', 'unknown': '独立性未验证',
+             'warning': '有限制', 'low': '未发现跨组泄漏'}.get(report.get('level'), '已检查')
+    lines = [f'检查结论：{level}（{goal}）']
+    if train := counts.get('train'):
+        lines.append(f"训练侧：{train.get('images', 0)} 图 · {train.get('objects', 0)} 实物 · {train.get('batches', 0)} 批次")
+    if test := counts.get('test'):
+        lines.append(f"测试侧：{test.get('images', 0)} 图 · {test.get('objects', 0)} 实物 · {test.get('batches', 0)} 批次")
+    if unknown := report.get('unknown'):
+        lines.append('缺少实物编号：图片 ' + '、'.join(map(str, unknown[:16])) + ('…' if len(unknown) > 16 else ''))
+    if no_batch := report.get('no_batch'):
+        lines.append('缺少批次编号：图片 ' + '、'.join(map(str, no_batch[:16])) + ('…' if len(no_batch) > 16 else ''))
+    if crossed := report.get('crossed'):
+        lines.append('跨侧关联组：' + ' / '.join('、'.join(map(str, group)) for group in crossed[:8]))
+    if exposed := sorted(set(report.get('band_tuned') or []) | set(report.get('exposed') or [])):
+        lines.append('已参与开发/调参的图片：' + '、'.join(map(str, exposed[:16])))
+    if protected := report.get('protected'):
+        lines.append('已封存测试图片：' + '、'.join(map(str, protected[:16])))
+    if summary := report.get('summary'):
+        lines.append('完整说明：' + summary)
+    return '\n'.join(lines)
+
+
 def refresh(document, *, exposed=()):
     result = audit(document, exposed=exposed)
     document['workspace_audit'] = result

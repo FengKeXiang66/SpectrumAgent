@@ -6,7 +6,7 @@ from spectrumagent.data import DataError
 from .execution import RequestCancelled
 from .workflow_rules import receipt_outcome, task_phase, training_editable
 from .llm import _json
-from spectrumagent.experiments.conversation import CONFIRM, PARAMETER_EDIT, PATHS
+from spectrumagent.experiments.conversation import CONFIRM, PATHS
 from spectrumagent.experiments.inputs import split_check_text
 
 
@@ -167,10 +167,6 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
     return '\n'.join(lines)
 
 
-
-def validate_preprocessing_edit(dialogue, session, safe_content, calls):
-    """Leave preprocessing edit shape to the planner and typed DraftUpdate schema."""
-    return None
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False,
              confirmation=None, confirmation_question=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,

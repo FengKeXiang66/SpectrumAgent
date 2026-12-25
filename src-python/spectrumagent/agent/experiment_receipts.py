@@ -110,11 +110,16 @@ class ExperimentReceipts:
         if error:
             if name == 'experiments.workspace_split' and error.code in {
                     'INVALID_SPLIT', 'EXPERIMENT_INPUT_CHANGED', 'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
-                yield Reply(result['detail'], True)
+                yield Reply(self.context.redact(result['detail']), True)
             elif error.code == 'STUDY_PREPARE_INVALID':
                 detail = '\n\n'.join(dict.fromkeys(filter(None,
                     (error.payload.detail, call['arguments'].get('advice'), note))))
                 yield from self.study_rejected(detail)
+            elif name == 'experiments.draft_update' and error.code in {
+                    'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID',
+                    'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
+                    'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
+                yield Reply(self.context.redact(detail), True)
             elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
                           'experiments.study_cancel', 'experiments.inference_cancel',
                           'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
@@ -177,10 +182,11 @@ class ExperimentReceipts:
             answer = '\n\n'.join(filter(None, (answer, summary.get('inference_advice'), note)))
             return 'experiments.inference_draft_cancelled' if cancelled else None, {}, answer, False
         if name == 'experiments.study_cancel':
+            from .workflow_rules import training_editable
             cancelled = summary['cancelled_preview']
             notice = '已取消待确认的寻优方案。' if cancelled else '当前没有待确认的寻优预览。'
             record = self.dialogue._read(self.owner) if cancelled else None
-            if not (record and record['active'] and record['run_status'] == 'idle' and record['document']):
+            if not (record and training_editable(record) and record['document']):
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',

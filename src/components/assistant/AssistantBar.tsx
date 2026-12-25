@@ -105,6 +105,8 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
   const revision = card.draft_revision;
   const folds = card.study_folds;
   const changes = typeof card.draft_changes==='string' ? card.draft_changes.split('\n').filter(Boolean) : [];
+  const warnings = typeof card.draft_warnings==='string' ? card.draft_warnings.split('\n').filter(Boolean) : [];
+  const independenceDetail = typeof card.draft_independence_detail==='string' ? card.draft_independence_detail : '';
   const summaryLines = typeof card.draft_summary === 'string' ? card.draft_summary.split('\n') : [];
   const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
   const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
@@ -124,6 +126,8 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
       <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
     </section>}
     {summary&&<p className="draft-summary">{summary}</p>}
+    {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
+      <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
     {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
     <div className="work-actions">
@@ -148,6 +152,9 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
     {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
+    </details>}
+    {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
+      <pre>{independenceDetail}</pre>
     </details>}
     <details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
       <p>{changes.length ? fullPlan.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : fullPlan}</p>

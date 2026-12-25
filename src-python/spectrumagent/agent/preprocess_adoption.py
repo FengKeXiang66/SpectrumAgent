@@ -230,6 +230,16 @@ def validate_selection(tools,text,args):
     name = args.get('output_name')
     if name is not None and (not name.strip() or re.search(r'[/\\:\r\n]',name)):
         raise DataError('OPERATION_NOT_AUTHORIZED','输出名不能为空或包含路径分隔符。')
+    source = args.get('source', 'image')
+    plan = args.get('plan')
+    cache = getattr(getattr(tools, 'service', None), 'preprocess_trials', None)
+    if cache is not None:
+        entry = cache.latest(tools, source=source)
+        if (not entry or 'outputs' not in entry or entry.get('blocked')
+                or cache.latest(tools, source=source, correction=True)
+                or monotonic() >= entry.get('expires', 0)
+                or plan not in entry.get('order', entry.get('plans', {}))):
+            raise DataError('OPERATION_NOT_AUTHORIZED', '当前预处理比较组已失效或所选候选不存在，请按最新展示的方案重新核对。')
 
 
 def live(tools,entry):

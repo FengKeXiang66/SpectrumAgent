@@ -1,29 +1,13 @@
 """Experiment-only argument checks, after schema validation and before reference resolution."""
 import json
-import re
 
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from spectrumagent.experiments.language import PATHS
 from .llm import _json
 
 IMAGE_PREVIEW = 'experiments.workspace_split_preview'
 IMAGE_READS = frozenset({IMAGE_PREVIEW, 'experiments.draft_get'})
-
-
-def parameter_call(call):
-    """Detect a query even in mixed batches before dispatching annotation previews.
-
-    This check can only remove capabilities. The normal typed validation still runs.
-    """
-    if call.name != 'experiments.draft_get':
-        return False
-    try:
-        args = json.loads(call.arguments_json)
-    except ValueError:
-        return True
-    return isinstance(args, dict) and args.get('query') is not None
 
 
 def preview_call(call):
@@ -101,9 +85,14 @@ def validate_arguments(context, name, arguments, raw):
                 if any(not db.execute('SELECT 1 FROM spectral_table WHERE project_id=? AND id=?',
                                       (project, identifier)).fetchone() for identifier in table_ids):
                     raise DataError('TOOL_ARGS_INVALID', TABLE_HINT)
-    if name == 'experiments.study_prepare':
-        from spectrumagent.experiments.study import check_extraction_request
-        try:
-            check_extraction_request(context.redact(raw))
-        except ValueError as error:
-            raise DataError('STUDY_PREPARE_INVALID', str(error)) from None
+    if (name == 'experiments.draft_update' and 'preprocessing' in arguments
+            and not arguments.get('reset') and not arguments.get('replace_preprocessing')):
+        document = ((context.initial_training or {}).get('record') or {}).get('document') or {}
+        existing = document.get('preprocessing') or []
+        if existing:
+            steps_text = '、'.join(f'{i}:{step.get("op", "?")}' for i, step in enumerate(existing, 1))
+            raise DataError(
+                'TOOL_ARGS_INVALID',
+                f'当前草稿已有 {len(existing)} 步预处理（{steps_text}）。局部修改、新增、移除或调整顺序请用 '
+                'preprocessing_edit / preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
+            )

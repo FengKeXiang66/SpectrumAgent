@@ -84,6 +84,11 @@ def edit_preprocessing(document, edits, *, clear_nulls=False):
             raise DataError('EXPERIMENT_STEP_NOT_FOUND', '预处理步骤序号超出当前清单，请先核对草稿。')
         if action == 'remove':
             steps.pop(index)
+        elif action == 'move':
+            to_index = edit['to_index'] - 1
+            if to_index < 0 or to_index >= len(steps):
+                raise DataError('EXPERIMENT_STEP_NOT_FOUND', '目标预处理步骤序号超出当前清单，请先核对草稿。')
+            steps.insert(to_index, steps.pop(index))
         elif action == 'insert':
             steps.insert(index, edit['step'])
         else:
@@ -245,6 +250,41 @@ def prerequisite_hints(document, topic, *, proposal=None):
     return ''
 
 
+def _validate_explicit_values(document, patch, edits):
+    """Reject explicitly illegal values atomically before persisting any combined edit."""
+    if edits or 'preprocessing' in patch:
+        for index, step in enumerate(document.get('preprocessing') or [], 1):
+            op = step.get('op')
+            if op == 'savgol':
+                w, p, d, delta = step.get('window'), step.get('polyorder'), step.get('derivative'), step.get('delta_nm')
+                if w is not None and (type(w) is not int or w < 3 or w > 513 or w % 2 == 0):
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
+                if p is not None and (type(p) is not int or p < 0 or p > 32):
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
+                if w is not None and p is not None and p >= w:
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
+                if d is not None and (type(d) is not int or d not in (0, 1, 2)):
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
+                if d is not None and p is not None and d > p:
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
+                if delta is not None and delta <= 0:
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
+            elif op == 'pca':
+                n = step.get('n_components')
+                if n is not None and (type(n) is not int or n < 1):
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 PCA 的主成分数须为正整数，本轮修改未保存。')
+    if model := patch.get('model'):
+        n_comp = model.get('n_components')
+        if n_comp is not None and (type(n_comp) is not int or n_comp < 1):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '模型潜变量数须为正整数，本轮修改未保存。')
+        max_iter = model.get('max_iter')
+        if max_iter is not None and (type(max_iter) is not int or max_iter < 1):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '最大迭代次数须为正整数，本轮修改未保存。')
+        tol = model.get('tol')
+        if tol is not None and tol <= 0:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '收敛容差须大于 0，本轮修改未保存。')
+
+
 def draft_changes(previous, current):
     if previous is None:
         return []
@@ -301,6 +341,25 @@ def draft_changes(previous, current):
         elif old!=new:
             changes.append(title+'输入已更新')
 
+    if previous.get('workspace_selection') and current.get('workspace_selection'):
+        refs = {row['roi_ref']: row['number'] for row in current['workspace_selection']}
+        def _side_nums(doc, role):
+            return sorted(refs[m['roi_ref']] for m in (doc.get(role) or {}).get('members', []) if m['roi_ref'] in refs)
+        before_train, after_train = _side_nums(previous, 'train'), _side_nums(current, 'train')
+        before_test, after_test = _side_nums(previous, 'test'), _side_nums(current, 'test')
+        if before_test != after_test:
+            fmt = lambda nums: '、'.join(map(str, nums)) if nums else '无'
+            if len(before_train) != len(after_train):
+                changes.append(f'训练图片数 · {len(before_train)} → {len(after_train)}')
+            if len(before_test) != len(after_test):
+                changes.append(f'测试图片数 · {len(before_test)} → {len(after_test)}')
+            moved_to_train = sorted(set(after_train) - set(before_train))
+            moved_to_test = sorted(set(after_test) - set(before_test))
+            if moved_to_train:
+                changes.append(f'训练集新增 · {fmt(moved_to_train)}')
+            if moved_to_test:
+                changes.append(f'测试集新增 · {fmt(moved_to_test)}')
+            changes.append(f'测试图片 · {fmt(before_test)} → {fmt(after_test)}')
     labels = {'name':'实验名称', 'axis':'波长轴', 'classes':'类别映射', 'model':'模型参数',
               'test_usage':'测试用途', 'additional_metrics':'附加指标'}
     for field, title in labels.items():
@@ -472,7 +531,7 @@ def describe(document, *, wavelengths_nm=None):
     if any(m.get('region_split') for m in (document.get('train') or {}).get('members', [])):
         lines.append('同图按完整标注区域留出，测试仅用于探索性验证。')
     if document.get('workspace_selection'):
-        lines.append('工作台审计：' + document.get('workspace_audit', {}).get('summary', '数据独立性未验证。'))
+        lines.append('独立性核验：' + document.get('workspace_audit', {}).get('summary', '数据独立性未验证。'))
         lines.append('测试用途：' + ('不设测试集（仅训练拟合定型，无留出测试评价）' if document.get('test_usage') == 'none'
                      else '独立留出评价' if document.get('test_usage') == 'independent_test'
                      and document.get('workspace_audit', {}).get('eligible') else '开发验证'))
@@ -1170,22 +1229,109 @@ class ExperimentDialogue:
                        (json.dumps(document, ensure_ascii=False, allow_nan=False), session_id))
             self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
-    def _resumed_training(self, session_id, record, *, archive_id=None, study_only=False, archive_config=None):
-        if self.tasks.active(session_id):
-            raise DataError('EXPERIMENT_BUSY', '实验已提交，请在当前训练结束后修改方案。')
-        focus = self.focus(session_id)
-        prior_inference = self.inference.read(session_id)
-        model_id = (archive_id or (focus or (None, None))[1] or self.selected(session_id) or
-                    (prior_inference or {}).get('document', {}).get('model_id'))
-        if not archive_id and record and record['document'] and (record['run_status'] == 'idle' or
-                not model_id or not study_only and model_id == record['experiment_id']):
-            base = record['base_experiment_id'] if record['run_status'] == 'idle' else record['experiment_id']
-            return {**record, 'active': 1, 'base_experiment_id': base}
-        if not model_id:
-            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供训练和测试数据，或选择一项已有实验作为起点。')
+    def resolve_resume_target(self, session_id, record, *, archive_id=None, expected_revision=None,
+                              focus=None, selected=None, study_only=False):
+        """Resolve which training draft or archive to resume without letting viewer focus veto same-origin plans."""
+        focus = self.focus(session_id) if focus is None else focus
+        selected = self.selected(session_id) if selected is None else selected
+        has_doc = bool(record and record.get('document'))
+        editable = training_editable(record) if has_doc else False
+        draft_archive = (record.get('experiment_id') or record.get('base_experiment_id')) if has_doc else None
+
+        if archive_id:
+            if expected_revision is not None and (
+                    not has_doc or record['revision'] != expected_revision or draft_archive != archive_id):
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '指定归档与训练修订不一致，请核对当前训练方案或历史归档。')
+            if (not study_only and has_doc and record.get('experiment_id') == archive_id
+                    and record.get('run_status') == 'succeeded'):
+                return 'draft', archive_id
+            return 'archive', archive_id
+
+        if expected_revision is not None:
+            if not has_doc or record['revision'] != expected_revision:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '指定训练修订与当前会话记录不一致，请核对当前训练方案或历史归档。')
+            return 'draft', draft_archive
+
+        if has_doc and editable and not study_only:
+            return 'draft', draft_archive
+
+        if has_doc:
+            if record['run_status'] == 'idle':
+                if focus and focus[0] == 'inference' and focus[1] != draft_archive:
+                    archive_note = f'（归档 {draft_archive[:8]}）' if draft_archive else ''
+                    raise DataError(
+                        'OPERATION_NOT_AUTHORIZED',
+                        f'当前查看的推理模型为 {focus[1][:8]}，与原训练方案（修订 {record["revision"]}{archive_note}）不同。'
+                        '请明确要恢复原训练方案（可指定修订号），还是以该模型归档为起点新建训练方案。',
+                    )
+                return 'draft', draft_archive
+            if focus and focus[0] == 'inference':
+                if draft_archive and focus[1] == draft_archive:
+                    return ('archive', draft_archive) if study_only else ('draft', draft_archive)
+                archive_note = f'，归档 {draft_archive[:8]}' if draft_archive else ''
+                raise DataError(
+                    'OPERATION_NOT_AUTHORIZED',
+                    f'当前查看的推理模型为 {focus[1][:8]}，与本会话原训练方案（修订 {record["revision"]}{archive_note}）不同。'
+                    '请明确要恢复原训练方案（可指定修订号），还是以该模型归档为起点新建训练方案。',
+                )
+            if focus and focus[0] == 'experiment':
+                if not study_only and focus[1] == record.get('experiment_id'):
+                    return 'draft', focus[1]
+                return 'archive', focus[1]
+            if selected and record.get('experiment_id') and selected != record.get('experiment_id'):
+                return 'archive', selected
+            if study_only and draft_archive:
+                return 'archive', draft_archive
+            return 'draft', draft_archive
+
+        if focus and focus[0] == 'experiment':
+            return 'archive', focus[1]
+        if focus and focus[0] == 'inference':
+            if selected and selected == focus[1]:
+                return 'archive', selected
+            if selected and selected != focus[1]:
+                raise DataError(
+                    'OPERATION_NOT_AUTHORIZED',
+                    f'当前查看的推理模型（{focus[1][:8]}）与本会话所选训练归档（{selected[:8]}）不同，请明确指定要恢复的归档编号。',
+                )
+            raise DataError(
+                'EXPERIMENT_DRAFT_REQUIRED',
+                '当前会话没有可恢复的训练方案。请新建训练方案，或明确指定要恢复的历史训练归档编号。',
+            )
+        if selected:
+            return 'archive', selected
+        raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供训练和测试数据，或选择一项已有实验作为起点。')
+
+    def _verify_archive(self, model_id, *, study_only=False):
         from .service import read_json
-        document = (read_json(self.service.folder(model_id)/'config.json') if study_only
-                    else deepcopy(self.service.get(model_id)['config']))
+        try:
+            if study_only:
+                self.service.get(model_id)
+                return read_json(self.service.folder(model_id) / 'config.json')
+            result = self.service.get(model_id)
+        except DataError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档文件损坏或不完整，无法恢复为训练方案。') from error
+        if not isinstance(result, dict):
+            raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档文件损坏或不完整，无法恢复为训练方案。')
+        if result.get('status') == 'succeeded' and 'config' not in result:
+            raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档缺少有效配置，无法恢复为训练方案。')
+        return deepcopy(result.get('config')) if 'config' in result else None
+
+    def _resumed_training(self, session_id, record, *, archive_id=None, expected_revision=None, study_only=False, archive_config=None):
+        if self.tasks.active(session_id) or self.study.has_active(session_id):
+            raise DataError('EXPERIMENT_BUSY', '实验已提交，请在当前训练结束后修改方案。')
+        mode, model_id = self.resolve_resume_target(
+            session_id, record, archive_id=archive_id, expected_revision=expected_revision, study_only=study_only)
+        if mode == 'draft':
+            if model_id and (archive_id or record.get('run_status') == 'succeeded'):
+                self._verify_archive(model_id, study_only=False)
+            base = record['base_experiment_id'] if record['run_status'] == 'idle' else (record['experiment_id'] or record['base_experiment_id'])
+            return {**record, 'active': 1, 'base_experiment_id': base}
+        document = self._verify_archive(model_id, study_only=study_only)
+        if not isinstance(document, dict) or 'wavelengths_nm' not in document or 'train' not in document:
+            raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档文件损坏或不完整，无法恢复为训练方案。')
         if archive_config is not None and document != archive_config:
             raise DataError('EXPERIMENT_ARTIFACT_CHANGED','归档配置已变化，请重新选择')
         document.pop('training_sampling',None)
@@ -1210,7 +1356,9 @@ class ExperimentDialogue:
                 sources[path] = 'S'+str(len(sources)+1)
             return sources[path]
         for role in ('train', 'test'):
-            spec = document[role]
+            spec = document.get(role)
+            if not spec:
+                continue
             if spec['kind'] == 'npz':
                 spec['source_refs'] = [reference(path) for path in spec.pop('paths')]
             elif stored_split:
@@ -1230,7 +1378,8 @@ class ExperimentDialogue:
                 if usage and report['band_tuned']:
                     # Restore the saved intent for inspection. Execution requires a valid new review.
                     document['test_usage'] = usage
-        elif not stored_split and document['train']['kind'] == 'roi_images' and document['test']['kind'] == 'roi_images':
+        elif (not stored_split and (document.get('train') or {}).get('kind') == 'roi_images'
+              and (document.get('test') is None or document['test'].get('kind') == 'roi_images')):
             from .workspace_training import restore_selection
             from .workspace_audit import refresh
             legacy = restore_selection(self, dict(document=document, base_experiment_id=model_id,
@@ -1288,7 +1437,8 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT','会话已有训练方案或待办，请保留原方案并另建会话')
         if expected_revision is not None and (not previous or previous['revision'] != expected_revision):
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练修订已变化，请核对当前方案。')
-        record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only,
+        record = self._resumed_training(session_id, previous, archive_id=archive_id,
+                                        expected_revision=expected_revision, study_only=study_only,
                                         archive_config=archive_config)
         if verify:
             # Compare the resolved target before adding the pending-edit flag.
@@ -1556,14 +1706,25 @@ class ExperimentDialogue:
                 split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
                 summary.append(split_line)
         usage = document.get('test_usage')
+        warnings = []
+        independence_text = ''
         if workspace:
-            summary.extend(line for line in view['plan'].splitlines() if line.startswith(('工作台审计：', '测试用途：')))
+            from .workspace_audit import brief_notices, independence_detail
+            report = document.get('workspace_audit') or {}
+            warnings = brief_notices(report, document)
+            independence_text = independence_detail(report)
+            if usage != 'none' and not partitions:
+                summary.append('测试用途：' + ('独立留出评价' if usage == 'independent_test' and report.get('eligible') else '开发验证'))
         elif usage and not partitions:
             summary.append({'development_regression': '测试用途：开发复现核验', 'independent_test': '测试用途：独立测试',
                             'none': '测试用途：不设测试集（仅训练拟合定型）'}.get(usage, '测试用途：待补充'))
         if train.get('region_method'):
             workspace_notes = '按最终有效标注区域取谱，区域不自动视为独立实物。' if workspace else ''
             summary.append('取谱：' + region_description(train['region_method'], train.get('erosion_radius', 1)))
+        if axis.get('kind') == 'grid':
+            summary.append(f"波长范围：{axis['start_nm']:g}–{axis['stop_nm']:g} nm · {axis['step_nm']:g} nm")
+        elif (waves := saved_native_wavelengths_nm(document)) is not None and len(waves):
+            summary.append(f"波长范围：{float(waves[0]):g}–{float(waves[-1]):g} nm（{len(waves)} 波段）")
         plan_lines = view['plan'].splitlines()
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
@@ -1576,7 +1737,7 @@ class ExperimentDialogue:
         checks = view.get('split_checks')
         if checks and checks['conflicts'] and not partitions:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
-        if checks and checks['physical_sample_independence'] == 'unknown':
+        if checks and checks['physical_sample_independence'] == 'unknown' and not any('实物编号' in w for w in warnings):
             summary.append('实物独立性未知。')
         todo = '方案已就绪。可确认训练，或修改当前方案。' if ready else view['question']
         if todo.startswith('请补充或修正：\n'):
@@ -1593,6 +1754,10 @@ class ExperimentDialogue:
                       draft_active=bool(record['active']), draft_ready=ready,
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        if warnings:
+            result['draft_warnings'] = '\n'.join(warnings)
+        if independence_text:
+            result['draft_independence_detail'] = independence_text
         if awaiting_edit and record['active']:
             result['draft_awaiting_edit'] = True
         if preview:
@@ -1774,11 +1939,14 @@ class ExperimentDialogue:
         return self.update(session_id, DraftUpdate(expected_revision=record['revision'], preprocessing=steps), check=check)
 
     def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None):
-        if self.tasks.active(session_id):
+        if self.tasks.active(session_id) or self.study.has_active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
         revision = patch.pop('expected_revision')
         reset = patch.pop('reset', False)
+        patch.pop('replace_preprocessing', False)
+        test_numbers = patch.pop('test_numbers', None)
+        isolation_goal = patch.pop('isolation_goal', None)
         edit = patch.pop('preprocessing_edit', None)
         edits = patch.pop('preprocessing_edits', None) or ([edit] if edit else [])
         unapplied = patch.pop('unapplied_requests', None) or []
@@ -1812,6 +1980,26 @@ class ExperimentDialogue:
             from .csv_training import STUDY_OVERLAP
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
         base = deepcopy({} if reset else record['document'])
+        split_files = None
+        if test_numbers is not None or isolation_goal is not None:
+            if reset or not base.get('workspace_selection'):
+                raise DataError('TOOL_ARGS_INVALID', '仅工作台训练草稿支持按整图编号直接划分。')
+            from . import workspace_evidence, workspace_training
+            split_files = workspace_evidence.check_files(record, check=check)
+            source_doc = workspace_evidence.legacy_sources(base, record['sources'], split_files)
+            used = workspace_evidence.history_for_goal(self.database, source_doc, isolation_goal)
+            candidate, details, reason = workspace_training.image_plan(
+                source_doc, set(test_numbers), goal=isolation_goal, exposed=used)
+            if reason:
+                raise DataError('INVALID_SPLIT', reason)
+            if details['audit']['band_tuned'] and patch.get('test_usage') == 'independent_test':
+                raise DataError('INVALID_SPLIT', details['audit']['summary'])
+            if (source_doc.get('test_usage') == 'independent_test'
+                    and details['audit']['band_tuned']
+                    and patch.get('test_usage') != 'development_regression'
+                    and not source_doc.get('development_only')):
+                raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
+            base = candidate
         if not reset and patch.get('test_usage') == 'none':
             if patch.get('test'):
                 raise DataError('TOOL_ARGS_INVALID', '同时指定测试集时不能将测试用途设为 none。')
@@ -1835,7 +2023,8 @@ class ExperimentDialogue:
                 base['development_only'] = patch['test_usage'] == 'development_regression'
             with connect_database(self.database) as db:
                 report = refresh(base, exposed=history(db, base))
-            if ('test_usage' not in patch and base.get('test_usage') != record['document'].get('test_usage')
+            if ('test_usage' not in patch and test_numbers is None
+                    and base.get('test_usage') != record['document'].get('test_usage')
                     and base.get('test')):
                 raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'])
             if patch.get('test_usage') == 'independent_test' and not report['eligible']:
@@ -1843,6 +2032,7 @@ class ExperimentDialogue:
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)
+        _validate_explicit_values(document, patch, edits)
         proposal = json.loads(saved[0]) if saved else None
         sources = record['sources']
         if crop:
@@ -1881,7 +2071,12 @@ class ExperimentDialogue:
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
-        changed = bool(document != record['document'] or reset)
+        if record['document'].get('resume_pending_revision') == record['revision']:
+            def _effective(doc):
+                return {k: v for k, v in doc.items() if k not in ('workspace_audit', 'resume_pending_revision')}
+            changed = bool(_effective(document) != _effective(record['document']) or reset)
+        else:
+            changed = bool(document != record['document'] or reset)
         if changed:
             document.pop('resume_pending_revision', None)
         invalidated_study = False
@@ -1889,6 +2084,7 @@ class ExperimentDialogue:
             check()
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            self._check_training_change(db, session_id)
             if verify:
                 verify(db, document)
             current = self._read(session_id, db)
@@ -1901,7 +2097,12 @@ class ExperimentDialogue:
                 revision = record['revision']
                 current = record
             if changed and document.get('workspace_selection'):
-                from .workspace_evidence import recheck
+                from .inputs import file_snapshot
+                from .workspace_evidence import check_versions, recheck
+                if split_files is not None:
+                    check_versions(db, document)
+                    if any(file_snapshot(path) != stamp for path, (stamp, _) in split_files.items()):
+                        raise DataError('EXPERIMENT_INPUT_CHANGED', '原图或标注文件已变化，请重新核对方案。')
                 before = document['workspace_audit']['use_binding']
                 if recheck(db, document)['use_binding'] != before:
                     raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')

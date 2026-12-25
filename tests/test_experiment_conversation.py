@@ -510,7 +510,7 @@ def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, t
     patch['preprocessing'] = [{'op':'l2'}, {'op':'center'}]
     base.update(owner, DraftUpdate.model_validate(patch))
     update = dict(expected_revision=1, train=dict(kind='npz', spectra_key='X1'),
-                  preprocessing=[dict(op='absorbance', clip=False)])
+                  preprocessing=[dict(op='absorbance', clip=False)], replace_preprocessing=True)
     model = ScriptedModel(tool('experiments.draft_update', update))
     events = list(machine_for(application,owner,model).message(
         content='把训练集特征键改为 X1，预处理只做吸光度变换（clip 设为 false）'))

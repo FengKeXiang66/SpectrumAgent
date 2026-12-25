@@ -49,6 +49,10 @@ def parameters(original, previous, changes):
             if action == 'remove':
                 origins.pop(index)
                 original_steps.pop(index)
+            elif action == 'move':
+                to_index = edit['to_index'] - 1
+                origins.insert(to_index, origins.pop(index))
+                original_steps.insert(to_index, original_steps.pop(index))
             elif action in ('insert', 'append'):
                 origins.insert(index, deepcopy(edit['step']))
                 original_steps.insert(index, None)

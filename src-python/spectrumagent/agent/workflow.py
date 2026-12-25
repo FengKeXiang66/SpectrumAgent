@@ -11,7 +11,7 @@ from .llm import validate_tool_response
 from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only, plan_summary
-from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, SCOPES, Effect, validated_arguments
+from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, SCOPES, Effect, call_is_read_only, validated_arguments
 from . import preprocess_intent as image_trial, foreground_intent as foreground
 from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
@@ -191,7 +191,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         only = IMAGE_READS if context.image_read_only else None
         blocked = context.blocked
         if reads.answers or reads.issues:
-            blocked = blocked | {'experiments.draft_cancel', 'experiments.study_cancel'}
+            blocked = blocked | {'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'}
         groups = enabled_groups | context.groups
         if catalogue_seen or any(key[0] == 'experiments.tables_list' for key in reads.answers):
             # Only advertise related definitions. A catalogue receipt never
@@ -349,8 +349,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # no model retry can repeat an invalid call or run dependent writes.
         if error.payload.detail == '续改请引用当前候选。':
             answer = '未能关联当前预检卡。请重新预检，或先放弃旧预览。训练草稿未因此修改。'
+        elif error.payload.detail.startswith('当前草稿已有 '):
+            answer = error.payload.detail.rstrip('。') + '。此前完成项已保留。'
         else:
-            answer = parameter_answer(error) + '。此前完成项已保留。'
+            answer = parameter_answer(error).rstrip('。') + '。此前完成项已保留。'
         if observing:
             route_trace.observation('finished', reason='arguments', conclusion='needs_input')
         store.save_answer(row['id'], answer)
@@ -508,11 +510,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         if requested_edit:
             name, args = requested_edit
             if edit_action and name == edits.RESUME and 'revision' in args:
-                expected = args.pop('revision')
-                edits.require(expected is None or expected == facts.workflow.training_revision)
+                expected = args.get('revision')
+                if expected is None:
+                    args.pop('revision', None)
+                else:
+                    edits.require(expected == facts.workflow.training_revision)
             edits.require(single and name in single.context.names and name not in single.context.blocked)
             policy = machine.tools.resolve(name).policy
-            expand(('experiment', policy.groups[0]))
+            expand((policy.kits[0], policy.groups[0] if policy.groups else None))
             offer = current_offer()
             edits.require(name in offer.names)
             single.context.project_sources(offer.kits)
@@ -889,10 +894,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
                     calls = None
                     continue
-                safe_reads = READ_TOOLS - observations.READS
                 if (reads.answers or reads.issues) and selected and not (
                         selected <= {ENABLE_KIT}
-                        or not observing and selected <= safe_reads and selected <= offer.eligible
+                        or not observing and all(call_is_read_only(c, exclude=observations.READS) for c in reply.tool_calls)
+                        and selected <= offer.eligible
                         or len(reply.tool_calls)==1 and (
                             selected <= edits.LABELS.keys() and selected <= offer.eligible and not (
                                 edits.IMAGE_PREVIEW in selected and not preview_call(reply.tool_calls[0])) or
@@ -1001,6 +1006,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             if (single and call.name == 'experiments.study_cancel'
                                     and single.context.dialogue.study.has_active(session_id)):
                                 raise DataError('STUDY_RUNNING', '后台寻优正在运行，请在任务卡核对进度或停止。')
+                            if single and call.name == 'experiments.inference_cancel':
+                                inf_service = single.context.dialogue.inference.service
+                                inf_row = single.context.infer
+                                inf_running = inf_service.has_active(session_id) or bool(
+                                    inf_row and inf_row.get('run_id') and inf_row.get('document', {}).get('model_id')
+                                    and inf_service.status(inf_row['document']['model_id'], inf_row['run_id'],
+                                                           owner=session_id).get('status') in ('queued', 'running'))
+                                if inf_running:
+                                    raise DataError('INFERENCE_RUNNING', '后台推理正在运行，请在推理任务卡点击“取消推理”。')
                             missing[call.name] = missing_kit(call.name, offer)
                             raise DataError('TOOL_KIT_NOT_ENABLED', '该工具未展示，整组未执行。')
                         if selected_plan:
@@ -1119,7 +1133,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                           '仅可修正版本号后重试一次，其他参数保持原样。')
                             calls = None
                             continue
-                    edit = edits.Edit(machine, single.context, calls[0], content, preview_only=recovering_edit)
+                    needs_proposal = (recovering_edit or reads.parameter_consulted
+                                      or edits.is_high_impact(calls[0]['name'], calls[0]['arguments'], single.context))
+                    edit = edits.Edit(machine, single.context, calls[0], content, preview_only=needs_proposal)
                     if range_options:
                         edits.require(calls[0]['arguments'] in range_options,
                                       '纠正波长范围时其他参数也发生变化，本轮未写入。请核对原设置。')
@@ -1210,9 +1226,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if requested_read == foreground.TOOL:
                         foreground.block_rejected(machine.tools,reply.tool_calls)
                     if requested_read == foreground.TOOL and error.code == 'TOOL_ARGS_INVALID':
-                        answer = parameter_answer(error) + '。保留原值，请核对图号、有限亮度、互异波长和整数列数。草稿未变。'
+                        answer = parameter_answer(error).rstrip('。') + '。保留原值，请核对图号、有限亮度、互异波长和整数列数。草稿未变。'
                     elif requested_read == sam_intent.TOOL and error.code == 'TOOL_ARGS_INVALID':
-                        answer = parameter_answer(error) + '。请分别查询、回看或试算。仅 1–3 张不同图片、1–4 组，续改须有明确非空变化。'
+                        answer = parameter_answer(error).rstrip('。') + '。请分别查询、回看或试算。仅 1–3 张不同图片、1–4 组，续改须有明确非空变化。'
                     else:
                         answer = parameter_answer(error) if error.code == 'TOOL_ARGS_INVALID' else error.payload.detail
                     yield from finish_query(answer, 'needs_input', 'needs_input')
@@ -1240,7 +1256,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if missing:
                     raise DataError('TOOL_KIT_NOT_ENABLED', '整组未执行。请核对已完成的步骤和所需工具后继续。')
                 if stale := next((error for _, _, error, _ in rejected if error.code in {
-                        'STUDY_RUNNING', 'WORKSPACE_PLAN_EXPIRED', 'WORKSPACE_PLAN_REFERENCE_REQUIRED'}), None):
+                        'STUDY_RUNNING', 'INFERENCE_RUNNING', 'WORKSPACE_PLAN_EXPIRED', 'WORKSPACE_PLAN_REFERENCE_REQUIRED'}), None):
                     yield from parameter_reply(stale)
                     return
                 if blocked := next((error for _, _, error, _ in rejected if error.code in {

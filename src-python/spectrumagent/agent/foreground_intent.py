@@ -45,9 +45,15 @@ def references(text,entry):
 
 
 def validate_pick(text,tools,letter):
+    from time import monotonic
     entry = tools.service.foreground_trials.latest(tools)
-    if not entry or letter not in entry.get('order', []):
-        raise DataError('OPERATION_NOT_AUTHORIZED','请按本组实际展示的顺序明确选择一个前景候选，未写入。')
+    current_row = tools.experiment_dialogue.inference.read(tools.session_id) if getattr(tools, 'experiment_dialogue', None) else None
+    if (not entry or entry.get('pending') or entry.get('blocked') or entry.get('superseded')
+            or entry.get('expires', 0) <= monotonic()
+            or getattr(tools, 'foreground_group', None) not in (None, entry.get('group'))
+            or current_row is not None and entry.get('row') != current_row
+            or letter not in entry.get('order', [])):
+        raise DataError('OPERATION_NOT_AUTHORIZED','当前前景比较组已失效或所选候选不在本组展示顺序中，请重新核对，未写入。')
 
 
 def pending_review(tools):

@@ -159,8 +159,14 @@ def safe_error(error):
     if error.code == 'CNN1D_RUNTIME_UNAVAILABLE':
         from spectrumagent.experiments.cnn1d import RUNTIME_UNAVAILABLE
         return {**result, 'detail': RUNTIME_UNAVAILABLE}
-    if error.code == 'STUDY_PREPARE_INVALID':
+    if error.code in {'STUDY_PREPARE_INVALID', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID'}:
         return {**result, 'detail': error.payload.detail}
+    if error.code == 'INVALID_SPLIT':
+        raw_detail = (error.payload.detail or '').strip()
+        if raw_detail:
+            from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
+            result['detail'] = ABSOLUTE_FRAGMENT.sub('本地输入源', raw_detail)[:400]
+        return result
     if error.code in BAND_REUSE_ERRORS:
         return {**result, 'detail': BAND_REUSE_ERRORS[error.code]}
     if error.code == 'BAND_REUSE_INSUFFICIENT':

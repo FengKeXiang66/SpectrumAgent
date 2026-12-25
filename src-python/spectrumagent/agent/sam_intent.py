@@ -5,7 +5,6 @@ import re
 from spectrumagent.data import DataError
 from spectrumagent.parameter_feedback import Issue, Recommendation, describe_field, issue_text
 from spectrumagent.annotation.automatic import AutoStart
-from .authorization import annotation_text
 from .band_eligibility import NUMBERS, previous
 from .tools.sam_preview import TOOL
 

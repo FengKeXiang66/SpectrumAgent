@@ -3,17 +3,16 @@
 from .experiment_arguments import IMAGE_PREVIEW
 
 
-WORKSPACE_PLAN = """仅对工作台训练草稿的组合修改、预检或续改候选单独调用 experiments.workspace_split_preview。不拆写、不应用、不启动，不推断准确率。以当前 revision 为准，首次传完整 test_numbers（其余训练）或 mode=group，仅参数用 mode=keep。
-changes 支持 extraction（两侧共用，region_method 可选 region_mean、region_median、eroded_mean）、model 和 preprocessing_edits。模型同类增量，换型传 kind，svm 需 kernel 和 C，rf 用 n_estimators。区域单谱保持 neighborhood=1、sampling_stride=1，关闭 non_overlapping。按候选步骤从 1 编号，依次 update、insert、append 或 remove。仅明确清空才传 clear_preprocessing。保留零、false、清空及越界要求，无法完整表达先追问。
-续改必须传 pending_image_preview.plan_ref 作为 based_on，只传本轮变化，省略 mode 和 test_numbers 继承候选。明确恢复正式划分才用 keep，恢复原参数用 changes.restore 指定 preprocessing、model 或 extraction。明确放弃当前工作台候选时单独用 mode=discard 加 based_on，待授权后仅关闭候选。过期或版本变化须重新预览，禁止猜引用或从历史拼回候选。口头同意不提交，应用须用户点击最新有效卡片。"""
+WORKSPACE_PLAN = """普通单字段或组合修改训练参数（预处理、模型、波段、取谱、每类上限、整图 test_numbers）直接调用 experiments.draft_update 原子更新正式草稿，无需先生成工作台预览。
+仅在以下场景调用 experiments.workspace_split_preview（不修改草稿）：用户主动要求“先预览/先看看效果/先不要修改”、补录实物或批次映射（mode=mapping）、按实物/批次自动分组试算（mode=group）、查看数据独立性或冲突详情（mode=audit），或续改/放弃当前未过期预览候选（传 based_on=pending_image_preview.plan_ref，放弃用 mode=discard）。过期或版本变化须重新预览，禁止猜引用。"""
 
-WORKSPACE_AUDIT = """查漏、独立性或缺编号用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
+WORKSPACE_AUDIT = """用户主动询问数据独立性、泄漏检查或缺编号详情时用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
 
-WORKSPACE_DIRECT = """只有明确直接修改整图划分才用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
+WORKSPACE_DIRECT = """整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
-DRAFT_EDIT = """除工作台组合预检外，直接修改用 experiments.draft_update，expected_revision 取本轮草稿修订。只传新增或明确修改项，保留零、false 和显式清空。仅明确新数据新实验才 reset=true。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
-用户补齐或修正参数时，合并同一目标下此前明确的要求，以最新更正为准。参数齐备就调用工具，不先用文字征求同意。项目 CSV 的网格和预处理可在一次调用中同时传 axis 和有序 preprocessing_edits。SG 平滑为 derivative=0，SNV 默认 ddof=1。不要把助手的建议当作用户指定值。
-局部改一步用 preprocessing_edit，多步用 preprocessing_edits 按序提交。update、insert、remove 的 index 从 1 起，step 只传 op 与变更项，append 不传 index。仅明确整组替换时才传 preprocessing 或 classes。
+DRAFT_EDIT = """直接修改训练草稿（含工作台多字段组合修改及明确整图 test_numbers 划分）统一用 experiments.draft_update，expected_revision 取本轮草稿修订。后端会整体校验并一次性写入新修订、展示变更摘要，不启动正式训练。只传新增或明确修改项，保留零、false 和显式清空。仅明确要求重置方案才传 reset=true。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
+用户补齐或修正参数时，合并同一目标下此前明确的要求，以最新更正为准。参数齐备就调用工具，不先用文字征求同意。网格和预处理可在一次调用中同时传 axis 和有序 preprocessing_edits。SG 平滑为 derivative=0，SNV 默认 ddof=1。不要把助手的建议当作用户指定值。
+局部改一步用 preprocessing_edit，多步用 preprocessing_edits 按序提交；支持 update、insert、append、remove、move（传 index 与 to_index 调序），index 从 1 起，step 只传 op 与变更项，append 不传 index。已有预处理步骤时，仅在用户明确要求替换完整预处理链或清空全部预处理时才传 preprocessing 并同时设 replace_preprocessing=true（清空传 preprocessing=[]）；classes 整组替换仅用于明确给出整组时。
 等距网格用 axis.kind=grid 加 start_nm、stop_nm、step_nm，只有 CSV 可选 linear 或 spline，首次设置默认 linear。续改网格范围时沿用 current_grid 的步长和方法，用 grid 对齐新起点。crop 仅筛选已有通道，不能对齐新端点。沿用范围取已核验波长，不外推。
 训练折内拟合预处理。归一化区分 L2、SNV 和标准化，散射校正区分 SNV 与 MSC。SG 缺少窗口或多项式阶数时只追问缺项，等距轴可省略 delta_nm，显式间距须匹配。wavelength_uniform=false 时先收齐网格间隔与 SG 参数，再一起提交网格和全部请求的算子。未写入的步骤没有序号，不能用 update 覆盖其他算子。"""
 
@@ -77,9 +76,9 @@ def _draft(request, facts):
     names, add = request.names, request.add
     add('draft', '以 experiment_draft 为准，已有修订和参数无需先调用 experiments.draft_get 重复读取。分类和回归在训练方案内配置预处理。修改后旧审阅与寻优确认需重新核对。')
     if 'experiments.draft_resume' in names:
-        add('draft.resume', '用户明确回到原方案才用 experiments.draft_resume，保留归档，不采用候选。恢复会影响待确认的寻优预览。')
+        add('draft.resume', '用户明确回到原方案才用 experiments.draft_resume，保留归档，不采用候选。默认恢复当前会话训练方案；若用户明确指定归档编号或训练修订号，对应传入 archive_id 或 revision。恢复会影响待确认的寻优预览。')
     if 'experiments.draft_cancel' in names:
-        add('draft.cancel', '放弃未提交训练草稿用 experiments.draft_cancel，不用 reset 清空。')
+        add('draft.cancel', '仅关闭当前未提交训练草稿时用 experiments.draft_cancel（保留历史归档，不停止后台训练；折叠卡片不需调用工具），不用 reset 清空。')
     if 'experiments.draft_update' in names:
         add('draft.edit', DRAFT_EDIT)
         add('draft.models', DRAFT_MODELS)
@@ -153,7 +152,7 @@ def _inference(request, context):
             if context.projected and context.paths:
                 add('inference.binding', '本轮 I 引用尚未保存，直接更新时 expected_revision 用绑定后的 input_revision。')
     if 'experiments.inference_cancel' in names:
-        add('inference.cancel', '关闭未提交推理草稿用 experiments.inference_cancel。')
+        add('inference.cancel', '仅关闭当前未提交推理草稿时用 experiments.inference_cancel（保留历史归档，不停止后台推理；折叠或查看前景预览图不得调用本工具）。')
 
 
 def rules(request, context, facts):
@@ -178,7 +177,7 @@ def rules(request, context, facts):
     if 'experiment' in kits and 'preprocess.operators' in names:
         add('draft.operators', '分类和回归共用训练方案。训练算子用 preprocess.operators(adapter="experiments.pipeline")，查具体算子再传 op，区分支持与适用性。')
     if names & {'experiments.draft_update', 'experiments.study_prepare', 'experiments.inference_update'}:
-        add('edit', '训练方案和寻优变更单独调用。提问、比较和假设只查询。区分工作台预检、寻优预览与正式草稿，续改沿用原目标。服务端核对授权后直接应用草稿修改，按真实回执说明是否生效。禁止自行要求用户回复草稿修改确认口令。正式训练、寻优另行确认。')
+        add('edit', '普通训练方案修改（含多参数组合修改）直接调用 experiments.draft_update 原子更新，无需额外预检。提问、比较和假设只查询。仅当用户明确要求先预览时才用预览工具。服务端核对授权后直接应用普通草稿修改，按真实回执说明是否生效；关闭/重置草稿等高影响操作按系统提示确认。禁止自行编造草稿修改确认口令。正式训练、寻优和推理另行确认。')
     if groups & {'draft', 'workspace', 'study', 'inputs'}:
         add('isolation', 'test_usage 要区分 independent_test 和 development_regression；仅当用户明确不设测试集、只训练拟合导出模型时才设 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
     if 'inputs' in groups:

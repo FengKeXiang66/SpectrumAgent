@@ -148,7 +148,8 @@ def _draft_header(facts):
     train = facts.training
     return dict(revision=facts.training_revision, state=draft_status(train),
                 active=bool(train and train.active), ready=bool(train and train.ready),
-                run_status=train.run_status if train else 'idle')
+                run_status=train.run_status if train else 'idle',
+                **({'experiment_id': train.experiment_id} if train and train.experiment_id else {}))
 
 
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
@@ -306,6 +307,8 @@ class ExperimentContext:
         workspace = bool(document.get('workspace_selection'))
         inspectable = train and training_inspectable(active=train.active, status=train.run_status)
         busy = {t.domain for t in facts.tasks if t.status in ('queued', 'running')}
+        if train and train.run_status in ('queued', 'running'):
+            busy.add('training')
         if workspace and inspectable and IMAGE_PREVIEW in self.names:
             from spectrumagent.experiments import image_preview
             self.workspace_revision = train.revision
@@ -356,11 +359,17 @@ class ExperimentContext:
             self.blocked.update({'experiments.workspace_split', 'experiments.reuse_bands'})
         if not train or not train.active:
             self.blocked.add('experiments.draft_cancel')
-        if not document and not (facts.focus and facts.focus[0] == 'experiment') and not (
-                self.initial_training and self.initial_training['selected']):
+        selected_archive = (self.initial_training['selected'][0]
+                            if self.initial_training and self.initial_training['selected'] else None)
+        has_explicit_uuid = bool(re.search(
+            r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', PATHS.sub(' ', self.raw)))
+        if (not document and not (facts.focus and facts.focus[0] == 'experiment')
+                and not selected_archive and not has_explicit_uuid):
             self.blocked.add('experiments.draft_resume')
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
+        if not self.infer or self.closed_inference or 'inference' in busy:
+            self.blocked.add('experiments.inference_cancel')
         if self.image_read_only:
             self.reasons.add('workspace_preview')
 
@@ -369,7 +378,7 @@ class ExperimentContext:
             self.reasons.add(reason)
 
         focus = facts.focus and facts.focus[0] == 'experiment'
-        if focus and not document:
+        if (focus or selected_archive) and not document:
             # A selected archive is an editable source in its own right. The
             # service still validates ownership and restores a new revision.
             select('draft', 'archive_focus')
@@ -415,7 +424,7 @@ class ExperimentContext:
         # checks still decide whether a particular mode, source or revision is valid.
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
-        if not (editable and train.run_status == 'idle' and document.get('csv_selection')):
+        if not (editable and document.get('csv_selection')):
             self.blocked.add('experiments.csv_split')
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
@@ -501,7 +510,10 @@ class ExperimentContext:
         data.update(current=draft['image_split'], workspace_selection=draft['workspace_selection'],
                     parameters=plan_summary(document), test_usage=draft.get('test_usage'))
         data.update(_pick(draft, 'axis', 'wavelength_range_nm'))
-        if facts.training and facts.training.run_status != 'idle':
+        from .workflow_rules import training_editable
+        if facts.training and not training_editable(dict(
+                active=facts.training.active, run_status=facts.training.run_status,
+                revision=facts.training.revision, document=document)):
             data['inspect_only'] = True
         if facts.training_missing:
             data['missing'] = list(facts.training_missing)
@@ -610,6 +622,9 @@ class ExperimentContext:
         data = {}
         if facts.focus and facts.focus[0] == 'inference':
             data['inference_focus'] = dict(model_id=facts.focus[1], run_id=facts.focus[2])
+            identifier = self.dialogue.selected(self.owner) or (facts.training.experiment_id if facts.training else None)
+            if archive := self._archive(identifier):
+                data['session_experiment_id'] = archive['experiment_id']
         else:
             identifier = facts.focus[1] if facts.focus else self.dialogue.selected(self.owner)
             if not identifier and facts.training:

@@ -142,7 +142,7 @@ def test_silent_experiment_activation_binds_before_validation(single_app, tmp_pa
     assert len(model.requests) == 2
     assert names(model.requests[0][1]) == CORE_TOOLS | observations.READS | {
         'experiments.archive_split', 'experiments.csv_training_prepare', 'experiments.data_profile',
-        'experiments.group_split_preview', 'experiments.history_list', 'experiments.inference_cancel',
+        'experiments.group_split_preview', 'experiments.history_list',
         'experiments.inference_inspect', 'experiments.inference_update', 'experiments.input_inspect',
         'experiments.pairing_preview', 'experiments.sampling_draft', 'experiments.tables_list',
         'experiments.workspace_training_prepare', 'preprocess.operators'}
@@ -1146,8 +1146,11 @@ def test_native_study_cancel_only_closes_preview(single_app, tmp_path, monkeypat
     sid, base, _, _ = seeded(single_app, tmp_path)
     options = dict(folds=2, components_min=1, components_max=1)
     _, preview = base.study.prepare_structured(sid, str(uuid4()), options, structured=True)
-    events = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
+    proposal = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
         tool('experiments.study_cancel', {'advice':'可以继续修改训练设置。'})))
+    assert proposal[-1][0] == 'clarify' and '确认取消寻优预览' in proposal[-1][1]['question']
+    assert base.study.draft_summary(sid) is not None
+    events = send(single_app, sid, '确认取消寻优预览', Model())
     assert card(events, 'experiments.study_preview_cancelled') == {}
     assert card(events, 'experiments.draft_presentation')['draft_ready']
     assert '已取消待确认的寻优方案' in events[-1][1]['question']
@@ -1229,7 +1232,10 @@ def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_pat
     sid = owner(single_app)
     path, _, _ = input_file(tmp_path)
     prepare(inference, sid, identifier, path)
-    events = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
+    proposal = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
+    assert proposal[-1][0] == 'clarify' and '确认关闭推理草稿' in proposal[-1][1]['question']
+    assert inference.read(sid)['active']
+    events = send(single_app, sid, '确认关闭推理草稿', Model())
     assert card(events, 'experiments.inference_draft_cancelled') == {}
     assert not inference.read(sid)['active'] and inference.base.confirmation(sid) is None
 
@@ -1601,7 +1607,7 @@ def test_parameter_consultation_stays_read_only(single_app, tmp_path):
     sid, base, config, _ = seeded(single_app, tmp_path)
     single_app.state.agent_sessions.activate(sid)
     before = base._read(sid)
-    # Pure parameter inquiry still answers cleanly without mutating the draft.
+    # 1. Pure parameter inquiry still answers cleanly without mutating the draft.
     query = tool('experiments.draft_get', {'query': {'topic': 'model'}})
     model = Model(query, say('参数说明'))
     events = send_request(single_app, sid, '模型有哪些可调参数？', model)
@@ -1609,19 +1615,55 @@ def test_parameter_consultation_stays_read_only(single_app, tmp_path):
     assert events[-1][1].get('content') == '参数说明'
     assert base._read(sid) == before
 
-    # Checking parameters (even if a query field is unsupported) must NOT confiscate draft_update in the same turn.
-    waves = config['wavelengths_nm']
-    start_nm, stop_nm = float(waves[1]), float(waves[-2])
-    step_nm = float(waves[1] - waves[0])
+    # 2. P0-1 negative: a buggy write right after a successful parameter consultation
+    #    cannot silently mutate the persisted draft; it becomes a review proposal.
+    bad_write = tool('experiments.draft_update', {
+        'expected_revision': before['revision'], 'name': '越权改名',
+    })
+    events = send_request(single_app, sid, '模型参数有哪些？', Model(query, bad_write))
+    assert events[-1][0] == 'clarify' and '确认修改训练草稿' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    assert base._read(sid)['document'].get('name') == before['document'].get('name')
+
+    # 3. P0-1 positive: when the user actually asked to check parameters then modify,
+    #    confirming the proposal applies the exact bound change (not confiscated by a consulting lock).
+    good_write = tool('experiments.draft_update', {
+        'expected_revision': before['revision'], 'model': {'n_components': 3},
+    })
+    events = send_request(single_app, sid, '查一下模型参数范围，并把潜变量改成 3', Model(query, good_write))
+    assert events[-1][0] == 'clarify' and '确认修改训练草稿' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    confirmed = send_request(single_app, sid, '确认修改训练草稿', Model())
+    assert card(confirmed, 'experiments.draft_presentation') is not None, confirmed
+    assert base._read(sid)['revision'] == before['revision'] + 1
+    assert base._read(sid)['document']['model']['n_components'] == 3
+
+    # 4. Failed unknown_parameter query on a workspace draft (coffee-bean scenario: querying axis)
+    #    must NOT confiscate direct draft_update in the same turn.
+    ws_dir = tmp_path / 'ws_consult'
+    ws_dir.mkdir()
+    ws_sid, ws_base = workspace_draft(single_app, ws_dir, count=4)
+    single_app.state.agent_sessions.activate(ws_sid)
+    ws_before = ws_base._read(ws_sid)
+    # 4a. On workspace draft, successful parameter consultation ALSO protects against silent write.
+    ws_bad = tool('experiments.draft_update', {
+        'expected_revision': ws_before['revision'], 'name': '越权改名',
+    })
+    ws_events = send_request(single_app, ws_sid, '模型参数有哪些？', Model(query, ws_bad))
+    assert ws_events[-1][0] == 'clarify' and '确认修改训练草稿' in ws_events[-1][1]['question'], ws_events
+    assert ws_base._read(ws_sid)['revision'] == ws_before['revision']
+    assert ws_base._read(ws_sid)['document'].get('name') == ws_before['document'].get('name')
+
+    # 4b. Unknown parameter lookup (field='axis') lets direct draft_update succeed in one turn.
     bad_query = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'axis'}})
     edit = tool('experiments.draft_update', {
-        'expected_revision': before['revision'],
-        'axis': {'kind': 'grid', 'start_nm': start_nm, 'stop_nm': stop_nm, 'step_nm': step_nm},
+        'expected_revision': ws_before['revision'],
+        'axis': {'kind': 'grid', 'start_nm': 1105.0, 'stop_nm': 1135.0, 'step_nm': 5.0},
     })
-    events = send_request(single_app, sid, f'波段用{start_nm:g}-{stop_nm:g}', Model(bad_query, edit))
+    events = send_request(single_app, ws_sid, '波段用1105-1135', Model(bad_query, edit))
     assert card(events, 'experiments.draft_presentation') is not None, events
     assert '参数查询未授权修改' not in str(events[-1]), events
-    assert base._read(sid)['revision'] == before['revision'] + 1
+    assert ws_base._read(ws_sid)['revision'] == ws_before['revision'] + 1
 
 
 def test_read_does_not_replay_mixed_draft_or_admit_cancellation(single_app):
@@ -1884,3 +1926,276 @@ def test_foreground_preview_allows_plain_phrasing_and_runs_after_reads(single_ap
     assert card(events, 'experiments.inference_foreground_preview') is not None, events
     assert '已保留核对结果，其他操作尚未执行' not in str(events[-1]), events
     assert '推理草稿第' not in str(events[-1]), events
+
+
+def test_p02_preview_cannot_silently_cancel_inference_draft_and_explicit_confirm_works(single_app, tmp_path):
+    identifier, inference = train(single_app, tmp_path, image=True)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    path = tmp_path / 'cancel_guard_scene.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+
+    setup = Model(
+        enable('inference'),
+        tool('experiments.inference_update', {
+            'expected_revision': 1, 'model_id': identifier,
+            'input': {'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                      'mapping_window_nm': 5, 'nearest_tolerance_nm': 2,
+                      'quality': {'min_mean': 0, 'min_std': 0, 'max_zero_fraction': 1, 'saturation': None}}}),
+    )
+    assert card(send(single_app, sid, f'使用模型 {identifier} 推理 "{path}"', setup), 'experiments.inference_presentation')
+    before = inference.read(sid)
+    assert before['active'] == 1
+
+    # 1. Erroneous inference_cancel during a foreground preview turn must NOT close the draft.
+    wrong_cancel = Model(tool('experiments.inference_cancel', {}))
+    events = send(single_app, sid, '给我看看前景预览图，先别改草稿。', wrong_cancel)
+    assert events[-1][0] == 'clarify' and '确认关闭推理草稿' in events[-1][1]['question'], events
+    assert inference.read(sid)['active'] == 1 and inference.read(sid)['revision'] == before['revision']
+
+    # 2. Post-read inference_cancel is blocked from the offered tools altogether.
+    after_read = Model(tool('experiments.inference_get', {}), tool('experiments.inference_cancel', {}))
+    events = send(single_app, sid, '先看一下推理方案，不要改动', after_read)
+    assert 'experiments.inference_cancel' not in names(after_read.requests[1][1])
+    assert inference.read(sid)['active'] == 1
+
+    # 3. Normal free-form cancel request succeeds cleanly once confirmed.
+    ask_cancel = send(single_app, sid, '把这份推理方案退掉吧', Model(tool('experiments.inference_cancel', {})))
+    assert ask_cancel[-1][0] == 'clarify' and '确认关闭推理草稿' in ask_cancel[-1][1]['question']
+    assert inference.read(sid)['active'] == 1
+    confirmed = send(single_app, sid, '确认关闭推理草稿', Model())
+    assert card(confirmed, 'experiments.inference_draft_cancelled') == {}, confirmed
+    assert inference.read(sid)['active'] == 0
+
+
+def test_p03_partial_preprocessing_list_cannot_overwrite_existing_chain(single_app, tmp_path):
+    sid, base = workspace_draft(single_app, tmp_path, count=4)
+    single_app.state.agent_sessions.activate(sid)
+    # Initial setup on empty preprocessing chain works directly without replace_preprocessing.
+    rev = base._read(sid)['revision']
+    assert (base._read(sid)['document'].get('preprocessing') or []) == []
+    initial = [
+        {'op': 'snv', 'ddof': 1},
+        {'op': 'savgol', 'window': 5, 'polyorder': 2, 'derivative': 0},
+        {'op': 'standard_scale'},
+    ]
+    events = send(single_app, sid, '加上 SNV、SG 5 窗口二阶平滑和标准化', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'preprocessing': initial})))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    before = base._read(sid)
+    assert [s['op'] for s in before['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+
+    # 1. Negative: sending an incomplete preprocessing=[savgol(7)] without replace_preprocessing=True is rejected.
+    bad = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'preprocessing': [{'op': 'savgol', 'window': 7, 'polyorder': 2}],
+    })
+    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(bad, bad))
+    assert events[-1][0] == 'clarify' and 'replace_preprocessing=true' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    assert [s['op'] for s in base._read(sid)['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+
+    # 2. Positive: local update via preprocessing_edit preserves SNV & standard_scale.
+    local_edit = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'preprocessing_edit': {'action': 'update', 'index': 2, 'step': {'op': 'savgol', 'window': 7}},
+    })
+    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(local_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_edit = base._read(sid)
+    assert [s['op'] for s in after_edit['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+    assert after_edit['document']['preprocessing'][1]['window'] == 7
+
+    # 3. Positive: reorder via move preserves untouched steps.
+    move_edit = tool('experiments.draft_update', {
+        'expected_revision': after_edit['revision'],
+        'preprocessing_edit': {'action': 'move', 'index': 1, 'to_index': 2},
+    })
+    events = send(single_app, sid, '把第 1 步 SNV 调到第 2 步', Model(move_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_move = base._read(sid)
+    assert [s['op'] for s in after_move['document']['preprocessing']] == ['savgol', 'snv', 'standard_scale']
+
+    # 4. Positive: explicit full replacement & explicit clear work with replace_preprocessing=True.
+    replace_edit = tool('experiments.draft_update', {
+        'expected_revision': after_move['revision'],
+        'preprocessing': [{'op': 'l2'}], 'replace_preprocessing': True,
+    })
+    events = send(single_app, sid, '整条预处理链替换成只做 L2', Model(replace_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_replace = base._read(sid)
+    assert [s['op'] for s in after_replace['document']['preprocessing']] == ['l2']
+
+    clear_edit = tool('experiments.draft_update', {
+        'expected_revision': after_replace['revision'],
+        'preprocessing': [], 'replace_preprocessing': True,
+    })
+    events = send(single_app, sid, '清空全部预处理步骤', Model(clear_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert base._read(sid)['document']['preprocessing'] == []
+
+
+def test_p11_parameter_consultation_cannot_discard_pending_workspace_preview(single_app, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments import image_preview
+
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    preview_events = send(single_app, sid, '先把第 2 张设为测试看看效果', Model(
+        tool('experiments.workspace_split_preview', {'mode': 'images', 'test_numbers': [2]})))
+    preview_card = card(preview_events, 'experiments.workspace_split_preview')
+    assert preview_card and preview_card.get('plan_ref'), preview_events
+    plan_ref = preview_card['plan_ref']
+
+    # Model queries model parameters then erroneously tries to discard the active candidate.
+    query = tool('experiments.draft_get', {'query': {'topic': 'model'}})
+    discard = tool('experiments.workspace_split_preview', {'mode': 'discard', 'based_on': plan_ref})
+    events = send(single_app, sid, '模型参数有哪些？', Model(query, discard))
+    assert not any(e == 'step' and d['tool'] == 'experiments.workspace_split_preview' and d['status'] == 'ok'
+                   for e, d in events), events
+    with connect_database(base.database) as db:
+        still_active = image_preview.latest(db, sid)
+    assert still_active.get('plan_ref') == plan_ref, still_active
+
+
+def test_batch2_workspace_combined_edit_atomic_and_preserves_spatial_split(single_app, tmp_path):
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    before = base._read(sid)
+
+    # 1. Invalid combined edit (valid rf model + illegal even SG window=4) must fail atomically with zero mutation.
+    bad_combined = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'test_numbers': [2, 5],
+        'model': {'kind': 'rf', 'n_estimators': 200},
+        'preprocessing': [{'op': 'savgol', 'window': 4, 'polyorder': 2, 'derivative': 0}],
+    })
+    events = send(single_app, sid, '第2、5张测试，随机森林200棵，SG 窗口 4', Model(bad_combined))
+    assert events[-1][0] == 'clarify' and '奇数' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    assert (base._read(sid)['document'].get('model') or {}).get('kind', 'plsda') == 'plsda'
+    assert base._read(sid)['document'].get('preprocessing') == []
+
+    # 2. Valid combined edit (test_numbers + model + preprocessing + region_mean extraction) updates directly in 1 revision.
+    good_combined = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'test_numbers': [2, 5],
+        'model': {'kind': 'svm', 'kernel': 'linear', 'C': 1.0},
+        'train': {'kind': 'roi_images', 'region_method': 'region_mean'},
+        'preprocessing': [
+            {'op': 'savgol', 'window': 5, 'polyorder': 2, 'derivative': 1},
+            {'op': 'snv', 'ddof': 1},
+        ],
+    })
+    events = send(single_app, sid, '第2、5张设为测试，区域均值取谱，SG 5 窗口一阶导加 SNV，线性 SVM C=1', Model(good_combined))
+    pres = card(events, 'experiments.draft_presentation')
+    assert pres is not None, events
+    assert '测试图片' in pres.get('draft_changes', ''), pres
+    after = base._read(sid)
+    assert after['revision'] == before['revision'] + 1
+    assert after['document']['model']['kind'] == 'svm'
+    assert after['document']['train']['region_method'] == 'region_mean'
+    assert [s['op'] for s in after['document']['preprocessing']] == ['savgol', 'snv']
+    assert len(after['document']['test']['members']) == 2
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+
+    # 3. Stale/invalid preview reference is rejected without modifying draft.
+    stale_preview = tool('experiments.workspace_split_preview', {
+        'mode': 'keep', 'based_on': 'P000000000000',
+        'changes': {'model': {'kind': 'rf', 'n_estimators': 100}},
+    })
+    events = send(single_app, sid, '基于旧预览改成随机森林', Model(stale_preview))
+    assert events[-1][0] == 'clarify' and '已过期' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == after['revision']
+
+    # 4. Non-split parameter update on a draft with region_split preserves region_split intact.
+    split_events = send(single_app, sid, '图内按区域随机留出 30%', Model(
+        tool('experiments.workspace_split', {'region_test_fraction': 0.3, 'seed': 42})))
+    assert card(split_events, 'experiments.draft_presentation') is not None, split_events
+    with_region = base._read(sid)
+    expected_splits = [m.get('region_split') for m in with_region['document']['train']['members']]
+    assert all(expected_splits), expected_splits
+
+    tweak = tool('experiments.draft_update', {
+        'expected_revision': with_region['revision'],
+        'model': {'C': 0.5},
+    })
+    events = send(single_app, sid, '把 SVM 的 C 改成 0.5', Model(tweak))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_tweak = base._read(sid)
+    assert after_tweak['revision'] == with_region['revision'] + 1
+    assert after_tweak['document']['model']['C'] == 0.5
+    assert [m.get('region_split') for m in after_tweak['document']['train']['members']] == expected_splits
+
+
+def test_batch3_audit_backgrounded_and_high_risk_conflict_rejected(single_app, tmp_path):
+    from spectrumagent.experiments import workspace_audit
+
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    rev = base._read(sid)['revision']
+
+    # 1. Draft presentation surfaces concise risk notices & collapsible independence detail,
+    #    not the verbose "工作台审计：" paragraph.
+    events = send(single_app, sid, '不设测试集，仅训练定型', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'test_usage': 'none'})))
+    pres = card(events, 'experiments.draft_presentation')
+    assert pres is not None, events
+    assert '工作台审计：' not in pres['draft_summary']
+    assert '仅训练定型，本次不产生留出测试成绩。' in pres.get('draft_warnings', '')
+    assert '未提供完整实物编号，暂无法验证实物独立性。' in pres.get('draft_warnings', '')
+    assert '检查结论：' in pres.get('draft_independence_detail', '')
+
+    # 2. High-risk data-usage conflict (claiming independent_test when objects are unverified) is rejected.
+    cur = base._read(sid)
+    conflict = tool('experiments.draft_update', {
+        'expected_revision': cur['revision'],
+        'test_numbers': [2, 5],
+        'test_usage': 'independent_test',
+    })
+    events = send(single_app, sid, '第2、5张作为独立测试', Model(conflict))
+    assert events[-1][0] == 'clarify', events
+    assert '数据独立性未验证' in events[-1][1]['question'] and '缺少完整实物编号' in events[-1][1]['question'], events
+    assert '划分无效或无法覆盖所需类别' not in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == cur['revision']
+    assert base._read(sid)['document']['test_usage'] == 'none'
+
+    # 3. Direct unit check on brief_notices for object crossing & shared image & exposed test.
+    crossed_notices = workspace_audit.brief_notices(
+        {'shared_objects': 1, 'crossed': [[1, 2]], 'conflicts': [{'kind': 'object', 'numbers': [1, 2]}],
+         'counts': {'test': {'images': 1}}},
+        {'test': {'members': [{}]}, 'test_usage': 'development_regression'},
+    )
+    assert '发现相同实物同时进入训练集和测试集，请调整划分。' in crossed_notices
+    shared_notices = workspace_audit.brief_notices(
+        {'shared': True, 'counts': {'test': {'images': 1}}},
+        {'test': {'members': [{}]}, 'test_usage': 'development_regression'},
+    )
+    assert '训练与测试共用原图，本次仅作探索性验证。' in shared_notices
+
+
+def test_batch4_study_extraction_structural_check_without_prose_regex(single_app, tmp_path):
+    from pydantic import ValidationError
+    from spectrumagent.experiments.schema import StudySpec
+
+    # 1. Structural rejection of training-side extraction options on StudySpec.
+    for forbidden in ({'sampling_stride': 2}, {'max_per_class': 500}, {'sampling_seed': 7}):
+        with pytest.raises(ValidationError, match='训练方案中修改'):
+            StudySpec.model_validate({'folds': 2, **forbidden})
+
+    # 2. Mentioning "步长/每类上限" in natural language must NOT block study_prepare,
+    #    and independent study sampling='region_mean' still works cleanly.
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    rev = base._read(sid)['revision']
+    assert card(send(single_app, sid, '第2、5张测试', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'test_numbers': [2, 5]}))),
+        'experiments.draft_presentation')
+
+    events = send(
+        single_app, sid,
+        '寻优时步长和每类上限沿用默认吧，改用区域均值取谱，给我准备 2 折寻优预览',
+        Model(tool('experiments.study_prepare', {'folds': 2, 'sampling': 'region_mean', 'components_min': 1, 'components_max': 2})),
+    )
+    assert card(events, 'experiments.study_preview') is not None, events
+    assert base.study.latest(sid) is None  # Preview only, never starts formal study without confirmation.
