@@ -8,7 +8,7 @@ WORKSPACE_PLAN = """普通单字段或组合修改训练参数（预处理、模
 
 WORKSPACE_AUDIT = """用户主动询问数据独立性、泄漏检查或缺编号详情时用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
 
-WORKSPACE_DIRECT = """整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
+WORKSPACE_DIRECT = """整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。整图划分时若用户未明确要求设为独立测试，请省略 test_usage，由系统按独立性审计自动确定用途。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
 DRAFT_EDIT = """直接修改训练草稿（含工作台多字段组合修改及明确整图 test_numbers 划分）统一用 experiments.draft_update，expected_revision 取本轮草稿修订。后端会整体校验并一次性写入新修订、展示变更摘要，不启动正式训练。只传新增或明确修改项，保留零、false 和显式清空。仅明确要求重置方案才传 reset=true；撤销上一步修改时单独传 undo=true（当 can_undo=true 时可恢复上一版草稿并展示回退差异）。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
 用户补齐或修正参数时，合并同一目标下此前明确的要求，以最新更正为准。参数齐备就调用工具，不先用文字征求同意。网格和预处理可在一次调用中同时传 axis 和有序 preprocessing_edits。SG 平滑为 derivative=0，SNV 默认 ddof=1。不要把助手的建议当作用户指定值。
@@ -113,7 +113,7 @@ def _study(request):
     names, add = request.names, request.add
     add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中可单独说“停止后台寻优”。')
     if 'experiments.study_prepare' in names:
-        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。调整寻优候选和取谱用本工具。追加模型时保留原 model_kinds。并存的工作台预检独立，目标不明只问改哪份。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
+        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC、standard_scale，二者组合时保留用户要求的未归一化候选。调整寻优候选和取谱用本工具。追加模型时保留原 model_kinds。并存的工作台预检独立，目标不明只问改哪份。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
     if 'experiments.study_result' in names:
         add('study.result', '用 experiments.study_result 查排行和采纳记录。best 仅表示排名，明确打开排行榜才传 show_card=true。')
     if 'experiments.study_adopt' in names:

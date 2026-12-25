@@ -17113,7 +17113,8 @@
                         "none",
                         "l2",
                         "snv",
-                        "msc"
+                        "msc",
+                        "standard_scale"
                       ],
                       "type": "string"
                     },

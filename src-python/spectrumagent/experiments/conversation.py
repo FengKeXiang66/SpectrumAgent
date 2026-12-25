@@ -1721,6 +1721,15 @@ class ExperimentDialogue:
         elif usage and not partitions:
             summary.append({'development_regression': '测试用途：开发复现核验', 'independent_test': '测试用途：独立测试',
                             'none': '测试用途：不设测试集（仅训练拟合定型）'}.get(usage, '测试用途：待补充'))
+        draft_model = document.get('model') or {}
+        if draft_model.get('kind') in ('svm', 'svr') and draft_model.get('kernel') == 'rbf':
+            from .study import svm_rbf_sample_warning
+            rbf_warn = svm_rbf_sample_warning(
+                train, workspace_selection=document.get('workspace_selection'),
+                class_count=len(document.get('classes') or ()),
+            )
+            if rbf_warn:
+                warnings.append(rbf_warn)
         if train.get('region_method'):
             workspace_notes = '按最终有效标注区域取谱，区域不自动视为独立实物。' if workspace else ''
             summary.append('取谱：' + region_description(train['region_method'], train.get('erosion_radius', 1)))
@@ -2096,7 +2105,10 @@ class ExperimentDialogue:
             if reason:
                 raise DataError('INVALID_SPLIT', reason)
             if details['audit']['band_tuned'] and patch.get('test_usage') == 'independent_test':
-                raise DataError('INVALID_SPLIT', details['audit']['summary'])
+                raise DataError('INVALID_SPLIT',
+                                '当前划分不符合独立测试（independent_test）条件，未修改方案：'
+                                + details['audit']['summary']
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
             if (source_doc.get('test_usage') == 'independent_test'
                     and details['audit']['band_tuned']
                     and patch.get('test_usage') != 'development_regression'
@@ -2131,7 +2143,10 @@ class ExperimentDialogue:
                     and base.get('test')):
                 raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'])
             if patch.get('test_usage') == 'independent_test' and not report['eligible']:
-                raise DataError('INVALID_SPLIT', report['summary'])
+                raise DataError('INVALID_SPLIT',
+                                '当前划分不符合独立测试（independent_test）条件，未修改方案：'
+                                + report['summary']
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)

@@ -19,7 +19,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.storage import guard as storage
 from .inputs import CheckedStream, check_sources, check_split, enforce_split, load_input, record_source, sha256, split_preflight
-from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for, svm_convergence_warning
+from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for, svm_convergence_warning, svm_not_converged
 from .pipeline import SpectralPipeline
 from .report import curve_plot, html_report, importance_plot, metrics, representative_curves, wavelength_importance
 from .schema import ExperimentConfig, TrainingSampling
@@ -90,7 +90,7 @@ class ExperimentModel:
             self.fit_warnings.append("SVR 达到最大迭代次数仍未收敛")
         if kind == "cnn1d":
             self.fit_warnings.extend(self.estimator.fit_warnings_)
-        if kind == "svm" and getattr(self.estimator, "fit_status_", 0) != 0:
+        if kind == "svm" and svm_not_converged(self.estimator, caught):
             self.fit_warnings.append(svm_convergence_warning(self.estimator.max_iter) + '。')
         return features
 

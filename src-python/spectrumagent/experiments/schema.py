@@ -39,7 +39,7 @@ class StudySpec(InputModel):
     components_max: Annotated[int, Field(ge=1, le=64)] | None = None
     sg_windows: Annotated[list[Annotated[int, Field(ge=3)]], Field(min_length=1)] | None = None
     profiles: Annotated[list[Literal['raw', 'sg1', 'sg2', 'absorbance', 'continuum']], Field(min_length=1)] | None = None
-    normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc']], Field(min_length=1)] | None = None
+    normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc', 'standard_scale']], Field(min_length=1)] | None = None
     center: bool | None = None
     include_current_preprocessing: bool | None = None
     model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf', 'cnn1d','plsr','svr','rfr']], Field(min_length=1)] | None = None

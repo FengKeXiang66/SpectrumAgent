@@ -121,6 +121,7 @@ class ExperimentReceipts:
                     'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
                 yield Reply(self.context.redact(detail), True)
             elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
+                          'experiments.workspace_training_prepare',
                           'experiments.study_cancel', 'experiments.inference_cancel',
                           'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
                           'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):

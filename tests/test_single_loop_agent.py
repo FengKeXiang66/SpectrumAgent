@@ -406,7 +406,8 @@ def test_study_preview_groups_the_actual_svm_grid():
     from spectrumagent.experiments.study import structured_options, preview_grid
     settings = structured_options(dict(model_kinds=['svm'], svm_c=[.1,1,10]), list(range(20)), [])
     grid = preview_grid(settings, settings['other_models'])
-    assert (grid['prepCount'], grid['modelCount']) == (15, 6)
+    assert (grid['prepCount'], grid['modelCount']) == (20, 6)
+    assert ['归一化', ['无', 'L2', 'SNV', '标准化']] in grid['preparations']
     assert ['SG 参数', ['窗口 9、15', '2 阶多项式']] in grid['preparations']
     assert grid['models'] == [[kernel, ['C = 0.1','C = 1','C = 10']] for kernel in ('SVM 线性核','SVM RBF 核')]
 
@@ -2307,3 +2308,39 @@ def test_batch4_study_extraction_structural_check_without_prose_regex(single_app
     )
     assert card(events, 'experiments.study_preview') is not None, events
     assert base.study.latest(sid) is None  # Preview only, never starts formal study without confirmation.
+
+
+def test_unavailable_group_recovers_and_after_read_data_error_surfaces_detail(single_app, tmp_path):
+    first_sid, base = workspace_draft(single_app, tmp_path, count=4)
+    names = [item['name'] for item in base._read(first_sid)['document']['classes']]
+    # 1. Fresh session without a draft: requesting unavailable group='workspace' after a read
+    #    gets one discovery correction and succeeds in the same turn with group='inputs'.
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    recovered = send(
+        single_app, sid, f'用已标注数据里的{"和".join(names)}新建训练方案',
+        Model(
+            tool('workspace.current', {}),
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'workspace'}),
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'inputs'}),
+            tool('experiments.workspace_training_prepare', {'class_names': names}),
+        ),
+    )
+    assert card(recovered, 'experiments.draft_presentation') is not None, recovered
+    assert base._read(sid)['revision'] == 1
+
+    # 2. If a DataError still fails after a read (repeating an unavailable group),
+    #    surface the real DataError detail instead of the generic fallback string.
+    sid2 = owner(single_app)
+    single_app.state.agent_sessions.activate(sid2)
+    blocked = send(
+        single_app, sid2, '用已标注数据新建训练方案',
+        Model(
+            tool('workspace.current', {}),
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'workspace'}),
+            tool('tools.enable_kit', {'kit': 'experiment', 'group': 'workspace'}),
+        ),
+    )
+    assert blocked[-1][0] == 'done' and blocked[-1][1].get('reply_status') == 'needs_input', blocked
+    reply = blocked[-1][1]['content']
+    assert '当前业务状态不提供该工具组' in reply and '后续操作未完成，请核对当前目标和授权' not in reply, reply

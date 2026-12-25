@@ -20,7 +20,7 @@ from spectrumagent.storage import guard
 from .admission import Submission, TaskClaim
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .session_state import candidate_count, record_task, restore_tasks, update_task
-from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
+from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning, svm_not_converged
 from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
 from .pipeline import SpectralPipeline
@@ -103,7 +103,45 @@ def sampling_text(spec):
 MODEL_ALIASES = {'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf',
                  'cnn1d': 'cnn1d', '1d-cnn': 'cnn1d', '1dcnn': 'cnn1d', 'cnn': 'cnn1d', '一维卷积': 'cnn1d'}
 PROFILES = {'raw': '原谱', 'sg1': 'SG1', 'sg2': 'SG2', 'absorbance': '吸光度', 'continuum': '连续统'}
-NORMALIZATIONS = {'none': '无', 'l2': 'L2', 'snv': 'SNV', 'msc': 'MSC'}
+NORMALIZATIONS = {'none': '无', 'l2': 'L2', 'snv': 'SNV', 'msc': 'MSC', 'standard_scale': '标准化'}
+SVM_RBF_LARGE_SAMPLE_THRESHOLD = 10_000
+
+
+def svm_rbf_sample_warning(train_spec, *, workspace_selection=None, train_refs=None, class_count=0):
+    """Estimate training pixel scale from metadata only and warn when RBF SVM will be slow."""
+    data = train_spec.model_dump() if hasattr(train_spec, 'model_dump') else (train_spec or {})
+    if data.get('kind') != 'roi_images' or data.get('region_method'):
+        return ''
+    max_per_class = data.get('max_per_class')
+    neighborhood = max(1, int(data.get('neighborhood') or 1))
+    stride = max(1, int(data.get('sampling_stride') or 1))
+    factor = neighborhood * neighborhood if data.get('non_overlapping') and neighborhood > 1 else stride * stride
+    members = data.get('members') or []
+    estimated = None
+    from_cap_only = False
+    if workspace_selection:
+        refs = set(train_refs) if train_refs is not None else {m.get('roi_ref') for m in members if m.get('roi_ref')}
+        split_by_ref = {m.get('roi_ref'): m.get('region_split') for m in members if m.get('roi_ref')}
+        per_class = {}
+        for item in workspace_selection:
+            ref = item.get('roi_ref')
+            if refs and ref not in refs:
+                continue
+            region_split = split_by_ref.get(ref)
+            keep = 1.0 - float(region_split['fraction']) if isinstance(region_split, dict) and region_split.get('fraction') else 1.0
+            for name, count in (item.get('counts') or {}).items():
+                per_class[name] = per_class.get(name, 0.0) + max(0, int(count)) * keep / factor
+        if per_class:
+            estimated = sum(min(int(total), int(max_per_class)) if max_per_class is not None else int(total)
+                            for total in per_class.values())
+    elif max_per_class is not None and class_count >= 2:
+        estimated = int(max_per_class) * int(class_count)
+        from_cap_only = True
+    if estimated is None or estimated <= SVM_RBF_LARGE_SAMPLE_THRESHOLD:
+        return ''
+    scale_text = f'训练每类上限合计可达 {estimated:,} 条像元' if from_cap_only else f'估算训练像元约 {estimated:,} 条'
+    return (f'当前{scale_text}，RBF 核 SVM 在大像元量下训练及后续整图推理均较慢；'
+            '建议优先使用线性核、区域均值取谱，或先调小每类上限（如 2000–5000）／增大采样步长。')
 
 
 def classifier_spec(text, inherited_kinds=None):
@@ -157,7 +195,7 @@ def classifier_settings(spec, *, current_model=None):
     if 'svr' in kinds:
         base=current if current.get('kind')=='svr' else {}
         for kernel in dict.fromkeys(spec.get('svm_kernels',[base['kernel']] if 'kernel' in base else ['linear','rbf'])):
-            for cost in dict.fromkeys(spec.get('svm_c',[base['C']] if 'C' in base else [1.,10.])):
+            for cost in dict.fromkeys(spec.get('svm_c',[base['C']] if 'C' in base else [0.1,1.,10.])):
                 other_models.append(SVRConfig(kind='svr',kernel=kernel,C=cost,gamma=base.get('gamma','scale'),
                     epsilon=spec.get('svr_epsilon',base.get('epsilon',.1)),
                     max_iter=spec.get('svr_max_iter',base.get('max_iter',20000))).model_dump())
@@ -169,7 +207,7 @@ def classifier_settings(spec, *, current_model=None):
                     'n_estimators':trees,'max_depth':depth}).model_dump())
     if 'svm' in kinds:
         kernels = dict.fromkeys(spec.get('svm_kernels', ['linear', 'rbf']))
-        costs = dict.fromkeys(spec.get('svm_c', [1., 10.]))
+        costs = dict.fromkeys(spec.get('svm_c', [0.1, 1., 10.]))
         other_models.extend(SVMConfig(kind='svm', kernel=kernel, C=cost).model_dump()
                             for kernel in kernels for cost in costs)
     if 'rf' in kinds:
@@ -228,7 +266,7 @@ def preview_grid(settings, models):
         if windows:
             rows.append(['SG 参数', ['窗口 ' + '、'.join(dict.fromkeys(windows)), *dict.fromkeys(degrees)]])
         rows.append(['归一化', list(dict.fromkeys(norms))])
-        if any(step['op']=='center' for step in standard[0]['steps']):
+        if any(step['op']=='center' for item in standard for step in item['steps']):
             rows.append(['统一处理', ['训练折均值中心化']])
     if len(standard) != len(preparations):
         rows.append(['另行比较', ['当前预处理方案']])
@@ -344,11 +382,13 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
                                                derivative=derivative, delta_nm=float(delta[0]))]
     default_profiles = list(variants)
     variants.update({'absorbance': [{'op':'absorbance'}], 'continuum': [{'op':'continuum'}]})
-    norms = {'none': [], 'l2': [{'op':'l2'}], 'snv': [{'op':'snv'}], 'msc': [{'op':'msc'}]}
+    norms = {'none': [], 'l2': [{'op':'l2'}], 'snv': [{'op':'snv'}], 'msc': [{'op':'msc'}],
+             'standard_scale': [{'op':'standard_scale'}]}
     profiles = dict.fromkeys(spec.get('profiles', default_profiles))
     if profiles.keys() - variants.keys():
         raise ValueError('候选取值可用 ' + '、'.join(PROFILES[key] for key in variants))
-    normalization = dict.fromkeys(spec.get('normalizations', ['none', 'l2', 'snv']))
+    default_norms = ['none', 'l2', 'snv', 'standard_scale'] if any(k in model_kinds for k in ('svm', 'svr')) else ['none', 'l2', 'snv']
+    normalization = dict.fromkeys(spec.get('normalizations', default_norms))
     center = [{'op':'center'}] if spec.get('center', True) else []
     preparations = []
     for key in profiles:
@@ -357,7 +397,8 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
         for window in variant_windows:
             steps = [dict(step, window=window) if step['op']=='savgol' else step.copy() for step in variant]
             label = f'{name}(W{window})' if window and len(windows)>1 else name
-            preparations.extend({'name':label+' / '+NORMALIZATIONS[norm], 'steps':steps+norms[norm]+center}
+            preparations.extend({'name':label+' / '+NORMALIZATIONS[norm],
+                                 'steps':steps+norms[norm]+([] if norm == 'standard_scale' else center)}
                                 for norm in normalization)
     if spec.get('include_current_preprocessing'):
         preparations.append({'name':'当前预处理', 'steps':current})
@@ -668,10 +709,10 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                     model = make_estimator(kind, params)
                     if kind in ('svm','svr'):
                         from sklearn.exceptions import ConvergenceWarning
-                        with warnings.catch_warnings():
-                            warnings.simplefilter('ignore', ConvergenceWarning)
+                        with warnings.catch_warnings(record=True) as caught:
+                            warnings.simplefilter('always', ConvergenceWarning)
                             fit_estimator(model, kind, X, y, labels)
-                        if getattr(model, 'fit_status_', 0) != 0:
+                        if svm_not_converged(model, caught):
                             if kind=='svr':
                                 row.update(error_code='svr_not_converged',error=f'第 {index} 折 SVR 达到迭代上限未收敛')
                                 break
@@ -982,7 +1023,7 @@ class StudyService:
                 if (kernel := model.get('kernel')) is not None:
                     patch['svm_kernels'] = list(dict.fromkeys(('linear', 'rbf', kernel)))
                 if (cost := model.get('C')) is not None:
-                    patch['svm_c'] = sorted({1.0, 10.0, cost})
+                    patch['svm_c'] = sorted({0.1, 1.0, 10.0, cost})
         if model.get('kind') == 'cnn1d' and not changing and not (explicit_models - {'cnn_epochs', 'cnn_learning_rates'}) & patch.keys():
             patch.setdefault('model_kinds', ['cnn1d'])
             patch.setdefault('cnn_epochs', sorted({20, model.get('epochs') or 20}))
@@ -1101,8 +1142,17 @@ class StudyService:
             sampling += '（本次寻优单独设置，采纳后同步到训练方案）'
         if spec.reuse_study_id:
             sampling += f' · 复用寻优 {spec.reuse_study_id[:8]} 的候选配置，按当前训练数据重新预览'
-        axis_notice = hint+'\n' if hint else ''
         models = model_candidates(config, settings)
+        if any(m['kind'] in ('svm', 'svr') and m.get('kernel') == 'rbf' for m in models):
+            rbf_warn = svm_rbf_sample_warning(
+                sampled['document'].get('train') or config.train,
+                workspace_selection=sampled['document'].get('workspace_selection'),
+                train_refs=(config.workspace_evidence or {}).get('sides', {}).get('train'),
+                class_count=len(config.classes),
+            )
+            if rbf_warn:
+                hint = '\n'.join(part for part in (hint, rbf_warn) if part)
+        axis_notice = hint+'\n' if hint else ''
         if not config.classes:
             grouping_text = grouping_text.replace('分层 CV','KFold')
         overview = f'{settings["folds"]} 折 · {grouping_text} · {len(settings["preparations"])*len(models)} 个候选'

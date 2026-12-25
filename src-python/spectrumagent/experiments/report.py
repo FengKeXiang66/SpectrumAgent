@@ -123,7 +123,7 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
 
     from sklearn.cross_decomposition import PLSRegression
     from sklearn.ensemble import RandomForestClassifier
-    from sklearn.svm import SVC
+    from sklearn.svm import LinearSVC, SVC
 
     from sklearn.ensemble import RandomForestRegressor
     from sklearn.svm import SVR
@@ -149,7 +149,7 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
     elif isinstance(estimator, RandomForestClassifier):
         method, key = "rf_gini_importance", "score"
         values = estimator.feature_importances_
-    elif isinstance(estimator, SVC) and estimator.kernel == "linear":
+    elif isinstance(estimator, LinearSVC) or (isinstance(estimator, SVC) and estimator.kernel == "linear"):
         method, key = "svm_linear_weight", "score"
         values = np.linalg.norm(estimator.coef_, axis=0)
     else:
@@ -450,7 +450,7 @@ def html_report(result, figures=()):
         elif method == "rf_gini_importance":
             body.append('<p>分数为各波段在训练森林中贡献的归一化基尼不纯度下降。</p>')
         else:
-            body.append('<p>分数为线性 SVM 各类别对判别系数在每个波段的 L2 范数。</p>')
+            body.append('<p>分数为线性 SVM 判别系数在每个波段的 L2 范数。</p>')
         body.extend([f'<img src="wavelength_importance.png" alt="{title}">',
                      f'<table><caption>{metric} 排名前 {len(importance["top_wavelengths"])} 的波段</caption><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr>'])
         for row in importance["top_wavelengths"]:

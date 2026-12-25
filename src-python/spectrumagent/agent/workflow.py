@@ -1202,6 +1202,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     correction = offer.discovery_hint(repeated_expansion)
                     calls = None
                     continue
+                if (not discovery_replanned and not (observing or continuation or business_started or write_attempted)
+                        and len(rejected) == 1 and rejected[0][0] == ENABLE_KIT
+                        and rejected[0][2].code == 'TOOL_GROUP_UNAVAILABLE' and offer.options):
+                    discovery_replanned = True
+                    available = '、'.join(sorted(offer.options))
+                    correction = (f'所选实验工具组当前不可用，业务操作未执行。'
+                                  f'当前可用的实验组为 {available}，请展开所需工具组后继续原任务。')
+                    calls = None
+                    continue
                 if reload_target:
                     correction = (f'TOOL_KIT_NOT_ENABLED kit={reload_target[0]}。业务操作未执行。'
                                   '请只用本次展示的工具继续原任务，重新核对参数和授权。')
@@ -1429,7 +1438,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         raise
     except Exception as exc:
         if reads.answers and not write_attempted and row and not continuation:
-            note = exc.payload.detail if isinstance(exc,edits.EditDenied) else '后续操作未完成，请核对当前目标和授权。'
+            if isinstance(exc, DataError):
+                from .llm import ABSOLUTE_FRAGMENT
+                detail = single.context.redact(exc.payload.detail) if single else exc.payload.detail
+                note = ABSOLUTE_FRAGMENT.sub('本地来源', detail)
+            else:
+                import structlog
+                import traceback
+                frames = traceback.extract_tb(exc.__traceback__)
+                structlog.get_logger().error('agent_unhandled_after_read', error_type=type(exc).__name__,
+                    function=frames[-1].name if frames else '', line=frames[-1].lineno if frames else 0)
+                note = '后续操作未完成，请核对当前目标和授权。'
             yield from finish_query(note, 'needs_input', 'needs_input')
             return
         if isinstance(exc, edits.EditDenied):

@@ -99,7 +99,9 @@ def test_review_restores_training_confirmation(application,tmp_path,review):
 
 
 def test_large_scale_svm_is_bounded_and_only_converged_study_candidates_rank(tmp_path):
+    from sklearn.svm import LinearSVC, SVC
     from spectrumagent.experiments.service import ExperimentModel
+    from spectrumagent.experiments.report import wavelength_importance
 
     settings = dict(kind='svm', kernel='linear', C=10.)
     config = ExperimentConfig.model_validate({**config_for(tmp_path), 'model':settings,
@@ -108,21 +110,36 @@ def test_large_scale_svm_is_bounded_and_only_converged_study_candidates_rank(tmp
     noise = np.random.default_rng(72).normal(0,.1,(len(y),16))
     X = (noise + 3 + (y[:,None]==2)*np.linspace(-.1,.1,16))*10_000
     halves = [np.arange(128), np.arange(128,256)]
-    options = dict(model_kinds=['svm'],components=[], other_models=[dict(settings)],
-        preparations=[dict(name='原谱',steps=[]),dict(name='SNV',steps=[dict(op='snv')])])
-    result = study.evaluate(config, SimpleNamespace(X=X, y=y), [tuple(halves),tuple(halves[::-1])],
-                            options, lambda **_: None)
-    scaled, raw = result['candidates']
-    assert result['best'] == scaled['id'] == 2 and scaled['rank'] == 1
-    assert raw['error_code'] == 'svm_not_converged' and '20000' in raw['error']
-    assert '第 1 折' in raw['error'] and 'SNV' in raw['error'] and 'cv_f1' not in raw
+    # Linear SVM uses LinearSVC(dual='auto') and converges cleanly even on 10,000x raw scale.
     model = ExperimentModel(config)
+    assert isinstance(model.estimator, LinearSVC)
     started = time.monotonic()
     np.testing.assert_array_equal(model.fit(X,y), X)
     assert time.monotonic() - started < 5
-    assert model.estimator.max_iter == config.model.max_iter == 20_000 and model.estimator.fit_status_ != 0
-    assert any('最大迭代次数' in message for message in model.fit_warnings)
-    assert ExperimentModel(config.model_copy(update={'model':config.model.model_copy(update={'max_iter':100})})).estimator.max_iter == 100
+    assert model.estimator.max_iter == config.model.max_iter == 20_000 and not model.fit_warnings
+    imp = wavelength_importance(model.estimator, config.wavelengths_nm, config.classes)
+    assert imp and imp['method'] == 'svm_linear_weight' and imp['band_count'] == 16
+    # Non-converged SVM candidates (hit max_iter) are still flagged and excluded from ranking.
+    capped = dict(kind='svm', kernel='linear', C=10., max_iter=1)
+    options = dict(model_kinds=['svm'],components=[], other_models=[capped, dict(settings)],
+        preparations=[dict(name='原谱',steps=[]),dict(name='标准化',steps=[dict(op='standard_scale')])])
+    result = study.evaluate(config, SimpleNamespace(X=X, y=y), [tuple(halves),tuple(halves[::-1])],
+                            options, lambda **_: None)
+    failed = [row for row in result['candidates'] if row.get('error_code') == 'svm_not_converged']
+    ranked = [row for row in result['candidates'] if 'rank' in row]
+    assert failed and ranked and all('cv_f1' not in row and '第 1 折' in row['error'] and 'SNV' in row['error'] for row in failed)
+    assert result['best'] == ranked[0]['id']
+    # RBF kernel keeps SVC with larger cache_size and warns on large pixel counts only.
+    rbf_model = ExperimentModel(config.model_copy(update={'model':config.model.model_copy(update={'kernel':'rbf', 'max_iter':100})}))
+    assert isinstance(rbf_model.estimator, SVC) and rbf_model.estimator.cache_size == 1024 and rbf_model.estimator.max_iter == 100
+    assert 'RBF 核 SVM' in study.svm_rbf_sample_warning(
+        {'kind': 'roi_images', 'members': [{'roi_ref': 'r1'}]},
+        workspace_selection=[{'roi_ref': 'r1', 'counts': {'A': 8000, 'B': 8000}}],
+    )
+    assert study.svm_rbf_sample_warning(
+        {'kind': 'roi_images', 'region_method': 'region_mean', 'members': [{'roi_ref': 'r1'}]},
+        workspace_selection=[{'roi_ref': 'r1', 'counts': {'A': 8000, 'B': 8000}}],
+    ) == ''
 
 
 def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp_path,monkeypatch):

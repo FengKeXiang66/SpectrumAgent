@@ -291,7 +291,10 @@ class DraftUpdate(ToolInput):
     unapplied_requests: list[UnappliedRequest] | None = None
     advice: DraftAdvice | None = None
     additional_metrics: list[Metric] | None = None
-    test_usage: Literal['independent_test', 'development_regression', 'none'] | None = None
+    test_usage: Literal['independent_test', 'development_regression', 'none'] | None = Field(
+        default=None,
+        description='仅当用户明确要求设为“严格独立测试(independent_test)”、“开发验证(development_regression)”或“不设测试集(none)”时填写；普通整图划分或常规改参须省略，工作台草稿会按独立性审计自动确定用途。',
+    )
     sample_evaluation: SampleDefinition | None = None
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = Field(
         default=None,
