@@ -32,6 +32,11 @@ def live_model(csv_env, monkeypatch, call_budget, request):
 
     class MeteredClient(llm.OpenAICompatibleClient):
         def chat(self, *args, **kwargs):
+            if request.node.name.startswith('test_live_business_'):
+                from test_step_dialogue import NEW_STEP
+                user = [m['content'] for m in args[0] if m['role'] == 'user']
+                if user and any(t['function']['name'] == 'experiments.draft_update' for t in args[1] or []):
+                    print('exact_released_input', user[-1] == NEW_STEP, flush=True)
             if request.node.name == 'test_live_unnumbered_plan':
                 messages, tools = args[:2]
                 if not tools and 'SNV' in messages[-1]['content']:
@@ -450,12 +455,13 @@ def test_live_step_training_and_recovery(csv_env, live_model, tmp_path):
 
 def test_live_business_plan(csv_env, live_model, tmp_path):
     from test_step_dialogue import business_plan
-    business_plan(csv_env[0], tmp_path, live_model)
+    # Measure the original business outcome even if the excerpt has extra instructions.
+    business_plan(csv_env[0], tmp_path, live_model, exact=False)
 
 
 def test_live_business_aside(csv_env, live_model, tmp_path):
     from test_step_dialogue import business_plan
-    business_plan(csv_env[0], tmp_path, live_model,
+    business_plan(csv_env[0], tmp_path, live_model, exact=False,
                   aside='插个问题，简单比较交叉验证和留出法，计划保持原样。')
 
 

@@ -23,10 +23,12 @@ from .workflow_messages import RequestMessages, instructions, readable, request_
 
 
 def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, offer, facts,
-              context, planning, correction, inquiry=None, prior_query=None, can_advance=False):
+              context, planning, correction, inquiry=None, prior_query=None, paragraphs=None, edit_target=None):
     from . import sam_intent
     request = RequestMessages(offer, read_only=offer.observation or bool(context and context.image_read_only))
     step = step_plan.current_request(machine.session_id)
+    # Leave business parameters to the selected read or released step.
+    choosing_step = step_plan.TOOL in request.names and (edit_target or not turn_id)
     if context and not offer.observation and offer.names:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
@@ -34,7 +36,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.fact('query.prior', {'previous_query': prior_query})
         request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
                     '列表第几项传 ordinal。标注目录翻页用 follow_up=true。过期、指代有歧义时先澄清。')
-    if observations.READS & request.names and not offer.observation:
+    if observations.READS & request.names and not offer.observation and not choosing_step:
         request.add('queries', '标注完成须核对保存状态和已有草稿。仅声明完成时只建议下一步。建稿前核对范围，保留已有方案。训练摘要用 experiments.draft_get 空参，推理用 inference，归档用 results。')
     if 'datasets.describe' in request.names and 'experiments.data_profile' in request.names:
         request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次。workspace.current 可与 datasets.list 同查。'
@@ -56,7 +58,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         band_instructions(request, machine.tools)
     if offer.observation and not request.names & TRIAL_READS:
         observations.instructions(request, facts, inquiry)
-    elif context and not offer.observation and offer.names:
+    elif context and not offer.observation and offer.names and not choosing_step:
         if step and step.released_input and step_plan.kind(step.record) == 'query' and observations.DRAFT in request.names:
             # Replace the normal draft advice to skip reads of known parameters.
             request.add('draft', 'draft_get 空参核对一次版本，同版参数直接用 experiment_draft 回答。')
@@ -66,7 +68,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         planning_instructions(request, planning, state, facts)
     # A released paragraph already has an authoritative source. Earlier
     # discussion (including assistant paraphrases) is not a plan amendment.
-    if not offer.observation and not (step and step.online and step.released_input):
+    if not offer.observation and not edit_target and not (step and step.online and step.released_input):
         from .experiment_authorization import history_for_model
         history = machine._history_messages(version, exclude_turn_id=turn_id)
         request.extend(history_for_model(history), 'history')
@@ -75,17 +77,17 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         # filenames, member questions and previous choices off the wire.
         content = '按已绑定的条件核实任务状态。' + ('同时核对工作台标注。' if '工作台' in content else '') + (
             '同时核对训练草稿。' if '草稿' in content else '') + ('同时核对会话待办。' if '待办' in content else '')
-    else:
+    elif not choosing_step and not (step and step.released_input and step_plan.kind(step.record) == 'answer'):
         request_hints(request, state, content, facts)
     if planning or observations.READS & request.names:
         from .conversation import reference_message
         content = reference_message(content)
-    if step and step.online and step.record:
+    if step and step.online and step.record and not edit_target:
         if not step.released_input:
             position = step_plan.summary(step.record)
             request.fact('steps', {'step_plan': position})
-            if can_advance and position['next_step']:
-                request.add('steps.advance', '下一步正文已保存。用户要求继续执行时单独调用 steps.change(action="advance") 取出并办理，毋需预览或重述。只问进度直接答。')
+            if step_plan.TOOL in request.names and not paragraphs and position['next_step']:
+                request.add('steps.advance', f'插话或问进度直接答。要求继续执行时用 steps.change(action="advance", step={position["next_step"]}) 取出已存任务并办理，无需查摘要。')
         else:
             from .llm import _hide_user_paths
             preamble = step.record['document'].get('preamble', '')
@@ -100,10 +102,12 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
                 request.add('query.step', '本步需实际调用查询工具核实后回答。')
     if 'steps' in offer.allowed:
         request.add('steps.discovery', '需等待用户同意再继续的讲解或操作，必须先用 tools.enable_kit 选择 steps 保存计划，口头约定无法续办。')
-    elif step_plan.TOOL in request.names and step and not step.record:
-        request.add('steps.create', '尚无计划。要求逐步等待时先调用 steps.change 的 create 保存，再处理第一步。讨论或引用直接回答。')
+    elif paragraphs and step_plan.TOOL in request.names and not step.record:
+        count = len(paragraphs['steps'])
+        request.add('steps.create', f'尚无计划。分步等待须先单独调用 steps.change 创建计划（create，kinds 按序 {count} 项），再只办首项。'
+                    '整单立即写入才用 together。讨论或引用直接答。')
     request.extend([{'role': 'user', 'content': content}], 'input')
-    if turn_id:
+    if turn_id and not edit_target:
         for row in machine.store.turn_rounds(machine.session_id, turn_id):
             reasoning = reasoning_by_round.get(row["id"])
             request.extend(machine._round_messages(row, reasoning_content=reasoning), 'feedback')
@@ -136,7 +140,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     interactive = bool(step_request and step_request.online and not (step_request.released_input or continuation
                        or inquiry or read_only or trial_only or edit_action))
     paragraphs = step_plan.numbered(content) if interactive else None
-    previewed = None
+    edit_target = None
+    preview_messages = []
     row, turn_id, creation_attempted = None, None, False
     reasoning_by_round = {}
     workspace_sent = None
@@ -783,8 +788,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         # a draft writer alongside an unreleased instruction.
                         offer.names &= observations.READS | {ENABLE_KIT}
                     definition = step_plan.definition(step_request.record, paragraphs,
-                                                      expanded=expanded_steps, content=content, previewed=previewed)
-                    offer.steps(definition, only=bool(previewed or expanded_steps or paragraphs and facts.approvals))
+                                                      expanded=expanded_steps, content=content, edit_target=edit_target)
+                    offer.steps(definition, only=bool(edit_target or expanded_steps or paragraphs and facts.approvals))
                 if released_scope == 'answer':
                     offer.names = set()
                 elif released_scope == 'query':
@@ -799,9 +804,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
-                                    correction=None if previewed else correction, inquiry=inquiry, prior_query=reads.prior_summary(),
-                                    can_advance=change and not (previewed or paragraphs or expanded_steps))
-                if previewed:
+                                    correction=None if preview_messages else correction, inquiry=inquiry, prior_query=reads.prior_summary(),
+                                    paragraphs=paragraphs, edit_target=edit_target)
+                if preview_messages:
                     request.extend(preview_messages, 'feedback')
                     if correction:
                         request.add('correction', correction, 'feedback')
@@ -853,12 +858,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
-                if previewed:
-                    if not selected:
-                        yield 'done', dict(content=preview_note, step_count=1)
-                        return
-                    if selected != {step_plan.TOOL}:
-                        raise DataError('PLAN_STEP_BOUNDARY', '读取计划不允许执行其他操作。')
+                if preview_messages and not selected:
+                    yield 'done', dict(content=preview_note, step_count=1)
+                    return
+                if edit_target and selected - {step_plan.TOOL}:
+                    raise DataError('PLAN_STEP_BOUNDARY', '修改计划不允许执行其他操作。')
                 if expanded_steps and not selected and not correction_used:
                     correction_used = True
                     correction = '仅展开了计划工具，尚未保存。需要分次处理时请提交结构化调用，否则直接答复。'
@@ -875,19 +879,19 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if (change and not correction_used and len(selected) > 1
                             and selected - {step_plan.TOOL} <= observations.READS):
                         correction_used = True
-                        correction = '计划操作与查询混在同批，整批未执行。请按用户目标重新选择，steps.change 必须单独调用。'
+                        correction = step_plan.mixed_feedback(reply.tool_calls, paragraphs)
                         continue
                     if not change or len(reply.tool_calls) != 1 or selected != {step_plan.TOOL}:
                         raise DataError('PLAN_STEP_BOUNDARY', '分步操作必须单独提交，未执行。')
                     call = reply.tool_calls[0]
                     try:
                         record, result = step_plan.commit(machine, content, call, expanded=expanded_steps,
-                                                          previewed=previewed)
-                    except DataError as error:
-                        if correction_used or not (error.code in ('PLAN_TARGET_REQUIRED', 'PLAN_SCOPE_REQUIRED')
-                                                   or (expanded_steps or previewed) and error.code == 'INVALID_STEP_PLAN'):
+                                                          edit_target=edit_target)
+                    except step_plan.PlanInputError as error:
+                        if correction_used:
                             raise
                         correction_used = True
+                        edit_target = error.payload.context.get('step', edit_target)
                         correction = error.payload.detail
                         continue
                     if result['action'] == 'together':
@@ -897,14 +901,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         continue
                     if row:
                         store.round_status(row['id'], 'done')
-                    count = 2 if previewed else 1
+                    count = 2 if preview_messages else 1
                     yield 'step', dict(seq=count, tool=step_plan.TOOL, status='ok', operation_receipt=True,
                                        result_summary=result)
                     if result['action'] == 'preview':
                         from .llm import _hide_user_paths
-                        previewed = result['step']
-                        body = record['document']['steps'][previewed - 1]
-                        preview_note = f"第{previewed}步预览：{body}（未执行）"
+                        edit_target = result['step']
+                        body = record['document']['steps'][edit_target - 1]
+                        preview_note = f"第{edit_target}步预览：{body}（未执行）"
                         if facts.approvals:
                             yield 'done', dict(content=preview_note, step_count=1)
                             return
@@ -914,7 +918,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         preview_messages = [
                             machine._assistant_tool_message([inspected], reply.reasoning_content),
                             dict(role='tool', tool_call_id=call.id, content=json.dumps(
-                                dict(step=previewed, text=safe), ensure_ascii=False))]
+                                dict(step=edit_target, text=safe), ensure_ascii=False))]
                         continue
                     if result['action'] == 'edit':
                         yield 'done', dict(content=step_plan.edit_note(result), step_count=count)

@@ -1,4 +1,5 @@
 """Exercise the real journal, step store and model boundary together."""
+import json
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,11 @@ from test_single_loop_agent import Model, say, tool
 STEPS = '【第一步】解释早停的含义【第二步】说明光谱平滑的作用【第三步】比较三种波长选择方法'
 PLAN = '每步确认' + STEPS
 EXAMPLE = '每步确认【第一步】解释交叉验证【第二步】介绍留出法'
+BUSINESS = ('分步做，每步等我确认，答复限两句话。1. 解释早停。2. 查询当前训练方案的潜变量数。'
+            '3. 把当前训练方案的潜变量数改为1。4. 正式训练。')
+KINDS = ['answer', 'query', 'draft', 'experiment']
+NEW_STEP = '把当前训练方案的潜变量数改为3'
+EDIT = f'只把第三步改成{NEW_STEP}，前两步不变，先不执行。'
 
 
 def create():
@@ -153,7 +159,8 @@ def test_contradictory_number_even_if_model_substitutes_next(chat):
 
 
 def test_no_implicit_action_or_completion(chat):
-    assert chat(PLAN, say('已创建计划。'))[0] is None
+    record, calls, events = chat(PLAN, say('已创建计划。'))
+    assert not record and len(calls) == 1 and '已创建计划' not in str(events[-1])
     _, _, events = chat(PLAN, tool('steps.change', dict(action='create', kinds=['answer'] * 3, approve=True)))
     assert events[-1][1]['code'] == 'INVALID_STEP_PLAN'
     text = '【第1步】保存训练方案【第2步】正式训练'
@@ -512,8 +519,10 @@ def test_preview_discussion_and_invalid_edits(chat):
     args = dict(action='edit', kind='answer', text='介绍正则化', step=3)
     for change in (dict(step=1), dict(step=2), dict(step=4), dict(step=None), dict(step=True),
                    dict(revision=0), dict(text='正式执行训练'), dict(approve=True), dict(kind='unknown')):
-        record, _, events = chat('第三步改成介绍正则化', tool('steps.change', {**args, **change}))
-        assert record == first and events[-1][0] == 'error'
+        bad = tool('steps.change', {**args, **change})
+        record, calls, events = chat('第三步改成介绍正则化', bad, bad)
+        assert len(calls) == 1 + int('text' in change)
+        assert record == first and events[-1][1]['code'] in ('INVALID_STEP_PLAN', 'PLAN_STEP_BOUNDARY')
     assert chat('把第一步换成介绍正则化', tool('steps.change', dict(args, step=1)))[0] == first
 
 
@@ -572,11 +581,113 @@ def test_future_edit_disconnect_and_correction(chat, application):
     assert '介绍偏差' not in str(calls) and '介绍方差' not in str(calls)
 
 
+@pytest.mark.parametrize('text,discuss', [
+    (BUSINESS, False),
+    ('咱们一件件来，我点头再往后。' + BUSINESS[BUSINESS.index('1.'):], False),
+    ('只评价这段引文的写法。“' + BUSINESS + '”', True),
+])
+def test_numbered_choice(chat, text, discuss):
+    replies = [say('写法明确。')] if discuss else query_replies()[:2]
+    record, calls, events = chat(text, *replies)
+    assert len(calls) == len(replies)
+    if discuss:
+        assert not record and not any(k == 'step' for k, _ in events)
+    else:
+        assert record['document']['kinds'] == KINDS and record['waiting']
+        assert '早停' in events[-1][1]['content']
+    messages, tools = calls[0]
+    choice = next(m['content'] for m in messages if '尚无计划' in m['content'])
+    assert all(s in choice for s in ('create', 'together', '单独', '讨论', '4'))
+    schema = next(t['function'] for t in tools if t['function']['name'] == step_plan.TOOL)
+    kinds = schema['parameters']['properties']['kinds']
+    assert kinds['minItems'] == kinds['maxItems'] == 4
+
+
+@pytest.mark.parametrize('mixed,repair', [(True, True), (False, True), (True, False), (False, False)])
+def test_create_feedback(application, tmp_path, mixed, repair):
+    from test_model_planning import stream
+    from test_single_loop_agent import seeded
+    sid, base, _, _ = seeded(application, tmp_path)
+    initial = base._read(sid)
+    good, answer = query_replies()[:2]
+    extra = tool(step_plan.TOOL, dict(action='create', kinds=KINDS + ['answer', 'inference']))
+    first = query_replies()[0] if mixed else extra
+    if mixed:
+        first.tool_calls.extend(tool('experiments.draft_get', {'bad': 'never_echo'}).tool_calls)
+    model = Model(first, *([good, answer] if repair else [extra]))
+    rid = str(uuid4())
+    events = list(stream(application, sid, dict(content=BUSINESS), model, rid))
+    assert len(model.requests) == 2 + int(repair)
+    feedback = model.requests[1][0][-1]['content']
+    assert '未执行' in feedback and '4' in feedback and 'never_echo' not in feedback
+    assert '潜变量' not in feedback and '正式训练' not in feedback
+    if mixed:
+        assert 'create' in feedback and json.dumps(KINDS, separators=(',', ':')) in feedback
+    else:
+        assert '6' in feedback
+    assert [p['tool'] for k, p in events if k == 'step'] == [step_plan.TOOL] * int(repair)
+    plan = step_plan.read(base.database, sid)
+    if repair:
+        assert plan['revision'] == 1 and plan['waiting'] and plan['document']['kinds'] == KINDS
+    else:
+        assert not plan and events[-1][1]['code'] == 'INVALID_STEP_PLAN'
+    assert list(stream(application, sid, dict(content=BUSINESS), Model(), rid))[-1] == events[-1]
+    assert base._read(sid) == initial and not base.tasks.latest(sid)
+
+
+def test_plan_action_and_source_errors(chat):
+    before, _, _ = chat(BUSINESS, *query_replies()[:2])
+    wrong = tool(step_plan.TOOL, dict(action='update', step=3, text=NEW_STEP[:-1]+' 3'))
+    same, calls, events = chat(EDIT, tool(step_plan.TOOL, dict(action='preview')), wrong)
+    assert same == before and len(calls) == 2
+    assert events[-1][1]['code'] == 'PLAN_SCOPE_REQUIRED' and 'action' in events[-1][1]['detail']
+    assert 'step' in calls[-1][0][-1]['content']
+    same, calls, events = chat(EDIT, wrong, wrong)
+    assert same == before and len(calls) == 2 and events[-1][1]['code'] == 'PLAN_SCOPE_REQUIRED'
+    spaced = tool(step_plan.TOOL, dict(action='edit', step=3, future_task=NEW_STEP[:-1]+' 3'))
+    after, calls, _ = chat(EDIT, spaced, query_replies()[3])
+    assert len(calls) == 2 and after['revision'] == 2 and after['document']['steps'][2] == NEW_STEP
+    assert '本轮原文' in calls[-1][0][-1]['content'] and NEW_STEP not in calls[-1][0][-1]['content']
+    assert f'第{len(NEW_STEP)}字' in calls[-1][0][-1]['content']
+    assert [m['content'] for m in calls[-1][0] if m['role'] == 'user'] == [EDIT]
+    assert 'step_plan' not in str(calls[-1][0]) and '3步 draft' in str(calls[-1][1])
+    only, = calls[-1][1]
+    schema = only['function']['parameters']
+    assert schema['required'] == ['action', 'step', 'future_task']
+    assert schema['properties']['step']['enum'] == [3] and schema['properties']['action']['enum'] == ['edit']
+    props = next(t['function']['parameters']['properties'] for t in calls[0][1]
+                 if t['function']['name'] == step_plan.TOOL)
+    assert props['step']['enum'] == [3]
+    assert 'future_task' in props and 'text' not in props and 'revision' not in props
+
+
+def test_edit_preserves_future_constraint(chat):
+    before, _, _ = chat(BUSINESS, *query_replies()[:2])
+    assert chat('怎么修改第三步？只讲方法。', say('可指定步骤和新内容。'))[0] == before
+    task = '把潜变量调到 3，不改波长范围'
+    after, calls, _ = chat(f'把第三步改成‘{task}’，这次只修改计划',
+                           tool(step_plan.TOOL, dict(action='edit', step=3, future_task=task)))
+    assert len(calls) == 1 and after['document']['steps'][2] == task
+    assert after['document']['kinds'] == KINDS and after['step'] == before['step']
+    assert '本轮' in str(calls[0][1]) and '未来' in str(calls[0][1])
+
+
+def test_incomplete_edit_does_not_choose_a_target_or_action(chat):
+    first, _, _ = chat(PLAN, create(), say('早停可降低过拟合风险。'))
+    missing = tool(step_plan.TOOL, dict(action='edit', step=2, kind='answer'))
+    same, calls, events = chat('先不改了。', missing, say('计划不变。'))
+    assert same == first and len(calls) == 2 and not any(k == 'step' for k, _ in events)
+    after, calls, events = chat('先别做第三步，先做第二步。', missing,
+        tool(step_plan.TOOL, dict(action='advance', step=2)), say('平滑可以减小噪声。'))
+    assert after == dict(first, step=1, revision=2) and len(calls) == 3
+    assert [p['result_summary']['action'] for k, p in events if k == 'step'] == ['advance']
+
+
 def query_replies():
     return (
-        tool('steps.change', dict(action='create', kinds=['answer', 'query', 'draft', 'experiment'])),
+        tool('steps.change', dict(action='create', kinds=KINDS)),
         say('早停能减轻过拟合。'), say('留出法保留独立验证集。'),
-        tool('steps.change', dict(action='edit', step=3, text='把当前训练方案的潜变量数改为3')),
+        tool('steps.change', dict(action='edit', step=3, future_task=NEW_STEP)),
         tool('steps.change', dict(action='advance', step=2)),
         tool('experiments.draft_get', {}), say('现在潜变量数为2。'))
 
@@ -588,12 +699,15 @@ def test_business_plan(application, tmp_path):
         tool('steps.change', dict(action='advance')))
     business_plan(application, tmp_path, model)
     assert len(model.requests) == 10
+    assert all('experiment_draft' not in str(model.requests[i][0]) for i in (0, 3))
     assert '尚无计划' in str(model.requests[0][0]) and '尚无计划' not in str(model.requests[1:])
     assert '潜变量数改为3' not in str(model.requests[4:8])
     assert '潜变量数改为1' not in str(model.requests[1:])
     assert '已知修订与参数无需再查' not in str(model.requests[5:7])
     assert '"n_components":2' in str(model.requests[6][0])
     assert '"step_plan"' not in str(model.requests[8][0])
+    assert [m['content'] for m in model.requests[8][0] if m['role'] == 'user'][-1] == NEW_STEP
+    assert '前两步不变' not in str(model.requests[8])
     change = next(t['function'] for t in model.requests[9][1] if t['function']['name'] == 'steps.change')
     assert change['parameters']['properties']['step']['enum'] == [4]
 
@@ -618,7 +732,8 @@ def test_released_draft_without_receipt_can_replan_once(application, tmp_path):
     assert '正式训练。' not in str(model.requests[9][0])
 
 
-def through_query(app, tmp_path, model, aside='只讨论这个例子中两种验证方法的区别，不改计划。' + EXAMPLE):
+def through_query(app, tmp_path, model, aside='只讨论这个例子中两种验证方法的区别，不改计划。' + EXAMPLE,
+                  *, exact=True):
     from test_model_planning import stream, ScriptedModel
     from test_single_loop_agent import seeded
     sid, base, _, _ = seeded(app, tmp_path)
@@ -645,18 +760,20 @@ def through_query(app, tmp_path, model, aside='只讨论这个例子中两种验
         assert base._read(sid) == draft and step_plan.read(base.database, sid) == plan
         return plan, draft, events
 
-    first, draft, _ = send('分步做，每步等我确认，答复限两句话。1. 解释早停。2. 查询当前训练方案的潜变量数。'
-                           '3. 把当前训练方案的潜变量数改为1。4. 正式训练。', (1, 1, True), '早停')
+    first, draft, events = send(BUSINESS, (1, 1, True), '早停')
+    assert first['document']['kinds'] == KINDS
+    assert [p['tool'] for k, p in events if k == 'step'] == [step_plan.TOOL]
     assert draft == initial
     same, draft, _ = send(aside, (1, 1, True), '留出')
     assert same == first and draft == initial
-    edited, draft, _ = send('只把第三步改成把当前训练方案的潜变量数改为3，前两步不变，先不执行。',
-                             (1, 2, True), '未执行')
+    edited, draft, _ = send(EDIT, (1, 2, True), '未执行')
     assert draft == initial and base.confirmation(sid, 'experiment') == old
     assert edited['document']['plan_id'] == first['document']['plan_id']
     assert edited['document']['kinds'] == ['answer', 'query', 'draft', 'experiment']
     assert edited['document']['steps'][:2] == first['document']['steps'][:2]
-    assert '潜变量数改为3' in edited['document']['steps'][2]
+    third = edited['document']['steps'][2]
+    print('exact_edit', third == NEW_STEP, flush=True)
+    assert third == NEW_STEP if exact else '潜变量数改为3' in third
     assert edited['document']['steps'][3:] == first['document']['steps'][3:]
     second, draft, events = send('先别做第三步，先做第二步。', (2, 3, True), '2')
     assert second == dict(edited, step=1, revision=3) and draft == initial
@@ -860,7 +977,8 @@ def test_step_progress(application, tmp_path, case):
         assert all(t in progress['note'] for t in ('第2步已完成', '第3步未执行', '未改方案'))
     for messages, tools in model.requests[:1+int(summary)]:
         assert '潜变量数改为3' not in str(messages) and 'steps.change' in str(tools)
-        assert '"next_kind":"draft"' in str(messages) and 'action="advance"' in str(messages)
+        assert '"next_kind":"draft"' in str(messages) and 'action="advance", step=3' in str(messages)
+        assert '"current_kind":"query"' in str(messages)
         assert '查待办、下一步' not in str(messages) and '等待下一步，不能提交' not in str(messages)
 
 
