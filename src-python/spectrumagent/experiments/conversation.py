@@ -817,9 +817,11 @@ class ExperimentDialogue:
             return not re.search(r'标注|超像素|分割|删除数据|查看数据列表|模型设置', content)
         return bool(START.search(content) and (PATHS.search(content) or '数值实验' in content))
 
-    def capture(self, session_id, content, *, pairing=False, expected_sources=None, edit=None):
+    def capture(self, session_id, content, *, pairing=False, expected_sources=None, edit=None, binding=None):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if binding:
+                binding.verify_sources(db)
             if edit:
                 edit.verify(db)
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id,active) VALUES (?,?)', (session_id,int(not pairing)))
@@ -835,6 +837,8 @@ class ExperimentDialogue:
                        (json.dumps(record['sources'], ensure_ascii=False), int(active), session_id))
             if edit:
                 edit.sources_bound(db)
+            if binding:
+                binding.sources_bound(db)
         return self.redact(session_id, content)
 
     def redact(self, session_id, content):
@@ -2055,7 +2059,26 @@ class ExperimentDialogue:
                         return False
         return True
 
-    def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None):
+    def persist_edit(self, db, owner, record, document, *, sources=None, reset=False, checkpoint=None):
+        """Advance a validated draft and invalidate reviews in the caller's transaction."""
+        changed = db.execute(
+            "UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,"
+            "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,active=1,"
+            "run_status='idle',experiment_id=NULL,previous_document_json=?,base_experiment_id=? "
+            "WHERE session_id=? AND revision=?",
+            (json.dumps(document, ensure_ascii=False, allow_nan=False),
+             json.dumps(record['sources'] if sources is None else sources, ensure_ascii=False),
+             json.dumps(record['document'], ensure_ascii=False) if record['document'] else None,
+             None if reset else record['base_experiment_id'], owner, record['revision']))
+        if changed.rowcount != 1:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案。')
+        invalidated = self.study.discard_preview(db, owner)
+        self.clear_confirmation(db, owner, ('experiment', 'study'))
+        if checkpoint:
+            checkpoint(db, record['revision'] + 1)
+        return invalidated
+
+    def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None, checkpoint=None):
         if not training_editable(original):
             raise DataError('EXPERIMENT_CONFIG_INVALID', '当前训练草稿不可编辑，无法撤销上一步修改。')
         if (original.get('document') or {}).get('resume_pending_revision') == original['revision']:
@@ -2108,15 +2131,8 @@ class ExperimentDialogue:
                 before = restored['workspace_audit']['use_binding']
                 if recheck(db, restored)['use_binding'] != before:
                     raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
-            db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
-                       "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
-                       "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
-                       (json.dumps(restored, ensure_ascii=False, allow_nan=False),
-                        json.dumps(sources, ensure_ascii=False),
-                        json.dumps(current_doc, ensure_ascii=False),
-                        current['base_experiment_id'], session_id))
-            invalidated_study = self.study.discard_preview(db, session_id)
-            self.clear_confirmation(db, session_id, ('experiment', 'study'))
+            invalidated_study = self.persist_edit(db, session_id, current, restored, sources=sources,
+                                                   checkpoint=checkpoint)
         view = self.view(session_id, include_changes=True)
         view.pop('review_token', None)
         view['draft_changed'] = True
@@ -2145,7 +2161,7 @@ class ExperimentDialogue:
                             else field_name(exc.errors()[0]['loc']) + ' 参数不完整或不适用，未保存。') from exc
         return document
 
-    def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None):
+    def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None, checkpoint=None):
         if self.tasks.active(session_id) or self.study.has_active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
@@ -2166,7 +2182,7 @@ class ExperimentDialogue:
                                 (session_id, revision)).fetchone() if crop and not reset and not undo else None)
         self._check_update_revision(original, revision)
         if undo:
-            return self._undo_update(session_id, original, revision, advice=advice, check=check, verify=verify)
+            return self._undo_update(session_id, original, revision, advice=advice, check=check, verify=verify, checkpoint=checkpoint)
         record = self.focused_training(session_id, original) if resume_focused and not reset else original
         csv_grid = None
         grid = patch.get('axis') or {}
@@ -2334,15 +2350,8 @@ class ExperimentDialogue:
                 if recheck(db, document)['use_binding'] != before:
                     raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
             if changed:
-                db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
-                           "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
-                           "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
-                           (json.dumps(document, ensure_ascii=False, allow_nan=False),
-                            json.dumps(sources, ensure_ascii=False),
-                            json.dumps(record['document'], ensure_ascii=False) if record['document'] else None,
-                            None if reset else current['base_experiment_id'], session_id))
-                invalidated_study = self.study.discard_preview(db, session_id)
-                self.clear_confirmation(db, session_id, ('experiment', 'study'))
+                invalidated_study = self.persist_edit(db, session_id, current, document, sources=sources,
+                                                       reset=reset, checkpoint=checkpoint)
         view = self.view(session_id, include_changes=changed)
         view.pop('review_token', None)  # Tool summaries never carry a confirmation credential.
         view['draft_changed'] = changed

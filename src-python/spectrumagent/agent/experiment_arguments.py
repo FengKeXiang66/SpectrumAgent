@@ -74,7 +74,11 @@ def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.inference_update':
         from spectrumagent.experiments.inference_dialogue import READ_ONLY
         draft = context.inference.read(context.owner)
-        if draft and (draft['run_id'] or not draft['active']):
+        if arguments.get('clone_closed'):
+            if (not context.closed_inference or context.paths or not draft or draft != context.infer
+                    or draft['revision'] != arguments['expected_revision']):
+                raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+        elif draft and (draft['run_id'] or not draft['active']):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
         if arguments.get('model_id') and not context.inference.archived_model(context.owner, arguments['model_id']):
             raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)

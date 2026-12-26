@@ -463,6 +463,15 @@ class ExperimentContext:
         self.csv_names.update(PureWindowsPath(path).name for refs in self.sources.values()
                               for path in refs.values() if path.lower().endswith('.csv'))
 
+    def verify_sources(self, db):
+        from .experiment_authorization import snapshot
+        if snapshot(db, self.dialogue, self.owner) != self.initial_training:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '输入或方案已更新，请重新核对。')
+
+    def sources_bound(self, db):
+        from .experiment_authorization import snapshot
+        self.initial_training = snapshot(db, self.dialogue, self.owner)
+
     def bind(self, name, arguments):
         """Called only for an admitted source operation, after batch and scope checks."""
         if self.image_read_only:
@@ -489,7 +498,8 @@ class ExperimentContext:
         if name in TRAINING_INPUT_TOOLS:
             refs = self.sources['experiment']
             if any(refs.get(ref) in self.paths for ref in input_references(arguments)):
-                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs, edit=self.edit)
+                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs, edit=self.edit,
+                                      binding=None if self.edit else self)
                 self.captured.add('experiment')
 
     def _candidate(self):
@@ -693,6 +703,7 @@ class ExperimentContext:
                 else:
                     if probe['current']:
                         view['foreground_suggestion'] = probe['suggestion']
+                        view['probe_id'] = probe['probe_id']
             for key in ('spectral_columns', 'wavelengths_nm'):
                 if key in spec and spec[key] is not None:
                     if key == 'wavelengths_nm' and len(spec[key]) <= 64:

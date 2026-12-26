@@ -225,7 +225,8 @@ def test_single_image_train_only_study_finalize_and_subregion_inference(applicat
         '采用最佳候选',
         '确认采用寻优候选',
         enable_kit('experiment', 'study'),
-        tool('experiments.study_adopt', {}),
+        tool('experiments.study_adopt', dict(study_id=study_id,
+            candidate_id=dialogue.study.result(owner, study_id)['best'])),
     )
     # Still blocked by default until user explicitly opts into test_usage='none'.
     assert dialogue.view(owner)['can_review'] is False

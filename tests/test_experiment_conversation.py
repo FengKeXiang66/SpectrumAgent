@@ -79,18 +79,18 @@ def test_band_selection_draft_can_save_incomplete_step(application, tmp_path, in
             'action': 'update', 'index': 1, 'step': dict(op='band_select', **fields),
         }))
 
-    assert edit(params)['can_run']
-    assert edit(dict(method='vip', threshold=1., n_components=1))['can_run']
-    assert edit(dict(method='spa', top_k=2))['can_run']
+    assert edit(params)['can_review'] and not dialogue.view(sid)['can_run']
+    assert edit(dict(method='vip', threshold=1., n_components=1))['can_review']
+    assert edit(dict(method='spa', top_k=2))['can_review']
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='spa', top_k=2)]
-    assert edit(dict(method='vip', top_k=2, threshold=1., n_components=1))['can_run']
+    assert edit(dict(method='vip', top_k=2, threshold=1., n_components=1))['can_review']
     fixed = dict(method='explicit', wavelengths_nm=body['wavelengths_nm'][:2], tolerance_nm=0.)
-    assert edit(fixed)['can_run']
+    assert edit(fixed)['can_review']
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', **fixed)]
     view = dialogue.view(sid)
     assert '固定波段（2 个波段，容差 0 nm）' in dialogue.draft_presentation(sid, view)['draft_summary']
     assert '1100.0、1105.0 nm' in view['plan']
-    assert edit(dict(method='vip', threshold=1.))['can_run']
+    assert edit(dict(method='vip', threshold=1.))['can_review']
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='vip', threshold=1.)]
 
 
@@ -134,7 +134,7 @@ def test_batch_preprocessing_appends_in_user_order(application, tmp_path, steps,
     view = base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'],
         preprocessing_edits=[{'action':'append', 'step':{'op':op}} for op in steps]))
     assert [step['op'] for step in base._read(sid)['document']['preprocessing']] == steps
-    assert view['can_run'] is ready
+    assert view['can_review'] is ready and not view['can_run']
 
 
 @pytest.mark.parametrize('suggestion', [r'参考 C:\data\secret.csv', '/tmp/secret.csv', r'参考 \\server\share\secret.csv'])
@@ -179,14 +179,24 @@ def machine_for(app, session, model):
         app.state.agent_tools, app.state.agent_sessions, session))
 
 
+def session_for(app, session, model):
+    from types import SimpleNamespace
+    from test_model_planning import stream
+
+    def message(**body):
+        app.state.agent_sessions.activate(session)
+        return stream(app, session, body, model, str(uuid4()))
+    return SimpleNamespace(message=message)
+
+
 def test_metric_update_keeps_same_reply_explanation(application):
     store = AgentStore(application.state.experiments.paths.database)
     session = store.create_session()['id']
     update = tool('experiments.draft_update', {'expected_revision': 0, 'additional_metrics': ['kappa']})
     path = r'E:\private\data.npz'
     update.content = f'已加入 Kappa。AUC 尚未实现。输入位置：{path}'
-    model = ScriptedModel(enable_kit('experiment'), update)
-    machine = machine_for(application, session, model)
+    model = ScriptedModel(enable_kit('experiment', 'draft'), update)
+    machine = session_for(application, session, model)
 
     events = list(machine.message(content='请附加 Kappa 和 AUC。'))
 
@@ -194,7 +204,7 @@ def test_metric_update_keeps_same_reply_explanation(application):
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     assert card['draft_notes'] == '已加入 Kappa。AUC 尚未实现。输入位置：本地输入源'
     assert events[-1][0] == 'clarify'
-    assert events[-1][1]['question'].startswith(card['draft_notes'] + '\n\n当前实验方案')
+    assert events[-1][1]['question'].startswith(card['draft_notes'] + '\n\n训练方案')
     assert path not in str(events)
     dialogue = application.state.agent_tools.experiment_dialogue
     assert dialogue._read(session)['document']['additional_metrics'] == ['kappa']
@@ -203,11 +213,11 @@ def test_metric_update_keeps_same_reply_explanation(application):
 def test_unapplied_metric_report_is_shown_and_is_not_part_of_the_draft(application):
     store = AgentStore(application.state.experiments.paths.database)
     session = store.create_session()['id']
-    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', {
+    model = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update', {
         'expected_revision': 0, 'additional_metrics': ['kappa'],
         'unapplied_requests': [{'topic': 'metrics', 'requested': 'AUC', 'reason': '当前未实现'}],
     }))
-    events = list(machine_for(application, session, model).message(content='加上 kappa 和 AUC'))
+    events = list(session_for(application, session, model).message(content='加上 kappa 和 AUC'))
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     assert '本轮未生效请求' in events[-1][1]['question']
@@ -226,19 +236,19 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
         db.execute('UPDATE agent_session SET title=? WHERE id=?',('仅侧栏显示的会话标题',session))
     partial = copy.deepcopy(patch)
     partial['preprocessing'] = [{'op': 'savgol', 'derivative': 2}]
-    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', partial),
-        tool('experiments.draft_update', {'expected_revision': 1,
+    model = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update', partial),
+        tool('experiments.draft_update', {'expected_revision': 1, 'replace_preprocessing': True,
              'preprocessing': [{'op': 'savgol', 'derivative': 2, 'window': 5, 'polyorder': 2, 'delta_nm': 5.}, {'op': 'center'}]}))
-    first = list(machine_for(app, session, model).message(content='PLSDA训练与测试，训练数据“' + body['train']['paths'][0]
+    first = list(session_for(app, session, model).message(content='PLSDA训练与测试，训练数据“' + body['train']['paths'][0]
                  + '”，测试数据“' + body['test']['paths'][0] + '”，用SG二阶导数，训练后输出实验结果。'))
     assert first[-1][0] == 'clarify', first
     assert '窗口长度' in first[-1][1]['question']
     assert not list(app.state.experiments.root.glob('*'))
     sent = json.dumps(model.requests[1][0], ensure_ascii=False)
     assert str(tmp_path) not in sent and 'S1' in sent
-    second = list(machine_for(app, session, model).message(content='窗口5、多项式2阶、步长5nm，再中心化。'))
+    second = list(session_for(app, session, model).message(content='窗口5、多项式2阶、步长5nm，再中心化。'))
     assert second[-1][0] == 'clarify', second
-    assert '确认执行' in second[-1][1]['question']
+    assert not app.state.agent_tools.experiment_dialogue.tasks.latest(session)
     draft = app.state.agent_tools.experiment_dialogue
     assert '仅侧栏显示的会话标题' not in json.dumps(model.requests,ensure_ascii=False)
     assert draft._read(session)['document']['train']['source_refs'] == ['S1']
@@ -246,7 +256,7 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     # A new service instance sees the same draft and review, not a process-only dictionary.
     reloaded = ExperimentDialogue(app.state.experiments)
     assert reloaded.view(session)['can_run']
-    confirmed = list(machine_for(app, session, ScriptedModel()).message(content='确认执行'))
+    confirmed = list(session_for(app, session, ScriptedModel()).message(content='确认执行'))
     assert confirmed[-1][0] == 'done', confirmed
     assert confirmed[-1][1]['task_result'] == 'working'
     task = wait_task(draft.tasks, session, draft.tasks.latest(session))
@@ -256,11 +266,11 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     assert result['metrics']['test']['n'] == 18
     assert app.state.experiments.artifact(result['experiment_id'], 'report.html').is_file()
     assert any(step['tool'] == 'experiments.run' and step['tool_call_id'] is None for step in store.steps(session))
-    repeated = list(machine_for(app, session, ScriptedModel()).message(content='确认执行'))
-    assert repeated[-1][0] == 'clarify' and '没有有效的待确认方案' in repeated[-1][1]['question']
+    repeated = list(session_for(app, session, ScriptedModel()).message(content='确认执行'))
+    assert repeated[-1][0] == 'clarify' and not draft.confirmation(session, 'experiment')
     assert draft.tasks.latest(session) == task['task_id']
     query = ScriptedModel(tool('experiments.history_select', {'experiment_id': result['experiment_id']}))
-    queried = list(machine_for(app, session, query).message(content='查询实验结果'))
+    queried = list(session_for(app, session, query).message(content='查询实验结果'))
     assert queried[-1][0] == 'done' and draft.result(session)['status'] == 'succeeded'
     assert len(list(app.state.experiments.root.iterdir())) == 1
     # Repeated delivery cannot retrain the same confirmed revision.
@@ -291,9 +301,13 @@ def test_stale_review_negation_and_model_cannot_execute(tmp_path, application):
     with pytest.raises(DataError) as caught:
         draft.update(session, DraftUpdate(expected_revision=1, name='stale'))
     assert caught.value.code == 'EXPERIMENT_DRAFT_CONFLICT'
-    injected = ScriptedModel(tool('experiments.run', {}))
-    events = list(machine_for(application, session, injected).message(content='先讨论一下训练方案'))
-    assert events[-1][0] == 'error' and events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL'
+    injected = ScriptedModel(tool('experiments.run', {}), ChatResult(content='需要用户确认。', finish_reason='stop'))
+    events = list(session_for(application, session, injected).message(content='先讨论一下训练方案'))
+    assert not draft.tasks.latest(session)
+    assert len(injected.requests) == 2 and 'experiments.run' not in {
+        f['function']['name'] for _,defs in injected.requests for f in defs}
+    assert all(d['status'] != 'ok' for k,d in events if k == 'step' and d['tool']=='experiments.run')
+    assert draft._read(session)['revision'] == 2
     assert not list(application.state.experiments.root.glob('*'))
 
 
@@ -308,24 +322,32 @@ def test_split_conflict_blocks_confirmation_and_survives_export(tmp_path, applic
     with connect_database(draft.database) as db:
         db.execute('INSERT INTO inference_draft(session_id) VALUES (?)', (owner,))
         draft.set_confirmation(db, owner, 'inference', 1, 'older-inference-plan')
+    assert draft.confirmation(owner, 'inference') is None
+    from test_experiment_inference import train, prepare, input_file
+    model_dir = tmp_path/'independent_model'
+    model_dir.mkdir()
+    identifier, inference = train(application, model_dir)
+    prepare(inference, owner, identifier, input_file(model_dir)[0])
+    ticket = draft.confirmation(owner, 'inference')
+    assert ticket and ticket[0] == 'inference'
     blocked = draft.presented(owner, 'independent')
     assert not blocked['can_run'] and '同一文件 train.npz' in blocked['plan']
     assert blocked['split_checks']['duplicate_test_spectra'] is None
     assert draft.confirmation(owner, 'experiment') is None
-    assert draft.confirmation(owner) == ('inference', 1, 'older-inference-plan')
-    denied = list(machine_for(application, owner, ScriptedModel()).message(content='确认训练'))
+    assert draft.confirmation(owner) == ticket
+    denied = list(session_for(application, owner, ScriptedModel()).message(content='确认训练'))
     assert denied[-1][0] == 'error' and denied[-1][1]['code'] == 'EXPERIMENT_CONFIRMATION_REQUIRED'
     assert draft.tasks.latest(owner) is None
     change = ScriptedModel(tool('experiments.draft_update', {'expected_revision':1, 'test_usage':'development_regression'}))
-    revised = list(machine_for(application, owner, change).message(content='改作开发复现核验'))
-    assert revised[-1][0] == 'clarify' and '确认执行' in revised[-1][1]['question']
+    revised = list(session_for(application, owner, change).message(content='改作开发复现核验'))
+    assert revised[-1][0] == 'clarify' and draft.view(owner)['can_run']
     review = draft.presented(owner, 'regression')
     assert review['can_run'] and review['split_checks']['conflicts'] == blocked['split_checks']['conflicts']
     assert '实物独立性未知' in review['plan']
-    assert draft.confirmation(owner, 'inference') == ('inference', 1, 'older-inference-plan')
-    ambiguous = list(machine_for(application, owner, ScriptedModel()).message(content='确认执行'))
+    assert draft.confirmation(owner, 'inference') == ticket
+    ambiguous = list(session_for(application, owner, ScriptedModel()).message(content='确认执行'))
     assert ambiguous[-1][0] == 'clarify' and draft.tasks.latest(owner) is None
-    list(machine_for(application, owner, ScriptedModel()).message(content='确认训练'))
+    list(session_for(application, owner, ScriptedModel()).message(content='确认训练'))
     task = wait_task(draft.tasks, owner, draft.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     with TestClient(application) as client:
@@ -353,12 +375,12 @@ def test_split_conflict_inside_directories_never_exposes_full_paths_to_model(tmp
     (training/'test.npz').unlink()
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
-    create = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update',patch))
+    create = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update',patch))
     message = f'PLS-DA 训练目录在 "{training}"，测试目录在 "{holdout}"'
-    first = list(machine_for(application,owner,create).message(content=message))
+    first = list(session_for(application,owner,create).message(content=message))
     assert 'train.npz 与 copy with spaces.npz' in first[-1][1]['question']
     rename = ScriptedModel(tool('experiments.draft_update',{'expected_revision':1,'name':'预查'}))
-    list(machine_for(application,owner,rename).message(content='改一下实验名称为预查'))
+    list(session_for(application,owner,rename).message(content='改一下实验名称为预查'))
     outbound = json.dumps(rename.requests[0][0],ensure_ascii=False)
     assert 'train.npz 与 copy with spaces.npz' in outbound
     assert all(root not in outbound for root in ['secret parent train','secret parent test',tmp_path.as_posix()])
@@ -388,9 +410,10 @@ def test_independent_exact_duplicates_warn_in_result_and_exports(tmp_path,applic
     from spectrumagent.experiments.service import write_json
     del recorded['artifacts']['test_processed.png']
     write_json(base.service.folder(identifier)/'result.json',recorded)
-    with pytest.raises(DataError) as error:
-        results.export(owner,None,'report',experiment_id=identifier)
-    assert error.value.code=='EXPERIMENT_ARTIFACT_NOT_FOUND'
+    for kind in ('report', 'bundle'):
+        with pytest.raises(DataError) as error:
+            results.export(owner,None,kind,experiment_id=identifier)
+        assert error.value.code=='EXPERIMENT_ARTIFACT_NOT_FOUND'
 
 
 def test_preprocessing_edit_retries_once_preserves_steps_and_shows_diff(tmp_path, application):
@@ -409,23 +432,25 @@ def test_preprocessing_edit_retries_once_preserves_steps_and_shows_diff(tmp_path
             {'action':'update','index':1,'step':{'op':'savgol','window':window}}})
 
     model = ScriptedModel(edit('5'), edit(5))
-    result = list(machine_for(application,owner,model).message(content='分析一下为什么准确率低，把 SG 窗口改成 5 再训一次'))
+    result = list(session_for(application,owner,model).message(content='分析一下为什么准确率低，把 SG 窗口改成 5 再训一次'))
     assert result[-1][0] == 'clarify', result
-    assert 'window 从 7 改为 5' in result[-1][1]['question'] and '确认执行' in result[-1][1]['question']
+    changes = next(d['result_summary']['draft_changes'] for k,d in result if k == 'step' and d['tool']=='experiments.draft_presentation')
+    assert '7' in changes and '5' in changes and draft._read(owner)['document']['preprocessing'][0]['window'] == 5
+    assert not draft.tasks.latest(owner) and draft.view(owner)['can_run']
     assert [step['op'] for step in draft._read(owner)['document']['preprocessing']] == ['savgol','l2','center']
     correction_message = next(message['content'] for message in model.requests[1][0] if '上一组工具参数' in message.get('content',''))
-    assert 'preprocessing_edit.step.savgol.window' in correction_message
+    assert 'preprocessing_edits.0.step.savgol.window' in correction_message
     model = ScriptedModel(edit('7',2), edit('9',2))
-    result = list(machine_for(application,owner,model).message(content='把 SG 窗口改成 7'))
+    result = list(session_for(application,owner,model).message(content='把 SG 窗口改成 7'))
     assert result[-1][0] == 'clarify' and 'window' in result[-1][1]['question']
     assert len(model.requests) == 2 and draft._read(owner)['revision'] == 2
     draft.update(owner, DraftUpdate(expected_revision=2, preprocessing_edit={'action':'remove','index':2}))
     assert [item['op'] for item in draft._read(owner)['document']['preprocessing']] == ['savgol','center']
 
     other = AgentStore(draft.database).create_session()['id']
-    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', patch))
-    new = list(machine_for(application,other,model).message(content=f'重新训练，训练数据在 "{train}" 测试数据在 "{test}"'))
-    assert new[-1][0] == 'clarify' and '确认执行' in new[-1][1]['question'], new
+    model = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update', patch))
+    new = list(session_for(application,other,model).message(content=f'重新训练，训练数据在 "{train}" 测试数据在 "{test}"'))
+    assert new[-1][0] == 'clarify' and draft.view(other)['can_run'] and not draft.tasks.latest(other), new
 
 
 def test_tool_invalid_arguments_keep_schema_paths_without_echoing_unknown_fields():
@@ -460,7 +485,7 @@ def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path
     from spectrumagent.experiments.schema import ExperimentConfig
     second = draft.service.run(ExperimentConfig.model_validate(body))
     draft.select(owner, second['experiment_id'])
-    events = list(machine_for(application,owner,ScriptedModel(tool('experiments.draft_resume', {}))).message(content='换个预处理再训一次'))
+    events = list(session_for(application,owner,ScriptedModel(tool('experiments.draft_resume', {}))).message(content='换个预处理再训一次'))
     assert events[-1][0] == 'clarify', events
     text = events[-1][1]['question']
     assert second['experiment_id'] in text and first['experiment_id'] not in text and '另一项归档' in text
@@ -483,7 +508,7 @@ def test_change_one_operator_and_explicitly_replace_multiple_steps(application,t
     base.update(owner,DraftUpdate.model_validate(patch))
     single = ScriptedModel(tool('experiments.draft_update',{'expected_revision':1,'preprocessing_edit':
         {'action':'update','index':1,'step':{'op':'snv'}}}))
-    events = list(machine_for(application,owner,single).message(content='把第 1 步 L2 换成 SNV'))
+    events = list(session_for(application,owner,single).message(content='把第 1 步 L2 换成 SNV'))
     assert events[-1][0]=='clarify' and '移除原第 1 步 l2' in events[-1][1]['question']
     card = next(data['result_summary'] for kind,data in events
                 if kind=='step' and data['tool']=='experiments.draft_presentation')
@@ -491,9 +516,9 @@ def test_change_one_operator_and_explicitly_replace_multiple_steps(application,t
     assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==['snv','center']
     parameters = {'savgol': {'window': 5, 'polyorder': 2, 'derivative': 1, 'delta_nm': 5},
                   'band_select': {'method': 'vip', 'top_k': 4}}
-    multiple = ScriptedModel(tool('experiments.draft_update',{'expected_revision':2,
+    multiple = ScriptedModel(tool('experiments.draft_update',{'expected_revision':2, 'replace_preprocessing':True,
         'preprocessing':[{'op':op, **parameters.get(op,{})} for op in steps]}))
-    events = list(machine_for(application,owner,multiple).message(content=request_text))
+    events = list(session_for(application,owner,multiple).message(content=request_text))
     assert events[-1][0]=='clarify' and expected_text in events[-1][1]['question']
     assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==steps
 
@@ -512,7 +537,7 @@ def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, t
     update = dict(expected_revision=1, train=dict(kind='npz', spectra_key='X1'),
                   preprocessing=[dict(op='absorbance', clip=False)], replace_preprocessing=True)
     model = ScriptedModel(tool('experiments.draft_update', update))
-    events = list(machine_for(application,owner,model).message(
+    events = list(session_for(application,owner,model).message(
         content='把训练集特征键改为 X1，预处理只做吸光度变换（clip 设为 false）'))
     assert events[-1][0]=='clarify' and base.view(owner)['can_run'],events
     document = base._read(owner)['document']
@@ -522,9 +547,9 @@ def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, t
     # A local edit still rejects an unintended full replacement, including on retry.
     update = dict(expected_revision=2, preprocessing=[dict(op='snv')])
     model = ScriptedModel(tool('experiments.draft_update', update), tool('experiments.draft_update', update))
-    events = list(machine_for(application,owner,model).message(content='把第1步的 clip 改为 true'))
+    events = list(session_for(application,owner,model).message(content='把第1步的 clip 改为 true'))
     assert events[-1][0]=='clarify' and len(model.requests)==2
-    assert '保留其他步骤。此前完成项已保留' in events[-1][1]['question']
+    assert base._read(owner)['revision'] == 2 and not base.tasks.latest(owner)
     assert '。。' not in events[-1][1]['question'] and '。，' not in events[-1][1]['question']
     assert base._read(owner)['document'] == document
 
@@ -538,18 +563,18 @@ def test_classifier_switch_and_partial_edits_do_not_mix_parameter_blocks(applica
     view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=1, model=dict(kind="svm", C=2.))))
     assert not view["can_run"] and "核函数 待补充" in view["plan"] and "kernel" in view["question"]
     view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=2, model=dict(kernel="rbf"))))
-    assert view["can_run"]
+    assert view['can_review'] and not view['can_run']
     assert base._config(base._read(owner)).model.model_dump() == dict(
         kind="svm", kernel="rbf", C=2., gamma="scale", class_weight=None, max_iter=20_000)
     view = base.update(owner,DraftUpdate(expected_revision=3, model={'max_iter':500}))
-    assert view['can_run'] and '最大迭代 500' in view['plan']
+    assert view['can_review'] and not view['can_run'] and '最大迭代 500' in view['plan']
     assert base._config(base._read(owner)).model.max_iter == 500
     for method in ('linear', None):
         with pytest.raises(DataError, match='只有项目 CSV'):
             base.update(owner,DraftUpdate(expected_revision=4,axis=dict(kind='grid',
                 start_nm=1100.,stop_nm=1140.,step_nm=5.,method=method)))
     view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=4, model=dict(kind="rf", n_estimators=10,max_depth=3))))
-    assert view["can_run"] and "随机森林" in view["plan"]
+    assert view['can_review'] and not view['can_run'] and "随机森林" in view["plan"]
     base.update(owner,DraftUpdate.model_validate(dict(expected_revision=5, model=dict(max_depth=None))))
     assert base._config(base._read(owner)).model.model_dump() == dict(
         kind="rf", n_estimators=10, max_depth=None, min_samples_leaf=1, class_weight=None, random_state=42)
@@ -581,7 +606,8 @@ def test_input_inspection_directory_and_session_isolation(tmp_path, application)
 
 def test_http_chat_uses_registered_tools_and_no_external_model(tmp_path, application):
     body, patch = patch_for(tmp_path)
-    calls = ScriptedModel(enable_kit('experiment'), tool('experiments.input_inspect', {'source_ref': 'S1'}),
+    calls = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.input_inspect', {'source_ref': 'S1'}),
+                          enable_kit('experiment', 'draft'),
                           tool('experiments.draft_update', patch))
     app, engine = application, application.state.testing_identity
     app.state.agent_llm_factory = lambda session_id: calls
@@ -590,11 +616,16 @@ def test_http_chat_uses_registered_tools_and_no_external_model(tmp_path, applica
         created = client.post('/api/v1/agent/sessions', json={})
         assert created.status_code == 200, created.text
         session = created.json()['id']
+        app.state.agent_sessions.activate(session)
         url = '/api/v1/agent/sessions/' + session + '/messages'
         response = client.post(url, json={'content': 'PLSDA训练测试 "' + body['train']['paths'][0]
                              + '" "' + body['test']['paths'][0] + '"', 'request_id': str(uuid4())})
-        assert response.status_code == 200 and '确认执行' in response.text, response.text
-        response = client.post(url, json={'content': '确认执行', 'request_id': str(uuid4())})
+        assert response.status_code == 200 and 'experiments.draft_presentation' in response.text, response.text
+        base = app.state.agent_tools.experiment_dialogue
+        saved = base._read(session)
+        assert base.view(session)['can_run'] and not base.tasks.latest(session)
+        response = client.post(url, json={'ui_action': dict(kind='experiment_confirm', revision=saved['revision'],
+                               review_token=saved['review_turn']), 'request_id': str(uuid4())})
         assert 'event: error' not in response.text and '实验任务已受理' in response.text, response.text
         tasks = app.state.agent_tools.experiment_dialogue.tasks
         task_id = tasks.latest(session)
@@ -609,7 +640,7 @@ def test_http_chat_uses_registered_tools_and_no_external_model(tmp_path, applica
         artifact = client.get('/api/v1/experiments/' + record['experiment_id'] + '/artifacts/report.html')
         assert artifact.status_code == 200 and b'<html' in artifact.content
     # Provider names also work after the experiment kit is expanded.
-    messages, tools = calls.requests[1]
+    messages, tools = calls.requests[-1]
     _, wire, reverse = _workflow_wire(messages, tools)
     assert all('.' not in entry['function']['name'] for entry in wire)
     assert 'experiments.draft_update' in reverse.values()
@@ -659,8 +690,8 @@ def test_raw_image_refs_include_implicit_binary_and_explicit_null_saturation(tmp
                        'quality': {'min_mean': .02, 'min_std': .002, 'max_zero_fraction': .05, 'saturation': None}}
     draft.capture(session, '数值实验，原图与ROI ' + ' '.join('"' + value + '"' for value in paths))
     view = draft.update(session, DraftUpdate.model_validate(patch))
-    assert view['can_run'], view
-    draft.presented(session, 'review-raw')
+    assert view['can_review'] and not view['can_run'], view
+    assert draft.presented(session, 'review-raw')['can_run']
     record = draft._read(session)
     assert record['document']['train']['quality']['saturation'] is None
     hashes = json.loads(record['review_sources_json'])
@@ -689,7 +720,7 @@ def test_savgol_delta_follows_the_confirmed_grid_only_when_omitted(application, 
         sg['delta_nm'] = 4
     model = ScriptedModel(tool('experiments.draft_update', {
         'expected_revision': 1, 'preprocessing_edit': {'action': 'insert', 'index': 1, 'step': sg}}))
-    events = list(machine_for(application, owner, model).message(content='在最前面加一个 SG 一阶导'))
+    events = list(session_for(application, owner, model).message(content='在最前面加一个 SG 一阶导'))
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     step = base._read(owner)['document']['preprocessing'][0]

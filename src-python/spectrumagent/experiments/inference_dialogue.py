@@ -871,6 +871,11 @@ class InferenceDialogue:
                 raise validation_error('TOOL_ARGS_INVALID',error) from None
 
     def update(self, owner, args, *, validate_inline=False, probe_id=None):
+        if args.clone_closed:
+            self.restart(owner, args.expected_revision, require_current_token=True)
+            return self.view(owner)
+        if args.probe_id:
+            return self.apply_probe(owner, True, revision=args.expected_revision, probe_id=args.probe_id)
         if args.input and args.input.kind == 'reserved_images':
             self.prepare_reserved(owner, args.model_id, revision=args.expected_revision)
             return self.view(owner)

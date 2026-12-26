@@ -13672,6 +13672,115 @@
             "title": "SamPreview",
             "type": "object"
           },
+          "preprocess.adoption": {
+            "additionalProperties": false,
+            "properties": {
+              "source": {
+                "enum": [
+                  "training",
+                  "image",
+                  "table"
+                ],
+                "title": "Source",
+                "type": "string"
+              },
+              "group": {
+                "description": "preprocess_candidates 中对应来源的 group",
+                "maxLength": 36,
+                "minLength": 36,
+                "title": "Group",
+                "type": "string"
+              },
+              "plan": {
+                "enum": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "title": "Plan",
+                "type": "string"
+              },
+              "revision": {
+                "description": "试算目标修订，0 表示新草稿",
+                "minimum": 0,
+                "title": "Revision",
+                "type": "integer"
+              },
+              "scope": {
+                "enum": [
+                  "all",
+                  "fields"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "step": {
+                "anyOf": [
+                  {
+                    "maximum": 12,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "局部采纳的原步骤，从 1 起",
+                "title": "Step"
+              },
+              "fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "window",
+                        "polyorder",
+                        "derivative",
+                        "order",
+                        "mode",
+                        "delta_nm",
+                        "ddof",
+                        "epsilon",
+                        "n_components",
+                        "method",
+                        "zero_std",
+                        "clip"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Fields"
+              },
+              "output_name": {
+                "anyOf": [
+                  {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Output Name"
+              }
+            },
+            "required": [
+              "source",
+              "group",
+              "plan",
+              "revision",
+              "scope"
+            ],
+            "title": "Adopt",
+            "type": "object"
+          },
           "preprocess.preview": {
             "$defs": {
               "Change": {

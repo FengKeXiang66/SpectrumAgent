@@ -143,11 +143,9 @@ def snapshot(db, dialogue, owner):
     if (not record or card.get('split_revision') != record['revision']
             or card.get('expires_at', 0) <= time()):
         card = {}
-    latest = db.execute('SELECT study_id,status,revision,started_at FROM study_task WHERE session_id=? '
-                        'ORDER BY started_at DESC,rowid DESC LIMIT 1', (owner,)).fetchone()
     return dict(project=projects.current(db), session=owner, record=record or {}, claimed=claimed,
                 study=study, review=review, focus=tuple(focus or ()), selected=tuple(selected or ()),
-                latest=tuple(latest or ()), preview=card.get('split_preview_id'),
+                preview=card.get('split_preview_id'),
                 reference=card.get('plan_ref'), expires=card.get('expires_at', 0),
                 preview_mode=card.get('preview_mode'), test=card.get('requested_test'),
                 changes=card.get('change_count'))
@@ -255,21 +253,11 @@ def describe_fields(patch):
     return '，'.join(labels.get(k, k) + '=' + render(v, k) for k, v in patch.items())
 
 
-def candidate(dialogue, owner, args, text, state, *, ui=False):
+def candidate(dialogue, owner, args, state, *, ui=False):
     """Pin exact ids. A numbered request never resolves against a different Study."""
     from .workflow_rules import valid_study_candidate
     identifier, choice = args.get('study_id'), args.get('candidate_id')
-    best = plain(text) == '采用最佳候选' or ui and choice is None
-    if not identifier:
-        require(best and choice is None and state['latest'], '请先核对所指的寻优结果及候选编号，未采用。')
-        identifier = state['latest'][0]
-    require(choice is not None or best, '请先核对该次寻优的候选编号，最佳和推荐可能不同。')
-    original = PATHS.sub(' ', text).lower()
-    references = UUID.findall(original)
-    require(not references or set(references) == {identifier}, '寻优编号不一致，请先核对原任务。')
-    numbers = re.findall(r'(?<![0-9.])[0-9]{1,9}(?![0-9.])', UUID.sub(' ', original))
-    if len(numbers) == 1 and not ui:
-        require(choice == int(numbers[0]), '候选号与本轮数字不一致，请核对原排行。')
+    require(identifier and (choice is not None or ui), '请先核对该次寻优的任务和候选编号，最佳和推荐可能不同。')
     with connect_database(dialogue.database) as db:
         projects.require(db, 'study', identifier)
     manager = dialogue.study
@@ -277,7 +265,7 @@ def candidate(dialogue, owner, args, text, state, *, ui=False):
     result = manager.result(owner, identifier)
     if choice is None:
         choice = result.get('best')
-    require(choice is not None and (not best or choice == result.get('best'))
+    require(choice is not None
             and any(r['id'] == choice and valid_study_candidate(r, result['evaluation_target'])
                     for r in result['candidates']), '该次寻优没有对应的有效候选，请核对排行。')
     args.update(study_id=identifier, candidate_id=choice)
@@ -346,7 +334,7 @@ class Edit:
             require(args.get('based_on') and args['based_on'] == state['reference'] and state['expires'] > time())
             self.expires = min(self.expires, state['expires'])
         elif self.name == ADOPT:
-            self.selection = candidate(self.dialogue, self.owner, args, context.raw, state, ui=ui)
+            self.selection = candidate(self.dialogue, self.owner, args, state, ui=ui)
         elif self.name == RESUME:
             original = state['record']
             try:
@@ -455,9 +443,6 @@ class Edit:
             require(db.execute("""SELECT 1 FROM agent_session_request WHERE session_id=? AND request_id=?
                 AND input_kind='ui_action' AND status='running' AND boot_id=?""",
                 (self.owner, self.tools.request_id, self.tools.service.boot_id)).fetchone(), DENIED)
-        elif self.handoff and getattr(self.tools,'recovery_root',None):
-            from .request_recovery import verify_handoff
-            verify_handoff(db,self.tools,self.content)
         else:
             try:
                 check_input(db, self.tools, self.content)
@@ -494,7 +479,7 @@ class Edit:
                     '还会改变其他设置，请先预检完整差异。')
 
     def checkpoint_draft(self, db, revision):
-        if self.followup:
+        if self.followup or self.name == UPDATE:
             require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
                        WHERE session_id=? AND request_id=? AND stopped=0""",
                        (revision, self.owner, self.tools.request_id)).rowcount == 1)

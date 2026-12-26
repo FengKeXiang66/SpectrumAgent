@@ -146,7 +146,7 @@ def direct(machine, dialogue, content):
         if re.fullmatch(r'(?:请)?(?:查看|展示|显示|看看)(?:原来?的?|之前的|当前|历史)?训练(?:方案|草稿|方案草稿)', bare):
             return experiment(machine, content, view_training=True)
     if (wavelength_proposal.ADOPT.fullmatch(text)
-            or wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
+            or local and wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
     if study.CONFIRM.fullmatch(text):
         return confirmation_route(machine, dialogue, content, 'study')
@@ -163,7 +163,7 @@ def direct(machine, dialogue, content):
         return confirmation_route(machine, dialogue, content)
     if infer_confirmation:
         return confirmation_route(machine, dialogue, content, 'inference')
-    if not getattr(machine.tools,'work',False) and (bare in infer.PROBE_ACTIONS or local and bare in {'探查前景','前景探查'}):
+    if local and not getattr(machine.tools,'work',False) and (bare in infer.PROBE_ACTIONS or bare in {'探查前景','前景探查'}):
         from .band_eligibility import previous
         probe_id = previous(machine.tools,'experiments.foreground_probe').get('probe_id')
         action = {'采用前景建议':'adopt','关闭前景筛选':'disable'}.get(bare,'probe')
@@ -177,19 +177,19 @@ def direct(machine, dialogue, content):
     if (local and not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
             and text.removeprefix('请').startswith('打开')):
         return inference(machine, content, ui_action={'kind':'inference_view_latest'})
-    if not getattr(machine.tools, 'work', False) and bare == '新建推理方案':
+    if local and not getattr(machine.tools, 'work', False) and bare == '新建推理方案':
         draft = dialogue.inference.read(owner)
         if draft and (draft['run_id'] or not draft['active']) and not dialogue.inference.service.has_active(owner):
             card = dialogue.inference.view(owner, structured=True).get('presentation') or {}
             if card.get('restart_token'):
                 return inference(machine, content, view_draft=True)
             return inference(machine, content, ui_action={'kind': 'inference_restart', 'revision': draft['revision']})
-    if not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
+    if local and not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'inference_cancel'})
     if train_confirmation:
         return confirmation_route(machine, dialogue, content, 'experiment')
-    if not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
+    if local and not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'study_cancel' if '寻优' in bare else 'experiment_cancel'})
     if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:

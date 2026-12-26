@@ -1,5 +1,6 @@
 """Verified, session-owned result projections; never added to LLM context."""
 import base64
+from html.parser import HTMLParser
 from io import BytesIO
 import json
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -15,6 +16,16 @@ OPTIONAL_PLOTS = ('wavelength_importance.png',)
 REGRESSION_PLOTS = ('regression_scatter.png', 'regression_residuals.png')
 OPTIONAL_FILES = ('wavelength_importance.json', *OPTIONAL_PLOTS)
 LIMIT = 16 * 1024 * 1024
+
+
+class ReportImages(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.sources = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'img' and (src := dict(attrs).get('src')) and not src.startswith('data:'):
+            self.sources.add(src)
 
 
 def artifact_size(record, name):
@@ -132,6 +143,11 @@ class ExperimentResults:
         if record['config'].get('task_type') == 'regression':
             plots += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
             extra_files += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
+        images = ReportImages()
+        images.feed(report)
+        images.close()
+        if images.sources.difference(plots, generated):
+            raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '报告引用的图片缺少归档记录')
         report_size = len(report.encode('utf-8'))
         embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
         embedded_size += sum(4*((len(png)+2)//3) + 40 for png in generated.values())

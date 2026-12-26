@@ -156,7 +156,7 @@ class SpectralTrial(ToolInput):
 
 
 TOOLS = {
-    ADOPT: (Adopt, '仅明确采纳已展示的预处理候选时直接保存草稿。全部差异用 all，仅取部分参数用 fields、step 和字段名列表。'
+    ADOPT: (Adopt, '引用试算结果改参数时使用。按候选字母或序号保存，保留来源。局部采用如仅用窗口时 scope=fields、fields=["window"]、step=对应步骤号，整套用 scope=all。'
             '新建独立表配置需用户指定输出名。询问、转述、否定、含糊短答不采纳。不会启动任务。'),
     TOOL: (ImageTrial | SpectralTrial, '只读配对试算。单图沿用原参数，实验训练草稿用 source=training，独立开发 CSV 用 table，原生建模冻结计划用 native 核对限制。prepare 只核对选项和草稿差异，不写入、不执行。')}
 

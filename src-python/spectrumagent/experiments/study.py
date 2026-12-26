@@ -1078,8 +1078,7 @@ class StudyService:
                 and self._draft_spec(previous).get('sampling', 'inherit') == patch.get('sampling', 'inherit')
                 and previous['grouping']==grouping and previous['config'].get('sample_evaluation')==(
                     config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None)):
-            raise ValueError('没有识别到有效变化，未重发寻优方案。可用“调整寻优”或“修改寻优”，'
-                             '并写明要改的折数、潜变量、SG 窗口或预处理候选。')
+            raise ValueError('设置与当前方案一致，未重发寻优方案。')
         identifier = str(uuid4())
         config=config.model_copy(update={'study_selection':StudySelection(study_id=identifier,
             evaluation_target=settings['evaluation_target'],grouping=grouping,

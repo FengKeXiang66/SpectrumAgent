@@ -82,6 +82,8 @@ class ReservedImages(ToolInput):
 
 
 class InferenceUpdate(ToolInput):
+    clone_closed: Literal[True] | None = Field(None, description='仅复制当前已结束的推理方案为新草稿，与原修订单独传入，不执行推理')
+    probe_id: Reference | None = Field(None, description='原样采用本次已展示前景建议时与 expected_revision 一起单独传入')
     advice: DraftAdvice | None = None
     expected_revision: Annotated[int,Field(ge=0)]
     reset: bool = False
@@ -90,6 +92,10 @@ class InferenceUpdate(ToolInput):
 
     @model_validator(mode='after')
     def reserved_model(self):
+        if 'clone_closed' in self.model_fields_set and (not self.clone_closed or self.model_fields_set != {'clone_closed','expected_revision'}):
+            raise ValueError('复制已结束的方案时只指定原修订。')
+        if 'probe_id' in self.model_fields_set and (not self.probe_id or self.model_fields_set - {'probe_id','expected_revision'}):
+            raise ValueError('采纳探查建议须单独指定探查编号和修订。')
         if isinstance(self.input, ReservedImages) and not (self.model_id and self.reset):
             raise ValueError('使用仅推理图片须明确模型编号并新建推理方案。')
         return self
@@ -187,5 +193,5 @@ def register_inference(registry, dialogue):
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,
-                      '只保存用户给出的推理输入定义，不启动计算；复用归档模型的已拟合预处理。未提及的可选字段省略，null不删除既有值（saturation除外）；评价单位和邻域自动继承。新推理用reset=true；SG等模型参数不能修改。',
+                      '只保存用户给出的推理输入定义，不启动计算；复用归档模型的已拟合预处理。未提及的可选字段省略，null不删除既有值（saturation除外）；评价单位和邻域自动继承。已结束方案另建副本用 clone_closed=true，新数据重置用 reset=true。SG 等模型参数不能修改。',
                       lambda args:dialogue.update(owner_session.get(),args))

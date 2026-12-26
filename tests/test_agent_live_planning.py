@@ -45,7 +45,7 @@ def live_model(csv_env, monkeypatch, call_budget, request):
                         FROM llm_call WHERE id=?""", (self.last_audit_id,)).fetchone()
                 usage = dict(zip(('status','http','input','output','total','error','ms'), row or [None]*7))
                 usage.update(case=request.node.name, tools=[c.name for c in reply.tool_calls] if reply else [])
-                if reply and request.node.name == 'test_live_preprocess_choice':
+                if reply and request.node.name.startswith('test_live_preprocess'):
                     for call in reply.tool_calls:
                         values = json.loads(call.arguments_json)
                         if call.name.startswith('preprocess.'):
@@ -350,3 +350,16 @@ def test_live_preprocess_choice(csv_env, tmp_path, live_model):
     record['document']['preprocessing'][0]['window'] = 7
     assert current['document'] == record['document'] and current['revision'] == 3
     assert not current['review_turn']
+
+
+def test_live_preprocess_immediate(csv_env, tmp_path, live_model):
+    from test_preprocess_adoption import training
+    from test_model_planning import run
+    app, owner, base, record, group = training(csv_env, tmp_path)
+    events = run(app, owner, '用 B 的窗口，阶数别动', live_model)
+    saved = base._read(owner)
+    print('choice_result', steps(events), saved['revision'], saved['document']['preprocessing'], flush=True)
+    record['document']['preprocessing'][0]['window'] = 7
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)
+    assert saved['revision'] == 3 and not saved['review_turn'] and saved['document'] == record['document']
+    assert 'preprocess.adoption' in steps(events)

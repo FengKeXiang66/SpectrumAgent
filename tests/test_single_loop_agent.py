@@ -1581,9 +1581,11 @@ def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app
     single_app.state.agent_sessions.activate(sid)
     dialogue = single_app.state.agent_tools.experiment_dialogue
     for text in ('取消训练方案', '取消寻优', '取消推理'):
-        model = Model()
+        model = Model(say('当前没有对应的待办。'))
         events = send(single_app, sid, text, model)
-        assert not model.requests and events[-1][0] == 'clarify', (text, events)
+        assert len(model.requests)==1 and not any(k=='step' for k,_ in events), (text, events)
+        assert model.requests[0][0][-1]['content']==text
+        assert not dialogue.inference.read(sid) and not dialogue.study.latest(sid)
         assert not (dialogue._read(sid) or {}).get('document') and not dialogue.tasks.latest(sid)
 
 
@@ -1990,13 +1992,17 @@ def test_closed_inference_shows_card_after_read_and_restarts_by_text(single_app,
     assert inference.read(sid)['run_id'] == closed_row['run_id']
 
     # 3. Saying "新建推理方案" directly in chat clones into an editable draft and displays the form card.
-    reopened = send_request(single_app, sid, '新建推理方案', Model())
+    clone = Model(enable('inference'), tool('experiments.inference_update', dict(expected_revision=closed_row['revision'], clone_closed=True)))
+    reopened = send_request(single_app, sid, '新建推理方案', clone)
+    assert len(clone.requests)==2 and 'experiments.inference_update' in names(clone.requests[-1][1]), reopened
     editable = card(reopened, 'experiments.inference_presentation')
     assert editable is not None, reopened
     editable_card = json.loads(editable['inference_card_json'])
     assert editable_card['editable'] and editable_card['ready'], editable_card
     after = inference.read(sid)
     assert after['revision'] == closed_row['revision'] + 1 and after['active'] == 1 and after['run_id'] is None
+    assert after['document']==closed_row['document'] and after['sources']==closed_row['sources']
+    assert inference.service.status(identifier, closed_row['run_id'])['status']=='succeeded'
 
 
 def test_foreground_preview_allows_plain_phrasing_and_runs_after_reads(single_app, tmp_path):

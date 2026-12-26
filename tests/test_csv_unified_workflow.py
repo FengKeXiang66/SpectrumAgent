@@ -546,3 +546,34 @@ def test_regression_study_retains_input_and_target_units(csv_env,tmp_path):
     html = base.service.artifact(model,'report.html').read_text(encoding='utf-8')
     assert all(label in html for label in ('反射率','回归目标 y g','残差','训练集拟合','独立测试'))
     assert '准确率' not in html and '混淆矩阵' not in html
+
+
+@pytest.mark.parametrize('ranking', ['best','recommended'])
+def test_choose_regression_study_by_ids(csv_env, tmp_path, ranking):
+    from test_model_planning import run, steps
+    from test_experiment_conversation import ScriptedModel, tool
+    app, worker, caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    app.state.agent_sessions.activate(owner)
+    table = publish(csv_env, tmp_path, kind='regression', target_unit='g', group='source', seed=8)
+    prepare_from_csv(base, worker.paths, owner, table, test_fraction=1/3)
+    _, card = base.study.prepare_structured(owner, str(uuid4()), dict(
+        folds=2, profiles=['raw','sg1'], normalizations=['none','l2'], model_kinds=['plsr'],
+        components_min=1, components_max=4), structured=True)
+    sid = base.study.submit_action(owner, str(uuid4()), card['study_preview_id'])['study_id']
+    assert until(base.study,owner,sid)['status']=='succeeded'
+    result = base.study.result(owner,sid)
+    assert result['best'] != result['recommended']
+    before = base._read(owner)
+    for invalid in ({}, dict(study_id=sid), dict(candidate_id=result['best']),
+                    dict(study_id=str(uuid4()), candidate_id=result['best']), dict(study_id=sid, candidate_id=999)):
+        rejected = run(app,owner,'把推荐方案用上',ScriptedModel(tool('experiments.study_adopt', invalid)))
+        assert not any(k=='step' and p['status']=='ok' for k,p in rejected)
+        assert base._read(owner)==before and not base.tasks.latest(owner)
+    text = '就按误差最低的来' if ranking=='best' else '用一倍标准误规则推荐的那套'
+    selected = dict(study_id=sid, candidate_id=result[ranking])
+    events = run(app, owner, text, ScriptedModel(tool('experiments.study_adopt', selected)))
+    assert 'experiments.study_adopt' in steps(events), events
+    saved = base._read(owner)
+    assert saved['document']['study_selection']['candidate_id']==selected['candidate_id']
+    assert saved['revision']==before['revision']+1 and not base.tasks.latest(owner)
