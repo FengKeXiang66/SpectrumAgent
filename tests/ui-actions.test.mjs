@@ -28,7 +28,7 @@ test('assistant transport forwards typed actions without turning them into text'
   assert.deepEqual(requests.sendMessage('session',{ui_action:profile}).body,{ui_action:profile});
   assert.equal(actionLabel({kind:'csv_start_training',table_id:'table'}), '用此 CSV 新建训练方案');
   assert.equal(actionLabel({kind:'inference_from_csv',table_id:'table'}), '用已归档模型预测此表');
-  for(const [kind,label] of Object.entries({experiment_resume:'回到训练方案编辑',experiment_cancel:'取消训练草稿',study_cancel:'取消寻优',inference_cancel:'取消推理草稿'})){
+  for(const [kind,label] of Object.entries({experiment_resume:'回到训练方案编辑',experiment_cancel:'关闭训练方案',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案'})){
     assert.equal(actionLabel({kind}),label);
     assert.deepEqual(requests.sendMessage('session',{ui_action:{kind}}).body,{ui_action:{kind}});
   }
@@ -60,14 +60,15 @@ test('card handlers issue actions and keep separate draft composer affordances',
     assert.doesNotMatch(code, /(?:send|onAction)\s*\(\s*['"\`]/);
   }
   const assistant = await readFile(new URL('../src/components/assistant/AssistantBar.tsx', import.meta.url),'utf8');
-  assert.match(assistant,/editDraft\('使用模型 '/);
+  assert.doesNotMatch(assistant,/prepareInference|editDraft\('使用模型 '/);
+  const history = await readFile(new URL('../src/screens/S01.tsx',import.meta.url),'utf8');
+  assert.doesNotMatch(history,/fillComposer\('使用模型 '/);
   assert.match(assistant,/event\.preventDefault\(\); void submit\(\)/);
-  assert.match(assistant,/if\(!pendingAttachments\.length\)return session\.submitComposer\(content\)/);
+  assert.ok(assistant.includes('return session.submitComposer(content)'));
   const sessionHook = await readFile(new URL('../src/components/assistant/useSession.ts', import.meta.url),'utf8');
-  assert.match(sessionHook,/submitComposer: \(text: string\) => request\(\{content:text\}, \{fromComposer:true\}\)/);
+  assert.ok(sessionHook.includes('request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true})'));
   assert.match(sessionHook,/!options\.fromComposer \|\| typedInput\.current !== body\.content \|\| body\.operator_prompt/);
-  assert.match(assistant,/composeOutgoingMessage\(content,pendingAttachments\)[\s\S]*await request\(\{content:outgoing\}/);
-  assert.match(assistant,/!accepted&&session\.isCurrentEpoch\(ticket\)/);
+  assert.ok(sessionHook.includes('if(outgoing&&!accepted)'));
   assert.match(assistant,/experiments\.csv_import_presentation/);
   assert.match(assistant,/active&&typeof card\.input_kind==='string'.*?disabled=\{!canAct\}.*?send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\).*?card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布与类间差异'/s);
   assert.doesNotMatch(assistant,/CsvWorkflow|pipelineCardActionAllowed|ExtractionPanelView/);

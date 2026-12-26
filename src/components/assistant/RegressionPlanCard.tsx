@@ -81,7 +81,7 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
       await session.request({ content: regressionCommand({ action, form_id: formId, expected_revision: data.revision,
         ...(action === 'save' ? { patch: { ...doc, expected_revision: data.revision } } : {}),
         ...(action === 'execute' ? { review_digest: data.review_digest } : {}),
-      }) }, { preserveComposer: true });
+      }) });
       if (!live.current || !session.isCurrentEpoch(session.selectionEpoch)) return;
       const next = await read();
       if (!next) return;

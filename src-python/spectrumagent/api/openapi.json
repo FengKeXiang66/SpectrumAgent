@@ -15855,7 +15855,7 @@
                   "index": {
                     "anyOf": [
                       {
-                        "description": "从 1 开始的步骤序号；append 时可省略",
+                        "description": "从 1 开始的步骤序号；append 时不传",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -16231,7 +16231,7 @@
               },
               "SGDraft": {
                 "additionalProperties": false,
-                "description": "新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。",
+                "description": "新增默认平滑，局部更新省略导数时沿用原阶数。",
                 "properties": {
                   "op": {
                     "const": "savgol",
@@ -16264,13 +16264,15 @@
                   "derivative": {
                     "anyOf": [
                       {
+                        "maximum": 2,
+                        "minimum": 0,
                         "type": "integer"
                       },
                       {
                         "type": "null"
                       }
                     ],
-                    "description": "求导次数。平滑取 0，只有明确要求求导时才取正数。",
+                    "description": "求导次数独立于多项式阶数。平滑取 0，一阶或二阶导数取 1 或 2。",
                     "title": "Derivative"
                   },
                   "delta_nm": {
@@ -17876,6 +17878,9 @@
                 "$ref": "#/components/schemas/IntakeLabels"
               },
               {
+                "$ref": "#/components/schemas/AttachAnnotations"
+              },
+              {
                 "$ref": "#/components/schemas/AnnotationComplete"
               },
               {
@@ -17954,6 +17959,12 @@
                 "$ref": "#/components/schemas/InferenceFromCsvAction"
               },
               {
+                "$ref": "#/components/schemas/InferenceFromFilesAction"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceFromHoldoutAction"
+              },
+              {
                 "$ref": "#/components/schemas/DataProfileRunAction"
               }
             ],
@@ -17968,6 +17979,7 @@
                 "annotation_round": "#/components/schemas/AnnotationRound",
                 "annotation_task": "#/components/schemas/AnnotationTask",
                 "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
+                "attach_annotations": "#/components/schemas/AttachAnnotations",
                 "band_trial_apply": "#/components/schemas/BandTrialApply",
                 "band_trial_select": "#/components/schemas/BandTrialSelect",
                 "band_validation_start": "#/components/schemas/BandValidationStart",
@@ -17984,6 +17996,8 @@
                 "inference_cancel": "#/components/schemas/InferenceCancel",
                 "inference_confirm": "#/components/schemas/ConfirmAction",
                 "inference_from_csv": "#/components/schemas/InferenceFromCsvAction",
+                "inference_from_files": "#/components/schemas/InferenceFromFilesAction",
+                "inference_from_holdout": "#/components/schemas/InferenceFromHoldoutAction",
                 "inference_from_reserve": "#/components/schemas/ArchiveAction",
                 "inference_probe": "#/components/schemas/InferenceProbe",
                 "inference_restart": "#/components/schemas/InferenceRestart",
@@ -17994,6 +18008,7 @@
                 "intake_create_labels": "#/components/schemas/IntakeLabels",
                 "intake_enter_annotation": "#/components/schemas/IntakeAction",
                 "intake_preview_auto": "#/components/schemas/IntakeAction",
+                "intake_preview_chosen": "#/components/schemas/IntakeAction",
                 "intake_preview_folders": "#/components/schemas/IntakeAction",
                 "intake_select_mode": "#/components/schemas/IntakeSelect",
                 "intake_start_training": "#/components/schemas/IntakeAction",
@@ -18987,6 +19002,16 @@
             ],
             "title": "Groups Key"
           },
+          "spectrum": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpectrumValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "csv_group_kind": {
             "anyOf": [
               {
@@ -19100,6 +19125,27 @@
           "skipped"
         ],
         "title": "AssignedSamples"
+      },
+      "AttachAnnotations": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "attach_annotations",
+            "title": "Kind"
+          },
+          "cube_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Cube Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "cube_id"
+        ],
+        "title": "AttachAnnotations"
       },
       "AutoPick": {
         "properties": {
@@ -22906,6 +22952,19 @@
               }
             ],
             "title": "Test Table Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -25765,6 +25824,61 @@
         ],
         "title": "InferenceFromCsvAction"
       },
+      "InferenceFromFilesAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_from_files",
+            "title": "Kind"
+          },
+          "model_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Model Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string",
+              "maxLength": 32768,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Paths"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "model_id",
+          "paths"
+        ],
+        "title": "InferenceFromFilesAction"
+      },
+      "InferenceFromHoldoutAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_from_holdout",
+            "title": "Kind"
+          },
+          "model_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Model Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "model_id"
+        ],
+        "title": "InferenceFromHoldoutAction"
+      },
       "InferencePredictionsRequest": {
         "properties": {
           "mode": {
@@ -26442,6 +26556,7 @@
               "intake_start_training",
               "intake_cancel",
               "intake_preview_auto",
+              "intake_preview_chosen",
               "intake_preview_folders"
             ],
             "title": "Kind"
@@ -32223,6 +32338,86 @@
           "values"
         ],
         "title": "SpectrumLine"
+      },
+      "SpectrumValues": {
+        "properties": {
+          "quantity": {
+            "type": "string",
+            "title": "Quantity"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "wavelength_unit": {
+            "type": "string",
+            "title": "Wavelength Unit"
+          },
+          "processing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Processing"
+          },
+          "transform_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transform Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "quantity",
+          "stage",
+          "unit",
+          "scale",
+          "offset",
+          "wavelength_unit",
+          "processing",
+          "transform_fingerprint"
+        ],
+        "title": "SpectrumValues"
       },
       "SplitAction": {
         "properties": {

@@ -92,18 +92,18 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 test('last image shows one Finish action; earlier images keep Next and Save-and-next',()=>{
   const last=renderToStaticMarkup(workbench().renderNavigation());
-  assert.match(last,/>完成<\/button>/);assert.doesNotMatch(last,/下一张/);
+  assert.match(last,/>保存本图并配置训练<\/button>/);assert.doesNotMatch(last,/下一张/);
   const pending=renderToStaticMarkup(workbench({firstStatus:'need_annotation'}).renderNavigation());
   assert.match(pending,/下一张待标注（另有 1 张）/);
   const earlier=renderToStaticMarkup(workbench({id:'first'}).renderNavigation());
   assert.match(source.text,/aria-label="下一张"[^>]*disabled=\{!canNavigate\(1\)\}/);
   assert.match(renderToStaticMarkup(workbench({id:'first',awaitingReview:true}).renderNavigation()),/disabled=""[^>]*>保存并下一张/);
-  assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>完成<\/button>/);
+  assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>保存本图并配置训练<\/button>/);
   // The last image is the end of the actual annotation scope, including a single ready image.
   const one=renderToStaticMarkup(workbench({id:'first',batch:{readyCubeIds:['first']}}).renderNavigation());
-  assert.match(one,/>完成<\/button>/);
+  assert.match(one,/>保存本图并配置训练<\/button>/);
   const filtered=workbench({id:'first',reviewQueue:{filtered:true,scope:['first']}});
-  assert.match(renderToStaticMarkup(filtered.renderNavigation()),/>完成<\/button>/);
+  assert.match(renderToStaticMarkup(filtered.renderNavigation()),/>保存本图并配置训练<\/button>/);
 });
 
 test('canceling the summary never saves or navigates',async()=>{
@@ -118,7 +118,7 @@ test('Finish saves once, waits for success and returns to the existing assistant
   ui.release();await settle();
   assert.deepEqual(saved,['last']);
   assert.deepEqual(ui.events,['save','released','assistant','preprocessing']);assert.equal(ui.screen,'s01');
-  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['last']}},settings:{preserveComposer:true}}]);
+  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['last']}},settings:undefined}]);
 });
 
 test('Finish hands off the actual batch scope; ordinary return only opens the assistant',async()=>{

@@ -16,27 +16,45 @@ type Spec={
   cube_ids?:string[]|null;image_refs?:string[]|null;annotation_refs?:string[]|null;
 };
 type Card={status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
-  target_rows?:{key:string;source_id:string;name:string;region:string}[];target_unit?:string|null;
+  target_rows?:{key:string;source_id:string;name:string;region:string;measurement_ref?:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
   shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number};
 type SamplingAction={kind:'sampling_open'}|{kind:'sampling_update';spec:Spec;review_token:string}|
   {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true;
     regression_targets?:Record<string,number>;target_unit?:string|null};
 
-type Measurements={values:Record<string,string>;unit:string};
-// A fresh review gets a fresh UUID. Never cache consent or persist scientific values in web storage.
-const pendingMeasurements=new Map<string,Measurements>();
-export function reviewMeasurements(card:Card, edit?:Measurements):Measurements{
-  const key=card.review_token;
-  if(card.status!=='review'||card.spec.target_kind!=='regression'){
+type Measurements={values:Record<string,string>;unit:string;check?:string[]};
+type Pending={unit:string;byRegion:Map<string,string>;unchecked:Set<string>;sources:Set<string>};
+// Window memory only. A legacy card with no verifiable identity can only
+// restore its own fields while that exact review is open.
+const pendingMeasurements=new Map<string,Pending>();
+export function reviewMeasurements(card:Card, edit?:Measurements, owner=''):Measurements{
+  const rows=card.target_rows??[];
+  const key=JSON.stringify([owner,card.external,rows.every(row=>row.measurement_ref)?null:card.review_token]);
+  const empty={values:{},unit:''};
+  if(card.status!=='review'){
     pendingMeasurements.delete(key);
-    return {values:{},unit:''};
+    return empty;
   }
-  if(edit){
-    pendingMeasurements.set(key,edit);
-    if(pendingMeasurements.size>32)pendingMeasurements.delete(pendingMeasurements.keys().next().value!);
+  if(card.spec.target_kind!=='regression')return empty;
+  const previous=pendingMeasurements.get(key);
+  const related=previous&&rows.some(row=>previous.sources.has(row.source_id));
+  const unit=edit?.unit??card.target_unit??(related?previous.unit:'');
+  const ref=(row:typeof rows[number])=>JSON.stringify([row.source_id,row.measurement_ref??row.key]);
+  const byRegion=new Map<string,string>();
+  const values:Record<string,string>={};
+  const check:string[]=[];
+  const unchecked=new Set<string>();
+  for(const row of rows){
+    const id=ref(row);
+    const value=edit?edit.values[row.key]:previous?.unit===unit?previous.byRegion.get(id):undefined;
+    if(value!==undefined){values[row.key]=value;byRegion.set(id,value);}
+    const needsCheck=edit?edit.check?.includes(row.key):
+      previous?.unchecked.has(id)||value===undefined&&previous?.byRegion.size&&row.measurement_ref;
+    if(needsCheck){unchecked.add(id);check.push(row.key);}
   }
-  return pendingMeasurements.get(key)??{values:{},unit:''};
+  if(edit)pendingMeasurements.set(key,{unit,byRegion,unchecked,sources:new Set(rows.map(row=>row.source_id))});
+  return {values,unit,...(check.length?{check}:{})};
 }
 
 export function measuredTargets(card:Card, values:Record<string,string>){
@@ -78,6 +96,7 @@ export function useSampling(session:AssistantSession){
   const [actError,setActError]=useState('');
   const version=useRef(0);
   const id=session.activeSessionId;
+  const owner=JSON.stringify([session.projectId,id]);
   const card=current?.id===id?current?.card:undefined;
   useEffect(()=>setActError(''),[session.selectionEpoch,card?.review_token]);
   const notified=useRef(new Set<string>());
@@ -126,7 +145,7 @@ export function useSampling(session:AssistantSession){
       const sid=await session.ensureSession();
       if(!session.isCurrentEpoch(epoch))return;
       const next=await extractions.call<Card>('prepare',{session_id:sid,ui_action});
-      if(ui_action.kind!=='sampling_open')pendingMeasurements.delete(ui_action.review_token);
+      if(ui_action.kind==='sampling_confirm')reviewMeasurements(next,undefined,owner);
       if(session.isCurrentEpoch(epoch)){
         const buttonAfter=ui_action.kind==='sampling_open'
           ? session.state.entries.at(-1)?.requestId??(session.state.entries.length?'latest':'') : current?.buttonAfter;
@@ -143,7 +162,7 @@ export function useSampling(session:AssistantSession){
     samplingStorage(current.id,'hidden',current.card.review_token);
     setCurrent({...current,hidden:true});
   }
-  return {card,busy,error,actError,act,hide,hidden:!!current?.hidden,buttonAfter:current?.buttonAfter};
+  return {card,owner,busy,error,actError,act,hide,hidden:!!current?.hidden,buttonAfter:current?.buttonAfter};
 }
 export type SamplingState=ReturnType<typeof useSampling>;
 
@@ -173,14 +192,25 @@ export async function saveSamplingTable(name:string,tableId:string,filename:stri
   return csv?'已保存通用 CSV。':'已保存标准 NPZ。';
 }
 
-export default function SamplingCard({card,disabled,act,send,onHide,actError,onViewer}:{
-  onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
+export default function SamplingCard({card,owner='',disabled,act,send,onHide,actError,onViewer}:{
+  owner?:string;onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState('');
-  const [{values,unit},setMeasurements]=useState(()=>reviewMeasurements(card));
-  const changeMeasurements=(edit:Measurements)=>setMeasurements(reviewMeasurements(card,edit));
+  const [{values,unit,check},setMeasurements]=useState(()=>reviewMeasurements(card,undefined,owner));
+  // Retire obsolete matches once the replacement review has actually mounted.
+  useEffect(()=>{
+    if(check?.length)reviewMeasurements(card,{values,unit,check},owner);
+  },[owner,card.review_token]);
+  const changeMeasurements=(edit:Measurements)=>setMeasurements(reviewMeasurements(card,edit,owner));
+  function changeUnit(next:string){
+    const affected=Object.keys(values).filter(key=>values[key]?.trim());
+    if(unit.trim()&&affected.length&&unit.trim()!==next.trim()){
+      changeMeasurements({values,unit:next,check:[...new Set([...(check??[]),...affected])]});
+    }else changeMeasurements({values,unit:next,check});
+  }
   const regression=s.target_kind==='regression';
-  const targets=regression?measuredTargets(card,values):null;
+  const targets=regression&&!check?.length?measuredTargets(card,values):null;
+  const unitChecks=check?.filter(key=>values[key]?.trim())??[];
   const mode=samplingMode(s.method);
   const dirty=JSON.stringify(s)!==JSON.stringify(card.spec);
   const update=(change:Partial<Spec>)=>setSpec({...s,...change});
@@ -235,14 +265,17 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
       {dirty?<><button className="draft-primary" disabled={!validSpec(s)} onClick={()=>void act({kind:'sampling_update',spec:s,review_token})}>应用修改并核对</button>
         {!validSpec(s)&&<p role="alert">请检查表名和整数范围，块边长须为 ≥ 3 的奇数。</p>}</>:<>
         {regression&&<>
-          <p>每个标注区域填写一个实测值，区域内所有光谱共用该值。修改采样方案后需重新填写。</p>
-          <p>本次窗口内切换页面可保留输入。关闭窗口前请完成核对。</p>
-          <label>实测单位<input value={unit} maxLength={40} placeholder="未知可留空" onChange={e=>changeMeasurements({values,unit:e.target.value})}/></label>
+          <p>每个区域填写一个实测值。同一窗口内，调整取谱参数会保留可核对的值和单位。</p>
+          {!!check?.length&&<p role="status">有 {check.length} 个区域的来源、范围或单位需要核对，请检查标记项。</p>}
+          {!!unitChecks.length&&<button type="button" onClick={()=>changeMeasurements({
+            values,unit,check:check?.filter(key=>!values[key]?.trim())
+          })}>已核对单位，沿用 {unitChecks.length} 个实测值</button>}
+          <label>实测单位<input value={unit} maxLength={40} placeholder="未知可留空" onChange={e=>changeUnit(e.target.value)}/></label>
           <div className="sample-fields" style={{maxHeight:'18rem',overflowY:'auto'}}>
             {card.target_rows?.map(row=><label key={row.key}>
-              {row.name} · {row.source_id.slice(0,8)} · {row.region}
+              {row.name} · {row.source_id.slice(0,8)} · {row.region}{check?.includes(row.key)&&' · 待核对'}
               <input required type="number" step="any" value={values[row.key]??''}
-                onChange={e=>changeMeasurements({unit,values:{...values,[row.key]:e.target.value}})}/>
+                onChange={e=>changeMeasurements({unit,values:{...values,[row.key]:e.target.value},check:check?.filter(id=>id!==row.key)})}/>
             </label>)}
           </div>
           {!targets&&<p role="status">请核对全部区域的实测值。</p>}

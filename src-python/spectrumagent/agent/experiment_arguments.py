@@ -94,5 +94,5 @@ def validate_arguments(context, name, arguments, raw):
             raise DataError(
                 'TOOL_ARGS_INVALID',
                 f'当前草稿已有 {len(existing)} 步预处理（{steps_text}）。局部修改、新增、移除或调整顺序请用 '
-                'preprocessing_edit / preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
+                'preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
             )

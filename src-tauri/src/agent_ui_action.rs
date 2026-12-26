@@ -26,8 +26,10 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         purpose: Option<ReferencePurpose>,
     },
+    AttachAnnotations { cube_id: String },
     AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
+    IntakePreviewChosen { intake_id: String },
     IntakePreviewAuto { intake_id: String },
     IntakePreviewFolders { intake_id: String },
     IntakeUsePaired { intake_id: String },
@@ -90,6 +92,8 @@ pub enum UiAction {
     BandTrialApply { group: String, letter: BandTrialLetter, apply_ref: String },
     WorkspaceImageRoles { revision: u64, test_numbers: Vec<u64>, inference_numbers: Vec<u64> },
     InferenceFromReserve { experiment_id: String },
+    InferenceFromHoldout { model_id: String },
+    InferenceFromFiles { model_id: String, paths: Vec<String> },
     WorkspaceSplitApply { preview_id: String },
     WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
@@ -198,6 +202,8 @@ pub enum UiAction {
         table_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         test_table_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     InferenceFromCsv {
         table_id: String,
@@ -514,6 +520,12 @@ impl UiAction {
                         (1..=MAX_SAFE_INTEGER).contains(n) && seen.insert(*n)))
             }
             Self::InferenceFromReserve { experiment_id } => canonical_id(experiment_id),
+            Self::InferenceFromHoldout { model_id } => canonical_id(model_id),
+            Self::InferenceFromFiles { model_id, paths } => {
+                canonical_id(model_id)?;
+                boundary((1..=20).contains(&paths.len()) && paths.iter().all(|path|
+                    std::path::Path::new(path).is_absolute() && safe_text(path, 32768)))
+            }
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
             | Self::SpatialApply { preview_id } => canonical_id(preview_id),
@@ -551,6 +563,7 @@ impl UiAction {
                     && [object_id, batch].into_iter().flatten().all(|s| !s.trim().is_empty()
                         && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"'))))
             }
+            Self::AttachAnnotations { cube_id } => canonical_id(cube_id),
             Self::AnnotationComplete { cube_ids } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;
                 for id in cube_ids { canonical_id(id)?; }
@@ -558,6 +571,7 @@ impl UiAction {
             }
             Self::IntakeCheckSameDir { intake_id }
             | Self::IntakeUsePaired { intake_id }
+            | Self::IntakePreviewChosen { intake_id }
             | Self::IntakePreviewAuto { intake_id }
             | Self::IntakePreviewFolders { intake_id }
             | Self::IntakeAdjustAnnotations { intake_id }
@@ -651,7 +665,11 @@ impl UiAction {
                 optional_id(table_id.as_deref())?;
                 boundary(table_id.is_none() || matches!(source_kind, DataProfileSource::ProjectCsv))
             }
-            Self::CsvStartTraining { table_id, test_table_id } => {
+            Self::CsvStartTraining { table_id, test_table_id, revision } => {
+                if let Some(value) = revision {
+                    boundary(test_table_id.is_some() && *value > 0)?;
+                    rev(*value)?;
+                }
                 canonical_id(table_id)?;
                 optional_id(test_table_id.as_deref())
             }
@@ -832,6 +850,28 @@ mod csv_action_tests {
             json!({"kind":"data_profile_run","source_kind":"project_csv","path":"data.csv"}),
         ] {
             assert!(!serde_json::from_value::<UiAction>(request).is_ok_and(|action| action.validate().is_ok()));
+        }
+    }
+
+    #[test]
+    fn prediction_sources_are_bound_to_a_model() {
+        let id = "43103baa-1c5d-4bcd-8263-27120be03fd0";
+        let file = std::env::temp_dir().join("sample.hdr");
+        for body in [
+            json!({"kind":"inference_from_files","model_id":id,"paths":[file]}),
+            json!({"kind":"inference_from_holdout","model_id":id}),
+        ] {
+            let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(),body);
+        }
+        for body in [
+            json!({"kind":"inference_from_files","model_id":id,"paths":[]}),
+            json!({"kind":"inference_from_files","model_id":id,"paths":["relative.csv"]}),
+            json!({"kind":"inference_from_holdout","model_id":"invalid"}),
+            json!({"kind":"inference_from_holdout","model_id":id,"paths":[file]}),
+        ] {
+            assert!(!serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok()));
         }
     }
 

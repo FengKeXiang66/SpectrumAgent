@@ -25,10 +25,16 @@ function majority(row:Row, ids:string[]) {
 }
 
 export function InferenceSummary({result}:{result:InferenceResult}) {
-  if(result.task_type==='regression'&&result.distribution){
+  const score=result.metrics;
+  if(result.task_type==='regression'){
     const d=result.distribution;
-    return <section><h4>连续预测分布</h4><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
-      <p>最小 / P5 / 中位数 / P95 / 最大 · {[d.min,d.p5,d.median,d.p95,d.max].map(v=>v.toFixed(4)).join(' / ')}</p></section>;
+    return <section><h4>{result.target_name||'连续值'}{result.target_unit&&'（'+result.target_unit+'）'} · 连续预测分布</h4>
+      <p>{result.note}</p>
+      {score?.rmse!=null&&<p>新数据真值对照 · {score.n} 条
+        {score.r2!=null&&' · R² '+score.r2.toFixed(4)} · RMSE {score.rmse.toFixed(4)}
+        {score.mae!=null&&' · MAE '+score.mae.toFixed(4)} · 残差为预测减实测</p>}
+      {d&&<><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
+      <p>最小 / P5 / 中位数 / P95 / 最大 · {[d.min,d.p5,d.median,d.p95,d.max].map(v=>v.toFixed(4)).join(' / ')}</p></>}</section>;
   }
   const ids = labels(result);
   const count:Record<string,number> = {}, votes:Record<string,number> = {}, excludedByReason:Record<string,number> = {};
@@ -47,6 +53,14 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
   const unit = result.kind==='envi'?'像元':'条光谱';
   const noVote = result.kind==='envi'?'无已分类像元':none;
   return <section aria-label="推理批次汇总">
+    <p>{result.note}</p>
+    {score?.accuracy!=null&&<><p>新数据真值对照 · {score.n} 条 · 准确率 {percent(score.correct,score.n)}
+      {score.macro_f1!=null&&' · 宏平均 F1 '+score.macro_f1.toFixed(4)}</p>
+      {score.confusion&&<div className="experiment-table"><table><caption>混淆矩阵（计数）</caption>
+        <thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
+        <tbody>{score.confusion.map((row,i)=><tr key={i}><th>{result.classes[score.confusion_labels[i]]}</th>
+          {row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody>
+      </table></div>}</>}
     <p><strong>{num(result.files.length)} 个文件</strong> · 已分类 {num(classified)} · 未分类 {num(excluded)}{unit}</p>
     {result.kind==='envi' && <p>已分类覆盖率 <strong>{percent(classified,classified+excluded)}</strong> · 按全部输入像元计算。多数票仅汇总已分类像元，不能用作准确率。</p>}
     {result.training_unit_note&&<p>{result.training_unit_note}</p>}
@@ -155,7 +169,8 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
 
 const predictionColumns:Record<string,string>={
   row_id:'行标识',sample_id:'样品编号',source_id:'来源编号',index:'原行号（从 0 开始）',
-  class_id:'类别编号',class_name:'预测类别',prediction:'预测值',
+  class_id:'类别编号',class_name:'预测类别',true_class:'真实类别',prediction:'预测值',
+  measured:'实测值',residual:'残差（预测减实测）',target_name:'回归目标',target_unit:'目标单位',
 };
 
 export function PredictionRows({data}:{data:PredictionView}){
@@ -166,7 +181,7 @@ export function PredictionRows({data}:{data:PredictionView}){
     <tbody>{data.rows.map(row=><tr key={row.index}>{data.columns.map(key=>{
       const value=row[key];
       return <td key={key} title={value==null?undefined:String(value)}>
-        {typeof value==='number'&&(key==='prediction'||key.startsWith('response_'))
+        {typeof value==='number'&&(['prediction','measured','residual'].includes(key)||key.startsWith('response_'))
           ?Number(value.toPrecision(7)):value??'—'}
       </td>;
     })}</tr>)}</tbody>

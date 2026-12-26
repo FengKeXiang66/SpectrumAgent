@@ -289,6 +289,13 @@ def test_native_measured_sampling_is_local_and_revision_bound(saved,client):
     review=act('sampling_update',review_token=first['review_token'],
         spec=dict(first['spec'],method='region_mean',target_kind='regression'))
     assert [r['key'] for r in review['target_rows']]==[key]
+    previous=review
+    review=act('sampling_update',review_token=previous['review_token'],
+               spec=dict(previous['spec'],method='stride',step=2))
+    assert previous['target_rows']==review['target_rows']
+    assert review['target_rows'][0]['measurement_ref']
+    assert previous['review_token']!=review['review_token']
+    review=act('sampling_update',review_token=review['review_token'],spec=previous['spec'])
     payload=dict(ordinary_without_complete_batches=True,regression_targets={key:0.0},target_unit='%')
     with pytest.raises(DataError):
         service.sampling.action(caller,Confirm(kind='sampling_confirm',review_token=first['review_token'],**payload))
@@ -477,3 +484,27 @@ def test_read_then_sampling_draft(saved):
     assert any(e == 'step' and d['tool'] == 'experiments.sampling_presentation'
                for e, d in events), str(events)[-650:]
     assert service.sampling.read(caller)['card']['status'] == 'review'
+
+
+def test_measurements_follow_effective_pixels_not_roi_order():
+    from types import SimpleNamespace
+    from spectrumagent.extraction.sampling import measurement_refs
+    raster = SimpleNamespace(source_id='source', paths={'source/header':'a/x.hdr','source/data':'a/x.dat',
+        'annotation/annotation.json':'a/x.json'}, parts={'source/header':'h','source/data':'d'},
+        snapshot=SimpleNamespace(document={'classes':[{'name':'a'}, {'name':'b'}]}))
+    def refs(owners, labels=(0,1)):
+        raster.snapshot.document['regions']=[dict(region_id=str(i),op='add',class_index=label)
+                                             for i,label in enumerate(labels)]
+        return measurement_refs(raster, np.array(owners), [
+            dict(region_id=str(i)) for i in range(len(labels))], True)
+    a = refs([0,0,1,1])
+    assert refs([1,1,0,0], (1,0)) == {'0':a['1'], '1':a['0']}
+    split = refs([0,2,1,1], (0,1,0))
+    assert split['1']==a['1'] and a['0'] not in split.values()
+    assert refs([0,0,0,0])['0'] not in a.values()
+    assert refs([0,0,1,1], (1,1))['0'] != a['0']
+    raster.parts['source/data']='other'
+    assert set(a.values()).isdisjoint(refs([0,0,1,1]).values())
+    raster.parts['source/data']='d'
+    raster.paths['source/header']='b/x.hdr'
+    assert set(a.values()).isdisjoint(refs([0,0,1,1]).values())

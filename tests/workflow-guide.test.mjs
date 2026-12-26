@@ -46,7 +46,7 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.equal(get([archive, draft, study, inference(true, false)]).stage, 'study_preview');
   const tuning = get([archive, draft, study], {active:reviewed('study')});
   assert.equal(tuning.stage, 'study_preview');
-  assert.deepEqual(tuning.actions[0], {label:'确认探索性寻优', prompt:'确认探索性寻优'});
+  assert.deepEqual(tuning.actions[0], {destination:'study',label:'确认探索性寻优', prompt:'确认探索性寻优'});
   assert.ok(tuning.actions.some(item => item.prompt === '回到训练方案编辑'));
   const incomplete = get([archive, draft]);
   assert.equal(incomplete.stage, 'training_draft_incomplete');
@@ -69,7 +69,7 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.match(get([imported], {records:[{}]}).note, /本次导入的数据尚未保存标注/);
   const project = get([], {records: [record('need_preprocess'),record('need_annotation')]});
   assert.equal(project.stage, 'ready_for_training');
-  const preview = {label: '预览自动标注', prompt: '开始自动标注'};
+  const preview = {destination:'auto',label: '预览自动标注', prompt: '开始自动标注'};
   assert.deepEqual(project.actions.find(item => item.prompt === preview.prompt), preview);
   const allSaved = get([], {records: [record('need_preprocess'), record('ready')]});
   assert.equal(allSaved.actions.some(item => item.prompt === preview.prompt), false);
@@ -166,7 +166,7 @@ test('the panel fills only the composer and preserves the original input across 
       stage:'study_preview',training_draft:{active:true,revision:2,run_status:'idle',ready:false},
       inference:{active:true,revision:4,ready:true},study:{preview_pending:true},sampling:'review',
       csv_import:{pending:true,ready:false}}}},onSampling:assert.fail,onFill:assert.fail}));
-    assert.match(overview,/>回到编辑<.*>取消<.*>取消寻优<.*>取消推理</s);
+    assert.match(overview,/>回到编辑<.*>关闭训练方案<.*>关闭寻优方案<.*>关闭推理方案</s);
     assert.match(overview,/本对话进行中的方案.*训练 · 修订 2 · 待补充.*寻优 · 待确认.*推理 · 修订 4 · 待确认.*打开采样卡.*CSV 导入 · 待补充/s);
     const samplingPanel = (entries, status, stage, samplingHidden=false) => renderToStaticMarkup(createElement(Panel, {
       session:{...initial, content:'', canSend:true, records:[record(status)], state:{entries,pending:null},
@@ -209,7 +209,7 @@ test('the panel fills only the composer and preserves the original input across 
     assert.doesNotMatch(enviGuide + csvGuide, /采样步长/);
     assert.match(render([ready], null, true), /波段与取谱.*预处理算子.*分类模型/s);
     assert.match(render([ready], null, true), /即填即用.*可追问参数/s);
-    assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*><span>确认执行训练/);
+    assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*><span>查看训练方案/);
     assert.match(render([ready], {}, true), /请先在对话区批准或拒绝确认卡/);
 
     let input = '保留这段原稿', last = null;

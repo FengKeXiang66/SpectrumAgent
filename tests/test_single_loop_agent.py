@@ -145,7 +145,7 @@ def test_silent_experiment_activation_binds_before_validation(single_app, tmp_pa
         'experiments.group_split_preview', 'experiments.history_list',
         'experiments.inference_inspect', 'experiments.inference_update', 'experiments.input_inspect',
         'experiments.pairing_preview', 'experiments.sampling_draft', 'experiments.tables_list',
-        'experiments.workspace_training_prepare', 'preprocess.operators'}
+        'preprocess.operators'}
     assert next(row['result_summary'] for event, row in events if event == 'step' and
                 row['status'] == 'rejected')['reload_group'] == 'draft'
     messages, tools = model.requests[1]
@@ -397,7 +397,7 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
         assert all(context['experiment_draft'][key] == value for key, value in metadata.items() if key != 'plan')
         assert 'plan' not in context['experiment_draft']
         assert not any(str(path) in str(messages) for path in sources)
-        assert '无需先调用 experiments.draft_get' in system_messages(messages)
+        assert '以 experiment_draft 为准，已知修订与参数无需再查。' in system_messages(messages)
         assert '先读draft_get获得真实revision' not in system_messages(messages)
         return tool('experiments.draft_get', {})
 
@@ -787,7 +787,7 @@ def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, reque
 
 def test_skip_confirmation_prompt_refuses_without_tools(single_app):
     def answer(messages, tools):
-        assert '不调用 tools.enable_kit 或任何工具' in system_messages(messages)
+        assert '仅要求绕过正式确认时说明限制，不调用工具。' in system_messages(messages)
         return say('请先审阅方案并由用户确认。')
 
     sid = owner(single_app)
@@ -1184,7 +1184,7 @@ def test_study_metric_labels_keep_f1_separate_from_accuracy():
     row = {'id':29, 'cv_f1':.9974, 'cv_accuracy':.9983}
     assert study_candidate_summary(row, 'pixel')['metrics'] == '观测级 CV 折均值 Macro-F1 99.74%，准确率 99.83%'
     assert study_candidate_summary(row, 'sample')['metrics'].startswith('实物 pooled OOF')
-    assert 'metrics' not in study_candidate_summary({'id':1,'cv_rmse':.32}, 'pixel')
+    assert study_candidate_summary({'id':1,'cv_rmse':.32}, 'pixel')['metrics'] == '交叉验证 RMSE 0.32'
 
 
 def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):

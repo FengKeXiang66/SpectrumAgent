@@ -19,6 +19,7 @@ from test_single_loop_agent import Model, card, enable, journaled, owner, send, 
 @pytest.fixture
 def project_images(single_app, tmp_path, request):
     size = getattr(request, 'param', 9)
+    size, saved = size if isinstance(size, tuple) else (size, size)
     images, annotations = source(tmp_path, size)
     for i in range(size):
         folder = images / ('甲组', '乙组', '丙组')[i % 3]
@@ -26,6 +27,9 @@ def project_images(single_app, tmp_path, request):
         for path in images.glob(f'plastic{i}.*'):
             path.rename(folder / path.name)
         path = annotations / f'plastic{i}.json'
+        if i >= saved:
+            path.unlink()
+            continue
         doc = json.loads(path.read_text('utf-8'))
         doc['source_hdr'] = str(folder / f'plastic{i}.hdr')
         for shape in doc['shapes']:
@@ -43,7 +47,7 @@ def project_images(single_app, tmp_path, request):
     local(f'使用已配对标注 {intake}')
     with connect_database(base.database) as db:
         ids = workspace_training.confirmed_cube_ids(db)
-    assert len(ids) == size
+    assert len(ids) == saved
     return base, ids
 
 
@@ -274,3 +278,58 @@ def test_no_partial_match_or_project_fallback(single_app, project_images):
         db.execute('UPDATE annotation_draft SET revision=revision+1 WHERE cube_id=?', (ids[0],))
     build(single_app,sid,'用三类标注建稿',class_names=['红波旁','铁皮卡','卡蒂姆'])
     assert not base._read(sid)
+
+
+@pytest.mark.parametrize('project_images', [(12, 10)], indirect=True)
+def test_explicit_saved_subset(single_app, project_images):
+    base, ids = project_images
+    all_ids = [row['id'] for row in single_app.state.agent_tools.data_intake.catalog_rows()]
+    assert len(all_ids) == 12 and len(ids) == 10
+    sid = owner(single_app)
+    model = Model()
+    def select(cubes):
+        return journaled(single_app, sid, dict(ui_action=dict(kind='annotation_complete', cube_ids=cubes)), model)
+    assert not card(select(all_ids), 'experiments.draft_presentation')
+    assert not (base._read(sid) or {}).get('document')
+    assert card(select(ids), 'experiments.draft_presentation')
+    assert [row['cube_id'] for row in base._read(sid)['document']['workspace_selection']] == ids
+    assert not model.requests
+
+    # Keep the other two images completely outside training, testing and prediction.
+    from io import BytesIO
+    from zipfile import ZipFile
+    from test_experiment_inference import wait
+
+    def click(kind, **fields):
+        return journaled(single_app, sid, dict(ui_action=dict(kind=kind, **fields)), model)
+
+    current = base._read(sid)
+    numbers = {r['name']: r['number'] for r in current['document']['workspace_selection']}
+    events = click('workspace_image_roles', revision=current['revision'],
+                   test_numbers=[numbers[f'plastic{i}'] for i in (3, 4, 5)], inference_numbers=[numbers['plastic6']])
+    review = card(events, 'experiments.draft_presentation')
+    assert review and review['draft_ready'], events[-1]
+    run = click('experiment_confirm', revision=review['draft_revision'], review_token=review['draft_review_token'])
+    task_id = card(run, 'experiments.run')['experiment_task_id']
+    task = wait_task(base.tasks, sid, task_id)
+    assert task['status'] == 'succeeded', task
+    identifier = task['experiment_id']
+    archived = base.service.get(identifier)['config']['workspace_evidence']
+    assert len(archived['selection']) == 9 and len(archived['inference_reserve']) == 1
+    preview = click('inference_from_reserve', experiment_id=identifier)
+    draft = json.loads(card(preview, 'experiments.inference_presentation')['inference_card_json'])
+    assert draft['probe_id'] and not draft['ready']
+    reviewed = click('inference_probe', action='disable', revision=draft['revision'], probe_id=draft['probe_id'])
+    draft = json.loads(card(reviewed, 'experiments.inference_presentation')['inference_card_json'])
+    assert draft['ready'], draft['todo']
+    prediction = click('inference_confirm', revision=draft['revision'], review_token=draft['review_token'])
+    run_id = card(prediction, 'experiments.inference_run')['inference_run_id']
+    service = base.inference.service
+    assert wait(service, identifier, run_id)['status'] == 'succeeded'
+    output = BytesIO()
+    service.export(identifier, run_id, output=output)
+    with ZipFile(output) as bundle:
+        result = json.loads(bundle.read('result.json'))
+        assert result['run_id'] == run_id and len(result['files']) == 1
+        assert '0.png' in bundle.namelist()
+    assert not model.requests

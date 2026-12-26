@@ -36,6 +36,24 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.deepEqual(reviewMeasurements({...external,review_token:'new'}),{values:{},unit:''});
   reviewMeasurements({...external,status:'running'});
   assert.deepEqual(reviewMeasurements(external),{values:{},unit:''});
+  const bound={...external,target_rows:external.target_rows.map(row=>({...row,measurement_ref:'mask-'+row.key}))};
+  const initial={unit:'mg',values:{a:'0',b:'-0.25'}};
+  reviewMeasurements(bound,initial,'p:1');
+  const again={...bound,review_token:'different',spec:{...bound.spec,method:'stride',step:4}};
+  assert.deepEqual(reviewMeasurements(again,undefined,'p:1'),initial);
+  assert.deepEqual(reviewMeasurements(again,undefined,'q:1'),{unit:'',values:{}});
+  assert.deepEqual(reviewMeasurements({...again,target_rows:again.target_rows.toReversed().map(r=>({...r,key:'new'+r.key}))},undefined,'p:1'),
+    {unit:'mg',values:{newa:'0',newb:'-0.25'}});
+  for(const patch of [{source_id:'other'},{measurement_ref:'changed'}]){
+    const modified={...again,target_rows:[{...again.target_rows[0],...patch},again.target_rows[1]]};
+    assert.deepEqual(reviewMeasurements(modified,undefined,'p:1'),{unit:'mg',values:{b:'-0.25'},check:['a']});
+  }
+  assert.deepEqual(reviewMeasurements({...again,target_unit:'g'},undefined,'p:1'),{unit:'g',values:{},check:['a','b']});
+  const different={...again,target_rows:again.target_rows.map(row=>({...row,source_id:'another-source'}))};
+  assert.deepEqual(reviewMeasurements(different,undefined,'p:1'),{unit:'',values:{},check:['a','b']});
+  const changing={...initial,unit:'g',check:['a','b']};
+  reviewMeasurements(again,changing,'unit-test');
+  assert.deepEqual(reviewMeasurements(bound,undefined,'unit-test'),changing);
   assert.match(regression,/实测单位.*blenda.*blendb.*disabled="">确认执行采样/);
   assert.equal(measuredTargets(review,{a:'1'}),null);
   assert.equal(measuredTargets(review,{a:'',b:'4'}),null);

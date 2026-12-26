@@ -230,7 +230,7 @@ def _describe(name, args, state):
 
 def describe_fields(patch):
     labels = {'model': '模型', 'n_estimators': '树数', 'sg_windows': 'SG 窗口', 'window': '窗口',
-              'model_kinds': '模型范围', 'svm_kernels': 'SVM 核', 'preprocessing_edit': '预处理修改',
+              'model_kinds': '模型范围', 'svm_kernels': 'SVM 核',
               'axis': '波长轴', 'start_nm': '起点 nm', 'stop_nm': '终点 nm', 'step_nm': '间隔 nm',
               'polyorder': '多项式阶数', 'derivative': '导数阶数', 'preprocessing_edits': '按序修改预处理',
               'kind': '类型', 'action': '操作', 'op': '算子', 'step': '参数', 'to_index': '目标步骤',
@@ -388,12 +388,14 @@ class Edit:
                 raise EditDenied('当前没有训练草稿，请先新建训练方案。')
             require(has_changes, '未收到具体变更，草稿保持原样。')
             if (document.get('csv_selection') and not args.get('reset')
-                    and args.keys() & {'preprocessing', 'preprocessing_edit', 'preprocessing_edits'}):
+                    and args.keys() & {'preprocessing', 'preprocessing_edits'}):
                 from spectrumagent.experiments.csv_training import check_native_pipeline, preview_grid_pipeline
                 try:
                     if (args.get('axis') or {}).get('kind') == 'grid':
                         target, rule = preview_grid_pipeline(document, args)
-                        self.csv_grid = target, rule, len(document['csv_selection'].get('axis_operations', []))
+                        from spectrumagent.experiments.csv_training import grid_method
+                        if target != document['wavelengths_nm'] or rule['method'] != grid_method(document, {}):
+                            self.csv_grid = target, rule
                     elif not args.get('axis'):
                         check_native_pipeline(document, args)
                 except DataError as exc:
@@ -407,9 +409,10 @@ class Edit:
             self.handoff_scope = {key: tuple(args[field]) for field, key in (
                 ('cube_ids', 'selected'), ('class_names', 'class_names'), ('folder_names', 'folder_names'))
                 if args.get(field) is not None}
-            if args.get('all_project_images'):
-                self.handoff_scope['all_project'] = True
-            require(len(self.handoff_scope) <= 1, '请按类别、文件夹、指定图片或全项目中的一种方式选择训练范围。')
+            for field, key in (('all_project_images', 'all_project'), ('saved_images', 'saved_images')):
+                if args.get(field):
+                    self.handoff_scope[key] = True
+            require(len(self.handoff_scope) <= 1, '请只指定一种图片范围。')
             # Offline handoffs already have a checked source (batch/project). Keep its original stamp.
             stamp = getattr(self.tools, 'handoff_stamp', None)
             if stamp:
@@ -417,6 +420,9 @@ class Edit:
             with reading(self.tools) as (db,project):
                 checked = inspect(db,self.tools,project,context.raw,**self.handoff_scope)
             require(checked.ready,checked.answer)
+            if args.get('expected_count') is not None:
+                require(len(checked.ids) == args['expected_count'],
+                        f"当前范围有 {len(checked.ids)} 张，与指定的 {args['expected_count']} 张不符，未保存。")
             require(not stamp or (stamp == checked.stamp and args.get('cube_ids') == checked.ids))
             self.handoff_ids = tuple(checked.ids)
             self.handoff = checked.stamp
@@ -431,8 +437,7 @@ class Edit:
         self.authorized = not preview_only
         self.expected_document = None
         if preview_only:
-            # Proposal path for high-impact destructive operations, post-consultation
-            # edits, or text-only recovery. Ordinary direct edits stay immediate.
+            # Destructive actions still require the bound local proposal.
             require(self.name in LABELS and not (review or ui), DENIED)
             shown = dict(args, cube_ids=self.handoff_ids) if self.handoff else args
             self.question = _describe(self.name, shown, state) + '。' + invitation(LABELS[self.name])
@@ -478,10 +483,9 @@ class Edit:
     def verify_update(self, db, document):
         self.verify(db)
         if self.csv_grid is not None:
-            target, rule, previous_count = self.csv_grid
+            target, rule = self.csv_grid
             operations = document['csv_selection'].get('axis_operations', [])
-            require(document.get('wavelengths_nm') == target and len(operations) > previous_count
-                    and operations[-1] == rule,
+            require(document.get('wavelengths_nm') == target and operations and operations[-1] == rule,
                     '网格未能应用，本轮预处理也未写入。请核对项目表和波长范围。')
         if self.expected_document is not None:
             def parameters(doc):

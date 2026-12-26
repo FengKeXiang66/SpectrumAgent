@@ -141,7 +141,7 @@ class ExperimentReceipts:
                     yield DisplayStep('experiments.draft_presentation', card)
                     yield Reply(self.context.redact(answer), True)
                     return
-            answer = result.get('unapplied_notes') or '与原草稿一致，修订和原确认未变。'
+            answer = result.get('unapplied_notes') or '当前参数与原方案一致，无需重复保存。'
             yield Reply(self.context.redact(answer), bool(result.get('unapplied_notes')))
             return
         if name == 'experiments.workspace_split' and result.get('spatial_id'):
@@ -179,8 +179,8 @@ class ExperimentReceipts:
 
         if name == 'experiments.draft_cancel':
             if summary['cancelled_draft']:
-                return 'experiments.draft_cancelled', {}, '已关闭当前未提交的训练方案草稿（历史归档保留）。', False
-            return None, {}, '当前没有可关闭的未提交训练方案草稿。', False
+                return 'experiments.draft_cancelled', {}, '已关闭当前未提交的训练方案（历史归档保留）。', False
+            return None, {}, '当前没有可关闭的未提交训练方案。', False
         if name == 'experiments.inference_cancel':
             cancelled = summary['cancelled_draft']
             answer = '已退出未提交的推理草稿。' if cancelled else '当前没有待取消的推理草稿。'

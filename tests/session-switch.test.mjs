@@ -49,6 +49,34 @@ test('running chats detach from the view without stopping or unlocking another r
         assert.equal(created,stage&&stage!=='empty'?1:0,stage);
       }
     });
+    await t.test('selecting a table without a chat uses one global session and preserves pending attachments', async()=>{
+      let session;
+      const requests=[],created=[];
+      agent.selectProject=async()=>({});
+      agent.listSessions=async()=>({sessions:[],next_cursor:null});
+      agent.getSession=async id=>detail(id);
+      agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+      agent.createSession=async body=>{created.push(body);return detail('current');};
+      agent.sendMessage=async(id,body)=>{requests.push({id,body});return {events:[]};};
+      function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+      renderToStaticMarkup(createElement(Probe));
+      await session.changeProject('p');
+      const files=[{path:'keep.csv',directory:false}];
+      session.replaceAttachments(files);
+      const ui_action={kind:'inference_from_csv',table_id:'table',model_id:'selected'};
+      await session.sendAction(ui_action);
+      assert.equal(created.length,1);
+      assert.deepEqual(created[0].scope,{kind:'global'});
+      assert.equal(created[0].project_id,'p');
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].id,'current');
+      assert.deepEqual(requests[0].body,{ui_action,request_id:requests[0].body.request_id});
+      assert.deepEqual(session.attachmentsRef.current,files);
+      assert.equal(await session.ensureSession(),'current');
+      assert.equal(created.length,1);
+      await session.changeProject('q');
+      assert.deepEqual(session.attachmentsRef.current,[]);
+    });
     await t.test('published tables refresh counts quietly once per sampling result or confirmed import',async t=>{
       const {notifySamplingSuccess}=await server.ssrLoadModule('/src/components/assistant/SamplingCard.tsx');
       const events=[],seen=new Set();
@@ -76,6 +104,36 @@ test('running chats detach from the view without stopping or unlocking another r
       assert.deepEqual(events,[{projectId:'p',id:'sample'},{projectId:'p',id:'csv'}]);
       agent.listProjects=async()=>{throw Error('offline');};
       await session.refreshProjectCounts();
+    });
+    await t.test('repeated failed sends preserve both attachment sets and the text being edited',async()=>{
+      let session,fail;
+      agent.getSession=async id=>detail(id);
+      agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+      agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+      agent.selectProject=async()=>({});
+      agent.sendMessage=()=>new Promise((_,reject)=>{fail=reject;});
+      function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+      renderToStaticMarkup(createElement(Probe));
+      assert.ok(await session.changeProject('p'));
+      const files=['one','two','three'].map(name=>[{path:name+'.csv',name:name+'.csv',directory:false}]);
+      session.editComposer('one');
+      session.replaceAttachments(files[0]);
+      for(const [i,text] of ['one','two'].entries()){
+        const sending=session.submitComposer(text);
+        await new Promise(setImmediate);
+        session.editComposer(i?'three':'two');
+        session.replaceAttachments(files[i+1]);
+        fail({pre_execution:true});
+        await sending;
+      }
+      assert.deepEqual(session.attachmentsRef.current,files[2]);
+      assert.ok(await session.switchSession('B'));
+      assert.deepEqual(session.attachmentsRef.current,[]);
+      assert.ok(await session.switchSession('A'));
+      for(const set of files){
+        session.restoreUnsent();
+        assert.deepEqual(session.attachmentsRef.current,set);
+      }
     });
     for(const create of [false,true])await t.test(create?'new session, old stream fails':'switch, old stream succeeds',async()=>{
       let session,stops=0,imports=0,archiveCalls=0;

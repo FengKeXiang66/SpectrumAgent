@@ -34,7 +34,7 @@ test('chat and dock agree on independent training, inference and Study receipts'
         canSend:true,state:{...base.state,entries}},onHistory(){},onViewer(){}});
     }
     const html=renderToStaticMarkup(h(Probe));
-    for(const [key,card,text,kind] of [['train',train,'确认训练','experiment_confirm'],
+    for(const [key,card,text,kind] of [['train',train,'开始训练','experiment_confirm'],
       ['infer',infer,'确认推理','inference_confirm'],['study',study,'确认寻优','study_confirm']]){
       assert.equal(new RegExp('<button(?![^>]*disabled)[^>]*>'+text+'</button>').test(html),expected.includes(key),'chat '+key);
       const dock=derive(snapshot,{[key]:card},false);

@@ -90,3 +90,53 @@ def test_model_split_tail_per_class_updates_csv_draft(csv_env, tmp_path):
     assert sum(k == 'step' and v['tool'] == 'experiments.csv_split' and v['status'] == 'ok'
                for k, v in events) == 1
     assert base._read(owner)['document']['csv_selection']['split_counts'] == {'train': 44, 'test': 4}
+
+
+def _reopen_interrupted_plan(root, owner, rid, table):
+    from pathlib import Path
+    from backend.paths import AppPaths
+    from backend.identity import EngineIdentity
+    from spectrumagent.app import create_app
+
+    app = create_app(AppPaths(Path(root)), EngineIdentity())
+    app.state.agent_sessions.activate(owner)
+    history = SessionHistory(app.state.agent_sessions)
+    base = app.state.agent_tools.experiment_dialogue
+    model = ScriptedModel()
+    before = base._read(owner)
+    assert before['revision'] == 1 and before['document']['csv_selection']['table_id'] == table
+    result = recover(app, history, owner, rid, model)
+    assert result[-1][0] == 'done' and '没有再次建稿' in str(result), result
+    assert not model.requests and base._read(owner) == before and not base.tasks.latest(owner)
+
+
+def test_interrupted_plan_recovers_in_fresh_process(csv_env, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    app, _, caller = csv_env
+    owner = caller.session_id
+    app.state.agent_sessions.activate(owner)
+    table = publish(csv_env, tmp_path, group='source')
+    history = SessionHistory(app.state.agent_sessions)
+    rid = str(uuid4())
+    model = ScriptedModel(tool('experiments.tables_list', {}), tool('experiments.csv_training_prepare', {
+        'table_id': table, 'test_fraction': 1/3, 'seed': 0, 'continue_planning': True}))
+    body = {'content': '查表后建方案，按来源留三分之一测试，种子0，再加SNV。'}
+    pending = history.execute(owner, body, lambda _: machine_for(app, owner, model, rid), rid)
+    for kind, event in pending:
+        if kind == 'step' and event['tool'] == 'experiments.csv_training_prepare':
+            break
+    assert kind == 'step' and event['status'] == 'ok'
+    pending.close()
+    base = app.state.agent_tools.experiment_dialogue
+    saved = base._read(owner)
+    assert saved['revision'] == 1 and not saved['document']['preprocessing']
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (root/'tests', root/'src-python', root/'backend', root))))
+    subprocess.run([sys.executable, '-c', 'import sys; from test_request_recovery import '
+                    '_reopen_interrupted_plan; _reopen_interrupted_plan(*sys.argv[1:])',
+                    str(app.state.experiments.paths.root), owner, rid, table], cwd=root, env=env, check=True, timeout=120)
+    assert base._read(owner) == saved and not base.tasks.latest(owner)

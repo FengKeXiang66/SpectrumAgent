@@ -19,12 +19,13 @@ def call_budget():
 
 
 @pytest.fixture
-def live_model(csv_env, monkeypatch, call_budget):
+def live_model(csv_env, monkeypatch, call_budget, request):
     root = Path(os.environ['SPECTRUM_AGENT_LIVE_ROOT'])
     database = csv_env[0].state.experiments.paths.database
     assert llm.restore_settings(database, root), 'Missing desktop settings or unexpected test configuration'
     settings = llm.read_settings(database)
-    assert settings.egress_enabled and settings.model and settings.base_url
+    assert settings.egress_enabled and settings.base_url
+    assert settings.model == 'deepseek-ai/DeepSeek-V4-Flash'
     monkeypatch.setattr(llm._credentials, 'key', credential_store.load(root) or '')
     assert llm.has_api_key(), 'Desktop credential unavailable'
     from backend.database import connect_database
@@ -34,17 +35,19 @@ def live_model(csv_env, monkeypatch, call_budget):
             if call_budget['remaining'] <= 0:
                 pytest.fail('Configured live planning call budget exhausted')
             call_budget['remaining'] -= 1
+            reply = None
             try:
-                return super().chat(*args, **kwargs)
+                reply = super().chat(*args, **kwargs)
+                return reply
             finally:
                 with connect_database(database) as db:
-                    row = db.execute("""SELECT status,http_status,prompt_tokens,completion_tokens,total_tokens
+                    row = db.execute("""SELECT status,http_status,prompt_tokens,completion_tokens,total_tokens,error,latency_ms
                         FROM llm_call WHERE id=?""", (self.last_audit_id,)).fetchone()
-                if row:
-                    print('provider_usage', json.dumps(dict(zip(
-                        ('status','http','input','output','total'), row))), flush=True)
-                    if row[1] in (401, 402, 403, 429):
-                        call_budget['remaining'] = 0
+                usage = dict(zip(('status','http','input','output','total','error','ms'), row or [None]*7))
+                usage.update(case=request.node.name, tools=[c.name for c in reply.tool_calls] if reply else [])
+                print('provider_usage', json.dumps(usage), flush=True)
+                if usage['http'] in (401, 402, 403, 429):
+                    call_budget['remaining'] = 0
     try:
         yield MeteredClient(database)
     finally:
@@ -150,9 +153,9 @@ def test_live_table_partition(csv_env, tmp_path, live_model, kind):
 
 
 @pytest.mark.parametrize('turns', [
-    ('添加SG平滑和SNV预处理', '波长间隔5nm，SG窗口5，阶数2', '范围改成1000到1600'),
+    ('添加 SG 平滑和 SNV 预处理。', '波长轴设成等间隔网格 5nm，SG 的 window 和 polyorder 分别为 5 和 2。', '等间隔网格范围修改为 start=1000、stop=1600、step=5。'),
     ('咱把谱线先做个SG平滑再来个SNV', '每隔五纳米取一点，窗口用5，多项式二阶', '波长就留1000至1600纳米这截'),
-])
+], ids=['explicit','spoken'])
 def test_live_grid_sg_snv(training, live_model, turns):
     app, owner, base = training
     before = base._read(owner)
@@ -281,3 +284,45 @@ def recovery_scenario(csv_env, tmp_path, live_model, fault):
     sg,snv = final['document']['preprocessing']
     assert (sg['op'],sg['window'],sg['polyorder'],sg['derivative'],snv['op'])==('savgol',5,2,0,'snv')
     assert not base.tasks.latest(owner)
+
+
+def test_live_roi_plan(csv_env, tmp_path, live_model, monkeypatch):
+    from test_agent_current_contract import roi_workspace, ROI_REQUEST, check_roi_plan
+    app = csv_env[0]
+    sid, base = roi_workspace(app, tmp_path, monkeypatch)
+
+    def ask(message):
+        events = run(app, sid, message, live_model)
+        current = base._read(sid) or {}
+        doc = current.get('document', {})
+        print('roi_result', steps(events), events[-1][0], current.get('revision'),
+              len(doc.get('workspace_selection', [])), doc.get('model'),
+              (doc.get('train') or {}).get('region_method'), (doc.get('axis') or {}).get('wavelengths'), flush=True)
+        assert not base.tasks.latest(sid) and not base.study.latest(sid)
+        return events
+
+    original = check_roi_plan(base, sid, ask(ROI_REQUEST))
+    ask('把潜变量改成 4，其他都不动。')
+    changed = base._read(sid)
+    doc = original['document']
+    assert changed['revision'] == 2 and changed['document'] == dict(doc, model=dict(doc['model'], n_components=4))
+    ask('换成三维的 PLS 判别吧，光谱只留 1100 到 1600，每个区域算一个平均值，其他照旧。')
+    restored = base._read(sid)
+    assert restored['revision'] == 3 and restored['document'] == doc
+    ask('先让我看看改成 SVM 有什么影响，暂时不要修改。')
+    assert base._read(sid) == restored
+
+
+def test_live_read_and_edit(training, live_model):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, owner, base = training
+    base.update(owner, DraftUpdate(expected_revision=base._read(owner)['revision'],
+        axis=dict(kind='grid', start_nm=1000,stop_nm=1600,step_nm=5),
+        preprocessing=[dict(op='snv', ddof=1)]))
+    before = base._read(owner)
+    events = run(app, owner, '先看看我现在用了哪些预处理，然后去掉 SNV，加一个 SG 平滑，窗口 7，二阶。', live_model)
+    after = base._read(owner)
+    print('read_edit_result', steps(events), after['revision'], after['document']['preprocessing'], flush=True)
+    assert after['revision'] == before['revision'] + 1 and not base.tasks.latest(owner)
+    sg, = after['document']['preprocessing']
+    assert (sg['op'], sg['window'], sg['polyorder'], sg['derivative']) == ('savgol', 7, 2, 0)

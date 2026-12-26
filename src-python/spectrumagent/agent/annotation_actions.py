@@ -115,13 +115,13 @@ def resolve(turn, action):
     def plan(tool, **args):
         return None, (before, (tool, args))
 
-    if kind in {'intake_preview_auto', 'intake_preview_folders'}:
+    if kind in {'intake_preview_auto', 'intake_preview_chosen', 'intake_preview_folders'}:
         if (turn.intake.get('id') != action['intake_id'] or turn.intake.get('stage') != 'imported'
                 or not turn.intake.get('imported_ids')):
             raise invalid('导入批次已更改或没有可用图片，请核对最新导入卡。')
         if kind == 'intake_preview_folders':
             return plan('mapping.plan', operation='basis', basis='directory')
-        return plan('automatic.plan', operation='start', scope='intake')
+        return plan('automatic.plan', operation='start', scope='chosen' if kind == 'intake_preview_chosen' else 'intake')
     if kind == 'annotation_catalog':
         return plan('references.catalog', show='rounds' if op == 'rounds' else 'all')
     if kind == 'annotation_task':

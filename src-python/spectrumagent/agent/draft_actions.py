@@ -66,7 +66,7 @@ def training_review(dialogue, owner, turn, summary, *, check, redact, note=None,
         card['draft_advice'] = redact(advice)
     if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
         card['draft_notes'] = redact(notes)
-    heading = title or f"当前实验方案（修订 {view['revision']}）：\n"
+    heading = title or ('训练方案 · 已保存\n' if changed else '当前训练方案\n')
     from .workflow_display import plan_notice
     notice = plan_notice(owner, 'experiment') if card.get('draft_ready') else None
     if notice:

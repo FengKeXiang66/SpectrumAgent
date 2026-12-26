@@ -5,7 +5,8 @@ import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './Act
 import {objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
-import { composeOutgoingMessage, extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
+import { extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
+import {ChangeTable} from './PredictionPicker';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -112,8 +113,9 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
   const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
   const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
-  const planStart = details.indexOf('当前实验方案（修订 ' + String(revision) + '）：');
-  const plan = planStart > 0 ? details.slice(planStart) : details;
+  const heading = card.draft_changed ? '训练方案 · 已保存\n' : '当前训练方案\n';
+  const planStart = details.indexOf(heading);
+  const plan = planStart >= 0 ? details.slice(planStart + heading.length) : details;
   const fullPlan = active ? plan : plan.split(/\n\n请核对以上方案/)[0];
   return <section className="draft-review" aria-label="当前实验方案">
     {card.task_type==='regression'&&<strong>连续目标回归 · R² / RMSE / MAE / RPD / Bias</strong>}
@@ -123,10 +125,13 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
     </section>}
     {typeof card.draft_todo==='string'&&<p className="draft-todo">{active
       ? note??card.draft_todo : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
-    {changes.length>0&&<section className="draft-changes" aria-label="本轮变更"><strong>本轮变更</strong>
+    {changes.length>0&&<section className="draft-changes" aria-label="本次修改"><strong>本次修改</strong>
       <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
     </section>}
     {summary&&<p className="draft-summary">{summary}</p>}
+    {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
+      <ChangeTable key={revision} disabled={!canAct} training exclude={[card.csv_table_id,card.csv_test_table_id]}
+        onSelect={test_table_id=>send({kind:'csv_start_training',revision,table_id:String(card.csv_table_id),test_table_id})}/>}
     {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
     {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
@@ -148,9 +153,9 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
       {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
         onClick={onSelectTraining}>另选图片建新方案</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>取消草稿</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭方案</button>
       {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
-        {typeof folds==='number'?'直接运行当前方案':'确认训练'}</button>}
+        开始训练</button>}
     </div>}
     {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
       <ImageRoles key={revision} items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct}/>}
@@ -161,7 +166,7 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>
     </details>}
-    <details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
+    <details className="draft-details"><summary>当前参数 · 修订 {String(revision)}</summary>
       <p>{changes.length ? fullPlan.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : fullPlan}</p>
     </details>
   </section>;
@@ -170,10 +175,10 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
 const ChatCanvas=lazy(()=>import('./AutoChatResults'));
-type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
+type AssistantBarProps={session:AssistantSession;onData():void;onTables():void;onResult(result:import('../project-results/api').ResultRef|null):void;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
   sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
+export default function AssistantBar({session,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -181,7 +186,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     setPickerError(message=>message==='请先确认或取消当前标注操作。'||message==='请先完成或取消当前方案，再开始手动标注。'?'':message);
   },[session.annotationLocked,session.active?.annotation_card]);
   const [editorOpen,setEditorOpen] = useState<string|null>(null);
-  const [trainingPicker,setTrainingPicker] = useState<string|null>(null);
+  const {trainingPicker,setTrainingPicker}=session;
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
@@ -209,12 +214,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     });
     return () => motions.forEach(motion => motion.cancel());
   }, [welcome, active]);
-  const [pendingAttachments,setAttachments]=useState<Attachment[]>([]);
-  const attachmentsRef=useRef<Attachment[]>([]);
-  const replaceAttachments=useCallback((items:Attachment[])=>{
-    attachmentsRef.current=items;
-    setAttachments(items);
-  },[]);
+  const {pendingAttachments=[],attachmentsRef,replaceAttachments}=session;
   const attach=useCallback((paths:string[],directory=false)=>{
     const result=mergeAttachments(attachmentsRef.current,paths,directory);
     replaceAttachments(result.attachments);
@@ -235,12 +235,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const dockElement=useRef<HTMLLIElement|null>(null);
   useLayoutEffect(()=>{setTarget(dockElement.current);});
   useLayoutEffect(()=>{
-    replaceAttachments([]);
     setPickerError('');
     pinned.current=true;
     returning.current=false;
     setAway(false);
-  },[editorOwner,session.active?.id,replaceAttachments]);
+  },[editorOwner]);
   useLayoutEffect(()=>{
     const root=scrollRoot.current;
     if(!active||!root||welcome)return;
@@ -266,12 +265,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       }
       const intake=session.active?.current_intake;
       if(intake?.stage==='imported'){
-        setContent('');
-        return session.sendAction({kind:'intake_enter_annotation',intake_id:intake.id});
+        return request({ui_action:{kind:'intake_enter_annotation',intake_id:intake.id}},{fromComposer:true});
       }
       if(records.length){
-        setContent('');
-        return session.openAnnotation(records.map(r=>r.id));
+        const draft=session.draft;
+        const opened=await session.openAnnotation(records.map(r=>r.id));
+        if(opened&&session.isCurrentEpoch(session.selectionEpoch)&&draft.text===content&&!draft.files.length)setContent('');
+        return;
       }
     }
     if(canvas && !pendingAttachments.length && /^(?:开始|预览|帮我)?自动标注/.test(content.trim()))session.openChatScope();
@@ -279,23 +279,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const shared = container.current.querySelectorAll<HTMLElement>('.welcome-brand, #assistant-compose-form, .welcome-keys');
       firstSend.current = Array.from(shared, element => ({element, before: element.getBoundingClientRect()}));
     }
-    if(!pendingAttachments.length)return session.submitComposer(content);
-    const ticket=session.currentEpoch();
-    const outgoing=composeOutgoingMessage(content,pendingAttachments);
-    let accepted=false;
-    replaceAttachments([]);
-    setContent('');
-    try{
-      await request({content:outgoing},{preserveComposer:true,onReply:()=>{accepted=true;}});
-    }finally{
-      if(!accepted&&session.isCurrentEpoch(ticket)){
-        replaceAttachments(mergeAttachments(pendingAttachments,attachmentsRef.current).attachments);
-        setContent(next=>next||content);
-      }
-    }
+    return session.submitComposer(content);
   }
   const [dragOver, setDragOver] = useState(false);
   const editDraft = useCallback((prompt:string) => {
+    if(content||pendingAttachments.length){setPickerError('请先处理现有草稿，内容和附件已保留。');return;}
     setContent(prompt);
     const field = input.current;
     field?.focus();
@@ -303,7 +291,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       if (document.activeElement === field && field.value === prompt)
         field.setSelectionRange(prompt.length, prompt.length);
     });
-  }, [input, setContent]);
+  }, [input, setContent, content, pendingAttachments]);
   useEffect(() => {
     if (!active || !enabled || !session.projectId || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     let disposed = false;
@@ -334,12 +322,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       clear();
     };
   }, [active, enabled, session.projectId, attach]);
-  const prepareInference=(modelId:string)=>editDraft('使用模型 '+modelId+' 对所附数据建立推理方案，仅建稿，等待我确认。');
-  const sendAction:SendAction=session.sendAction;
+  const sendAction:SendAction=action=>{
+    if(action.kind.startsWith('inference_from_'))pinned.current=true;
+    return session.sendAction(action);
+  };
   const view=session.active?.workflow_actions;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget}>
-      <SamplingCard onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+      <SamplingCard owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),'confirm')} send={sendAction}/>
     </div>
@@ -384,16 +374,16 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   return <section className="assistant-bar assistant-conversation" ref={container} data-welcome={welcome || undefined} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
     <ProjectWelcome key={editorOwner} session={session} pickerId={pickerId}
-      onSelectTraining={()=>setTrainingPicker(editorOwner)}
+      onSelectTraining={()=>setTrainingPicker(true)}
       conversationTitle={welcome ? undefined : session.loading ? '正在加载…' : session.active?.title || '新对话'}
-      onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onEdit={editDraft}/>
-    {trainingPicker===editorOwner&&<TrainingSelection session={session} onClose={()=>setTrainingPicker(null)}
-      hasInput={!!content.trim()||pendingAttachments.length>0}/>}
+      onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onData={onData} onResult={onResult} onTables={onTables} onContinue={()=>input.current?.focus()}/>
+    {trainingPicker&&<TrainingSelection session={session} onClose={()=>setTrainingPicker(false)}/>}
     {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
       onWheel={()=>{returning.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
       const el=event.currentTarget;
+      if(!el.clientHeight)return;
       const gap=el.scrollHeight-el.clientHeight-el.scrollTop;
       pinned.current=gap<4;
       if(gap<=120)returning.current=false;
@@ -445,7 +435,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const nextActions=showNext && intake && <>
         {!manualOnly && (facts?.remaining??intake.imported_count-intake.ready_count)>0 &&
           <button className="draft-primary" disabled={nextDisabled}
-            onClick={()=>void request({content:previewAction.prompt},{preserveComposer:true})}>
+            onClick={()=>void sendAction({kind:facts?.selected&&!facts.expired?'intake_preview_chosen':'intake_preview_auto',intake_id:intake.id})}>
             {previewAction.label}</button>}
         <button className={manualOnly?'draft-primary':undefined} disabled={nextDisabled}
           onClick={()=>void sendAction({kind:'intake_enter_annotation',intake_id:intake.id})}>
@@ -465,7 +455,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         mappingReview={review?.kind==='mapping'} hasNextActions={showNext} manualRequested={manualRequested}
         labelCount={facts?.stage==='imported' ? facts.label_count : undefined}
         canPreview={!review && !showNext && !['queued','running','canceling'].includes(facts?.task?.status??'')}
-        message={content=>void request({content},{preserveComposer:true})}
+        message={content=>void request({content})}
         edit={editDraft} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
@@ -598,10 +588,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
-                    onSelectTraining={()=>setTrainingPicker(editorOwner)}
+                    onSelectTraining={()=>setTrainingPicker(true)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
-                    canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
+                    canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>input.current?.focus()}
                     onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
                     {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard session={session}
                       kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
@@ -612,14 +602,15 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               study:studyActive?study:undefined,
               csv:csvView&&csvView.index===latestCsvBySource.get(csvView.card.source_ref)?csvView.card:undefined,
               intake:!owner?.automatic_task && review?.kind!=='automatic' && index===latestIntake&&entry.event==='done'&&intake?.id===entry.data.data_intake?.id?intake:undefined
-            },!draftEnabled || !!(inference && edit) || !!(card && editorOpen===editorKey),view):null;
+            },!draftEnabled || !!(inference && edit) || !!(card && editorOpen===editorKey),view,access):null;
             if(candidate)dock=candidate;
             return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
+              data-current={currentDraft?(inference?'inference':'training'):studyActive?'study':undefined}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
-                ? draftTitle+' · 修订 '+String(revision)+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
+                ? draftTitle+(inference?' · 修订 '+String(revision):card?.draft_changed===true?' · 已保存':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
@@ -631,7 +622,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       {studyActive&&<div className="work-actions">
                         {access.confirm&&<button className="draft-primary" disabled={!draftEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>}
-                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>取消寻优预览</button>
+                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>关闭寻优方案</button>
                         {study.task_type!=='regression'&&<>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
@@ -725,7 +716,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
+                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
@@ -733,7 +724,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 !state.entries.slice(0,index).some(previous=>previous.event==='step'&&previous.data.status==='ok'&&
                   previous.data.result_summary.archived_experiment_id===entry.data.result_summary.archived_experiment_id))&&
               <li key={`archived-experiment:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} onInfer={prepareInference} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onInferenceView={showInference}/>
+                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               ((entry.data.tool==='experiments.study_result'&&entry.data.result_summary.show_card===true)||
@@ -790,7 +781,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             <div className="agent-bubble">
               <BatchPrepareCard result={card.result}
                 disabled={!enabled || state.busy || !session.isBatchActive(card)}
-                onOpen={() => session.openBatch(card)} onRetry={() => session.retryBatch(card)} />
+                onOpen={() => session.openBatch(card)} hasDraft={!!content||!!pendingAttachments.length} onRetry={() => session.retryBatch(card)} />
 
             </div>
           </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
@@ -862,6 +853,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     </>}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label htmlFor="assistant-message">对话</label>
+      {session.unsent&&<button type="button" onClick={session.restoreUnsent}>切换未发送草稿（保留当前内容）</button>}
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
       <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
         placeholder={canvas?'试试“下一张”“手绘补标”“橡皮”或“保存本图”':welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>

@@ -973,7 +973,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
             {pending.length > 0 && <button disabled={busy || !canNavigate(pending[0] - position)}
               onClick={() => navigate(pending[0] - position)}>下一张待标注（另有 {pending.length} 张）</button>}
             {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || (!hasLabels && !canAutoFinalize) || pendingSelection || awaitingReview || !synchronized || !onReturnToAssistant}
-              onClick={finishAnnotation}>完成</button> :
+              onClick={finishAnnotation}>保存本图并配置训练</button> :
               <button disabled={saveBlocked || !canNavigate(1)} onClick={saveAndNavigate}>保存并下一张 →</button>
             }
           </nav>

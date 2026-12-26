@@ -65,6 +65,21 @@ class StudySpec(InputModel):
         return data
 
 
+def already_absorbance(values):
+    return values is not None and 'absorbance' in (values.get('quantity'), values.get('stage'))
+
+
+class SpectrumValues(InputModel):
+    quantity: str
+    stage: str
+    unit: str | None
+    scale: FiniteFloat | None
+    offset: FiniteFloat | None
+    wavelength_unit: str
+    processing: list[str]
+    transform_fingerprint: str | None
+
+
 class ArchiveInput(InputModel):
     kind: Literal["npz"]
     paths: Annotated[list[str], Field(min_length=1)]
@@ -74,6 +89,7 @@ class ArchiveInput(InputModel):
     wavelength_unit: Literal['nm', 'um'] = 'nm'
     archive_split_manifest_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None
     groups_key: str | None = None
+    spectrum: SpectrumValues | None = Field(default=None, exclude_if=lambda v: v is None)
     csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row'] | None = None
     input_stage: Literal["spectra", "neighborhood_mean"]
     neighborhood: Annotated[int, Field(ge=1)]
@@ -557,6 +573,10 @@ class ExperimentConfig(InputModel):
         band_limit = len(axis)
         pca_components = None
         for step in self.preprocessing:
+            if step.op == 'absorbance' and any(
+                    isinstance(side, ArchiveInput) and side.spectrum and already_absorbance(side.spectrum.model_dump())
+                    for side in sides):
+                raise ValueError('输入表已声明为吸光度，请移除吸光度变换或更换输入表。')
             if step.op == "savgol":
                 step.check_axis(axis)
             if step.op == "band_aggregate":

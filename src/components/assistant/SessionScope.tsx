@@ -34,7 +34,7 @@ export default function SessionScope({session, compact = false}: {session: Assis
     </label>
     {session.projectId && <div className="project-data-count" aria-label="项目数据">
       <span><SidebarIcon name="data" size={15} />数据集 <b>{count ?? '—'}</b></span>
-      <span><SidebarIcon name="table" size={15} />光谱表 <b>{tableCount}</b></span>
+      <span><SidebarIcon name="table" size={15} />光谱表 <b>{session.loading?'—':tableCount}</b></span>
     </div>}
     {session.catalogPhase === 'error' && <p role="alert">数据集数量暂时无法读取。</p>}
   </section>;

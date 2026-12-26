@@ -101,7 +101,7 @@ def named_selection(db, project, *, class_names=None, folder_names=None):
     return list(ids)
 
 
-def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None, all_project=False):
+def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None, all_project=False, saved_images=False):
     from spectrumagent.experiments.session_state import _intake_document
     from .experiment_authorization import snapshot
     sid = tools.session_id
@@ -129,6 +129,8 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         ids = named_selection(db, project, class_names=class_names, folder_names=folder_names)
     elif selected is not None:
         source,ids = '所选范围',list(selected)
+    elif saved_images:
+        source, ids = '项目已保存标注', confirmed_cube_ids(db)
     elif resume:
         source,ids = '原方案',prior
     elif all_project or re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):

@@ -2,7 +2,7 @@ import { labelListText } from './label-names.ts';
 /** Desktop card actions have a separate wire format. */
 export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
   | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel'
-  | 'intake_preview_auto' | 'intake_preview_folders';
+  | 'intake_preview_auto' | 'intake_preview_chosen' | 'intake_preview_folders';
 
 export type InlineAdjustment = {
   probe_id?: string;
@@ -37,6 +37,8 @@ export type AnnotationAction =
 export type UiAction =
   | {kind:'workspace_image_roles';revision:number;test_numbers:number[];inference_numbers:number[]}
   | {kind:'inference_from_reserve';experiment_id:string}
+  | {kind:'inference_from_holdout';model_id:string}
+  | {kind:'inference_from_files';model_id:string;paths:string[]}
   | {kind:'band_validation_start';preparation:string;manual:number[];background:number[]}
   | {kind:'band_trial_select';group:string;letter:'A'|'B'|'C'}
   | {kind:'band_trial_apply';group:string;letter:'A'|'B'|'C';apply_ref:string}
@@ -46,6 +48,7 @@ export type UiAction =
   | {kind:'workspace_split_apply'|'workspace_split_discard';preview_id:string}
   | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
+  | { kind: 'attach_annotations'; cube_id:string }
   | { kind: 'annotation_complete'; cube_ids: string[] }
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
@@ -76,7 +79,7 @@ export type UiAction =
   | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'data_profile_run'; source_kind: 'project_csv'; table_id?: string }
   | { kind: 'data_profile_run'; source_kind: 'workspace_annotations'|'active_draft'; table_id?: never }
-  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: number }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
 
 export type SendAction = (action: UiAction) => void | Promise<void>;
@@ -102,6 +105,8 @@ export function actionLabel(action: UiAction): string {
       replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
     case 'workspace_repreview': return '重新预览工作台分组';
     case 'workspace_image_roles': return '更新训练、测试与仅推理图片';
+    case 'inference_from_holdout': return '用模型的空间留出区域建推理方案';
+    case 'inference_from_files': return '用所选文件建推理方案';
     case 'inference_from_reserve': return '用本模型的仅推理图片建方案';
     case 'workspace_split_apply': return '确认应用工作台预览';
     case 'workspace_split_discard': return '放弃工作台预览';
@@ -125,11 +130,11 @@ export function actionLabel(action: UiAction): string {
     default: return {
       intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
       intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
-      intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
+      intake_preview_chosen:'预览已选图片自动标注',intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
       intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
-      annotation_complete:'标注完成，配置预处理与训练',
+      attach_annotations:'接入已有标注',annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
-      experiment_cancel:'取消训练草稿',experiment_resume:'回到训练方案编辑',study_cancel:'取消寻优',inference_cancel:'取消推理草稿',
+      experiment_cancel:'关闭训练方案',experiment_resume:'回到训练方案编辑',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
       data_profile_run:'查看数据分布与类间差异',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',

@@ -44,7 +44,7 @@ export default function AutomaticTaskCard({id,initial,session}:{
   },[id,initial,readAutomatic,enabled]);
   const act = (operation:TaskOperation)=>void session.request({
     ui_action:{kind:'annotation_task',operation,control_ref:task.control_ref},
-  },{preserveComposer:true});
+  });
   const running = active(task);
   const outcome = task.status==='completed' && task.failed>0
     ? (task.failed===task.total?'全部失败':'部分失败') : status[task.status];
@@ -61,14 +61,14 @@ export default function AutomaticTaskCard({id,initial,session}:{
       task.pending && '待处理 '+task.pending+' 张'].filter(Boolean).join(' · ')}</p>
     {!running && !warning && !!task.images?.length &&
       <button className="draft-primary" disabled={!canAct}
-        onClick={()=>session.openChatScope({batch:task.job_ref,items:task.images!})}>核对并保存 · {task.images.length} 张</button>}
+        onClick={()=>session.openChatScope({batch:task.job_ref,items:task.images!})}>{saved===task.images.length?'查看已保存标注':'核对并保存'} · {task.images.length} 张</button>}
     {Object.keys(task.errors).length>0 && <p>异常摘要 · {Object.entries(task.errors).map(([key,count])=>key+' × '+count).join('，')}</p>}
     {!!warning && <p role="status">{warning}</p>}
     <fieldset disabled={!canAct}>
       <div className="work-actions">
         {warning && <button onClick={()=>act('progress')}>刷新任务</button>}
         {running && task.status!=='canceling' &&
-          <button onClick={()=>act('stop')}>停止任务</button>}
+          <button onClick={()=>act('stop')}>停止自动标注</button>}
         {!!task.failed && <button onClick={()=>act('errors')}>查看失败原因</button>}
         {!running && !warning && !!task.missing_images?.length && <button
           onClick={()=>session.openChatScope({items:task.missing_images!})}>手动补标未检出的 {task.missing_images.length} 张</button>}

@@ -765,12 +765,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if recovering_edit or range_options or revision_retry:
                     edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
                     offer.names = {edits.UPDATE}
-                table_bound = bool(single and not single.context.paths and 'draft' not in enabled_groups
-                                   and (facts.workflow.training_document or {}).get('csv_selection'))
+                table = (single and not single.context.paths
+                         and (facts.workflow.training_document or {}).get('csv_selection'))
                 offered_tools = offer.snapshot(
                     workspace_parameters=bool(single and single.context.workspace_revision is not None),
-                    table_bound=table_bound,
-                    empty_pipeline=bool(table_bound and not facts.workflow.training_document.get('preprocessing')))
+                    table_task=facts.workflow.training.task_type if table else None)
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
@@ -968,8 +967,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                  and any(preview_call(c) for c in reply.tool_calls))
                 if preview_locked_this_batch:
                     single.context.image_read_only = True
-                # A text-only draft invitation is not an edit. Give the model
-                # one chance to supply a preview from the original user turns.
+                # A legacy invitation only permits a fresh structured call, never a text-derived edit.
                 reserved = edits.reserved_commands(reply.content)
                 if reserved and not reply.tool_calls:
                     edits.require(single and reserved == {edits.UPDATE} and edits.UPDATE in offer.names
@@ -977,9 +975,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                            or correction_used or reads.issues or single.context.image_read_only
                                            or getattr(machine.tools, 'recovery_root', None)), edits.NO_PROPOSAL)
                     recovering_edit = correction_used = True
-                    correction = ('刚才只有文字，尚未修改。仅调用一次 experiments.draft_update 提交结构化预览。'
-                                  '合并用户在本轮和上文明确指定的参数，以最新更正为准。保留未要求修改的设置。'
-                                  '此调用只生成预览，由系统展示真实变更并询问确认。缺少依据时不要猜测。')
+                    correction = ('尚无修改回执。若用户已明确要求修改，请按上下文和最新更正调用 experiments.draft_update。'
+                                  '只询问或预览时不要写入。')
+                    continue
+                if (not selected and single and not (discovery_replanned or write_attempted or business_started
+                        or observing or trial_only or continuation or correction_used or reads.issues
+                        or single.context.image_read_only or getattr(machine.tools, 'recovery_root', None))
+                        and (reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
+                                           'experiments.csv_training_prepare'} & offer.names
+                             or ('experiments.workspace_training_prepare' in offer.names
+                                 and not facts.workflow.training_document and (
+                                     'inputs' in enabled_groups or any(
+                                         key[0] == 'experiments.draft_get' for key in reads.answers))))):
+                    discovery_replanned = True
+                    correction = ('本轮只展开了能力或核对了数据，尚无保存或执行回执。若用户要求操作且信息充分，'
+                                  '现在调用相应工具。仅查询、预览或缺少必要信息时直接回答。')
                     continue
                 model_note = '' if reserved else (reply.content or '').strip()
                 if not reply.tool_calls:
@@ -1139,7 +1149,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         if call['arguments']['expected_revision'] != revision_retry['expected_revision']:
                             raise DataError('EXPERIMENT_DRAFT_CONFLICT', edits.STALE)
                         edits.require(call['arguments'] == revision_retry, edits.STALE)
-                    elif (call['name'] == edits.UPDATE and pinned and not recovering_edit and not range_options
+                    elif (call['name'] == edits.UPDATE and pinned and not range_options
                           and len(calls) == 1 and not correction_used):
                         revision = pinned['record'].get('revision', 0)
                         if (call['arguments']['expected_revision'] > revision
@@ -1157,8 +1167,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                           '仅可修正版本号后重试一次，其他参数保持原样。')
                             calls = None
                             continue
-                    needs_proposal = (recovering_edit
-                                      or edits.is_high_impact(calls[0]['name'], calls[0]['arguments'], single.context))
+                    needs_proposal = edits.is_high_impact(call['name'], call['arguments'], single.context)
                     edit = edits.Edit(machine, single.context, calls[0], content, preview_only=needs_proposal)
                     if range_options:
                         edits.require(calls[0]['arguments'] in range_options,

@@ -120,9 +120,7 @@ class QualityDraft(ToolInput):
     saturation: FiniteFloat | None = None
 
 
-class ImageDraft(ToolInput):
-    kind: Literal['roi_images']
-    members: list[ImageReference] | None = None
+class ImageExtraction(ToolInput):
     neighborhood: int | None = None
     sampling_stride: Annotated[int, Field(ge=1)] | None = None
     non_overlapping: bool | None = None
@@ -137,23 +135,27 @@ class ImageDraft(ToolInput):
     evaluation_unit: Literal['center_pixel','region'] | None = None
 
 
+class ImageDraft(ImageExtraction):
+    kind: Literal['roi_images']
+    members: list[ImageReference] | None = None
+
+
 SG_OPERATIONS = {'smooth': 0, 'first_derivative': 1, 'second_derivative': 2}
 
 
 class SGDraft(ToolInput):
-    """新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。"""
+    """新增默认平滑，局部更新省略导数时沿用原阶数。"""
     op: Literal['savgol']
     window: int | None = None
     polyorder: int | None = Field(default=None, description='局部拟合多项式的阶数。二阶平滑取 2。')
-    derivative: int | None = Field(default=None, description='求导次数。平滑取 0，只有明确要求求导时才取正数。')
+    derivative: Annotated[int, Field(ge=0, le=2)] | None = Field(default=None, description='求导次数独立于多项式阶数。平滑取 0，一阶或二阶导数取 1 或 2。')
     delta_nm: FiniteFloat | None = None
     mode: Literal['interp', 'mirror', 'constant', 'nearest', 'wrap'] | None = None
 
     @field_validator('derivative', mode='before')
     @classmethod
     def operation_order(cls, value):
-        # The wire uses semantic choices. Persist the same numeric draft as
-        # native editors and earlier journals. Omitted updates stay omitted.
+        # Accept semantic values from earlier model calls.
         return SG_OPERATIONS.get(value, value) if isinstance(value, str) else value
 
 
@@ -225,13 +227,16 @@ class UnappliedRequest(ToolInput):
         return self
 
 
-class GridAxis(ToolInput):
+class ImageGrid(ToolInput):
     """等距网格。续改范围时沿用 current_grid 的步长和方法，以新起点对齐采样。"""
     kind: Literal['grid']
     start_nm: FiniteFloat
     stop_nm: FiniteFloat
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
-    method: Literal['linear', 'spline'] | None = None
+
+
+class GridAxis(ImageGrid):
+    method: Literal['linear', 'spline'] | None = Field(default=None, description='仅项目 CSV，首次默认 linear。')
 
 
 class BandSelectDraft(ToolInput):
@@ -260,7 +265,7 @@ PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft
 
 class PreprocessingEdit(ToolInput):
     action: Literal['update', 'insert', 'remove', 'append', 'move']
-    index: Annotated[int, Field(ge=1, description='从 1 开始的步骤序号；append 时可省略')] | None = None
+    index: Annotated[int, Field(ge=1, description='从 1 开始的步骤序号；append 时不传')] | None = None
     to_index: Annotated[int, Field(ge=1, description='仅 move 使用，目标步骤序号（从 1 开始）')] | None = None
     step: PreprocessingStep | None = Field(default=None, description='修改同一算子时合并参数；换成另一算子时替换该步')
 
@@ -288,19 +293,16 @@ class DraftUpdate(ToolInput):
     reset: bool = False
     undo: bool = Field(
         default=False,
-        description='仅当用户明确要求撤销上一步训练草稿修改时设为 true，恢复上一版已保存草稿；不可与其他修改字段或 reset 同传。',
+        description='仅当用户明确要求撤销上一步训练方案修改时设为 true，恢复上一版已保存方案；不可与其他修改字段或 reset 同传。',
     )
     name: str | None = None
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     classes: list[ClassName] | None = None
-    preprocessing: list[PreprocessingStep] | None = None
-    replace_preprocessing: bool = Field(
-        default=False,
-        description='仅在明确替换完整预处理链或清空全部预处理步骤时设为 true；对已有预处理做局部修改、新增、移除或调整顺序请使用 preprocessing_edit / preprocessing_edits。',
-    )
-    preprocessing_edit: PreprocessingEdit | None = None
-    preprocessing_edits: Annotated[list[PreprocessingEdit], Field(min_length=1)] | None = None
+    preprocessing: list[PreprocessingStep] | None = Field(default=None, description='完整处理链，清空时传 []。')
+    replace_preprocessing: bool = Field(default=False, description='仅明确替换或清空已有完整处理链时与 preprocessing 同传 true。')
+    preprocessing_edits: list[PreprocessingEdit] | None = Field(default=None, min_length=1,
+        description='按序增删改或移动，单步也传列表。与完整处理链互斥。')
     model: ModelDraft | None = None
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
@@ -322,6 +324,18 @@ class DraftUpdate(ToolInput):
         description='仅工作台草稿配合 test_numbers 使用：指定按实物或按批次隔离目标。',
     )
 
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_step(cls, value):
+        if isinstance(value, dict) and 'preprocessing_edit' in value:
+            value = value.copy()
+            step = value.pop('preprocessing_edit')
+            if step is not None:
+                if 'preprocessing_edits' in value:
+                    raise ValueError('预处理修改请合并为一个 preprocessing_edits 列表')
+                value['preprocessing_edits'] = [step]
+        return value
+
     @model_validator(mode='after')
     def one_preprocessing_operation(self):
         if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
@@ -335,15 +349,15 @@ class DraftUpdate(ToolInput):
             raise ValueError('同时指定测试图片编号时不能将测试用途设为 none')
         if self.isolation_goal is not None and not self.test_numbers:
             raise ValueError('仅指定 test_numbers 时可设置隔离目标')
-        if self.replace_preprocessing and 'preprocessing' not in self.model_fields_set:
+        if 'preprocessing' in self.model_fields_set and self.preprocessing is None:
+            raise ValueError('preprocessing 须为完整列表，清空时传 []')
+        if self.replace_preprocessing and self.preprocessing is None:
             raise ValueError('replace_preprocessing=true 须同时提供完整的 preprocessing 列表（清空时传空列表 []）')
-        modes = (self.preprocessing_edit is not None, self.preprocessing_edits is not None,
-                 'preprocessing' in self.model_fields_set, self.reset)
-        if sum(modes) > 1:
-            raise ValueError('单项编辑、批量编辑、替换预处理清单和重置只能选一种')
+        if sum((self.preprocessing_edits is not None, self.preprocessing is not None, self.reset)) > 1:
+            raise ValueError('编辑步骤、替换预处理清单和重置只能选一种')
         # Materialize defaults before review and execution. A partial update
         # must never turn an existing derivative into smoothing.
-        edits = [self.preprocessing_edit] if self.preprocessing_edit else self.preprocessing_edits or []
+        edits = self.preprocessing_edits or []
         added = [edit.step for edit in edits if edit.action in ('append', 'insert')]
         for step in [*(self.preprocessing or []), *added]:
             if isinstance(step, SGDraft) and 'derivative' not in step.model_fields_set:
@@ -682,7 +696,11 @@ def study_prepare(dialogue, args):
 def study_candidate_summary(row, target):
     summary = {key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error')
                if key in row}
-    if 'error' not in row and 'cv_f1' in row:
+    if 'error' not in row and row.get('cv_rmse') is not None:
+        summary['metrics'] = f"交叉验证 RMSE {row['cv_rmse']:.4g}"
+        if row.get('cv_r2') is not None:
+            summary['metrics'] += f"，R² {row['cv_r2']:.4g}"
+    elif 'error' not in row and 'cv_f1' in row:
         unit = '实物 pooled OOF' if target == 'sample' else '观测级 CV 折均值'
         summary['metrics'] = f"{unit} Macro-F1 {row['cv_f1']:.2%}"
         if row.get('cv_accuracy') is not None:
@@ -782,6 +800,8 @@ def register_experiments(registry, dialogue):
             result = manager.result(owner, state['study_id'])
             summary.update(study_lineage(dialogue, owner, state['study_id'], result))
             summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
+            if result.get('goal'):
+                summary['goal'] = dialogue.redact(owner, result['goal'])
             if result.get('component_upper_reached'):
                 from spectrumagent.experiments.study import UPPER_BOUND_HINT
                 summary['component_hint'] = UPPER_BOUND_HINT
@@ -896,9 +916,5 @@ def register_experiments(registry, dialogue):
         return dialogue.update(owner, args, resume_focused=True, verify=_edit().verify_update)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '直接原子更新正式训练草稿，须核对 expected_revision；支持同时修改预处理、模型、波段、取谱、抽样上限及工作台整图划分（test_numbers），无需额外工作台预检；撤销上一步修改可单独传 undo=true。'
-                      '局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits（支持 update、insert、append、remove、move）；'
-                      '仅当明确要求替换完整预处理链或清空全部预处理时，才传 preprocessing 并同时设 replace_preprocessing=true。'
-                      '已有 current_grid 时，改范围用 axis.kind=grid 继承步长。非等距轴添加 SG 时，收齐网格步长、窗口和多项式阶数后同时提交网格与全部预处理。'
-                      '波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）取均值或中位数。不得猜测缺失参数，reset 仅用于用户明确要求重置方案。',
+                      '按当前 expected_revision 一次保存训练方案，省略未改字段，不启动训练。',
                       update_draft)

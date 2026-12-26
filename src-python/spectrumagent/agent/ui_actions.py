@@ -22,7 +22,7 @@ LabelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 class IntakeAction(ToolInput):
     kind: Literal['intake_check_same_dir', 'intake_use_paired', 'intake_adjust_annotations', 'intake_view_issues',
                   'intake_enter_annotation', 'intake_start_training', 'intake_cancel',
-                  'intake_preview_auto', 'intake_preview_folders']
+                  'intake_preview_auto', 'intake_preview_chosen', 'intake_preview_folders']
     intake_id: Uuid
 
 
@@ -30,6 +30,11 @@ class IntakeSelect(ToolInput):
     kind: Literal['intake_select_mode']
     intake_id: Uuid
     mode: Literal['unlabeled', 'labeled']
+
+
+class AttachAnnotations(ToolInput):
+    kind: Literal['attach_annotations']
+    cube_id: Uuid
 
 
 class AnnotationComplete(ToolInput):
@@ -304,6 +309,25 @@ class CsvTrainingAction(ToolInput):
     kind: Literal['csv_start_training']
     table_id: Uuid
     test_table_id: Uuid | None = None
+    revision: Positive | None = None
+
+    @model_validator(mode='after')
+    def replace_test(self):
+        if self.revision is not None and not self.test_table_id:
+            raise ValueError('更换测试表需要指定测试表')
+        return self
+
+
+class InferenceFromFilesAction(ToolInput):
+    kind: Literal['inference_from_files']
+    model_id: Uuid
+    paths: Annotated[list[Annotated[str, Field(min_length=1, max_length=32768, pattern=r'^[^\x00-\x1f\x7f]+$')]],
+                     Field(min_length=1, max_length=20)]
+
+
+class InferenceFromHoldoutAction(ToolInput):
+    kind: Literal['inference_from_holdout']
+    model_id: Uuid
 
 
 class InferenceFromCsvAction(ToolInput):
@@ -321,26 +345,28 @@ UiAction = Annotated[
     BandTrialSelect | BandTrialApply | BandValidationStart |
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
-    IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
+    IntakeAction | IntakeSelect | IntakeLabels | AttachAnnotations | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
-    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
+    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction |
+    InferenceFromFilesAction | InferenceFromHoldoutAction | DataProfileRunAction,
     Field(discriminator='kind'),
 ]
 
 INTAKE_COMMANDS = {
     'intake_check_same_dir': '检查同目录标注', 'intake_use_paired': '使用已配对标注',
-    'intake_preview_auto': '预览本批自动标注', 'intake_preview_folders': '按文件夹创建标签',
+    'intake_preview_chosen': '预览已选图片自动标注', 'intake_preview_auto': '预览本批自动标注', 'intake_preview_folders': '按文件夹创建标签',
     'intake_adjust_annotations': '调整标注路径', 'intake_view_issues': '查看导入异常',
     'intake_enter_annotation': '进入人工标注', 'intake_start_training': '配置预处理与训练',
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'inference_from_files': '用所选文件建推理方案', 'inference_from_holdout': '用模型的空间留出区域建推理方案',
     'workspace_image_roles': '更新训练、测试与仅推理图片', 'inference_from_reserve': '用本模型的仅推理图片建方案',
     'workspace_repreview': '重新预览工作台分组', 'workspace_split_apply': '确认应用工作台预览', 'workspace_split_discard': '放弃工作台预览',
-    'experiment_cancel': '取消训练草稿', 'experiment_resume': '回到训练方案编辑',
-    'study_cancel': '取消寻优', 'inference_cancel': '取消推理草稿',
-    'annotation_complete': '标注完成，配置预处理与训练',
+    'experiment_cancel': '关闭训练方案', 'experiment_resume': '回到训练方案编辑',
+    'study_cancel': '关闭寻优方案', 'inference_cancel': '关闭推理方案',
+    'attach_annotations': '接入已有标注', 'annotation_complete': '标注完成，配置预处理与训练',
     **INTAKE_COMMANDS, 'intake_create_labels': '创建标签', 'experiment_confirm': '确认执行训练',
     'wavelength_adopt': '采用波长建议', 'experiment_explain': '解释实验结果',
     'study_auto_start': '训练集内自动寻优', 'study_from_archive': '基于归档实验数据寻优',
@@ -454,7 +480,7 @@ def run_data_profile(machine, content, action):
 
 def dispatch(machine, action):
     from .experiment_flow import generate as experiment
-    from .inference_flow import generate as inference
+    from .inference_flow import INPUT_ACTIONS, generate as inference
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
@@ -465,22 +491,22 @@ def dispatch(machine, action):
         from .band_application import dispatch as band_action
         return band_action(machine, action)
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
-        raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
-    if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel', 'inference_from_reserve'} and getattr(machine.tools, 'work', False):
+        raise DataError('WORKSPACE_SCOPE', '项目 CSV 的训练与推理请在项目全局会话操作。')
+    inference_entry = kind in INPUT_ACTIONS
+    if (inference_entry or kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'}) and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
     if kind in annotation_actions.KINDS:
         from .annotation_dialogue import generate
         return generate(machine, content, ui_action=action)
-    if kind in ('csv_start_training', 'inference_from_csv', 'inference_from_reserve', 'intake_start_training', 'study_from_archive'):
+    if inference_entry or kind in ('csv_start_training', 'intake_start_training', 'study_from_archive'):
         from .session_facts import machine_facts
         from .workflow_rules import decide, subjects
         from .workflow_display import describe
         from .router import _answer
-        domain, source = {'csv_start_training': ('training', 'csv'), 'inference_from_csv': ('inference', 'archive'),
-                          'inference_from_reserve': ('inference', 'archive'),
-                          'intake_start_training': ('training', 'workspace'),
-                          'study_from_archive': ('study', 'archive')}[kind]
+        domain, source = ('inference', 'archive') if inference_entry else {
+            'csv_start_training': ('training', 'csv'), 'intake_start_training': ('training', 'workspace'),
+            'study_from_archive': ('study', 'archive')}[kind]
         facts = machine_facts(machine)
         entry = next(n.target for n in subjects(facts) if n.target.kind == 'entry'
                      and n.target.domain == domain and n.target.reference == source)
@@ -494,6 +520,11 @@ def dispatch(machine, action):
         if getattr(machine.tools, 'work', False):
             raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')
         return run_data_profile(machine, content, DataProfileRunAction.model_validate(action))
+    if kind == 'attach_annotations':
+        intake = machine.tools.data_intake
+        if not intake or machine.tools.work:
+            raise DataError('SESSION_SCOPE_MISMATCH', '请在本项目的全局对话接入标注。')
+        return intake.attach(machine, content, action['cube_id'])
     if kind == 'annotation_complete':
         intake = machine.tools.data_intake
         if not intake: raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
@@ -522,7 +553,7 @@ def dispatch(machine, action):
         intake = machine.tools.data_intake
         if not intake:
             raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
-        if kind in {'intake_preview_auto','intake_preview_folders'}:
+        if kind in {'intake_preview_auto','intake_preview_chosen','intake_preview_folders'}:
             from .annotation_dialogue import generate
             if machine.tools.work:
                 raise DataError('SESSION_SCOPE_MISMATCH','请在原项目的全局会话预览导入批次。')

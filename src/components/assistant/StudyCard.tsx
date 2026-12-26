@@ -4,7 +4,7 @@ import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from '
 import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
 import { accuracyGap, compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
 
-const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已停止',interrupted:'已中断'};
 const grouping:Record<string,string>={region:'图内按区域探索性分组（同图非独立）',image:'按原图探索性分组（实物独立性未知）',sample:'实物分组',batch:'批次分组',npz_group:'NPZ 分组字段',exploratory:'探索性分层，实物分组未知'};
 
 type PlsCandidate = StudyCandidate & {n_components:number};
@@ -86,6 +86,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
   send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
   const [state,setState]=useState<StudyStatus|null>(null),[result,setResult]=useState<StudyResult|null>(null);
+  const [stopping,setStopping]=useState(false);
   const [choice,setChoice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
   useEffect(()=>{
     if(!enabled)return;
@@ -96,6 +97,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
         if(!active)return;
         if(status.study_id!==id)throw new Error('寻优任务身份不一致');
         setState(status);
+        if(status.cancel_requested||!['running','queued'].includes(status.status)){setStopping(false);setError('');}
         onStatus?.(sessionId, id, status.status);
         if(status.status==='succeeded'){
           const saved=await agent.studyResult(sessionId,id);
@@ -126,16 +128,23 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
   return <section className="experiment-task-card" aria-label="训练集寻优">
     <h3>训练集寻优 · {state?labels[state.status]:'正在查询'}</h3>
     {resume}
+    {state?.started_at!=null&&<small>已用时 {Math.max(0,Math.floor((state.finished_at??Date.now()/1000)-state.started_at))} 秒</small>}
     {state?.status==='running'&&state.phase==='preparing'&&<p role="status">准备训练侧光谱
       {state.file_total!==undefined&&` · 第 ${state.file_index}／${state.file_total} 幅`}
       {state.rows_total!=null&&` · ${state.rows_done}／${state.rows_total} 行`}</p>}
-    {state?.status==='running'&&state.phase==='evaluating'&&<p role="status">候选 {state.candidate}／{state.total}{state.model_label? ` · ${state.model_label}`:state.component!=null? ` · 潜变量 ${state.component}`:''} · 第 {state.fold}／{state.folds} 折</p>}
-    {(state?.status==='queued'||state?.status==='running')&&(state.cancel_requested ? <p role="status">已请求停止，等待寻优到达检查点。</p> : <button disabled={!enabled} onClick={()=>{
-      void agent.study(sessionId,id,'cancel').then(receipt=>{
-        if(receipt.study_id===id)setRevision(v=>v+1);
-      }).catch(()=>setError('停止回执尚未核实，请重新读取。'));
-    }}>停止寻优</button>)}
+    {state?.status==='running'&&state.phase==='evaluating'&&state.candidate!=null&&<p role="status">候选 {state.candidate}／{state.total}{state.model_label? ` · ${state.model_label}`:state.component!=null? ` · 潜变量 ${state.component}`:''} · {state.fold_stage==='preprocessing'?'预处理':state.fold_stage==='fitting'?'模型拟合':'交叉验证'} · 第 {state.fold}／{state.folds} 折</p>}
+    {(state?.status==='queued'||state?.status==='running')&&(state.cancel_requested ? <p role="status">已请求停止，等待寻优到达检查点。</p> : <button disabled={!enabled||stopping} onClick={async event=>{
+      event.currentTarget.disabled=true;
+      setStopping(true);
+      try{
+        const receipt=await agent.study(sessionId,id,'cancel');
+        if(receipt.study_id!==id)throw Error();
+        if(!receipt.cancel_requested&&['running','queued'].includes(receipt.status))throw Error();
+        setRevision(v=>v+1);
+      }catch{setStopping(false);setError('停止回执尚未核实，请重新读取。');}
+    }}>{stopping?'正在请求停止…':'停止寻优'}</button>)}
     {(state?.error||error)&&<p role="alert">{state?.error||error}</p>}
+    {state?.status==='failed'&&!canResume&&<p>核对训练输入和候选范围后，可在原训练方案中重新配置寻优。</p>}
     {error&&<button disabled={!enabled} onClick={()=>setRevision(v=>v+1)}>重新读取</button>}
     {result&&<>
       <StudyProtocol result={result}/>

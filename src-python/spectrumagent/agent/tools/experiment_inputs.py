@@ -12,7 +12,7 @@ from ..experiment_arguments import validate_result_topic
 from ..llm import ABSOLUTE_FRAGMENT, _json
 from ..tool_context import owner_session
 from . import NoArguments, Reference, ToolInput
-from .experiments import ExperimentId
+from .experiments import CropAxis, DraftUpdate, ExperimentId, ImageExtraction, ImageGrid, ModelDraft, PreprocessingStep
 
 
 SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
@@ -49,15 +49,22 @@ class PairedTrainingPrepare(ToolInput):
 
 
 class WorkspaceTrainingPrepare(ToolInput):
+    expected_count: int | None = Field(default=None, strict=True, ge=1, le=1000, description='用户指定的图片数量，须与所选范围一致。')
+    saved_images: bool = Field(default=False, strict=True, description='使用项目中所有有效已保存标注图。与其他范围互斥。')
+    class_source: Literal['annotation', 'folder'] = Field(default='annotation', description='按文件夹分类选 folder，核对现有类别映射。')
+    extraction: ImageExtraction | None = Field(default=None, description='区域均值用 region_method=region_mean。')
+    model: ModelDraft | None = None
+    axis: Annotated[ImageGrid | CropAxis, Field(discriminator='kind')] | None = None
+    preprocessing: list[PreprocessingStep] | None = None
     continue_planning: bool = Field(default=False, strict=True,
-        description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
+        description='仅需取得新图片编号后继续划分等操作时启用。已知配置同次传入。')
     test_usage: Literal['none'] | None = Field(default=None,
         description='仅当用户明确要求不设测试集、只拟合时传 none。未指定则保留待划分状态。')
     cube_ids: Annotated[list[Reference], Field(min_length=1, description='指定图片时用 datasets.list 返回的 D 引用。与类别、文件夹、全项目选择互斥。')] | None = None
     class_names: list[str] | None = Field(default=None, min_length=1, description='按已保存标注的前景类别名选图，分类至少需要两个类别。')
     folder_names: list[str] | None = Field(default=None, min_length=1, description='按已登记图片的直接父目录名选图，支持中文；同名目录请改用 D 引用。')
-    all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部已保存标注图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
-    no_defaults: bool = False
+    all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
+    no_defaults: bool = Field(default=False, strict=True, description='只接入数据、暂不选模型时为 true。显式选模型时使用该模型基础参数并应用用户设置。')
 
 
 def archived_result_facts(result):
@@ -123,10 +130,16 @@ def register_tools(registry, dialogue):
         intake = registry.data_intake
         control = request_control.get()
         edit = experiment_inputs.get().edit
+        patch = args.model_dump(mode='json', exclude_unset=True, include={'model', 'axis', 'preprocessing'})
+        patch = {key: value for key, value in patch.items() if value is not None}
+        if args.extraction:
+            patch['train'] = dict(kind='roi_images', **args.extraction.model_dump(mode='json', exclude_unset=True))
+        initial = DraftUpdate(expected_revision=edit.revision, **patch) if patch else None
         prepare(dialogue, intake.registry, intake.sessions, owner, edit.handoff_ids,
                 control.check if control else lambda: None, no_defaults=args.no_defaults,
-                fit_only=args.test_usage == "none", authorize=edit.verify, request_id=edit.tools.request_id)
-        return {'status': 'draft','revision':edit.revision+1}
+                fit_only=args.test_usage == "none", authorize=edit.verify, request_id=edit.tools.request_id,
+                initial=initial, class_source=args.class_source)
+        return {'status': 'draft', 'revision': edit.revision+1, 'draft_changed': True}
 
     def split(args):
         owner = owner_session.get()
@@ -225,8 +238,8 @@ def register_tools(registry, dialogue):
     registry.register('experiments.paired_training_prepare', PairedTrainingPrepare,
                       '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
     registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
-                      '使用当前项目已确认的区域标注新建草稿。限定范围用 class_names、folder_names、cube_ids 之一；用户明确要求使用整个项目全部图片时传 all_project_images=true；未限定才全省略。'
-                      '用户要求不用默认值时传 no_defaults=true。只建草稿，等待用户另行确认，不启动训练。', workspace_training)
+                      '从已保存标注的原图 ROI 一次建立训练方案，直接传范围、取谱、模型、波长和预处理。'
+                      '只保存，不启动训练。', workspace_training)
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,

@@ -9,6 +9,9 @@ import {displayName} from '../datasets/types';
 
 const stages:Record<TableStage,string>={raw_dn:'原始光强 / DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
 
+export const tableLabel=(item:SpectralTable)=>
+  `${item.name} · ${item.n_samples} × ${item.n_bands} · ${stages[item.stage]} · ${item.id.slice(0,8)}`;
+
 export type ImportChoices={client_request_id:string;axis_kind:string;dtype:string;target_kind:string;target_dtype:string;batch_column:string;ordinary:boolean};
 export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{
   table:SpectralTable;disabled:boolean;send:SendAction;onConversation?():void;onPreview():void;
@@ -143,7 +146,7 @@ export default function SpectralTablesPanel({session,onSampling,onConversation,o
     <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类或回归目标与物理波长轴。</p>
     {!tables.length&&!busy&&<p>当前项目暂无光谱表，可直接拖入 CSV 到对话区导入，或点击上方按钮从已标注 ENVI 采样提取。</p>}
     {!!tables.length&&<fieldset disabled={disabled}><legend>本项目光谱表（只读）</legend>
-      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
+      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{tableLabel(item)}</option>)}</select></label>
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
       {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'选中此表后，可在对话中配置分类训练或推理。'}</p>
         {onViewTable&&<button type="button" onClick={()=>onViewTable(selected.id,selected.name)}>在查看器中浏览</button>}

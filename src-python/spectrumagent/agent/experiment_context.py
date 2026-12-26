@@ -221,16 +221,15 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
             selection = summary['csv_selection']
             selection['groups'], selection['group_page'] = _numbered(
                 selection['groups'], requested, '查看项目表划分清单或指定原组号核对。')
-    waves = document.get('wavelengths_nm') or (document.get('axis') or {}).get('wavelengths_nm')
-    if not waves:
-        waves = dialogue.native_wavelengths(document)
+    from spectrumagent.experiments.conversation import draft_wavelengths
+    waves = draft_wavelengths(document)
     if waves is not None and len(waves):
         summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
-        if csv and len(waves) > 1:
+        if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
             uniform = not grid_hint(waves)
             summary['wavelength_uniform'] = uniform
-            if uniform:
+            if uniform and csv:
                 last_grid = next((op for op in reversed(csv.get('axis_operations', []))
                                   if op['kind'] == 'resample'), None)
                 summary['current_grid'] = dict(kind='grid', start_nm=float(waves[0]), stop_nm=float(waves[-1]),
@@ -391,6 +390,8 @@ class ExperimentContext:
             # A selected archive is an editable source in its own right. The
             # service still validates ownership and restores a new revision.
             select('draft', 'archive_focus')
+        if not document and facts.has_saved_annotations and not self.paths and not (focus or selected_archive):
+            select('inputs', 'saved_annotations')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -431,6 +432,8 @@ class ExperimentContext:
 
         # Keep archive restoration and diagnostic reads available. Service-level
         # checks still decide whether a particular mode, source or revision is valid.
+        if document or not facts.has_saved_annotations:
+            self.blocked.add('experiments.workspace_training_prepare')
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
         if not (editable and document.get('csv_selection')):
@@ -760,8 +763,9 @@ class ExperimentContext:
             self._experiment(request, facts)
             if request.offer.groups & {'inputs', 'sampling', 'draft'}:
                 refs = self.sources['experiment']
-                if (facts.training_document or {}).get('workspace_selection') and not (
-                        request.offer.groups & {'inputs', 'sampling'}):
+                if (facts.training_document or {}).get('csv_selection') or (
+                        (facts.training_document or {}).get('workspace_selection')
+                        and not request.offer.groups & {'inputs', 'sampling'}):
                     refs = {ref: path for ref, path in refs.items()
                             if path in self.paths or ref in self.requested_refs}
                 if refs:

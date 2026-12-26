@@ -17,6 +17,10 @@ def document(raw):
         return {}
 
 
+def training_name(task):
+    return {'classification':'分类训练任务', 'regression':'回归训练任务'}.get(task.get('task_type'), '训练任务')
+
+
 def timestamp(value):
     if isinstance(value, (float, int)):
         return datetime.fromtimestamp(value, timezone.utc).isoformat()
@@ -96,21 +100,22 @@ class ProjectResults:
         for folder in self.state.experiments.archive.folders():
             identifier = folder.name
             archived.add(identifier)
+            item = {}
             sid, task = task_by_experiment.get(identifier, (None, {}))
             try:
                 item = self.state.experiments.archive.item(identifier)
                 add('experiment', identifier, 'training', item['name'], item['status'], item['created_at'], sid,
-                    phase=item.get('phase'), metrics={'test_accuracy': item.get('test_accuracy')})
+                    phase=item.get('phase'), metrics={k:item[k] for k in ('test_accuracy','test_r2','test_rmse') if item.get(k) is not None})
             except (DataError, OSError, ValueError, KeyError):
                 add('experiment', identifier, 'training', '实验归档不可读', 'unreadable', session=sid)
             for state in self.dialogue.inference.service.history_states(identifier):
-                add('inference', state['run_id'], 'inference', '模型推理 · '+identifier[:8],
+                add('inference', state['run_id'], 'inference', item.get('goal', '模型推理')+' · '+item.get('name',identifier[:8]),
                     state['status'], state.get('started_at') or '', state['owner_session_id'],
                     parent_id=identifier, phase=state.get('phase'))
         for sid, task in tasks:
             if task.get('experiment_id') in archived:
                 continue
-            add('experiment_task', task['task_id'], 'training', '分类训练任务', task['status'], task.get('started_at'), sid,
+            add('experiment_task', task['task_id'], 'training', training_name(task), task['status'], task.get('started_at'), sid,
                 phase=task.get('phase'))
         for identifier in studies:
             try:
@@ -155,7 +160,7 @@ class ProjectResults:
             if saved:
                 task = self.dialogue.tasks.view(saved[0], identifier)
                 row = dict(key=f'{kind}:{identifier}', id=identifier, kind=kind, category='training',
-                    name='分类训练任务', status=task['status'], created_at=timestamp(task.get('started_at')),
+                    name=training_name(task), status=task['status'], created_at=timestamp(task.get('started_at')),
                     session_id=saved[0], session_title=saved[1] or '未命名对话', session_archived=bool(saved[2]), phase=task.get('phase'))
         if row is None:
             raise projects.denied()

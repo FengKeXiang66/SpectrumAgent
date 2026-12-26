@@ -1,16 +1,16 @@
 import {useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {objectFor,showInteraction} from './workflow-actions';
-import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,experimentGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
+import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,experimentGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type Destination,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 
 export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction[];onSampling?():void;disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}
   {onSampling&&<button type="button" disabled={disabled} onClick={onSampling}>{samplingLabel}</button>}
  </div>;
 }
-type GuideProps={session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?():void;samplingHidden?:boolean};
+type GuideProps={onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?():void;samplingHidden?:boolean};
 
-export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samplingHidden}:GuideProps){
+export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSampling,samplingHidden}:GuideProps){
  const [lastFill,setLastFill]=useState<GuideFill|null>(null);
  const {stage,steps,actions,note,table,projectCsv}=workflowGuide(session,tasks);
  if(stage==='no_project')return <p className="guide-note">{note}</p>;
@@ -37,7 +37,10 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
    workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
  const previous=guideUndo(session.content,lastFill);
- const fill=(prompt:string)=>{setLastFill(guideFill(session.content,prompt,lastFill));onFill(prompt);};
+ const fill=(example:string)=>{
+   const prompt=session.content?session.content+'\n'+example:example;
+   setLastFill(guideFill(session.content,prompt,null));onFill(prompt);
+ };
  const train=workflow?.training_draft, infer=workflow?.inference, csv=workflow?.csv_import;
  const status=(ready:boolean)=>ready?'待确认':'待补充';
  const pending:{label:string;buttons?:{text:string;click:()=>void}[]}[]=[];
@@ -48,15 +51,15 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
      if(row.kind==='draft'&&row.domain==='training'&&train&&row.revision===train.revision){
        if(showInteraction(row,'resume')||showInteraction(row,'edit'))
          buttons.push({text:train.active?'回到编辑':'恢复原训练方案',click:()=>session.sendAction({kind:'experiment_resume',revision:train.revision})});
-       if(showInteraction(row,'close'))buttons.push({text:'取消草稿',click:()=>session.sendAction({kind:'experiment_cancel',revision:train.revision})});
+       if(showInteraction(row,'close'))buttons.push({text:'关闭训练方案',click:()=>session.sendAction({kind:'experiment_cancel',revision:train.revision})});
      }
      if(row.kind==='draft'&&row.domain==='study'&&workflow?.study?.preview_pending&&row.revision===train?.revision&&showInteraction(row,'close')){
        const id=workflow.study.study_id;
-       buttons.push({text:'取消寻优预览',click:()=>session.sendAction({kind:'study_cancel',study_preview_id:id})});
+       buttons.push({text:'关闭寻优方案',click:()=>session.sendAction({kind:'study_cancel',study_preview_id:id})});
      }
      if(row.kind==='draft'&&row.domain==='inference'&&infer&&row.revision===infer.revision){
-       if(showInteraction(row,'edit'))buttons.push({text:'查看推理方案',click:()=>fill('查看推理方案')});
-       if(showInteraction(row,'close'))buttons.push({text:'取消推理草稿',click:()=>session.sendAction({kind:'inference_cancel',revision:infer.revision})});
+       if(showInteraction(row,'edit'))buttons.push({text:'查看推理方案',click:()=>onNavigate?.('inference')});
+       if(showInteraction(row,'close'))buttons.push({text:'关闭推理方案',click:()=>session.sendAction({kind:'inference_cancel',revision:infer.revision})});
      }
      if(row.domain==='sampling'&&onSampling&&!session.state.pending&&showInteraction(row,'edit'))buttons.push({text:'打开采样卡',click:onSampling});
      if(row.status==='closed'&&!buttons.length)continue;
@@ -68,11 +71,11 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
    buttons:[{text:'恢复原训练方案',click:()=>session.sendAction({kind:'experiment_resume',revision:train.revision})}]});
  if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${train.awaiting_edit||train.experiment_id?'已训练，等待修改':status(train.ready)}`,buttons:[
   {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume',revision:train.revision})},
-  {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel',revision:train.revision})}]});
- if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优',click:()=>session.sendAction({kind:'study_cancel',study_preview_id:workflow.study?.study_id})}]});
+  {text:'关闭训练方案',click:()=>session.sendAction({kind:'experiment_cancel',revision:train.revision})}]});
+ if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'关闭寻优方案',click:()=>session.sendAction({kind:'study_cancel',study_preview_id:workflow.study?.study_id})}]});
  if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,buttons:[
-  {text:'查看推理方案',click:()=>fill('查看推理方案')},
-  {text:'取消推理',click:()=>session.sendAction({kind:'inference_cancel',revision:infer.revision})}]});
+  {text:'查看推理方案',click:()=>onNavigate?.('inference')},
+  {text:'关闭推理方案',click:()=>session.sendAction({kind:'inference_cancel',revision:infer.revision})}]});
  if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',buttons:onSampling?[{text:'打开采样卡',click:onSampling}]:[]});
  if(csv?.pending)pending.push({label:`CSV 导入 · ${status(csv.ready)}`});
  }
@@ -83,15 +86,21 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
   <h4>{title}</h4><GuideActions items={items.filter(available)}
     disabled={disabled||!hasInput} fill={fill}/>
  </section>);
- const shortcuts=(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>;
+ const examples=actions.filter(item=>!item.destination);
+ const shortcuts=<>
+   <div className="guide-actions">{actions.filter((item,i)=>item.destination&&actions.findIndex(a=>a.destination===item.destination)===i).map(({label,destination})=>destination&&
+     <button type="button" key={label} disabled={disabled} onClick={()=>onNavigate?.(destination)}>
+       <span>{destination==='training'?'查看训练方案':destination==='inference'?'查看推理方案':destination==='study'?'查看寻优方案':label}</span>
+     </button>)}
+     {sampling&&!session.state.pending&&<button type="button" disabled={disabled} onClick={sampling}>{samplingLabel}</button>}
+   </div>
+   {!!examples.length&&<details><summary>填入示例</summary><GuideActions items={examples} disabled={disabled} fill={fill}/></details>}
+ </>;
  if(session.chatScope)return <section className="workflow-guide">
    <h3>如何修正轮廓</h3>
    <p>漏标时选「手绘补标」，沿目标描一圈。边界清晰的物体也可以逐点画多边形。</p>
    <p>可说“橡皮调到 8 像素”修边。删除自动选区时，点中目标后再确认。手画区域可圈选删除。</p>
    <p>修改先写入草稿。请确认修正后的轮廓再保存，批量保存会跳过已有标注。</p>
-   <h3>点一下填入对话框</h3>
-   <div className="work-actions">{['下一张','上一张','手绘补标','橡皮','删除区域','撤销','保存本图','核对并保存'].map(text=>
-     <button key={text} disabled={disabled} onClick={()=>fill(text)}>{text}</button>)}</div>
  </section>;
  return <div className="workflow-guide" data-stage={stage}>
   {session.content===lastFill?.prompt&&<div className="guide-fill-note" role="status">
@@ -102,16 +111,16 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
   {!view&&<ol className="guide-progress"  aria-label="工作进度">{steps.map(({label,status})=><li key={label} data-status={status}
     aria-current={status==='current'?'step':undefined}><span aria-hidden="true">{status==='done'?'✓':status==='current'?'●':'○'}</span>{label}</li>)}</ol>}
   <section className="guide-priority"><h3>下一步建议</h3><p className="guide-note">{advice}</p>
-    {inIntake && shortcuts ? <details key={intake.id+intake.stage} className="guide-shortcuts"><summary>快捷指令</summary>{shortcuts}</details> : shortcuts}
+    {inIntake?<details key={intake.id+intake.stage} className="guide-shortcuts"><summary>快捷操作</summary>{shortcuts}</details>:shortcuts}
   </section>
   {!!pending.length&&<section className="guide-pending"><h3>本对话进行中的方案与任务</h3>
     {pending.map(({label,buttons},index)=><div key={index+label}><span>{label}</span>
       {buttons&&<span>{buttons.map(({text,click})=><button key={text} type="button" disabled={disabled} onClick={click}>{text}</button>)}</span>}
     </div>)}
   </section>}
-  {editing&&<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>}
+  {editing&&<details className="guide-operators"><summary>当前阶段可用算子与模型 · 填入示例</summary>{groups}</details>}
   <details className="guide-operators"><summary>全部已支持算子与模型速查</summary>
-    <section className="guide-group"><h4>训练草稿、划分与寻优候选</h4>
+    <section className="guide-group"><h4>训练方案、划分与寻优候选</h4>
       {experimentGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
     </section>
     <section className="guide-group"><h4>任务进度与断线核实</h4>
@@ -123,7 +132,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     <section className="guide-group"><h4>工作台单图 · 预处理试算与配方草稿</h4>
       {imagePreviewGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
     </section>
-    <section className="guide-group"><h4>训练草稿与项目 CSV · 预处理试算与采用</h4>
+    <section className="guide-group"><h4>训练方案与项目 CSV · 预处理试算与采用</h4>
       {spectralPreviewGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
     </section>
     <section className="guide-group"><h4>SAM 自动标注</h4>

@@ -34,6 +34,52 @@ def wavelengths(axis, code='CSV_WAVELENGTH_REQUIRED'):
     raise DataError(code, '请使用已声明波长单位且至少有两个严格递增波段的 CSV；不会根据列名或位置猜测。')
 
 
+def spectrum(doc):
+    """Original numeric declarations, separate from the frozen nm axis and fitted pipeline."""
+    processing = doc.processing
+    steps = ([processing.b01] if processing.b01 else []) + processing.steps
+    return dict(doc.values.model_dump(include={'stage', 'quantity', 'unit', 'scale', 'offset'}),
+                wavelength_unit=doc.axis.wavelength_unit, processing=[s.operation.canonical_id for s in steps],
+                transform_fingerprint=processing.transform_fingerprint)
+
+
+def spectrum_label(values):
+    if not values:
+        return '未记录，无法核实'
+    labels = {'reflectance':'反射率', 'absorbance':'吸光度', 'dn':'DN', 'raw_dn':'原始 DN',
+              'intensity':'光强', 'transformed':'变换值', 'preprocessed':'已预处理', 'unknown':'未记录'}
+    parts = [labels.get(values['quantity'], values['quantity']), '阶段 ' + labels.get(values['stage'], values['stage']),
+             '数值单位 ' + (values['unit'] or '未记录'), '源波长单位 ' + values['wavelength_unit']]
+    if values['scale'] is not None:
+        parts.append(f"缩放 {values['scale']:g}，偏移 {values['offset']:g}")
+    if values['processing']:
+        parts.append('已有处理 ' + ' → '.join(values['processing']))
+    return ' · '.join(parts)
+
+
+def spectrum_conflict(expected, actual):
+    if not expected or not actual:
+        return ''
+    fields = {'quantity':'物理量', 'stage':'数值阶段', 'unit':'数值单位', 'scale':'缩放', 'offset':'偏移',
+              'processing':'处理步骤', 'transform_fingerprint':'处理参数'}
+    return '、'.join(label for key, label in fields.items() if expected[key] not in (None, 'unknown')
+                    and actual[key] not in (None, 'unknown') and expected[key] != actual[key])
+
+
+def training_spectra(document):
+    train = document['train'].get('spectrum')
+    if not train and not document.get('csv_selection'):
+        return []
+    lines = ['训练光谱 · ' + spectrum_label(train)]
+    if document.get('test'):
+        testing = document['test'].get('spectrum')
+        if testing != train or (document.get('csv_selection') or {}).get('test_table_id'):
+            lines.append('测试光谱 · ' + spectrum_label(testing))
+        if differences := spectrum_conflict(train, testing):
+            lines.append(f'⚠ 训练表与测试表的{differences}不一致。未自动转换，请更换测试表。')
+    return lines
+
+
 def confirmed_samples(rows):
     return rows.sample_mapping_status == 'user_confirmed' and all(rows.sample_ids)
 
@@ -116,6 +162,9 @@ def _freeze(dialogue, document, axis, splits, manifest):
         save_arrays(path, X=X, y=y, wavelengths_nm=axis, **({'groups': groups} if groups is not None else {}))
         ref = 'S'+str(len(sources)+1)
         document[role] = _archive_spec(ref, document['csv_selection']['group_kind'] if groups is not None else 'row')
+        source = manifest.get('test_source', manifest) if role == 'test' else manifest
+        if source.get('spectrum'):
+            document[role]['spectrum'] = source['spectrum']
         sources[ref] = str(path.resolve())
         fingerprints[role] = dict(ref=ref, sha256=sha256(path), snapshot=file_snapshot(path))
     document['axis'] = dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm')
@@ -126,7 +175,7 @@ def _freeze(dialogue, document, axis, splits, manifest):
     write_json(root/'manifest.json', {**manifest, 'project_id': project, 'wavelengths_nm': axis.tolist(),
                                      'axis_operations': document['csv_selection'].get('axis_operations', []),
                                      'classes': document['classes'], 'files': fingerprints})
-    document['csv_snapshot'] = dict(files=fingerprints, sha256=sha256(root/'manifest.json'))
+    document['csv_snapshot'] = dict(directory=root.name, files=fingerprints, sha256=sha256(root/'manifest.json'))
     from .sources import csv_snapshot
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
@@ -168,8 +217,7 @@ def _axis_rule(axis, rule):
 
 def _requested_steps(document, patch):
     from .conversation import edit_preprocessing
-    edit = patch.get('preprocessing_edit')
-    changes = patch.get('preprocessing_edits') or ([edit] if edit else [])
+    changes = patch.get('preprocessing_edits') or []
     return edit_preprocessing(document, changes) if changes else patch.get('preprocessing', document.get('preprocessing')) or []
 
 
@@ -186,6 +234,38 @@ def check_native_pipeline(document, patch):
                             '、'.join(['网格间隔（nm）', *missing]) + '。补齐后可在现有波长范围一起设置网格和全部预处理步骤。')
 
 
+def grid_method(document, grid):
+    operations = document['csv_selection'].get('axis_operations', [])
+    return grid.get('method') or next((op['method'] for op in reversed(operations) if op['kind'] == 'resample'), 'linear')
+
+
+def _axis_source(document, rule):
+    """A wider edit needs the frozen inputs, not a cropped subset or extrapolation."""
+    snapshot = document.get('csv_snapshot', {})
+    axis = document['wavelengths_nm']
+    if rule['start_nm'] < axis[0] or rule['stop_nm'] > axis[-1]:
+        key = 'before_crop' if rule['kind'] == 'crop' else 'original'
+        if source := snapshot.get(key):
+            return np.asarray(source['waves']), source['snapshot']
+    return np.asarray(axis), snapshot
+
+
+def snapshot_sources(dialogue, document, snapshot):
+    """Rebind only a pinned local snapshot of the same table and partition."""
+    root = dialogue.service.paths.exports/'csv-training'/str(UUID(snapshot['directory']))
+    paths = {item['ref']: str((root/(role+'.npz')).resolve())
+             for role, item in snapshot['files'].items() if role in ('train', 'test')}
+    manifest = _read_manifest(dict(document, csv_snapshot=snapshot), paths, verify_contents=True)
+    with connect_database(dialogue.database) as db:
+        projects.require_project(db, manifest['project_id'])
+        if projects.current(db) != manifest['project_id']:
+            raise projects.denied()
+    selection = document['csv_selection']
+    if any(manifest.get(key) != selection.get(key) for key in ('table_id', 'test_table_id')):
+        raise DataError('CSV_SNAPSHOT_CHANGED', '训练表或测试表不一致。')
+    return paths, manifest
+
+
 def preview_grid_pipeline(document, patch):
     """Validate a combined proposal on metadata alone, before freezing new CSV inputs."""
     from pydantic import ValidationError
@@ -193,8 +273,8 @@ def preview_grid_pipeline(document, patch):
     from .schema import SG
 
     rule = dict(patch['axis'], kind='resample')
-    rule['method'] = rule.get('method') or 'linear'
-    target, _ = _axis_rule(np.asarray(document['wavelengths_nm']), rule)
+    rule['method'] = grid_method(document, rule)
+    target, _ = _axis_rule(_axis_source(document, rule)[0], rule)
     axis = target
     for step in _requested_steps(document, patch):
         if step['op'] == 'savgol':
@@ -245,7 +325,7 @@ def _replay_spectra(X, operations):
     return X
 
 
-def _read_manifest(document, sources, *, training_only=False):
+def _read_manifest(document, sources, *, training_only=False, verify_contents=False):
     snapshot = document['csv_snapshot']
     roles = ('train',) if training_only else tuple(snapshot['files'])
     train = Path(sources[snapshot['files']['train']['ref']])
@@ -255,9 +335,14 @@ def _read_manifest(document, sources, *, training_only=False):
             raise ValueError
         manifest = read_json(path)
         for role in roles:
+            source_info = manifest.get('test_source', manifest) if role == 'test' else manifest
+            if document[role].get('spectrum') != source_info.get('spectrum'):
+                raise ValueError
             info = snapshot['files'][role]
             source = Path(sources[info['ref']])
             if source.parent != train.parent or info != manifest['files'][role] or file_snapshot(source) != info['snapshot']:
+                raise ValueError
+            if verify_contents and sha256(source) != info['sha256']:
                 raise ValueError
     except (OSError, KeyError, ValueError, DataError):
         raise DataError('CSV_SNAPSHOT_CHANGED', '训练用 CSV 冻结快照发生变化，请从项目 CSV 重新建立方案。') from None
@@ -406,14 +491,14 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         document.update(name=selection['table_name']+' PLSR',task_type='regression',target_name=safe_name(((data.evidence.get('provenance') or {}).get('mapping') or {}).get('target_column') or 'y'),
                         target_unit=data.metadata.targets.unit,additional_metrics=[])
         document['model']['kind']='plsr'
-    manifest = {**_identity(data), 'group_kind': kind}
+    manifest = {**_identity(data), 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
     splits = {'train': (data.X, _encode(data, classes), groups)}
     if test_fraction is not None:
         splits = _partition_table(dialogue, document, manifest, *splits['train'], test_fraction=test_fraction, seed=seed)
     elif test_table_id:
         test, test_axis = _checked(store, test_table_id)
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
-        manifest.update(test_table_id=test_table_id, test_source=_identity(test))
+        manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
         from .split_detail import table_split
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
@@ -494,7 +579,7 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
 
 
 def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
-              test_tail_per_class=None):
+              test_tail_per_class=None, expected_source=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
@@ -503,6 +588,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例、另一张测试表或每类末尾行数中的一种划分方式。')
     document = deepcopy(record['document'])
     selection, classes = document['csv_selection'], document['classes']
+    if expected_source and expected_source != (record['revision'], selection['table_id']):
+        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请从当前方案更换测试表。')
     manifest = _read_manifest(document, record['sources'])
     store = CsvStore(paths)
     data, full_axis = _checked(store, selection['table_id'])
@@ -521,7 +608,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     if test_tail_per_class is not None and (kind != 'row' or not classes):
         raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
     X, y = _replay_spectra(data.X, operations), _encode(data, classes)
-    manifest = {**identity, 'group_kind': kind}
+    manifest = {**identity, 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
     document['notes'] = GROUP_NAMES[kind]+'。'
     if document.get('test_usage') == 'none':
         document['test_usage'] = 'independent_test'
@@ -529,7 +616,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
         splits = dict(train=(X, y, groups), test=(_replay_spectra(test_X, operations), test_y, test_groups))
-        manifest.update(test_table_id=test_table_id, test_source=_identity(test))
+        manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
         from .split_detail import table_split
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
@@ -548,14 +635,19 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
 
 def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
     manifest = _read_manifest(document, sources)
-    axis = np.asarray(document['wavelengths_nm'])
+    current = document['csv_snapshot']
+    axis, snapshot = _axis_source(document, rule)
+    inputs = sources
+    if snapshot is not current:
+        inputs, manifest = snapshot_sources(dialogue, document, snapshot)
     target, columns = _axis_rule(axis, rule)
-    if awaiting_edit and rule['kind'] == 'crop' and np.array_equal(target, axis):
+    if np.array_equal(target, document['wavelengths_nm']) and (
+            rule['kind'] == 'crop' or rule['method'] == grid_method(document, {})):
         return sources
     splits = {}
     for role, item in manifest['files'].items():
-        path = Path(sources[item['ref']])
-        if sha256(path) != item['sha256']:
+        path = Path(inputs[item['ref']])
+        if snapshot is current and sha256(path) != item['sha256']:
             raise DataError('CSV_SNAPSHOT_CHANGED', '训练用 CSV 冻结快照已变化，请重新选表。')
         with np.load(path, allow_pickle=False) as archive:
             parts = _apply_rule(archive['X'], axis, target, columns, rule)
@@ -567,6 +659,13 @@ def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
     updated = deepcopy(document)
     updated['csv_selection']['axis_operations'] = [*previous, rule]
     references = _freeze(dialogue, updated, target, splits, manifest)
+    if current.get('directory'):
+        # Never chain nested snapshots. Changing the partition starts a new lineage in _freeze.
+        source = dict(waves=document['wavelengths_nm'],
+                      snapshot={k: current[k] for k in ('directory', 'files', 'sha256')})
+        updated['csv_snapshot']['original'] = current.get('original', source)
+        if rule['kind'] == 'crop':
+            updated['csv_snapshot']['before_crop'] = current.get('before_crop', source)
     document.update(updated)
     return references
 

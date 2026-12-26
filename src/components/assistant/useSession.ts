@@ -1,4 +1,5 @@
 import { displayName as recordName } from '../datasets/types';
+import { composeOutgoingMessage, type Attachment } from './chat-drop';
 import type { ChatScope } from './chat-annotation';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
@@ -29,6 +30,14 @@ function rememberSession(id: string | null) {
   catch { /* Backend session discovery remains available. */ }
 }
 
+type MessageDraft = {
+  text:string; files:Attachment[];
+  selection?:[number,number,'forward'|'backward'|'none'];
+};
+type ComposerBuffer = {draft:MessageDraft; unsent?:MessageDraft[]};
+const emptyMessage = ():MessageDraft => ({text:'',files:[]});
+const hasMessage = (draft:MessageDraft) => Boolean(draft.text || draft.files.length);
+
 const SESSION_PAGE_SIZE = 20;
 
 function summarize(detail: SessionDetail): SessionSummary {
@@ -56,7 +65,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onBatchOpen?(scope: BatchScope): void;
   onBatchReset?(): void;
   onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic'): void;
-  onAnnotationOverview?():void;
+  onAnnotationOverview?(automatic?:boolean):void;
   onPreviewCandidate?(cubeId: string, candidateRef: string): void;
   onDataChanged?(cubeIds: string[]): void;
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
@@ -68,17 +77,49 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     data: Editor; steps: Editor['steps']; name: string; axisId: string; recipeId: string;
   }>());
   const [inferenceEdits,setInferenceEdits] = useState<Record<string,import('./InferenceAdjustmentForm').InferenceEdit>>({});
-  const [content, updateContent] = useState('');
-  // Suggestions, retry drafts and history edits never arm a local command.
-  // Clear a prefilled draft before typing a command from scratch.
+  // A request retains its original buffer even while a different chat is visible.
+  const buffers = useRef(new Map<string,ComposerBuffer>());
+  const composer = useRef<ComposerBuffer>({draft:emptyMessage()});
+  const [,redraw] = useReducer(n=>n+1,0);
   const typedInput = useRef<string | null>('');
-  const setContent = useCallback((next: Parameters<typeof updateContent>[0]) => {
-    typedInput.current = next === '' ? '' : null;
-    updateContent(next);
-  }, []);
-  const editComposer = (text: string) => {
-    if (!text || typedInput.current !== null) typedInput.current = text;
-    updateContent(text);
+  const disarm = useCallback(()=>{typedInput.current=composer.current.draft.text?null:'';},[]);
+  function showComposer(project?:string, id?:string, adopt=false) {
+    const key=JSON.stringify([project,id]);
+    const buffer=adopt ? composer.current : buffers.current.get(key) ?? {draft:emptyMessage()};
+    if(adopt)buffers.current.delete(JSON.stringify([project,null]));
+    if(project)buffers.current.set(key,buffer);
+    composer.current=buffer;
+    disarm();
+    redraw();
+  }
+  const {draft,unsent}=composer.current;
+  const {text:content,files:pendingAttachments}=draft;
+  const attachmentsRef=useMemo(()=>({get current(){return composer.current.draft.files;}}),[]);
+  const replaceAttachments=useCallback((items:Attachment[])=>{
+    composer.current.draft.files=items;
+    redraw();
+  },[]);
+  const setContent=useCallback((next:string|((text:string)=>string))=>{
+    const current=composer.current.draft;
+    current.text=typeof next==='string'?next:next(current.text);
+    current.selection=undefined;
+    disarm();
+    redraw();
+  },[disarm]);
+  const editComposer=(text:string)=>{
+    if(!text||typedInput.current!==null)typedInput.current=text;
+    composer.current.draft.text=text;
+    redraw();
+  };
+  const restoreUnsent=()=>{
+    const buffer=composer.current;
+    if(!buffer.unsent?.length)return;
+    const previous=buffer.draft;
+    buffer.draft=buffer.unsent.shift()!;
+    if(hasMessage(previous))buffer.unsent.push(previous);
+    if(!buffer.unsent.length)buffer.unsent=undefined;
+    disarm();
+    redraw();
   };
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>('');
@@ -98,6 +139,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const inFlight = useRef(false);
   const epoch = useRef(0);
   const [active, setActive] = useState<SessionDetail | null>(null);
+  const [trainingPicker,setTrainingPicker]=useState(false);
   const [annotationLocked,setAnnotationLocked]=useState(false);
   const [chatScope,setChatScope] = useState<ChatScope>();
   const openChatScope = (scope?:ChatScope) => {
@@ -196,17 +238,19 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const loadMoreSessions=()=>sessionsCursor ? fetchSessions(sessionsCursor) : Promise.resolve(undefined);
 
   const ensureSession=async()=>{
+    const ticket=epoch.current;
     if (!projectRef.current) throw new Error('请先新建项目');
     if (sessionOperation.current) throw new Error('请等待会话切换或移除完成');
     if(restoringSession.current) await restoringSession.current;
+    if(!currentTicket(ticket))throw new Error('项目或会话已切换，请重新选择。');
     if(sessionId.current)return sessionId.current;
     if(creatingSession.current)return creatingSession.current;
-    const ticket=epoch.current;
     const creation=agent.createSession({scope:{kind:'global'},request_id:crypto.randomUUID(), ...(projectRef.current?{project_id:projectRef.current}:{})}).then(async created=>{
       if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
       await agent.activateSession(created.id);
       if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
       sessionId.current=created.id;
+      showComposer(projectRef.current,created.id,true);
       rememberSession(created.id);
       updateSessionRow(created.id,newSessionSummary(created));
       return created.id;
@@ -285,8 +329,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     setRecoveryFailed(false); setSyncError(null); setStopError(null); setStopping(false);
     stopRequested.current=false; stopInFlight.current=false; refreshing.current=false;
     sessionId.current=null; activeRef.current=null; setActive(null);
-    openChatScope();
-    dispatch({type:'reset'}); setContent(''); setBatchCards([]); setTaskCards([]);
+    openChatScope(); setTrainingPicker(false);
+    dispatch({type:'reset'}); showComposer(); setBatchCards([]); setTaskCards([]);
     callbacks.current.onBatchReset?.(); onWorkspaceChange?.({}); onSessionReset?.();
     historyRows.current=[]; localEntries.current=[]; setHistoryBefore(null);
     return ticket;
@@ -308,7 +352,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if(pending && detail.request?.status!=='running') {
         detail.request={request_id:pending.requestId,status:'running',events_complete:0,boot_id:detail.boot_id};
       }
-      sessionId.current=id; setSessionDetail(detail);
+      sessionId.current=id; showComposer(projectRef.current,id); setSessionDetail(detail);
       latestRequest.current = detail.request?.status==='running' ? detail.request.request_id : null;
       historyRows.current = page.events; setHistoryBefore(page.next_before); hydrate(detail, page.events);
       if (detail.canvas_focus?.cube_id) onWorkspaceChange?.(detail.canvas_focus);
@@ -344,7 +388,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return operation;
   }
   function endSessionChange(operation: symbol) {
-    if (sessionOperation.current===operation) sessionOperation.current=null;
+    if (sessionOperation.current===operation) {sessionOperation.current=null;redraw();}
   }
   const clearSessionsError = () => setSessionsError(null);
   const switchSession = async (id: string): Promise<boolean> => {
@@ -358,7 +402,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const createSession = async () => {
     if (!projectRef.current) return;
     const current=activeRef.current;
-    if (!state.busy && !inFlight.current && current && !current.regression_rebuild && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
+    if (!hasMessage(composer.current.draft) && !composer.current.unsent && !state.busy && !inFlight.current && current && !current.regression_rebuild && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
         !state.entries.length && !state.pending && (!current.workflow_state || current.workflow_state.stage==='empty')) return;
     const operation=beginSessionChange(true);
     if (!operation) return;
@@ -379,7 +423,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const openProject = async (id:string|null) => {
     clearSession(); rememberSession(null);
-    projectRef.current=id ?? ''; setProjectId(id ?? '');
+    projectRef.current=id ?? ''; setProjectId(id ?? ''); showComposer(id??undefined);
     setSessionRows([]); setSessionsCursor(null);
     const ticket=epoch.current;
     const [rows]=await Promise.all([refreshSessions(), onCatalogChanged?.(true)]);
@@ -463,7 +507,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const id = await createSession();
       if (!id || id !== sessionId.current || project !== projectRef.current) return;
     }
-    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}}, {preserveComposer:true});
+    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}});
   }
   const archiveSession = async (id: string): Promise<boolean> => {
     if (submitted.current.has(id) || sessionRows.current.some(row=>row.id===id && row.request?.status==='running') ||
@@ -532,7 +576,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   // A new engine invalidates transient cards, then restores the explicit last id.
   useEffect(() => {
     ++epoch.current;
-    openChatScope();
+    showComposer();
+    openChatScope(); setTrainingPicker(false);
     localEntries.current=[];
     pendingBand.current=null;setBandApplying(false);setBandRevision(undefined);
     latestRequest.current = null;
@@ -550,6 +595,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const listing=agent.listProjects().then(page=>{
       if(!currentTicket(ticket))return;
       setProjects(page.projects);setProjectId(page.current_project_id ?? '');projectRef.current=page.current_project_id ?? '';
+      showComposer(projectRef.current);
       if (!projectRef.current) rememberSession(null);
       return refreshSessions();
     });
@@ -699,14 +745,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     callbacks.current.onBatchOpen?.({ result: card.result, epoch: card.epoch, generation: card.generation });
   };
   const retryBatch = (card: BatchCard) => {
-    if (!isBatchActive(card) || state.busy || inFlight.current || !card.result?.batchRef) return false;
+    if (hasMessage(composer.current.draft) || !isBatchActive(card) || state.busy || inFlight.current || !card.result?.batchRef) return false;
     // The server restores the exact scope from the parent receipt. No version
     // id and no restated member list belong in a segmentation retry.
     setContent('仅重试本次范围的未就绪项：annotations.prepare_batch ' + JSON.stringify({
       retry_of: card.result.batchRef }));
     return true;
   };
-  const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void; fromComposer?: boolean } = {}) => {
+  const request = async (body: MessageBody, options: { fromComposer?: boolean } = {}) => {
     if (annotationLocked) {setSyncError('请先完成或取消画布中的操作。');return;}
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
@@ -745,7 +791,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     inFlight.current = true;
     stopRequested.current=false;setStopping(false);setStopError(null);
     const displayedInput='content' in body ? localInputLabel(body.content) : '';
-    if('content' in body && !options.preserveComposer)setContent('');
+    const owner=composer.current;
+    const outgoing=options.fromComposer?owner.draft:undefined;
+    let accepted=false;
+    if(outgoing){owner.draft=emptyMessage();disarm();redraw();}
     if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
     else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
     else if ('recover_request_id' in body) dispatch({type:'recover'});
@@ -766,6 +815,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             return false;
           }
         };
+        accepted=true;
         let answer:Awaited<ReturnType<typeof executeLocalCommand>>;
         try {answer=await executeLocalCommand(body.content, undefined, requestProject);}
         catch {
@@ -804,6 +854,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
         ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
+          if(['done','clarify','human_check','plan'].includes(event.event))accepted=true;
           if(epoch.current!==requestEpoch||callbacks.current.generation!==requestGeneration)return;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);
@@ -816,6 +867,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
+      accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event));
       if (callbacks.current.generation !== requestGeneration) return;
       if ('ui_action' in body && body.ui_action.kind === 'csv_import_confirm' && requestProject === projectRef.current) {
         for (const event of [...streamed,...result.events]) {
@@ -830,7 +882,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (epoch.current !== requestEpoch) return;
       const buffered=result.events;
       result.events=[...streamed,...buffered];
-      if(result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event)))options.onReply?.();
       if (catalogChanged(buffered)) catalogRefresh = onCatalogChanged?.();
       // Navigation refreshes only the selected cube's name. Finish the full
       // catalog reload first so that it cannot be replaced by that narrow read.
@@ -931,7 +982,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (epoch.current === requestEpoch) {
         if(error&&typeof error==='object'&&(error as {pre_execution?:boolean}).pre_execution){
           setRecoveryFailed(false);setStopError(null);
-          if('content' in body && !options.preserveComposer)setContent(draft=>draft||body.content);
           dispatch({type:'failed',detail:requestError(error),preExecution:true});
           return;
         }
@@ -942,12 +992,18 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           try { const detail=await agent.getSession(id);const page=await agent.getHistory(id);
             if(currentTicket(requestEpoch)&&sessionId.current===id&&detail.id===id&&page.session_id===id&&
                (!detail.project_id||detail.project_id===requestProject)&&(!callbacks.current.bootId||callbacks.current.bootId===detail.boot_id)){
+              accepted ||= page.events.some(event=>event.request_id===requestId&&['done','clarify','human_check','plan'].includes(event.kind));
               setSessionDetail(detail);setRecoveryFailed(false);historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);
             }
           } catch { /* Unknown remains unknown. A new send requires an explicit user action. */ }
         }
       }
     } finally {
+      if(outgoing&&!accepted){
+        if(hasMessage(owner.draft))(owner.unsent??=[]).push(outgoing);
+        else owner.draft=outgoing;
+        if(owner===composer.current){if(owner.draft===outgoing)disarm();redraw();}
+      }
       if(submittedId && submitted.current.get(submittedId)?.requestId===requestId) {
         submitted.current.delete(submittedId);
         if(epoch.current!==requestEpoch)void refreshBackground(submittedId);
@@ -1007,6 +1063,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         setSessionDetail(detail);
         if (method==='superpixels') onAnnotationOpen?.(cubeIds, method);
         else manualScope(cubeIds);
+        return true;
       }
     } catch (failure) { if (currentTicket(ticket)) setSyncError(requestError(failure)); }
   };
@@ -1052,8 +1109,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     else delete next[editKey];
     return next;
   });
-  return { inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    prepareSelection, editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
+  return { trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+    prepareSelection, editComposer, submitComposer: (text: string) => request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
@@ -1062,7 +1119,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
     recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
     editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
-    continueRequest:()=>recoveryId && request({recover_request_id:recoveryId},{preserveComposer:true}),
+    continueRequest:()=>recoveryId && request({recover_request_id:recoveryId}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
     readAutomatic, openAnnotationOverview:onAnnotationOverview, chatScope, openChatScope, annotationLocked, setAnnotationLocked,

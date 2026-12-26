@@ -33,6 +33,13 @@ def regression_metrics(y, prediction):
                 definition='continuous_v1; residual=prediction-truth; std ddof=0')
 
 
+def regression_text(score):
+    names = [('n','观测数'), ('r2','R²'), ('rmse','RMSE'), ('mae','MAE'), ('rpd','RPD'),
+             ('bias','Bias'), ('y_min','实测最小值'), ('y_max','实测最大值'), ('y_std','实测标准差')]
+    return '残差为预测减实测 · ' + ' · '.join(f'{label} {score[key]:.6g}' for key, label in names
+                                         if score.get(key) is not None)
+
+
 def regression_plots(folder,train,test,predictions):
     from matplotlib.figure import Figure
     from spectrumagent.storage import guard as storage
@@ -321,7 +328,7 @@ def confusion_table(score, classes, role):
     order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
     matrix = score['confusion']
     peak = max(1, max((value for row in matrix for value in row), default=1))
-    title = '训练集拟合' if role == 'train' else '测试集'
+    title = {'train':'训练集拟合', 'prediction':'新数据预测'}.get(role, '测试集')
     body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
             f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
             *(f'<th scope="col">{escape(names[i])}</th>' for i in order)]
@@ -387,6 +394,8 @@ def html_report(result, figures=()):
         if config['model']['kind']=='svr' and config['model']['kernel']=='rbf':
             body.append('<p>RBF SVR 无直接线性波段权重。</p>')
     body.append('<p style="white-space:pre-line">' + escape(split_check_text(result.get('split_checks'))) + '</p>')
+    from .csv_training import training_spectra
+    body.extend('<p>'+escape(line)+'</p>' for line in training_spectra(config))
     if saved := config.get('workspace_evidence'):
         audit = saved['audit']
         body.append(f"<p>工作台审计 · 映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组<br>"
@@ -422,11 +431,11 @@ def html_report(result, figures=()):
                              for label, item in ordered)
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
+        title = '训练集拟合' if role == 'train' else ('独立测试' if config['test_usage']=='independent_test' else '开发复现核验')
         if 'rmse' in score:
-            body.append(f'<h2>{role}</h2><p>'+ ' · '.join(f'{k.upper()} {score[k]}' for k in ('n','r2','rmse','mae','rpd','bias','y_min','y_max','y_std'))+'</p>')
+            body.append(f'<h2>{title}</h2><p>{regression_text(score)}</p>')
             body.append(f'<img src="{role}_input.png"><img src="{role}_processed.png">')
             continue
-        title = '训练集拟合' if role == 'train' else '测试集评价'
         body.append(f'<h2>{title}</h2><p>{score["correct"]}/{score["n"]}，准确率 {score["accuracy"]:.4%}</p>')
         body.append(class_metrics_table(score))
         body.append(confusion_table(score, config['classes'], role))

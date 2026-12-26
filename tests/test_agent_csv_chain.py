@@ -23,16 +23,19 @@ def test_ambiguous_or_invalid_partition_is_rejected(invalid):
         CsvTrainingPrepare(table_id=str(uuid4()), **invalid)
 
 
-def inference_project(csv_env, tmp_path, kind):
+def inference_project(csv_env, tmp_path, kind, **kwargs):
     from spectrumagent.experiments.csv_training import prepare_from_csv
     app, worker, caller = csv_env
     owner = caller.session_id
     app.state.agent_sessions.activate(owner)
     base = app.state.agent_tools.experiment_dialogue
-    table = publish(csv_env, tmp_path, kind=kind, group='source')
+    table = publish(csv_env, tmp_path, kind=kind, group='source', **kwargs)
     prepare_from_csv(base, worker.paths, owner, table, test_fraction=1/3, seed=0)
     turn = str(uuid4())
-    assert base.presented(owner, turn)['can_run']
+    review = base.presented(owner, turn)
+    assert review['can_run']
+    if kind == 'regression':
+        assert '准确率' not in review['plan'] and '混淆矩阵' not in review['plan']
     active = base._read(owner)
     task = base.tasks.submit_action(owner, str(uuid4()), revision=active['revision'], review_token=turn)
     archived = wait_task(base.tasks, owner, task['task_id'])
@@ -327,4 +330,212 @@ def test_agent_table_to_archived_prediction(csv_env, tmp_path, kind):
         assert {'result.json', 'config.json', 'sources.json', '0.csv'} <= set(archive.namelist())
         assert 'model.joblib' not in archive.namelist()
         assert archive.read('0.csv') == service.artifact(identifier, run_id, '0.csv').read_bytes()
-        assert json.loads(archive.read('result.json'))['run_id'] == run_id
+        result = json.loads(archive.read('result.json'))
+        assert result['run_id'] == run_id and 'metrics' not in result
+        assert result['task_type'] == kind
+        html = archive.read('report.html').decode()
+        assert '无匹配真值' in html and all(t not in html for t in ('准确率','RMSE','R²','混淆矩阵'))
+        assert ('连续回归' in html) == (kind=='regression')
+
+
+def test_archived_chat_prediction_and_exports_use_the_selected_model(csv_env, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent import projects
+    from spectrumagent.data import DataError
+    from test_project_results import client
+
+    app, original, base, model, table = inference_project(csv_env, tmp_path, 'classification')
+    _, _, _, newer, _ = inference_project(csv_env, tmp_path, 'regression')
+    assert model != newer
+    sessions = app.state.agent_sessions
+    sessions.archive(original)
+    project = csv_env[2].project_id
+    owner = sessions.create(project_id=project)['id']
+    sessions.activate(owner)
+    api = client(app)
+    detail = api.get(f'/api/v1/agent/projects/{project}/results/experiment/{model}').json()
+    assert detail['item']['session_archived'] and detail['data']['model']['model_id'] == model
+    root = f'/api/v1/agent/sessions/{owner}/experiment-history/{model}'
+    saved = api.get(root+'/result').json()
+    assert saved['metrics'] == detail['data']['metrics'] == base.service.get(model)['metrics']
+    html = api.get(root+'/export/report')
+    bundle = api.get(root+'/export/bundle')
+    assert html.status_code == bundle.status_code == 200
+    with ZipFile(BytesIO(bundle.content)) as z:
+        assert z.read('report.html') == html.content
+        assert json.loads(z.read('result.json'))['experiment_id'] == model
+        assert json.loads(z.read('metrics.json')) == saved['metrics']
+        assert z.read('config.json') == base.service.artifact(model, 'config.json').read_bytes()
+        assert 'model.joblib' not in z.namelist()
+
+    stub = ScriptedModel()
+
+    def send(payload, request=None):
+        events = list(stream(app, owner, {'ui_action':payload}, stub, request or str(uuid4())))
+        assert not stub.requests
+        return events
+
+    def tasks():
+        with connect_database(base.database) as db:
+            assert not db.execute("SELECT 1 FROM agent_session_request WHERE session_id=? AND input_kind='content'",(owner,)).fetchone()
+            return db.execute("SELECT run_id,model_id FROM experiment_inference_task WHERE session_id=?",(owner,)).fetchall()
+
+    choose = dict(kind='inference_from_csv',table_id=table,model_id=model)
+    events = send(choose)
+    card = json.loads(step(events, 'experiments.inference_presentation')['inference_card_json'])
+    snapshot = base.inference.read(owner)
+    assert snapshot['document'] == {'model_id':model,'input':{'kind':'csv','table_ids':[table]}}
+    assert card['ready'] and snapshot['revision'] == 1 and not snapshot['run_id'] and tasks() == []
+    assert json.loads(card['raw'])['模型 SHA-256'] == saved['model']['sha256']
+    for invalid in [dict(model_id=table), dict(table_id=model)]:
+        with pytest.raises(DataError):
+            base.inference.prepare_csv(owner, **{**dict(table_id=table,model_id=model), **invalid})
+        assert base.inference.read(owner) == snapshot
+    confirm = dict(kind='inference_confirm',revision=card['revision'],review_token=card['review_token'])
+    send({**confirm, 'revision':card['revision']+1})
+    assert tasks() == [] and base.inference.read(owner) == snapshot
+    request = str(uuid4())
+    run = step(send(confirm,request),'experiments.inference_run')['inference_run_id']
+    assert wait(base.inference.service,model,run)['status']=='succeeded'
+    send(confirm,request)
+    send(confirm)
+    assert tasks() == [(run,model)]
+    prediction = api.get(root+f'/inferences/{run}/export')
+    assert prediction.status_code == 200
+    with ZipFile(BytesIO(prediction.content)) as z:
+        result = json.loads(z.read('result.json'))
+        assert result['run_id'] == run and result['model_id'] == model
+        assert result['model_sha256'] == saved['model']['sha256']
+        assert json.loads(z.read('config.json'))['input']['table_ids'] == [table]
+        assert z.read('0.csv') == base.inference.service.artifact(model,run,'0.csv').read_bytes()
+    store = projects.Projects(base.database)
+    other = store.create('unrelated')['id']
+    store.select(other)
+    foreign = sessions.create(project_id=other)['id']
+    assert api.get(f'/api/v1/agent/sessions/{foreign}/experiment-history/{model}/export/report').status_code != 200
+    with pytest.raises(DataError):
+        base.inference.prepare_csv(foreign, table, model)
+    assert base.inference.read(foreign) is None
+
+
+@pytest.mark.parametrize('first', ['classification', 'regression'])
+def test_table_choice_and_truth(csv_env, tmp_path, first):
+    import numpy as np
+    second = 'regression' if first == 'classification' else 'classification'
+    def train(kind):
+        return inference_project(csv_env, tmp_path, kind, target_unit='g' if kind=='regression' else None)
+    app, owner, base, model, table = train(first)
+    def act(**payload):
+        script = ScriptedModel()
+        events = list(stream(app, owner, {'ui_action':payload}, script, str(uuid4())))
+        assert not script.requests
+        return events
+    def choose(table_id, **kwargs):
+        events = act(kind='inference_from_csv', table_id=table_id, **kwargs)
+        assert 'experiments.inference_run' not in steps(events)
+        assert 'experiments.inference_presentation' in steps(events), events[-1]
+        return json.loads(step(events, 'experiments.inference_presentation')['inference_card_json'])
+    assert choose(table)['ready']
+    assert base.inference.read(owner)['document']['model_id'] == model
+    act(kind='inference_cancel',revision=base.inference.read(owner)['revision'])
+    *_, other, _ = train(second)
+    card = choose(table)
+    assert not card['ready'] and 'model_id' not in base.inference.read(owner)['document']
+    choices = card['csv_input']['choices']['options']
+    assert [c['goal'] for c in choices] == ['判断样品类别','预测y（g）']
+    assert {c['model_id'] for c in choices} == {model, other}
+    assert all(c['score'].startswith('独立测试') for c in choices)
+    chosen = choose(table, model_id=model)
+    assert chosen['ready'] and chosen['csv_input']['model_id'] == model
+    wrong = publish(csv_env, tmp_path, seed=43, kind='none', quantity='absorbance')
+    rejected = choose(wrong)
+    assert not rejected['ready'] and not rejected['csv_input']['choices']['options']
+    assert '反射率' in rejected['todo'] and '吸光度' in str(rejected)
+    warning = choose(wrong, model_id=model)
+    assert '不一致' in str(warning['groups']) and '未自动转换' in str(warning['groups'])
+    assert base.inference.read(owner)['document']['input'] == dict(kind='csv',table_ids=[wrong])
+    with_truth = publish(csv_env, tmp_path, seed=77, kind=first, target_unit='g' if first=='regression' else None)
+    card = choose(with_truth, model_id=model)
+    assert card['ready'] and '有匹配真值' in str(card['groups'])
+    submitted = act(kind='inference_confirm',revision=card['revision'],review_token=card['review_token'])
+    run_id = step(submitted,'experiments.inference_run')['inference_run_id']
+    service = base.inference.service
+    assert wait(service, model, run_id)['status']=='succeeded'
+    assert service.prepare_report(model,run_id)['ready']
+    with ZipFile(BytesIO(service.export(model,run_id))) as z:
+        report = z.read('report.html').decode()
+        result = json.loads(z.read('result.json'))
+        rows = list(csv.DictReader(z.read('0.csv').decode('utf-8-sig').splitlines()))
+        scores = result['metrics']
+        assert scores['n']==len(rows)==48 and scores['purpose']=='prediction'
+        with np.load(BytesIO(z.read('0.npz'))) as data:
+            pred, truth = data['prediction'], data['truth']
+        if first=='regression':
+            assert '准确率' not in report and '混淆矩阵' not in report and '预测y（g）' in report
+            assert f'预测均值 {pred.mean():.6g} g' in report
+            assert scores['rmse']==pytest.approx(np.sqrt(np.mean((pred-truth)**2)))
+            assert [float(r['residual']) for r in rows]==pytest.approx(pred-truth)
+            assert all(r['target_unit']=='g' for r in rows)
+            assert 'residual' in z.read('predictions.csv').decode('utf-8-sig').splitlines()[0]
+        else:
+            assert '混淆矩阵' in report and 'RMSE' not in report
+            assert scores['accuracy']==pytest.approx(np.mean(pred==truth))
+            assert all(r['true_class']==result['classes'][str(truth[i])] for i,r in enumerate(rows))
+
+
+def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
+    from spectrumagent.experiments.csv_training import prepare_from_csv
+    app, worker, caller = csv_env
+    owner = caller.session_id
+    app.state.agent_sessions.activate(owner)
+    base = app.state.agent_tools.experiment_dialogue
+    train = publish(csv_env, tmp_path, group='source', unit='um')
+    test = publish(csv_env, tmp_path, group='source', seed=29, quantity='absorbance')
+    prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    old = base._read(owner)
+    view = base.presented(owner,str(uuid4()))
+    assert all(word in str(view) for word in ('反射率','吸光度','不一致','更换测试表'))
+    card = base.draft_presentation(owner,view,None)
+    assert card['csv_table_id']==train and card['csv_test_table_id']==test
+    assert '不一致' in card['draft_summary']
+    good = publish(csv_env,tmp_path,group='source',seed=78)
+    action = dict(kind='csv_start_training',table_id=train,test_table_id=good,revision=old['revision'])
+    events = list(stream(app,owner,{'ui_action':action},ScriptedModel(),str(uuid4())))
+    current = base._read(owner)
+    assert current['revision']==old['revision']+1, events[-1]
+    assert current['document']['csv_selection']['test_table_id']==good
+    assert current['document']['model']==old['document']['model']
+    assert current['document']['train']['spectrum']['wavelength_unit']=='um'
+    assert '不一致' not in step(events,'experiments.draft_presentation')['draft_summary']
+    list(stream(app,owner,{'ui_action':action},ScriptedModel(),str(uuid4())))
+    assert base._read(owner)['revision']==current['revision']
+
+
+def test_same_goal_models_and_spectral_evidence(csv_env,tmp_path):
+    from spectrumagent.experiments.csv_inference import matching_truth, model_conflict
+    from spectrumagent.experiments.csv_training import spectrum_conflict
+    from spectrumagent.experiments.schema import ExperimentConfig
+    from spectrumagent.project_results import training_name
+    app, owner, base, first, table = inference_project(csv_env,tmp_path,'regression',target_unit='g')
+    _, _, _, second, _ = inference_project(csv_env,tmp_path,'regression',target_unit='g',seed=90)
+    base.inference.prepare_csv(owner,table)
+    view = base.inference.presented(owner,str(uuid4()))
+    assert not view['ready']
+    options = view['presentation']['csv_input']['choices']['options']
+    assert {o['model_id'] for o in options} == {first,second}
+    assert all(o['kind']=='PLSR' and 'RMSE' in o['score'] and o['goal']=='预测y（g）' for o in options)
+    meta = base.service.archive.model_metadata(first)
+    values = meta['spectrum']
+    assert spectrum_conflict(values, dict(values,wavelength_unit='um')) == ''
+    assert '缩放' in spectrum_conflict(dict(values,scale=1), dict(values,scale=100))
+    assert '数值单位' in spectrum_conflict(dict(values,unit='%'),dict(values,unit='1'))
+    different = publish(csv_env,tmp_path,kind='regression',target_unit='mg',seed=120)
+    assert matching_truth(base.data_profiles.csv_store.read(different,cache=False),meta) is None
+    assert '重复变换' in model_conflict(dict(meta,preprocessing=[dict(op='absorbance')]),dict(values,quantity='absorbance'))
+    cfg = base.service.get(first)['config']
+    cfg['train']['spectrum'].update(stage='absorbance',quantity='absorbance')
+    cfg['preprocessing']=[dict(op='absorbance')]
+    with pytest.raises(ValidationError, match='已声明为吸光度'):
+        ExperimentConfig.model_validate_json(json.dumps(cfg))
+    assert [training_name(dict(task_type=k)) for k in ('classification','regression',None)] == [
+        '分类训练任务','回归训练任务','训练任务']

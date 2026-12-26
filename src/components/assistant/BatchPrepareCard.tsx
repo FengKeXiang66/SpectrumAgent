@@ -8,8 +8,8 @@ export function batchBusinessLabel(result: BatchResult | null): string {
     : '无法核验';
 }
 
-export default function BatchPrepareCard({ result, disabled, onOpen, onRetry }: {
-  result: BatchResult | null; disabled: boolean; onOpen(): void; onRetry(): boolean;
+export default function BatchPrepareCard({ result, disabled, hasDraft, onOpen, onRetry }: {
+  result: BatchResult | null; disabled: boolean; hasDraft?:boolean; onOpen(): void; onRetry(): boolean;
 }) {
   const [filled, setFilled] = useState(false);
   return <section className="batch-prepare-card" aria-label="批量分割结果">
@@ -35,8 +35,8 @@ export default function BatchPrepareCard({ result, disabled, onOpen, onRetry }: 
       </li>)}</ol>
     </> : <p role="alert">无法核验完整批次摘要，未开启标注入口。</p>}
     <button disabled={disabled || !result?.readyMembers.length} onClick={onOpen}>开始标注成功项</button>
-    <button disabled={disabled || !result?.batchRef || result.readyCount === result.memberCount}
-      onClick={() => { if (onRetry()) setFilled(true); }}>仅重试未就绪项</button>
+    <button disabled={disabled || hasDraft || !result?.batchRef || result.readyCount === result.memberCount}
+      onClick={() => { if (onRetry()) setFilled(true); }} title={hasDraft?'先处理当前输入和附件':undefined}>填入示例 · 仅重试未就绪项</button>
     {filled && <p role="status">重试请求已填入对话输入，尚未执行；请检查后发送。</p>}
     {disabled && <p>当前结果暂不可操作；新对话或引擎换代后旧回执不可继续使用。</p>}
   </section>;

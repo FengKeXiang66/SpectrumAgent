@@ -9,7 +9,7 @@ test('training picker preserves project order and only shows saved, usable class
   try {
     const {trainingImages,TrainingChoices,ImageRoles}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
     const {default:Welcome}=await server.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
-    const records=Array.from({length:8},(_,i)=>({id:String(i),display_name:'图'+i}));
+    const records=Array.from({length:8},(_,i)=>({id:String(i),display_name:'图'+i,workflow_status:'need_preprocess'}));
     const summaries=records.map(({id})=>({
       cube_id:id,status:'saved',available:true,folder:{id:'a',name:'红波旁'},
       directory:'原始数据/第一批',directory_ref:'f1',stamp:'v1',
@@ -22,6 +22,16 @@ test('training picker preserves project order and only shows saved, usable class
     summaries[5].available=false;
     summaries[6].needs_review=true;
     summaries[7].folder=null;
+    const {reviewScope}=await server.ssrLoadModule('/src/components/assistant/AutoChatResults.tsx');
+    const batch=Array.from({length:12},(_,i)=>({id:'cube-'+i,name:'same'}));
+    const rows=batch.map(({id},i)=>({cube_id:id,status:i<10?'saved':'pending',needs_review:i>=10}));
+    const scope=reviewScope(batch,rows.toReversed());
+    assert.deepEqual(scope.saved.map(r=>r.cube_id),batch.slice(0,10).map(i=>i.id));
+    assert.deepEqual(scope.review.map(r=>r.cube_id),['cube-10','cube-11']);
+    rows[0].dirty=true;
+    rows[11].status='failed';
+    assert.equal(reviewScope(batch,rows).saved.length,9);
+    assert.equal(reviewScope(batch,rows).failed.length,1);
     const images=trainingImages(records,summaries.reverse());
     assert.deepEqual(images.map(row=>row.id),['0','1','2']);
     const html=renderToStaticMarkup(createElement(TrainingChoices,{images,selected:new Set(['1','2'])}));

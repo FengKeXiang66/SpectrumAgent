@@ -96,8 +96,10 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     running: running.size > 0, runningInference: runningInference.size > 0 };
 }
 
-export type GuideAction = { label: string; prompt: string; badge?: '即填即用' | '可追问参数' };
+export type Destination='data'|'train'|'auto'|'manual'|'training'|'inference'|'study'|'result'|'prediction'|'task'|'models';
+export type GuideAction = { destination?:Destination; label: string; prompt: string; badge?: '即填即用' | '可追问参数' };
 const action = (label: string, prompt = label): GuideAction => ({ label, prompt });
+const link=(destination:Destination,label:string,prompt=label):GuideAction=>({destination,label,prompt});
 const operator = (label: string, prompt: string, asks = false): GuideAction =>
   ({ label, prompt, badge: asks ? '可追问参数' : '即填即用' });
 
@@ -180,19 +182,19 @@ type GuideRecord = Pick<CatalogRecord, 'id' | 'workflow_status'>;
 const guide = (stage: GuideStage, progress: number, note: string, ...actions: GuideAction[]): Guide =>
   ({ stage, progress, note, actions });
 const firstLine = (value: unknown) => typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0] : '';
-const listData = action('查看已导入的数据');
+const listData = link('data','查看已导入的数据');
 export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
-const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
-const annotate = action('预览自动标注', '开始自动标注');
-const manual = action('进入人工标注');
+const training = link('train','用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
+const annotate = link('auto','预览自动标注', '开始自动标注');
+const manual = link('manual','进入人工标注');
 export function isManualIntakeReply(reply:ChatEntry|undefined, intakeId?:string) {
   return !!intakeId && reply?.event==='done' && reply.data.data_intake?.id===intakeId &&
     reply.data.task_result==='needs_input' && !!reply.data.annotation_target_cube_ids?.length;
 }
 export function annotationPreview(facts?:AnnotationBrief|null) {
   if (facts?.expired || !facts?.selected && facts?.browsed!=null)
-    return action('预览整个导入批次', '自动标注当前导入批次');
-  return facts?.selected ? action(`预览已选 ${facts.selected} 张`, '处理刚才选择的数据') : annotate;
+    return link('auto','预览整个导入批次', '自动标注当前导入批次');
+  return facts?.selected ? link('auto',`预览已选 ${facts.selected} 张`, '处理刚才选择的数据') : annotate;
 }
 
 function annotationGuide(facts:AnnotationBrief):Guide {
@@ -203,7 +205,7 @@ function annotationGuide(facts:AnnotationBrief):Guide {
     return guide('awaiting_annotation',1,note);
   }
   if (facts.task && ['queued','running','canceling'].includes(facts.task.status))
-    return guide('awaiting_annotation',1,'可直接问自动标注进度，或要求停止当前自动标注。',action('查看任务进度'));
+    return guide('awaiting_annotation',1,'可直接问自动标注进度，或要求停止当前自动标注。',link('task','查看任务进度'));
   const scope = facts.expired || !facts.selected && facts.browsed!=null
     ? '请重新指定范围，或明确选择整个导入批次。'
     : facts.selected ? `已选 ${facts.selected} 张，预览时会核实可处理范围。`
@@ -213,7 +215,7 @@ function annotationGuide(facts:AnnotationBrief):Guide {
     : facts.label_count ? '已有 '+facts.label_count+' 个前景标签。自动标注前，请核对每张图对应的类别。'
     : '标签可稍后再建。可以说“按文件夹分类”或“创建标签：黄芪切片”。';
   return guide('awaiting_annotation',1,scope+hint,annotationPreview(facts),manual,
-    ...(facts.task?[action('查看本次自动标注结果')]:[]),listData,...(facts.saved?[training]:[]));
+    ...(facts.task?[link('task','查看本次自动标注结果')]:[]),listData,...(facts.saved?[training]:[]));
 }
 export const regressionStudy=operator('回归 Study 寻优','在训练集内比较 PLSR、SVR 与随机森林回归，按 CV RMSE 排名');
 export const regressionGroups = [...operatorGroups.slice(0,3),{title:'回归模型',actions:[
@@ -222,7 +224,7 @@ export const regressionGroups = [...operatorGroups.slice(0,3),{title:'回归模�
 ]}];
 
 const multistudy = operatorGroups[4].actions[0];
-const backToTraining = action('返回修改预处理与训练方案', '回到训练方案编辑');
+const backToTraining = link('training','返回修改预处理与训练方案', '回到训练方案编辑');
 
 function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string | undefined,
   entries: readonly ChatEntry[], tasks: GuideTaskStatuses, reviewed=false): Guide {
@@ -238,13 +240,13 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
       const inputs = action('补充推理数据目录', '推理数据目录为 ');
       const actions = [inputs];
       if (inference.envi) actions.push(action('重新探查前景', '探查前景'));
-      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, backToTraining, action('取消推理'));
+      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, backToTraining, link('inference','取消推理'));
     }
   }
   if (study?.event === 'step') {
     const { study_overview } = study.data.result_summary;
     return guide('study_preview', 3, firstLine(study_overview) || '请审阅当前寻优方案。',
-      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
+      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, link('study','取消寻优'));
   }
   if (draft?.event === 'step' && draft.data.tool === 'experiments.draft_presentation') {
     const { draft_ready, draft_todo, draft_revision, wavelength_label, study_folds } = draft.data.result_summary;
@@ -261,7 +263,7 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
         action('发起 Study 寻优', '用当前项目 CSV 的训练数据发起 Study 寻优'));
     }
     if (draft_ready === true) return reviewed || !!draft.data.result_summary.draft_review_token
-      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', ...(reviewed ? [action('确认执行训练','确认训练')] : [action('查看训练方案')]), tune)
+      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', ...(reviewed ? [link('training','确认执行训练','确认训练')] : [link('training','查看训练方案')]), tune)
       : guide('training_draft_incomplete', 2, '请重新审阅当前训练方案。', backToTraining);
     const suggestions: GuideAction[] = [];
     const wavelengthProposal = typeof wavelength_label === 'string' && typeof draft_revision === 'number';
@@ -275,14 +277,14 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     return guide('training_draft_incomplete', 2, todo || '请核对训练方案缺项。', ...suggestions);
   }
   if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
-    action('查询寻优结果'), action('采用最高分候选，先不要训练'), backToTraining);
+    link('result','查询寻优结果'), action('采用最高分候选，先不要训练'), backToTraining);
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
     action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
     backToTraining,
     action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
     action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
     action('基于归档实验数据寻优', '基于此数据寻优 ' + cards.experimentId),
-    action('使用已归档模型推理', '使用模型 ' + cards.modelId + ' 进行推理，数据目录为 '));
+    link('models','使用已归档模型推理', '使用模型 ' + cards.modelId + ' 进行推理，数据目录为 '));
   const receipt = intake?.event === 'done' ? intake.data.data_intake : undefined;
   if (receipt && ['choose_mode', 'need_images', 'need_annotations', 'review', 'labels'].includes(receipt.stage)) {
     const notes = {choose_mode:'请在对话卡中选择导入方式。', need_images:'请补充原图位置。',
@@ -295,14 +297,14 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
   const savedLabels = records.some(record => record.workflow_status === 'need_preprocess' || record.workflow_status === 'ready');
   if ((receipt?.ready_count ?? 0) > 0 || catalogPhase === 'ready' && savedLabels) {
     return guide('ready_for_training', 2, '本项目已有保存的标注。', training,
-      action('按名称挑选训练数据', '列出已导入数据，我按名称挑一部分建立分类训练方案'),
+      link('train','按名称挑选训练数据', '列出已导入数据，我按名称挑一部分建立分类训练方案'),
       ...(records.some(record => record.workflow_status === 'need_annotation') ? [annotate] : []));
   }
   if (receipt?.stage === 'imported' && receipt.imported_count > 0 && receipt.ready_count === 0) {
     return guide('awaiting_annotation', 1, '本次导入的数据尚未保存标注。', listData, annotate);
   }
   if (catalogPhase === 'ready' && !records.length) return guide('empty_project', 0, '项目目录中暂无已导入的数据。',
-    listData, action('导入数据目录', '导入数据目录 '));
+    listData, link('data','导入数据目录', '导入数据目录 '));
   if (catalogPhase === 'ready' && records.every(record => record.workflow_status === 'need_annotation')) {
     return guide('awaiting_annotation', 1, '已核对的数据尚未保存标注。', listData, annotate);
   }
@@ -331,21 +333,21 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'study_preview':
       return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
         ...(auth?.kind==='study' && study?.preview_pending && auth.review_token===study.study_id
-          && auth.revision===train?.revision ? [action(study.exploratory?'确认探索性寻优':'确认寻优')] : []),
-        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, action('取消寻优'));
+          && auth.revision===train?.revision ? [link('study',study.exploratory?'确认探索性寻优':'确认寻优')] : []),
+        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, link('study','取消寻优'));
     case 'study_completed':
       return guide('archived_result', 4, '原训练方案已停用。可恢复原方案或在寻优结果中采用有效候选，核对后再单独确认训练。',
-        action('查询寻优结果'), action('恢复原训练方案'));
+        link('result','查询寻优结果'), link('training','恢复原训练方案'));
     case 'experiment_archived':
       return guide('archived_result', 4, '归档实验 ' + id?.slice(0, 8) + ' 可供分析。',
         action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'), backToTraining,
         action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
         action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
         action('基于归档实验数据寻优', '基于此数据寻优 ' + id),
-        action('使用已归档模型推理', '使用模型 ' + id + ' 进行推理，数据目录为 '));
+        link('models','使用已归档模型推理', '使用模型 ' + id + ' 进行推理，数据目录为 '));
     case 'inference_completed':
       return guide('archived_result', 4, '推理已完成，可查看结果或继续调整训练方案。',
-        action('查看推理结果'), backToTraining);
+        link('prediction','查看推理结果'), backToTraining);
     case 'inference_draft_ready':
     case 'inference_draft_incomplete': {
       const inputs = action('补充推理数据目录', '推理数据目录为 ');
@@ -353,16 +355,16 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
       return guide('inference_draft', 4, ready ? '请审阅推理方案，确认后开始推理。' : '请补充推理输入或筛选参数。',
         ...(ready && inference?.active && inference.ready && inference.run_status==='idle'
             && auth?.kind==='inference' && auth.revision===inference.revision
-            && !!auth.review_token && auth.review_token===inference.review_token ? [action('确认推理')] : []),
+            && !!auth.review_token && auth.review_token===inference.review_token ? [link('inference','确认推理')] : []),
         inputs,
-        ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, action('取消推理'));
+        ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, link('inference','取消推理'));
     }
     case 'training_draft_ready':
     case 'training_draft_incomplete': {
       if (train?.active && (train.awaiting_edit || train.experiment_id) && train.run_status==='idle') {
         const actions = train.experiment_id
-          ? [action('查看原实验结果', '查看实验 '+train.experiment_id+' 的结果'), action('查看训练方案')]
-          : [action('查看训练方案')];
+          ? [link('result','查看原实验结果', '查看实验 '+train.experiment_id+' 的结果'), link('training','查看训练方案')]
+          : [link('training','查看训练方案')];
         return guide(stage, 2, '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案后再确认训练。', ...actions);
       }
       // Keep revision-specific wavelength and fold suggestions when their card is still visible.
@@ -373,7 +375,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
           (!train.ready || (!!train.review_token && entry.data.result_summary.draft_review_token===train.review_token)))
         return deriveLegacyStage(records, phase, [entry], {}, !!trainingReady);
       if (stage==='training_draft_ready' && trainingReady)
-        return guide(stage,2,'请在当前对话核对训练方案。',action('确认执行训练','确认训练'),backToTraining);
+        return guide(stage,2,'请在当前对话核对训练方案。',link('training','确认执行训练','确认训练'),backToTraining);
       if (stage === 'training_draft_ready')
         return guide(stage, 2, '请重新打开当前训练方案，核对后再确认。', backToTraining);
       if (train?.needs_test && train.input_kind === 'csv')
@@ -431,18 +433,18 @@ export function workflowGuide({ projectId, records, catalogPhase, state, active 
       : rows.length>1 ? '可分别处理下列方案和任务，也可继续提问。' : rows[0]?.note;
     const suggestions:GuideAction[]=[];
     if (showInteraction(objectFor(view,'training','draft',snapshot.training_draft?.revision),'edit')) {
-      suggestions.push(action('查看训练方案'));
+      suggestions.push(link('training','查看训练方案'));
       if(stage.stage==='training_draft_incomplete')
         suggestions.push(...stage.actions.filter(item=>item!==backToTraining&&item.label!=='查看训练方案'));
     }
     if (showInteraction(objectFor(view,'inference','draft',snapshot.inference?.revision),'edit'))
-      suggestions.push(action('查看推理方案'));
+      suggestions.push(link('inference','查看推理方案'));
     if (showInteraction(objectFor(view,'study','draft',snapshot.training_draft?.revision),'edit'))
       suggestions.push(action('调整寻优参数','调整寻优方案，'));
     if (view.objects.some(row=>row.domain==='study'&&showInteraction(row,'result')))
-      suggestions.push(action('查询寻优结果'));
+      suggestions.push(link('result','查询寻优结果'));
     if (view.objects.some(row=>row.domain==='inference'&&showInteraction(row,'result')))
-      suggestions.push(action('查看推理结果'));
+      suggestions.push(link('prediction','查看推理结果'));
     if (!rows.length) {
       if (stage.stage==='archived_result' && snapshot.stage==='experiment_archived')
         suggestions.push(...stage.actions.filter(item=>item!==backToTraining));

@@ -1,5 +1,6 @@
 import type { SendAction } from './ui-actions';
 import { createContext, useContext, useEffect, useState } from 'react';
+import PredictionPicker from './PredictionPicker';
 import type { ChatEntry } from './sse';
 import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
@@ -18,7 +19,7 @@ const scoreNotes:Record<string,string>={
 };
 const units:Record<string,string>={region:'标注区域',center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
-type ResultProps = Reference & {bandsDisabled?:boolean;sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
+type ResultProps = Reference & {bandsDisabled?:boolean;sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;ensureSession?:()=>Promise<string>;onPredict?:SendAction;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps & {name:string}) {
   const [image,setImage]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
@@ -29,7 +30,7 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
     return()=>{active=false;};
   },[sessionId,taskId,experimentId,name,enabled,retry,projectId]);
   const alt=name==='regression_scatter.png'?'实测与预测散点图':name==='regression_residuals.png'?'残差图':name==='wavelength_importance.png'?'关键波段权重图':
-    name.includes('processed')?'各类别处理后均值与标准差曲线':'各类别输入均值与标准差曲线';
+    name.includes('processed')?'处理后均值与标准差曲线':'输入均值与标准差曲线';
   return error?<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取曲线</button></p>
     :image?<img className="experiment-plot" alt={alt} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
 }
@@ -38,7 +39,7 @@ export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}
   const roles = (['train','test'] as const).filter(role => !!metrics[role]);
   return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
     <thead><tr>{['数据','观测数','R² ↑','RMSE ↓','MAE ↓','RPD ↑','Bias（越近 0 越好）'].map(label=><th key={label}>{label}</th>)}</tr></thead>
-    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练':'测试'}</th>
+    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练集拟合':row.purpose==='independent_test'?'独立测试':row.purpose==='development_regression'?'开发复现核验':'测试'}</th>
       <td>{row.n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
         <td key={k}>{row[k]?.toFixed(4)??'—'}</td>)}</tr>;})}</tbody></table></div>;
 }
@@ -91,16 +92,20 @@ export function sampleEvaluationRevisions(entries: readonly ChatEntry[]) {
   return revisions;
 }
 
-export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,bandsDisabled,onInfer,onAction,onInferenceView}:ResultProps) {
+export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,bandsDisabled,ensureSession,onPredict,onAction,onInferenceView}:ResultProps) {
   const [result,setResult]=useState<ExperimentResult|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [role,setRole]=useState<'train'|'test'>('test'),[stage,setStage]=useState<'input'|'processed'>('input');
+  const [choosing,setChoosing]=useState(false);
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
   useEffect(()=>{
-    let active=true;setResult(null);setError('');
+    let active=true;setResult(null);setError('');setChoosing(false);
     if(!enabled)return;
     const read=projectId&&experimentId?(retry===0&&initialResult?Promise.resolve(initialResult):projectResults.detail(projectId,{kind:'experiment',id:experimentId}).then(v=>v.data as ExperimentResult)):
       experimentId!==undefined?agent.archivedExperimentResult(sessionId,experimentId):agent.experimentResult(sessionId,taskId);
-    if(enabled)void read.then(value=>{if(active)setResult(value);})
+    void read.then(value=>{
+      if((experimentId!==undefined&&value.experiment_id!==experimentId)||value.model.experiment_id!==value.experiment_id)throw Error('实验身份不一致');
+      if(active)setResult(value);
+    })
       .catch(()=>{if(active)setError('结果读取失败或产物校验未通过，未显示未经核验的数据。');});
     return()=>{active=false;};
   },[sessionId,taskId,experimentId,enabled,retry,projectId,initialResult]);
@@ -126,7 +131,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       const path=await save({title:kind==='report'?'保存可独立打开的HTML报告':'保存报告与指标包',
         defaultPath:`experiment-${result.experiment_id.slice(0,8)}.${extension}`,filters:[{name:extension.toUpperCase(),extensions:[extension]}]});
       if(!path)return;
-      const saved=await (experimentId!==undefined?agent.archivedExperimentExport(sessionId,experimentId,kind,path):agent.experimentExport(sessionId,taskId,kind,path));
+      const owner=ensureSession?await ensureSession():sessionId;
+      const saved=await agent.archivedExperimentExport(owner,result.experiment_id,kind,path);
       setMessage(saved.saved?`已保存，${saved.bytes} 字节。HTML可用浏览器打开；导出文件在退出应用后仍保留。`:'未保存文件。');
     } catch(e){setMessage(e&&typeof e==='object'&&'detail' in e?String(e.detail):'导出失败，服务器产物保留，请选择新的文件名后重试。');}
     finally{setSaving(false);}
@@ -134,6 +140,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   if(error)return <p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取结果</button></p>;
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
   const reference=experimentId!==undefined?{experimentId,projectId}:{taskId};
+  const predict=onPredict??onAction;
   const regression=result.task_type==='regression';
   const hasTest=!!result.metrics.test;
   const activeRole:'train'|'test'=hasTest?role:'train';
@@ -145,8 +152,23 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     : ['regression_scatter','regression_residuals','train_input','train_processed'];
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · {hasTest?'训练与测试结果':'仅训练拟合定型结果'}</h4>
+    <p>{result.model.goal} · 输入光谱 {result.model.spectrum_label??'未记录'}</p>
     <p>实验 {result.experiment_id.slice(0,8)}。下列数值直接读取已保存产物，不重新训练。</p>
     <p>实验与对应模型已自动归档，退出再打开后可从“历史实验与归档模型”找回。</p>
+    <div className="work-actions">
+      {predict&&<button type="button" className="draft-primary" aria-expanded={choosing} disabled={!enabled||bandsDisabled}
+        onClick={()=>setChoosing(open=>!open)}>用此模型预测新数据</button>}
+      {predict&&!!result.reserved_image_count&&<button disabled={!enabled||bandsDisabled}
+        onClick={()=>predict({kind:'inference_from_reserve',experiment_id:result.experiment_id})}>
+        用预留的 {result.reserved_image_count} 张图片建推理方案</button>}
+      {predict&&result.model_holdout_available&&<button disabled={!enabled||bandsDisabled}
+        onClick={()=>predict({kind:'inference_from_holdout',model_id:result.model.model_id})}>预测空间留出区域</button>}
+      <button disabled={!enabled||saving} onClick={()=>void save('report')}>导出 HTML 报告</button>
+      <button disabled={!enabled||saving} onClick={()=>void save('bundle')} title="含报告、指标、曲线、配置和来源记录，不含模型、逐样本预测和原始数据">导出报告与指标包（ZIP）</button>
+    </div>
+    {message&&<p role="status">{message}</p>}
+    {predict&&choosing&&<PredictionPicker key={result.model.model_id} result={result}
+      disabled={!enabled||!!bandsDisabled} onClose={()=>setChoosing(false)} send={predict}/>}
     {!hasTest&&<p className="experiment-note">本次实验未设留出测试集，仅展示训练集拟合指标与归档模型；模型可直接用于推理。</p>}
     <p className="experiment-note" style={{whiteSpace:'pre-line'}}>{result.split_check_text}</p>
     {result.split_warning&&<p className="agent-error" role="alert" style={{border:'2px solid',padding:'0.6rem',fontWeight:'bold'}}>{result.split_warning}</p>}
@@ -195,17 +217,9 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <p>图例编号：{Object.entries(result.classes).sort((a,b)=>compareClasses(a[1],b[1])).map(([id,name])=>`${id}=${name}`).join('，')}</p>
     </>}
     <WavelengthImportance onAction={onAction} bandsDisabled={bandsDisabled} sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
-    {!projectId&&<><button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
-    <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
-    <p>导出包包含报告、指标、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}
-    <div role="group" aria-label="后续操作">
-      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
-        <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}
-      {onAction&&!!result.reserved_image_count&&<button disabled={!enabled||bandsDisabled}
-        onClick={()=>onAction({kind:'inference_from_reserve',experiment_id:result.experiment_id})}>
-        用预留的 {result.reserved_image_count} 张图片建推理方案</button>}
-      {onInfer&&<button disabled={!enabled} onClick={()=>onInfer(result.model.model_id)}>使用此模型推理</button>}
-    </div>
-    {message&&<p role="status">{message}</p>}
+    {onAction&&<div role="group" aria-label="后续操作">
+      <button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
+      <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button>
+    </div>}
   </section>;
 }

@@ -15,14 +15,42 @@ from spectrumagent.experiments.study import group_kind
 from spectrumagent.experiments.workspace_training import prepare
 from spectrumagent import projects
 from test_data_intake import source, session
-from test_experiment_study import chat, until
+from test_experiment_study import until
+
+
+def adopt_best(app, sid):
+    study = app.state.agent_tools.experiment_dialogue.study
+    identifier = study.latest(sid)['study_id']
+    saved = study.result(sid, identifier)
+    return chat(app, sid, '采用最高分候选新建正式训练', tool('experiments.study_adopt', {
+        'study_id': identifier, 'candidate_id': saved['best']}))
+
+
+def request(app, sid, model, **body):
+    from test_single_loop_agent import journaled
+    return journaled(app, sid, body, model)
+
+
+def chat(app, sid, text, *replies):
+    return request(app, sid, ScriptedModel(*replies), content=text)
+
+
+def confirm_study(app, sid):
+    preview = app.state.agent_tools.experiment_dialogue.study.draft_summary(sid)
+    return request(app, sid, ScriptedModel(), ui_action=dict(
+        kind='study_confirm', study_preview_id=preview['study_preview_id']))
+
+
+def confirm_training(app, sid):
+    plan = app.state.agent_tools.experiment_dialogue._read(sid)
+    return request(app, sid, ScriptedModel(), ui_action=dict(
+        kind='experiment_confirm', revision=plan['revision'], review_token=plan['review_turn']))
 
 
 def imported(app, tmp_path, count=6, *, prepare_training=True):
     images, annotations = source(tmp_path, count)
     owner, send = session(app)
-    # Training starts from confirmed project labels. Live planning and confirmation
-    # require an active session and a user event, outside this offline fixture.
+    # Intake is local. Training uses a journaled request with the live session binding.
     database = app.state.experiments.paths.database
     with connect_database(database) as db:
         project = projects.current(db)
@@ -34,12 +62,15 @@ def imported(app, tmp_path, count=6, *, prepare_training=True):
     send(f'标注 "{annotations}"')
     reply, _ = send(f'使用已配对标注 {intake}')
     if prepare_training:
-        send('接下来对数据进行预处理')
+        events = chat(app, owner, '用刚才导入的已标注原图建立训练方案',
+                      tool('experiments.workspace_training_prepare', {'expected_count': count}))
+        assert any(k == 'step' and row['tool'] == 'experiments.workspace_training_prepare'
+                   and row['status'] == 'ok' for k, row in events), events
     return owner, app.state.agent_tools.experiment_dialogue, send
 
 
 def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application, tmp_path, monkeypatch):
-    sid, base, send = imported(application, tmp_path, 15, prepare_training=False)
+    sid, base, _ = imported(application, tmp_path, 15, prepare_training=False)
     registry = application.state.dataset_registry
     catalog = registry.catalog()['datasets']
     names = [f'PE_{index:02}' for index in range(1, 9)] + [f'PP_{index:02}' for index in range(1, 8)]
@@ -53,12 +84,6 @@ def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application,
         return {'datasets': (preceding+rows)[offset:offset+limit], 'total':145}
 
     monkeypatch.setattr(registry, 'catalog', paged_catalog)
-    send('用 D131–D142 的已标注图新建训练方案')
-    assert pages == [0, 100]
-    assert [row['cube_id'] for row in base._read(sid)['document']['workspace_selection']] == desired
-    send('用 D131-D142 的已标注图新建训练方案')
-    assert pages == [0, 100, 0, 100]
-    assert [row['cube_id'] for row in base._read(sid)['document']['workspace_selection']] == desired
 
     def choose(messages):
         page = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
@@ -67,13 +92,20 @@ def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application,
         return tool('experiments.workspace_training_prepare',
                     {'cube_ids': [page[f'dataset_{i}_ref'] for i in range(131, 143)], 'no_defaults': True})
 
-    model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('datasets.list', {'offset':100}), choose)
-    events = list(machine_for(application, sid, model).message(content='用 PE_01 到 PP_04 这 12 张已标注图新建训练方案'))
+    model = ScriptedModel(tool('datasets.list', {'offset':100}), choose)
+    events = request(application, sid, model, content='用 D131–D142（PE_01 到 PP_04）这 12 张已标注图新建训练方案')
     assert events[-1][0] == 'clarify' and pages[-1] == 100, events
     local = next(row['result_summary'] for event, row in events if event == 'step' and row['tool'] == 'datasets.list')
     assert local['dataset_142_workflow_status'] == 'need_preprocess'
     result = base._read(sid)['document']
     assert [row['cube_id'] for row in result['workspace_selection']] == desired and not result['model']
+    # The second request cannot silently replace the selection or enable a new preparation.
+    from spectrumagent.agent.llm import ChatResult
+    repeat = ScriptedModel(ChatResult(content='这批原图已有方案。', finish_reason='stop'))
+    before = base._read(sid)
+    request(application, sid, repeat, content='用 D131-D142 的已标注图新建训练方案')
+    assert 'experiments.workspace_training_prepare' not in {t['function']['name'] for t in repeat.requests[0][1]}
+    assert base._read(sid) == before
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
 
 
@@ -156,7 +188,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert 'test' not in dialogue._read(owner)['document']
     # Explicit numbered split persists and keeps all training classes.
     model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [2,4]}))
-    events = list(machine_for(application, owner, model).message(content='2、4测试，其他用来训练'))
+    events = request(application, owner, model, content='2、4测试，其他用来训练')
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok' for kind,data in events),events
     assert not any(kind=='step' and data['tool']=='experiments.group_split' for kind,data in events)
     draft = next(json.loads(m['content'])['experiment_draft'] for m in model.requests[0][0]
@@ -170,7 +202,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert len(record['document']['test']['members']) == 2
     assert dialogue.view(owner)['can_run']
     model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [6]}))
-    events = list(machine_for(application, owner, model).message(content='每类最后一张当测试'))
+    events = request(application, owner, model, content='每类最后一张当测试')
     assert events[-1][0]=='clarify'
     current = dialogue.workspace_selection(owner)
     assert [item['number'] for item in current if item['role']=='test'] == [6]
@@ -195,18 +227,17 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
         scoped.setattr(np, 'load', no_test)
         model = ScriptedModel(enable_kit('experiment', 'study'),
                               tool('experiments.study_prepare', {'folds': 2, 'components_min': 1, 'components_max': 2}))
-        events = list(machine_for(application, owner, model).message(content='发起寻优，折数 2，潜变量 1-2'))
+        events = request(application, owner, model, content='发起寻优，折数 2，潜变量 1-2')
         assert '确认探索性寻优' in events[-1][1]['question'], events
-        chat(application, owner, '确认探索性寻优')
+        confirm_study(application, owner)
         identifier = dialogue.study.latest(owner)['study_id']
         result = until(dialogue.study, owner, identifier)
         assert result['status'] == 'succeeded', result
-    adoption = chat(application, owner, '采用最高分候选新建正式训练',
-                    enable_kit('experiment', 'study'), tool('experiments.study_adopt', {}))
+    adoption = adopt_best(application, owner)
     assert any(k=='step' and v.get('tool')=='experiments.study_adopt' and v.get('status')=='ok'
                for k,v in adoption),adoption
     assert dialogue.tasks.latest(owner) is None
-    events = chat(application, owner, '确认执行')
+    events = confirm_training(application, owner)
     assert dialogue.tasks.latest(owner), events
     state = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert state['status'] == 'succeeded', json.dumps(state, ensure_ascii=False)
@@ -214,6 +245,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     saved_config = dialogue.service.folder(archived) / 'config.json'
     before = saved_config.read_bytes()
     resume = AgentStore(dialogue.database).create_session()['id']
+    application.state.agent_sessions.activate(resume)
     chat(application, resume, '打开归档实验', enable_kit('results'),
          tool('experiments.history_select', {'experiment_id': archived}))
     assert not (dialogue._read(resume) or {}).get('document')
@@ -243,11 +275,16 @@ def test_manual(application, tmp_path):
         sessions.edit(cube, mask, action='confirm', label_id=labels[cubes.index(cube)])
     sessions.save(cubes[0])
     dialogue = application.state.agent_tools.experiment_dialogue
-    reply, _ = send('标注完成了')
-    assert '两个不同的已标注前景类' in reply['content'] and '仍有 1 张未保存' in reply['content']
-    events = chat(application, owner, '发起寻优', enable_kit('experiment', 'inputs'),
+    from spectrumagent.agent.training_handoff import inspect
+    def assessment():
+        with connect_database(dialogue.database) as db:
+            return inspect(db, machine_for(application, owner, ScriptedModel()).tools, project, '')
+    incomplete = assessment()
+    assert not incomplete.ready and incomplete.summary['annotated_count'] == incomplete.summary['class_count'] == 1
+    assert '1 张未保存' in incomplete.answer
+    events = chat(application, owner, '用这两张原图准备训练方案',
                   tool('experiments.workspace_training_prepare', {}))
-    assert '至少需要两个' in events[-1][1]['detail'], events
+    assert '未保存' in str(events), events
     # Binding the experiment kit can initialize an empty, inactive source record.
     record = dialogue._read(owner)
     assert not record or (not record['active'] and record['revision'] == 0
@@ -258,10 +295,8 @@ def test_manual(application, tmp_path):
         other = np.zeros((8,8), bool); other[5:7, 5:7] = True
         sessions.edit(cube, other, action='confirm', label_id=labels[cubes.index(cube)])
         sessions.save(cube)
-    for text in ('我已经对数据标注完毕', '标注完成了', '标完了', '已经标好了'):
-        reply, _ = send(text)
-        assert reply['data_intake']['ready_count'] == 2
-    chat(application, owner, '预处理用默认的', enable_kit('experiment', 'inputs'),
+    assert assessment().ready and assessment().summary['annotated_count'] == 2
+    chat(application, owner, '用工作台图片建训练方案，预处理用默认的',
          tool('experiments.workspace_training_prepare', {}))
     dialogue = application.state.agent_tools.experiment_dialogue
     assert dialogue.view(owner)['can_study']
@@ -298,7 +333,7 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     sid, dialogue, _ = imported(application, tmp_path, count=2)
     application.state.agent_sessions.activate(sid)
     model = ScriptedModel(tool('experiments.workspace_split', {'region_test_fraction': .2}))
-    events = list(machine_for(application, sid, model).message(content='请按每张图内标注区域固定留出20%测试'))
+    events = request(application, sid, model, content='请按每张图内标注区域固定留出20%测试')
     assert len(model.requests) == 1
     names = {t['function']['name'] for t in model.requests[0][1]}
     assert 'experiments.workspace_split' in names and 'dialogue.delegate' not in names
@@ -341,20 +376,19 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     assert dialogue._read(sid)['document']['train'] == record['document']['train']
     model = ScriptedModel(enable_kit('experiment', 'study'),
                           tool('experiments.study_prepare', {'folds':2, 'components_min':1, 'components_max':2}))
-    events = list(machine_for(application, sid, model).message(content='准备两折寻优'))
+    events = request(application, sid, model, content='准备两折寻优')
     assert '确认探索性寻优' in events[-1][1].get('question',''), events
     assert not dialogue.tasks.latest(sid)
-    chat(application, sid, '确认探索性寻优')
+    confirm_study(application, sid)
     job = dialogue.study.latest(sid)
     result = until(dialogue.study, sid, job['study_id'])
     assert result['status'] == 'succeeded', result
-    adoption = chat(application, sid, '采用最高分候选新建正式训练',
-                    enable_kit('experiment', 'study'), tool('experiments.study_adopt', {}))
+    adoption = adopt_best(application, sid)
     assert any(k == 'step' and v['tool'] == 'experiments.study_adopt' and v['status'] == 'ok'
                for k, v in adoption), adoption
     assert dialogue._read(sid)['document']['test'] == record['document']['test']
     assert not dialogue.tasks.latest(sid)
-    events = chat(application, sid, '确认训练')
+    events = confirm_training(application, sid)
     assert dialogue.tasks.latest(sid), events
     state = wait_task(dialogue.tasks, sid, dialogue.tasks.latest(sid))
     assert state['status'] == 'succeeded', state
@@ -368,7 +402,7 @@ def test_training_question_after_import_uses_only_main_model(application, tmp_pa
     sid, dialogue, _ = imported(application, tmp_path, count=2)
     application.state.agent_sessions.activate(sid)
     model = ScriptedModel(ChatResult(content='可以按区域探索性划分。', finish_reason='stop', tool_calls=[]))
-    events = list(machine_for(application, sid, model).message(content='每类只有一张图，能不能图内划分出百分之20%的样本固定为测试集？'))
+    events = request(application, sid, model, content='每类只有一张图，能不能图内划分出百分之20%的样本固定为测试集？')
     assert len(model.requests) == 1
     assert 'experiments.workspace_split' in {t['function']['name'] for t in model.requests[0][1]}
     assert 'annotation.guide' not in {t['function']['name'] for t in model.requests[0][1]}
@@ -388,7 +422,7 @@ def test_legacy_workspace_without_region_ids_keeps_original_draft(application, t
     sid, dialogue, _ = imported(application, tmp_path, count=2)
     before = dialogue._read(sid)
     model = ScriptedModel(tool('experiments.workspace_split', {'region_test_fraction': .2}))
-    events = list(machine_for(application, sid, model).message(content='按图内区域留出20%'))
+    events = request(application, sid, model, content='按图内区域留出20%')
     assert events[-1][0] == 'clarify' and '重新建立训练方案' in events[-1][1]['question'], events
     assert dialogue._read(sid)['document'] == before['document']
     assert dialogue._read(sid)['revision'] == before['revision']
@@ -405,7 +439,7 @@ def test_spatial_preview_adjust_apply(application, tmp_path):
     revision = dialogue._read(sid)['revision']
     def preview(text, **params):
         model = ScriptedModel(tool('experiments.workspace_split', {'spatial':params}))
-        events = list(machine_for(application, sid, model).message(content=text))
+        events = request(application, sid, model, content=text)
         assert events[-1][0] == 'clarify', events
         assert 'mask' not in str(model.requests[0][0])
         return latest(dialogue, sid, revision)
@@ -442,8 +476,8 @@ def test_spatial_preview_adjust_apply(application, tmp_path):
 
 def test_numbered_workspace_split_has_no_reference_permission_target(application, tmp_path):
     from structlog.testing import capture_logs
-    from spectrumagent.agent.annotation_dialogue import route, Turn
-    from spectrumagent.agent.annotation_planner import preview_tools
+    from spectrumagent.agent.annotation_dialogue import route
+    from spectrumagent.agent.annotation_planner import PreviewContext
 
     sid, dialogue, _ = imported(application, tmp_path, count=6)
     application.state.agent_sessions.activate(sid)
@@ -453,7 +487,7 @@ def test_numbered_workspace_split_has_no_reference_permission_target(application
     machine = machine_for(application, sid, model)
     assert route(machine, text) is None
     with capture_logs() as logs:
-        events = list(machine.message(content=text))
+        events = request(application, sid, model, content=text)
     assert len(model.requests) == 1
     names = {t['function']['name'] for t in model.requests[0][1]}
     assert 'experiments.workspace_split' in names and 'references.plan' not in names
@@ -473,10 +507,13 @@ def test_numbered_workspace_split_has_no_reference_permission_target(application
     assert choice['selected'] == ['experiments.workspace_split']
     assert trace[-1]['route'] == 'workflow' and trace[-1]['error_code'] is None
     assert text not in str(trace)
-    # A real R handle still enables the permission tool. Its ownership is
-    # independently verified by reference_dialogue.selected on execution.
-    turn = Turn(machine, '请把 R0123456789 保留为独立测试')
-    assert 'references.plan' in {t['function']['name'] for t in preview_tools(turn)}
+    # A live reference is eligible. A made-up or expired handle grants nothing.
+    from types import SimpleNamespace
+    from time import monotonic
+    preview = PreviewContext(machine, '请把 R0123456789 保留为独立测试')
+    assert 'references.plan' not in preview.candidates(SimpleNamespace(annotation=None))[0]
+    preview.state.samples['R0123456789'] = ('source', 'sample', monotonic() + 30)
+    assert 'references.plan' in preview.candidates(SimpleNamespace(annotation=None))[0]
 
 
 def test_spatial_region_methods_keep_partition_and_use_only_selected_pixels(application, tmp_path, monkeypatch):
@@ -494,7 +531,7 @@ def test_spatial_region_methods_keep_partition_and_use_only_selected_pixels(appl
         return dialogue._config(dialogue._read(sid))
     model = ScriptedModel(tool('experiments.workspace_split', {'spatial':dict(
         axis='vertical', position=.5, test_side='before')}))
-    list(machine_for(application, sid, model).message(content='左半边测试'))
+    request(application, sid, model, content='左半边测试')
     card = spatial_split.latest(dialogue,sid,dialogue._read(sid)['revision'])
     action(client,sid,'spatial_apply',preview_id=card['spatial_id'])
     frozen = update(max_per_class=10)
@@ -556,7 +593,7 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
     client = TestClient(application, headers={'Authorization':'Bearer '+application.state.testing_identity.token})
     model = ScriptedModel(tool('experiments.workspace_split', {'spatial':dict(
         axis='vertical', position=.5, test_side='after')}))
-    list(machine_for(application, sid, model).message(content='右半边做测试'))
+    request(application, sid, model, content='右半边做测试')
     card = latest(dialogue,sid,dialogue._read(sid)['revision'])
     action(client,sid,'spatial_apply',preview_id=card['spatial_id'])
     old = dialogue._read(sid)
@@ -568,16 +605,16 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
     assert '区域均值' in summary and '按标注区域评价' in summary and '空间分界线' in summary
     chat(application,sid,'准备两折寻优',enable_kit('experiment','study'),
          tool('experiments.study_prepare',dict(folds=2,components_min=1,components_max=2)))
-    chat(application,sid,'确认探索性寻优')
+    confirm_study(application, sid)
     result = until(dialogue.study, sid, dialogue.study.latest(sid)['study_id'])
     assert result['status']=='succeeded'
-    chat(application,sid,'采用最高分候选新建正式训练',enable_kit('experiment','study'),tool('experiments.study_adopt',{}))
+    adopt_best(application, sid)
     adopted = dialogue._read(sid)['document']
     assert adopted.get('study_selection')
     for side in masks:
         assert adopted[side]['members']==masks[side]
         assert adopted[side]['region_method']=='region_mean'
-    chat(application,sid,'确认训练')
+    confirm_training(application, sid)
     state = wait_task(dialogue.tasks,sid,dialogue.tasks.latest(sid))
     assert state['status']=='succeeded', state
     trained = dialogue.service.get(state['experiment_id'])
@@ -620,7 +657,7 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
     profile = dialogue.data_profiles.run(sid, 'active_draft')
     assert profile['total_count'] == 6  # no held-out regions
     model = ScriptedModel(tool('experiments.workspace_split', {'spatial': {}}))
-    list(machine_for(application, sid, model).message(content='查看当前分界线'))
+    request(application, sid, model, content='查看当前分界线')
     preview = latest(dialogue, sid, before['revision'])
     assert json.loads(preview['spatial_json']) == json.loads(card['spatial_json'])
     url = f"/api/v1/agent/sessions/{sid}/spatial-preview/{preview['spatial_id']}/1"

@@ -108,7 +108,7 @@ def _label_map(snapshot):
 
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
-            fit_only=False, authorize=None, request_id=None, refresh=None):
+            fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation"):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -169,6 +169,14 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                     raise DataError('LABEL_MAPPING_INVALID', '已保存标注引用的类别不存在，请核对后重新保存。')
                 catalog[identifier] = labels[identifier]
             dataset, _ = registry.readable(cube, raw=True, db=db)
+            if class_source == 'folder':
+                from spectrumagent.annotation.folders import norm
+                from spectrumagent.annotation.mapping_store import expectation
+                mapped = expectation(db, cube)
+                matches = (mapped.get('status') == 'mapped' and mapped.get('label_id') == label
+                           if mapped else norm(Path(dataset.header_path).parent.name) == norm(labels[label][0]))
+                if not matches:
+                    raise DataError('LABEL_MAPPING_INVALID', '原图所在文件夹与已保存的前景类别不一致，请先核对类别映射。')
             source_version = workspace_evidence.registry_version(db, cube)
             if raster.shape != dataset.shape[:2]:
                 raise DataError('INVALID_LABEL_MAP', '已保存标注尺寸与原图不一致。')
@@ -250,15 +258,21 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                     test_usage='none' if fit_only else 'development_regression',
                     workspace_selection=summaries, mapping_version=0,
                     notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
-    if no_defaults:
+    if no_defaults and not (initial and initial.model):
         document.pop('preprocessing', None)
         document['model'] = {}
         document['notes'] = '仅接入用户指定的已保存标注；未替用户选择预处理或模型参数。'
+    if initial:
+        document['notes'] = '使用已保存的原图区域标注。'
+    if class_source == 'folder':
+        document['notes'] = '原图 ROI 按文件夹分类，已核对保存的标注类别。'
     omitted = sorted({name for key, name in declared.items() if key not in used})
     if omitted:
         document['notes'] += '无前景标注像素的标签未纳入：'+'、'.join(omitted)+'。'
     if axes and len(axes[0]) >= 2 and all(np.array_equal(axis, axes[0]) for axis in axes) and np.all(np.diff(axes[0]) > 0):
         document['axis'] = dict(kind='saved_native', wavelengths=axes[0].tolist(), declared_unit=settings.get('wavelength_unit'))
+    if initial:
+        document = dialogue.configure_workspace(owner, document, sources, initial, check)
     if refresh:
         # Rebuild the saved pixel masks, never the user's model or preprocessing.
         old = refresh['document'].copy()

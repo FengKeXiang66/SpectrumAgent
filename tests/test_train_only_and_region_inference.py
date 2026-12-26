@@ -579,6 +579,29 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     assert history['item_1_experiment_id'] == model_id
     assert history['item_1_spatial_holdout_regions'] == 8
     assert history['item_1_model_holdout_available'] is True
+    from spectrumagent.experiments.results import ExperimentResults
+    from test_model_planning import stream
+    other = application.state.agent_sessions.create()['id']
+    summary = ExperimentResults(dialogue).summary(other, experiment_id=model_id)
+    assert summary['model_holdout_available'] and summary['spatial_holdout_regions'] == 8
+    model_stub = ScriptedModel()
+    review = list(stream(application, other, {'ui_action':dict(kind='inference_from_holdout', model_id=model_id)},
+                         model_stub, str(uuid4())))
+    assert not model_stub.requests
+    assert any(k == 'step' and v['tool']=='experiments.inference_presentation' for k,v in review), review[-1]
+    selected = dialogue.inference.read(other)
+    assert not selected['run_id'] and len(selected['sources']) == 2
+    assert selected['document']['model_id'] == model_id
+    assert selected['document']['input']['region'] == {'mode':'model_holdout'}
+    local = application.state.agent_sessions.create()['id']
+    events = list(stream(application, local, {'ui_action':dict(kind='inference_from_files', model_id=model_id,
+                         paths=[str(header)])}, model_stub, str(uuid4())))
+    assert not model_stub.requests and any(k == 'step' and v['tool']=='experiments.inference_presentation'
+                                           for k,v in events), events[-1]
+    config = dialogue.inference.config(local)
+    assert config.model_id == model_id and config.input.kind == 'envi' and config.input.paths == [str(header)]
+    assert config.input.mapping_window_nm == record['config']['train']['mapping_window_nm']
+    assert not dialogue.inference.read(local)['run_id']
     from pathlib import Path
     dialogue.capture(owner, f'"{header.parent}"')
     envi_ref = next(k for k, v in dialogue._read(owner)['sources'].items() if Path(v) == header.parent.resolve())

@@ -16,7 +16,7 @@ from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.data import DataError
 from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
-from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
+from .classifiers import SCORE_NOTES
 from .conversation import PATHS, merge
 from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining
 from .inference_presentation import change_list, display_groups
@@ -34,6 +34,12 @@ PROBE_ACTIONS = {'采用前景建议','关闭前景筛选'}
 INLINE_PREFIX = '应用推理参数 '
 NEW = re.compile(r'新建推理方案(?:\s+(\d+)(?:\s+([0-9a-f-]{36}))?)?[。！!\s]*')
 READ_ONLY = '该方案已执行或已关闭，如需修改请新建推理方案。'
+
+
+def prediction_note(model):
+    if not model:
+        return '选定模型后核对输入要求。'
+    return model['goal'] + '。复用已拟合模型。' + SCORE_NOTES[model['score_definition']]
 
 
 def probe_requested(content):
@@ -171,6 +177,7 @@ class InferenceDialogue:
         sources = source_aliases(current['sources'], paths, 'I')
         document = dict(current['document'])
         if model_id:
+            document.pop('csv_choices', None)
             document['model_id'] = model_id
         changed = document != current['document'] or sources != current['sources']
         return dict(sources=sources, document=document, revision=current['revision'] + int(changed))
@@ -377,22 +384,23 @@ class InferenceDialogue:
                     continue
         return None, {}
 
-    def config(self, owner, *, for_probe=False, document=None, row=None, preset=None):
+    def config(self, owner, *, for_probe=False, document=None, row=None, preset=None, model=None):
         if row is None:
             row = self.read(owner)
         doc = provided(deepcopy(row['document'] if document is None else document))
+        doc.pop('csv_choices', None)
         spec = doc.get('input',{})
         refs = spec.pop('path_refs' if spec.get('kind')=='csv' else 'source_refs',[])
         if refs or spec.get('kind')!='csv':
             spec['paths'] = [row['sources'][ref] for ref in refs]
         doc['input'] = spec
-        if doc.get('model_id'):
-            model = self.base.service.archive.model_metadata(doc['model_id'])
-            train = self.base.service.get(doc['model_id'])['config']['train']
+        if doc.get('model_id') and spec.get('kind') in ('npz', 'envi'):
+            model = model or self.base.service.archive.model_metadata(doc['model_id'])
             if spec.get('kind') == 'npz':
                 spec.setdefault('neighborhood',model['neighborhood'])
                 spec.setdefault('evaluation_unit',model['evaluation_unit'])
             elif spec.get('kind') == 'envi':
+                train = self.base.service.get(doc['model_id'])['config']['train']
                 source = spec.pop('exclusions_ref',None)
                 if source:
                     rules = read_exclusions(row['sources'][source]).model_dump()
@@ -467,21 +475,14 @@ class InferenceDialogue:
         with self.lock, connect_database(self.database) as db:
             from .inputs import file_snapshot
             db.execute('BEGIN IMMEDIATE')
-            projects.require(db, 'session', owner)
-            projects.require(db, 'experiment', model_id)
             for item in reserved:
                 verify(db, item)
             if any(file_snapshot(path) != stamp for path, stamp in stamps.items()):
                 raise DataError('INFERENCE_SOURCE_CHANGED', '核对期间仅推理图片已变化。')
-            if self.read(owner, db) != before:
-                raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。')
-            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)', (owner,))
-            self.replace_document(db, owner, self.read(owner, db), document)
-            db.execute('UPDATE inference_draft SET sources_json=? WHERE session_id=?',
-                       (json.dumps(sources, ensure_ascii=False), owner))
+            self.replace_document(db, owner, before, document, sources=sources)
         return len(sources)
 
-    def prepare_holdout(self, owner, model_id, args=None, *, check=None, revision=None):
+    def prepare_holdout(self, owner, model_id, args=None, *, check=None, revision=None, new_plan=False):
         """Bind the archived model's verified original ENVI images for spatial model_holdout inference."""
         from .workspace_evidence import pin, registry_version
         from spectrumagent.data.readers import open_envi
@@ -492,7 +493,7 @@ class InferenceDialogue:
                             latest_revision=(before or {}).get('revision', 0))
         if self.service.has_active(owner):
             raise DataError('EXPERIMENT_BUSY', '推理正在运行，不能修改其方案')
-        if before and (before['run_id'] or not before['active']) and not (args and args.reset):
+        if before and (before['run_id'] or not before['active']) and not (new_plan or args and args.reset):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
         if not self.archived_model(owner, model_id):
             raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。')
@@ -567,18 +568,13 @@ class InferenceDialogue:
         with self.lock, connect_database(self.database) as db:
             from .inputs import file_snapshot
             db.execute('BEGIN IMMEDIATE')
-            projects.require(db, 'session', owner)
-            projects.require(db, 'experiment', model_id)
             for cube_id, reg_version in checked_cubes:
                 verify_cube(db, cube_id, reg_version)
             if any(file_snapshot(path) != stamp for path, stamp in stamps.items()):
                 raise DataError('INFERENCE_SOURCE_CHANGED', '核对期间留出区域原图已变化。')
-            if self.read(owner, db) != before:
-                raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。')
-            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)', (owner,))
-            self.replace_document(db, owner, self.read(owner, db), document)
-            db.execute('UPDATE inference_draft SET sources_json=? WHERE session_id=?',
-                       (json.dumps(sources, ensure_ascii=False), owner))
+            self.replace_document(db, owner, before, document, sources=sources)
+        if new_plan:
+            return
         view = self.view(owner)
         if advice:
             view['inference_advice'] = self.redact(owner, advice)
@@ -586,8 +582,8 @@ class InferenceDialogue:
 
     def prepare_csv(self, owner, table_id, model_id=None, *, check=None):
         from spectrumagent.csv_store.store import CsvStore
-        from .csv_inference import alignment
-        from .csv_training import wavelengths
+        from .csv_inference import candidates
+        from .csv_training import spectrum, spectrum_label, wavelengths
 
         before = self.read(owner)
         if self.service.has_active(owner):
@@ -595,43 +591,58 @@ class InferenceDialogue:
         data = CsvStore(self.base.service.paths).read(table_id, cache=False)
         axis = wavelengths(data.metadata.axis, 'INFERENCE_AXIS_MISMATCH')
         archive = self.base.service.archive
-        if model_id:
-            archive.model_metadata(model_id,check=check)
-        else:
-            offset = 0
-            while True:
-                page = archive.list(offset=offset, limit=20)
-                for item in page['items']:
-                    if check:
-                        check()
-                    if not item.get('model_id'):
-                        continue
-                    try:
-                        model = archive.model_metadata(item['model_id'],check=check)
-                        if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images','spectra'):
-                            continue
-                        alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
-                    except (DataError,OSError,ValueError,KeyError):
-                        continue
-                    model_id = item['model_id']
-                    break
-                offset += len(page['items'])
-                if model_id or offset >= page['total'] or not page['items']:
-                    break
         document = {'input': {'kind':'csv','table_ids':[table_id]}}
+        if model_id:
+            if archive.model_metadata(model_id, check=check)['model_id'] != model_id:
+                raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。')
+        else:
+            options, message = candidates(archive, data, axis, check)
+            if len(options) == 1 and options[0]['verified']:
+                model_id = options[0]['model_id']
+            else:
+                document['csv_choices'] = dict(options=options, message=message,
+                                               spectrum=spectrum_label(spectrum(data.metadata)))
         if model_id:
             document['model_id'] = model_id
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            projects.require(db, 'session', owner)
-            if self.read(owner, db) != before:
-                raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请重新选择输入。')
-            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)',(owner,))
-            db.execute("UPDATE inference_draft SET previous_document_json=document_json,document_json=?,sources_json='{}',"
-                       "revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL,review_json=NULL,run_id=NULL WHERE session_id=?",
-                       (json.dumps(document,ensure_ascii=False),owner))
-            db.execute('DELETE FROM inference_restart_request WHERE session_id=?',(owner,))
-            self.base.clear_confirmation(db, owner, 'inference')
+            self.replace_document(db, owner, before, document, sources={})
+
+    def prepare_files(self, owner, model_id, paths, *, check=None):
+        from spectrumagent.data.readers.header import DATA_EXTENSIONS
+        before = self.read(owner)
+        if self.service.has_active(owner):
+            raise DataError('EXPERIMENT_BUSY', '推理正在运行，不能修改其方案')
+        model = self.base.service.archive.model_metadata(model_id, check=check)
+        if model['model_id'] != model_id:
+            raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。')
+        sources = source_aliases({}, paths, 'I')
+        formats = {'.csv': 'csv', '.hdr': 'envi', '.npz': 'npz', '.mat': 'npz'}
+        kinds = set()
+        for path in map(Path, paths):
+            if not path.is_absolute() or not path.exists():
+                raise DataError('INFERENCE_INPUT_INVALID', '请选择可读取的本地文件或目录。')
+            if path.is_dir():
+                for entry in path.rglob('*'):
+                    if check:
+                        check()
+                    if entry.is_file() and entry.suffix.lower() in formats:
+                        kinds.add(formats[entry.suffix.lower()])
+            else:
+                suffix = path.suffix.lower()
+                kinds.add('envi' if suffix in DATA_EXTENSIONS else formats.get(suffix))
+        if len(kinds) != 1 or None in kinds or len(sources) != len(paths):
+            raise DataError('INFERENCE_INPUT_INVALID', '请选择同一格式且不重复的 CSV、NPZ、MAT 或 ENVI 文件。')
+        kind = kinds.pop()
+        spec = {'kind': kind, 'path_refs' if kind == 'csv' else 'source_refs': list(sources)}
+        if kind == 'npz':
+            # Conventional fields are verified by inspect before a review token is issued.
+            spec.update(spectra_key='X', wavelengths_key='wavelengths_nm', input_stage='spectra')
+        if kind == 'envi' and (model['task_type']=='regression' or not supports_envi_staining(model)):
+            raise DataError('INFERENCE_INPUT_INVALID', '该模型不支持整图预测，请先采样为 CSV 或选择光谱矩阵。')
+        with self.lock, connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.replace_document(db, owner, before, {'model_id': model_id, 'input': spec}, sources=sources)
 
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
@@ -649,21 +660,19 @@ class InferenceDialogue:
             try:
                 if previous.get('model_id') and not prior_model:
                     prior_model = self.base.service.archive.model_metadata(previous['model_id'])
-                prior = self.config(owner,document=previous,row=row)
+                prior = self.config(owner,document=previous,row=row,model=prior_model)
                 prior_shown = self._shown_config(prior,previous)
                 was_waiting = (prior.input.kind=='envi' and not previous['input'].get('foreground')
                                and not (preset if prior.model_id==document.get('model_id') else self.preset(prior.model_id)[0]))
             except (DataError,OSError,ValueError,KeyError):
                 prior_shown,was_waiting = previous,False
             changes = change_list(display_groups(prior_shown,prior_model,was_waiting),groups)
-        details = {'配置':shown}
+        details = {'配置':{k:v for k,v in shown.items() if k != 'csv_choices'}}
         if model:
             details['模型 SHA-256'] = model['sha256']
             details['复用的模型参数'] = {key:model[key] for key in ('preprocessing','parameters','wavelengths_nm')}
-        score_definition = (model or {}).get('score_definition', SCORE_DEFINITIONS['plsda'])
-        science = ('复用已拟合模型。无真值标签，不计算 R²/RMSE。' if score_definition=='continuous_estimate'
-                   else '复用已拟合模型。无真值标签时不输出准确率。')+SCORE_NOTES[score_definition]
-        if shown.get('input',{}).get('kind')=='envi':
+        science = prediction_note(model)
+        if shown.get('input',{}).get('kind')=='envi' and model.get('task_type') != 'regression':
             if scale_note := region_pixel_inference_note(model or {}):
                 science += ' ' + scale_note
             science += ' 整图邻域可能跨材质边界，前景筛除与闭集分类均不能识别未知类别。'
@@ -707,7 +716,9 @@ class InferenceDialogue:
             doc = row['document']
             preset = self.preset(doc['model_id']) if doc.get('model_id') and doc.get('input',{}).get('kind')=='envi' else (None,{})
             seed = preset[0]
-            config = self.config(owner, row=row, preset=preset)
+            if doc.get('model_id'):
+                model = self.base.service.archive.model_metadata(doc['model_id'])
+            config = self.config(owner, row=row, preset=preset, model=model)
         except ValidationError as error:
             locations = [e['loc'] for e in error.errors(include_input=False)]
             fields = [' → '.join(map(str,location)) for location in locations]
@@ -716,12 +727,15 @@ class InferenceDialogue:
         except (KeyError, ValueError, OSError, DataError):
             question = '模型或输入源尚未明确或不可读，请选择归档模型并提供有效数据来源。'
         csv = row['document'].get('input', {}).get('kind') == 'csv'
+        choices = row['document'].get('csv_choices') if csv and not model else None
         if csv and not row['document'].get('model_id'):
             missing = []
             question = '尚未选定兼容归档模型。可指定已有模型，或先训练与该表波段及输入阶段一致的模型。'
         plan = self.redact(owner,json.dumps(provided(row['document']),ensure_ascii=False,indent=2))
+        if choices:
+            question = choices['message']
+            plan = '当前表 · ' + choices['spectrum']
         if config:
-            model = self.base.service.archive.model_metadata(config.model_id)
             shown = config.model_dump(mode='json')
             shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in (config.input.paths or [])]
             units={'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
@@ -754,12 +768,11 @@ class InferenceDialogue:
                 if seed:
                     lines.append(f'可继承上次已核验的 ENVI 预设（推理 {seed[:8]}）。以上显示本次实际生效值。')
             else:
-                lines += ['按物理波长匹配已有波段；无真值时只输出分类与各类响应。']
+                lines += ['模型输入光谱 · ' + model['spectrum_label'], '按物理波长匹配已有波段。']
             plan='\n'.join(lines)
             plan += '\n复用训练时已拟合预处理：'+json.dumps(model['preprocessing'],ensure_ascii=False)
-            plan += ('\n无真值标签，不计算 R²/RMSE。' if model.get('task_type')=='regression' else
-                     '\n只执行推理，不重新训练。无真值标签，不输出准确率。')+SCORE_NOTES[model['score_definition']]
-            if config.input.kind=='envi':
+            plan += '\n' + prediction_note(model)
+            if config.input.kind=='envi' and model.get('task_type') != 'regression':
                 if scale_note:
                     plan += '\n' + scale_note
                 plan += '\n整图推理无训练ROI材质隔离，邻域可能跨材质边界；只输出已知类别，未实现背景或未知类拒识。'
@@ -779,13 +792,9 @@ class InferenceDialogue:
                 summary['foreground_suggestion_json'] = json.dumps(probe['suggestion'],ensure_ascii=False)
         except DataError:
             pass
-        if row['document'].get('model_id'):
-            try:
-                model = model or self.base.service.archive.model_metadata(row['document']['model_id'])
-                summary.update(model_id=model['model_id'],model_neighborhood=model['neighborhood'],
-                               model_evaluation_unit=model['evaluation_unit'])
-            except (DataError,OSError,ValueError,KeyError):
-                pass
+        if model:
+            summary.update(model_id=model['model_id'], model_neighborhood=model['neighborhood'],
+                           model_evaluation_unit=model['evaluation_unit'])
         if structured:
             labels = {'model_id':'归档模型','input':'推理数据及格式','paths':'输入文件或目录','spectra_key':'光谱字段',
                       'table_ids':'项目 CSV','spectral_columns':'有序光谱列名',
@@ -799,7 +808,10 @@ class InferenceDialogue:
                 labels['wavelengths_nm'] = '对应光谱波长（nm）'
             todo = ('请补充或核对 '+ '、'.join(dict.fromkeys(labels.get(field,'输入设置') for field in missing))+'。'
                     if missing and not row['run_id'] else question)
-            summary['presentation'] = self._presentation(owner,row,config,model,seed,todo,previous_document)
+            card = summary['presentation'] = self._presentation(owner,row,config,model,seed,todo,previous_document)
+            if csv:
+                ids = row['document']['input'].get('table_ids') or []
+                card['csv_input'] = dict(model_id=model.get('model_id'), table_ids=ids, choices=choices)
             if not editable:
                 with connect_database(self.database) as db:
                     pending = db.execute('SELECT revision,token FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()
@@ -822,7 +834,7 @@ class InferenceDialogue:
             summary['question'] = '当前推理草稿尚未通过核验，请核对模型和输入后重新审阅。'
             if structured:
                 summary['presentation']['todo'] = summary['question']
-        return summary, config, seed, model.get('sha256')
+        return summary, config, seed, model
 
     def apply_inline(self, owner, payload, *, probe_id=None):
         from spectrumagent.agent.tools.inference import InlineInferenceAdjustment, InferenceUpdate
@@ -912,6 +924,8 @@ class InferenceDialogue:
                 if region.get('mode') == 'full':
                     patch['input'].pop('region', None)
             doc = merge(previous,patch)
+            if 'input' in patch or 'model_id' in patch:
+                doc.pop('csv_choices', None)
             if validate_inline:
                 if doc==row['document']:
                     raise DataError('INFERENCE_ADJUSTMENT_EMPTY','填写的值与当前草稿相同，没有生成新修订')
@@ -939,12 +953,19 @@ class InferenceDialogue:
             view['inference_advice'] = self.redact(owner, advice)
         return view
 
-    def replace_document(self, db, owner, row, doc):
+    def replace_document(self, db, owner, row, doc, *, sources=None):
+        if sources is not None:
+            projects.require(db, 'session', owner)
+            if doc.get('model_id'):
+                projects.require(db, 'experiment', doc['model_id'])
         if self.read(owner, db) != row:
             raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请读取最新修订')
+        if row is None:
+            db.execute('INSERT INTO inference_draft(session_id) VALUES (?)', (owner,))
         db.execute('UPDATE inference_draft SET previous_document_json=document_json,document_json=?,revision=revision+1,'
-                   'reviewed_revision=NULL,review_turn=NULL,review_json=NULL,run_id=NULL,active=1 WHERE session_id=?',
-                   (json.dumps(doc,ensure_ascii=False),owner))
+                   'sources_json=COALESCE(?,sources_json),reviewed_revision=NULL,review_turn=NULL,review_json=NULL,'
+                   'run_id=NULL,active=1 WHERE session_id=?',
+                   (json.dumps(doc,ensure_ascii=False), json.dumps(sources,ensure_ascii=False) if sources is not None else None, owner))
         self.base.clear_confirmation(db, owner, 'inference')
         db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
 
@@ -986,6 +1007,17 @@ class InferenceDialogue:
         if kind == 'csv':
             from .inference_presentation import show_resampling
             show_resampling(view, reviewed)
+            from .csv_training import spectrum_label
+            fields = []
+            for i, info in enumerate(reviewed.get('csv_inputs', []), 1):
+                value = info['name'] + ' · ' + spectrum_label(info['spectrum'])
+                value += ' · 有匹配真值' if info['has_truth'] else ' · 无匹配真值，仅预测'
+                if info['conflict']:
+                    value += '。⚠ 与模型的' + info['conflict'] + '不一致，未自动转换，请更换输入。'
+                fields.append(dict(label=f'输入表 {i}', value=value))
+                view['plan'] += '\n' + value
+            if fields and (card := view.get('presentation')):
+                card['groups'].append(dict(title='光谱含义核对', fields=fields))
         excluded = reviewed.get('excluded_files', [])
         if excluded and for_tool:
             view['plan'] += f'\n按范围排除 {len(excluded)} 幅。'
@@ -1001,14 +1033,13 @@ class InferenceDialogue:
         row = self.read(owner)
         if expected_revision is not None and (not row or row['revision'] != expected_revision):
             raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请重新审阅。')
-        view, config, seed, model_digest = self._view(owner, row, structured=True, previous_document=previous_document, preparing=True)
+        view, config, seed, meta = self._view(owner, row, structured=True, previous_document=previous_document, preparing=True)
         if not view.get('editable'):
             return view
         if not config or not turn:
             self._invalidate(owner, row)
             return view
         try:
-            meta = self.base.service.archive.model_metadata(config.model_id)
             if (config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
                     and supports_envi_staining(meta)):
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
@@ -1018,7 +1049,7 @@ class InferenceDialogue:
                 view['presentation']['todo'] = '请选择采用前景建议、微调或关闭前景筛选。'
                 return view
             reviewed = self.service.inspect(config, check=check)
-            if reviewed['model_sha256'] != model_digest:
+            if reviewed['model_sha256'] != meta['sha256']:
                 raise DataError('INFERENCE_SOURCE_CHANGED', '核验期间模型已变化，请重新审阅。')
             if check:
                 check()
@@ -1246,8 +1277,12 @@ class InferenceDialogue:
             return dict(query=query, target='changed')
         return dict(query=query, target=source, **result)
 
-    def focus_run(self, owner, model_id, run_id):
+    def focus_run(self, owner, model_id, run_id, *, view_latest=False):
         state = self.service.status(model_id, run_id, owner=owner)
         with connect_database(self.database) as db:
             self.base.set_focus(db, owner, 'inference', model_id, run_id)
+            if view_latest:
+                # Choosing the submitted result dismisses only its staged alternative.
+                db.execute('''DELETE FROM inference_restart_request WHERE session_id=? AND revision=(
+                    SELECT revision FROM inference_draft WHERE session_id=? AND run_id=?)''', (owner, owner, run_id))
         return state

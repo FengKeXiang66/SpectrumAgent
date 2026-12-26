@@ -44,22 +44,21 @@ export function samplingDock(status?:string):Dock|null {
     ? {title:status==='running'?'光谱采样 · 执行中':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
 }
 
-export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,view?:WorkflowActions|null):Dock|null {
+export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,view?:WorkflowActions|null,access=draftAccess(s,c,view)):Dock|null {
   if(!s)return null;
   const {stage,training_draft:t,inference:i}=s;
-  const access=draftAccess(s,c,view);
   const buttons:Dock['buttons']=[];
   const dock=(title:string)=>({title,buttons,disabled:busy});
   if(!view&&stage.endsWith('_running'))return null;
   if(!view && c.train && t?.active && t.run_status==='idle' && stage==='training_draft_ready'
      && t.revision===c.train.draft_revision && !access.current)
-    return dock('训练方案 · 修订 '+t.revision+' · 请重新核对');
+    return dock('训练方案 · 请重新核对');
   if(c.train&&t&&access.current){
     if(access.confirm){
-      buttons.push({label:'确认训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
+      buttons.push({label:'开始训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});
     }
-    return dock('训练方案 · 修订 '+t.revision+' · '+(objectFor(view,'training','draft',t.revision)?.note??(buttons.length?'待确认':'待核对')));
+    return dock('训练方案 · '+(objectFor(view,'training','draft',t.revision)?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.infer&&i&&access.current){
     if(access.confirm)

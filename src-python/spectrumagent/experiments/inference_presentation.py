@@ -83,6 +83,8 @@ def display_groups(document, model, waiting=False):
 
     field('模型与输入','归档模型',document,'model_id',
           lambda value:f"{model['name']} · {value[:8]}" if model else value[:8])
+    field('模型与输入','预测目标',model,'goal')
+    field('光谱处理','模型输入光谱',model,'spectrum_label')
     parameters = model.get('parameters') or {}
     if parameters.get('kind') in ('plsr','svr','rfr'):
         field('模型与输入','回归模型',parameters,'kind',str.upper)

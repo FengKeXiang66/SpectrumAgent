@@ -44,24 +44,34 @@ export function ImageRoles({items, revision, send, disabled}:{
 type Image = {id:string; name:string; label:string; classId:string; directory:string; directoryId:string; stamp:string};
 type GroupBy = 'classId' | 'directoryId';
 
+export function savedAnnotation(row:Summary){
+  return row.status==='saved'&&!row.dirty&&!row.needs_review;
+}
+
 export function trainingImages(records: DatasetReference[], summaries: Summary[]): Image[] {
   const byId = new Map(summaries.map(row=>[row.cube_id,row]));
   return records.flatMap(record=>{
     const row=byId.get(record.id);
-    if (!row?.available || row.status!=='saved' || row.dirty || row.needs_review || !row.folder) return [];
+    if (!row?.available || !savedAnnotation(row) || !row.folder) return [];
     return [{id:record.id,name:displayName(record),classId:row.folder.id,label:row.folder.name,
       directoryId:row.directory_ref,directory:row.directory,stamp:row.stamp}];
   });
 }
 
-async function readImages(records:DatasetReference[], signal:AbortSignal) {
+export async function readImageSummaries(records:readonly {id:string}[], signal:AbortSignal) {
   const summaries:Summary[]=[];
   for(let i=0;i<records.length;i+=200) {
     signal.throwIfAborted();
     summaries.push(...await readSummaries(records.slice(i,i+200).map(r=>r.id)));
   }
   if(summaries.length!==records.length) throw Error('图片清单发生变化');
-  return trainingImages(records,summaries);
+  const ids=new Set(summaries.map(row=>row.cube_id));
+  if(records.some(row=>!ids.has(row.id)))throw Error('图片清单发生变化');
+  return summaries;
+}
+
+async function readImages(records:DatasetReference[],signal:AbortSignal){
+  return trainingImages(records,await readImageSummaries(records,signal));
 }
 
 export function TrainingChoices({images, selected, setSelected}:{
@@ -104,7 +114,7 @@ export function TrainingChoices({images, selected, setSelected}:{
   </>;
 }
 
-export default function TrainingSelection({session,onClose,hasInput}:{session:AssistantSession;onClose:()=>void;hasInput:boolean}) {
+export default function TrainingSelection({session,onClose}:{session:AssistantSession;onClose:()=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const loading=useRef<AbortController|null>(null);
   const [images,setImages]=useState<Image[]>();
@@ -129,7 +139,7 @@ export default function TrainingSelection({session,onClose,hasInput}:{session:As
   },[records,catalogPhase]);
   const chosen=images?.filter(item=>selected.has(item.id))??[];
   const classes=new Set(chosen.map(item=>item.classId)).size;
-  const invalid=classes<2||chosen.length>1000||!session.canSend||!!session.state.pending||(fresh&&hasInput);
+  const invalid=classes<2||chosen.length>1000||!session.canSend||!!session.state.pending;
   async function apply() {
     const signal=loading.current?.signal;
     if(invalid||checking||!signal||signal.aborted)return;
@@ -155,7 +165,7 @@ export default function TrainingSelection({session,onClose,hasInput}:{session:As
       <p>已选 {chosen.length} 张 · {classes} 个类别
         {classes<2?' · 至少选择两个类别':chosen.length>1000?' · 单次最多 1000 张':classes===2?' · 二分类':' · 多分类'}
         {records.length>images.length&&` · 已隐藏 ${records.length-images.length} 张未就绪图片`}</p>
-      {fresh&&<p>当前对话已有训练方案，新方案将在同项目的新对话中建立。{hasInput&&'请先处理输入框里的内容或附件，以免丢失。'}</p>}
+      {fresh&&<p>当前对话已有训练方案，新方案将在同项目的新对话中建立。原对话草稿将保留。</p>}
     </>}
     <footer><button type="button" onClick={onClose}>取消</button>
       <button type="button" disabled={invalid||!!error||checking} onClick={()=>void apply()}>

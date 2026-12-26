@@ -5,13 +5,13 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { agent, type InferenceStatus, type InferenceResult } from './api';
 import type { GuideTaskUpdate } from './workflow-guide';
 
-const labels:Record<string,string>={queued:'等待执行',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+const labels:Record<string,string>={queued:'等待执行',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已停止',interrupted:'已中断'};
 const phases:Record<string,string>={checking:'核对输入与归档模型',preparing:'准备前景与输入预览',predicting:'预处理与预测',reporting:'保存结果与来源核验'};
 const terminal=new Set(['succeeded','failed','cancelled','interrupted']);
 export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onView,onStatus}:{sessionId:string;modelId:string;runId:string;enabled:boolean;onView?:OpenInferenceView;onStatus?:GuideTaskUpdate}) {
   const [status,setStatus]=useState<InferenceStatus|null>(null),[result,setResult]=useState<InferenceResult|null>(null);
+  const [stopping,setStopping]=useState(false);
   const [error,setError]=useState(''),[refresh,setRefresh]=useState(0);
-  const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
   useEffect(()=>{
     if(!enabled)return;
     let active=true;let timer:ReturnType<typeof setTimeout>;
@@ -22,6 +22,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         if(!active)return;
         if(value.run_id!==runId||value.model_id!==modelId)throw new Error('任务身份不一致');
         setStatus(value);
+        if(value.cancel_requested||terminal.has(value.status)){setStopping(false);setError('');}
         onStatus?.(sessionId,runId,value.status);
         if(value.status==='succeeded'&&!value.error) {
           const saved=await agent.inferenceResult(sessionId,modelId,runId);
@@ -31,16 +32,62 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     };
     void poll();return()=>{active=false;clearTimeout(timer);};
   },[sessionId,modelId,runId,enabled,refresh,onStatus]);
+  return <section className="experiment-task-card" aria-label="推理任务">
+    <h3>{!result?'模型推理':result.task_type==='regression'?'回归推理':'分类推理'} · {status?labels[status.status]:'正在查询'}</h3>
+    <p>已用时 {Math.floor(status?.elapsed_seconds??0)} 秒</p>
+    {status&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
+      {status.total_rows>0&&`当前文件已处理 ${status.completed_rows}/${status.total_rows} ${status.kind==='envi'?'图像行':'条光谱'}。`}</p>}
+    {status?.cancel_requested&&!terminal.has(status.status)&&<p role="status">已请求停止，等待当前数据批次结束。</p>}
+    {status?.status==='interrupted'&&<p role="alert">原任务已中断，请核对归档。系统不会自动重算，重试需重新审阅并确认。</p>}
+    {status?.error==='INFERENCE_RESULT_NEEDS_REVIEW'&&<p role="alert">原任务已完成，但结果文件缺失或与回执不符，请核对归档。</p>}
+    {status?.status==='failed'&&<p role="alert">推理失败（{status.error}）。已保存的产物保留，重试需重新审阅并确认。</p>}
+    {status?.status==='cancelled'&&<p role="status">后台任务已停止，已保存的产物保留。</p>}
+    {error&&<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRefresh(x=>x+1)}>重新查询</button></p>}
+    {status?.can_cancel&&!terminal.has(status.status)&&<button disabled={!enabled||stopping||status.cancel_requested} onClick={async event=>{
+      event.currentTarget.disabled=true;
+      setStopping(true);
+      try{
+        const receipt=await agent.cancelInference(sessionId,modelId,runId);
+        if(receipt.run_id!==runId||receipt.model_id!==modelId)throw Error();
+        if(!receipt.cancel_requested&&['running','queued'].includes(receipt.status))throw Error();
+        setRefresh(x=>x+1);
+      }catch{setStopping(false);setError('停止请求未确认，请重新查询。');}
+    }}>{stopping?'正在请求停止…':'停止推理'}</button>}
+    {result&&<>
+      {Boolean(result.excluded_files?.length)&&<details><summary>按范围排除 {result.excluded_files?.length} 幅原图</summary>
+        <ul>{result.excluded_files?.map((item,index)=><li key={index}>{item.file} · {item.reason}</li>)}</ul>
+      </details>}
+      {result.task_type==='regression'&&<p>导出包中的 predictions.csv 包含每条光谱的连续预测值。</p>}
+      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱样本'}</p>
+      <details><summary>模型校验值</summary><code>{result.model_sha256}</code></details>
+      <InferenceSummary result={result}/>
+      <InferenceFileTable result={result} rows={result.files.slice(0,10)}
+        onSelect={onView?row=>onView(result,row.file_index):undefined}/>
+      <div className="work-actions">
+        {onView&&<button onClick={()=>onView(result)}>查看全部文件（{result.files.length}）</button>}
+      </div>
+      <InferenceExports result={result} enabled={enabled} ensureSession={async()=>sessionId}/>
+    </>}
+    {status&&!terminal.has(status.status)&&<p>停止回复后，推理仍会继续。</p>}
+  </section>;
+}
+
+export function InferenceExports({result,enabled,ensureSession}:{
+  result:InferenceResult;enabled:boolean;ensureSession:()=>Promise<string>;
+}){
+  const {model_id:modelId,run_id:runId}=result;
+  const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
   async function openReport(){
-    setSaving(true);setMessage('正在准备对比报告。历史结果首次打开需要复制配套图。');
+    setSaving(true);setMessage('正在核验报告。');
     try{
+      const sessionId=await ensureSession();
       const prepared=await agent.prepareInferenceReport(sessionId,modelId,runId);
       if(!prepared.ready)throw new Error('报告尚未就绪');
       await invoke('open_inference_report',{sessionId,modelId,runId});
       setMessage('');
     }catch(error){
       setMessage(typeof error==='string'?error:error&&typeof error==='object'&&'detail' in error
-        ?String(error.detail):'无法生成或打开对比报告。');
+        ?String(error.detail):'无法生成或打开报告。');
     }finally{setSaving(false);}
   }
   async function exportResults(){
@@ -48,45 +95,19 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     try{
       const path=await save({title:'保存推理结果包',defaultPath:`inference-${runId.slice(0,8)}.zip`,filters:[{name:'ZIP',extensions:['zip']}]});
       if(!path)return;
-      await agent.inferenceExport(sessionId,modelId,runId,path);
+      await agent.inferenceExport(await ensureSession(),modelId,runId,path);
       setMessage('已保存推理结果包。');
     }catch(e){setMessage(e&&typeof e==='object'&&'detail' in e?String(e.detail):'导出失败，请选择新的文件名后重试。');}
     finally{setSaving(false);}
   }
-  return <section className="experiment-task-card" aria-label="推理任务">
-    <h3>{!result?'模型推理':result.task_type==='regression'?'回归推理':'分类推理'} · {status?labels[status.status]:'正在查询'}</h3>
-    <p>模型 {modelId.slice(0,8)} · 任务 {runId.slice(0,8)} · 已用时 {Math.floor(status?.elapsed_seconds??0)} 秒</p>
-    {status&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
-      {status.total_rows>0&&`当前文件已处理 ${status.completed_rows}/${status.total_rows} ${status.kind==='envi'?'图像行':'条光谱'}。`}</p>}
-    {status?.cancel_requested&&!terminal.has(status.status)&&<p role="status">已请求取消，等待当前数据批次结束。</p>}
-    {status?.status==='interrupted'&&<p role="alert">原任务已中断，请核对归档。系统不会自动重算，重试需重新审阅并确认。</p>}
-    {status?.error==='INFERENCE_RESULT_NEEDS_REVIEW'&&<p role="alert">原任务已完成，但结果文件缺失或与回执不符，请核对归档。</p>}
-    {status?.status==='failed'&&<p role="alert">推理失败（{status.error}）。已保存的产物保留，重试需重新审阅并确认。</p>}
-    {status?.status==='cancelled'&&<p role="status">后台任务已停止，已保存的产物保留。</p>}
-    {error&&<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRefresh(x=>x+1)}>重新查询</button></p>}
-    {status?.can_cancel&&!terminal.has(status.status)&&<button disabled={!enabled||status.cancel_requested} onClick={async()=>{
-      try{setStatus(await agent.cancelInference(sessionId,modelId,runId));}catch{setError('取消请求未确认，请重新查询。');}
-    }}>取消推理</button>}
-    {result&&<>
-      {Boolean(result.excluded_files?.length)&&<details><summary>按范围排除 {result.excluded_files?.length} 幅原图</summary>
-        <ul>{result.excluded_files?.map((item,index)=><li key={index}>{item.file} · {item.reason}</li>)}</ul>
-      </details>}
-      <p>{result.note}</p>
-      {result.task_type==='regression'&&<p>导出包中的 predictions.csv 包含每条光谱的连续预测值。</p>}
-      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱样本'}；模型校验值：{result.model_sha256}</p>
-      <InferenceSummary result={result}/>
-      <InferenceFileTable result={result} rows={result.files.slice(0,10)}
-        onSelect={onView?row=>onView(result,row.file_index):undefined}/>
-      <div className="work-actions">
-        {onView&&<button onClick={()=>onView(result)}>查看全部文件（{result.files.length}）</button>}
-        {result.kind==='envi'&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>打开对比报告（HTML）</button>}
-      </div>
+  return <div className="work-actions">
+      {(result.kind==='envi'||!!result.artifacts?.['report.html'])&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>
+        {result.kind==='envi'?'打开对比报告（HTML）':'打开预测报告（HTML）'}</button>}
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
+      {!!result.artifacts?.['report.html']&&<p>结果包包含新数据预测报告 report.html。</p>}
       <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
-    </>}
-    {message&&<p role="status">{message}</p>}
-    <p>停止对话不会取消推理。记录与结果跨重启保留；运行中退出后不自动续跑。</p>
-  </section>;
+      {message&&<p role="status">{message}</p>}
+  </div>;
 }
 
 export function InferenceHistory({sessionId,modelId,enabled,onView}:{sessionId:string;modelId:string;enabled:boolean;onView?:OpenInferenceView}) {

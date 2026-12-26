@@ -18,6 +18,38 @@ REASONS = {'brightness':'低亮度', 'side_edges':'左右边缘', 'quality_or_ne
            'image_boundary':'图像外边界'}
 
 
+def spectra_html(result):
+    from .archive import prediction_goal
+    from .report import confusion_table, regression_text
+    from .csv_training import spectrum_label
+    regression = result['task_type'] == 'regression'
+    title = escape(prediction_goal(result))
+    body = [f'<!doctype html><html lang="zh"><meta charset="utf-8"><title>{title}</title>',
+            '<style>body{max-width:960px;margin:3em auto;font:16px/1.7 sans-serif}td,th{padding:.4em;border:1px solid #aaa}table{border-collapse:collapse}</style>',
+            f'<h1>{title} · 新数据预测</h1>', f'<p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>',
+            f'<p>{escape(result["note"])}</p>', '<p>模型输入光谱 · '+escape(spectrum_label(result.get('model_spectrum')))+'</p>']
+    if regression:
+        d = result['distribution']
+        body.append(f"<p>{d['n']} 条 · 均值 {d['mean']:.6g} · 范围 {d['min']:.6g} 至 {d['max']:.6g}</p>")
+    if score := result.get('metrics'):
+        body.append('<h2>匹配真值的光谱</h2>')
+        if regression:
+            body.append('<p>'+regression_text(score)+'</p>')
+        else:
+            body.append(f"<p>准确率 {score['accuracy']:.4%} · 宏平均 F1 {score['macro_f1']:.4f}</p>")
+            body.append(confusion_table(score, result['classes'], 'prediction'))
+    body.append('<h2>逐文件统计</h2><table><tr><th>文件</th><th>光谱数</th><th>输入光谱</th><th>结果</th></tr>')
+    for row in result['files']:
+        if regression:
+            summary = f"预测均值 {row['prediction_mean']:.6g} {result.get('target_unit') or ''}".rstrip()
+        else:
+            summary = '、'.join(f"{result['classes'][label]} {count}" for label,count in row['counts'].items())
+        body.append(f"<tr><td>{escape(row['name'])}</td><td>{row['total']}</td>"
+                    f"<td>{escape(spectrum_label(row.get('spectrum')))}</td>"
+                    f"<td>{escape(summary)} · {row['file_index']}.csv</td></tr>")
+    return ''.join(body) + '</table></html>'
+
+
 def archive_parts(name, *, companions=False):
     parts = tuple(name.split('/'))
     valid = all(part not in ('', '.', '..') and not any(c in part for c in '\\:\0') for part in parts)
@@ -60,10 +92,12 @@ def verify_digest(digest, size, item):
         raise DataError('INFERENCE_ARTIFACT_CHANGED', '推理产物缺失或校验失败')
 
 
-def verified_json(folder, result, name):
+def verified_json(folder, result, name, *, verified_bytes=None):
     try:
         data = storage.io_path(archive_path(folder,name)).read_bytes()
         verify_digest(sha256(data).hexdigest(),len(data),result['artifacts'][name])
+        if verified_bytes is not None:
+            verified_bytes[name] = data
         return json.loads(data)
     except (OSError, KeyError, ValueError, TypeError) as error:
         raise DataError('INFERENCE_ARTIFACT_CHANGED', '推理归档元数据缺失或校验失败') from error

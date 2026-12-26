@@ -69,7 +69,7 @@ test('Study highlights render the highest F1 choice and the viewer renders a twe
   const { createServer } = await import('vite');
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const server = await createServer({server:{middlewareMode:true,watch:null},appType:'custom'});
+  const server = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
     const { StudyHighlights } = await server.ssrLoadModule('/src/components/assistant/StudyCard.tsx');
     const { default: StudyLeaderboard } = await server.ssrLoadModule('/src/components/assistant/StudyLeaderboard.tsx');

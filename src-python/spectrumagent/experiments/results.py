@@ -5,7 +5,7 @@ import json
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from spectrumagent.data import DataError
-from .classifiers import SCORE_DEFINITIONS
+from .archive import holdout_summary
 from .inputs import independent_duplicate_warning, split_check_text
 from .report import split_warning_banner
 
@@ -59,16 +59,18 @@ class ExperimentResults:
         if reserve:
             split_text += ' 仅推理图片（未参与本方案训练与测试）：' + '、'.join(str(r['number']) for r in reserve) + '。'
         optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
-        return {**optional, 'reserved_image_count': len(reserve), 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
+        model = self.service.archive.model_metadata(record['experiment_id'])
+        return {**optional, **holdout_summary(record['config']), 'reserved_image_count': len(reserve),
+                'task_type': model['task_type'], 'experiment_id': record['experiment_id'], 'name': model['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',
                 'has_importance_plot': OPTIONAL_PLOTS[0] in (record.get('artifacts') or {}),
-                'score_definition': record.get('score_definition', SCORE_DEFINITIONS['plsda']),
+                'score_definition': model['score_definition'],
                 'training_sampling': record['config'].get('training_sampling'),
                 'split_checks': checks, 'split_check_text': split_text,
                 'split_warning': independent_duplicate_warning(record['config']['test_usage'], checks),
-                'model': self.service.archive.model_metadata(record['experiment_id'])}
+                'model': model}
 
     def plot(self, owner, task_id, name, *, experiment_id=None):
         if name not in PLOTS + OPTIONAL_PLOTS + REGRESSION_PLOTS:

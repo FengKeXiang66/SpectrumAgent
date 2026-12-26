@@ -9,7 +9,9 @@ from spectrumagent.contracts.csv_v3 import decode_csv
 from spectrumagent.contracts.schema_v3 import DataModelV3
 from spectrumagent.csv_store.store import CsvStore, safe_path
 from spectrumagent.data import DataError
-from .csv_training import wavelengths
+from .classifiers import MODEL_NAMES
+from .schema import already_absorbance
+from .csv_training import spectrum, spectrum_conflict, spectrum_label, wavelengths
 
 
 ID_COLUMNS = ('row_id', 'sample_id', 'source_id')
@@ -37,7 +39,7 @@ def _canonical(path):
         table = decode_csv(path.read_bytes(), doc)
     except (OSError, ValueError, TypeError):
         return None
-    return sidecar, doc, table
+    return doc, table
 
 
 def _external(path, spec, check):
@@ -60,7 +62,7 @@ def _external(path, spec, check):
                 row_info.append({name: row[name] for name in identifiers})
     except (OSError, csv.Error, UnicodeError, ValueError) as error:
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 无法按声明编码读取，或光谱列包含空值或非数值。') from error
-    return np.asarray(values), np.asarray(spec.wavelengths_nm), row_info, identifiers, None, path.name
+    return np.asarray(values), np.asarray(spec.wavelengths_nm), row_info, identifiers, path.name
 
 
 def align_indices(axis, target):
@@ -89,24 +91,100 @@ def alignment(axis, target, method=None):
         return None
 
 
-def values(paths, path, table_id, spec, target, check=None, *, method=None, applied=None):
-    sidecar, name = None, path.name
+def model_conflict(model, current):
+    if already_absorbance(current) and any(step['op']=='absorbance' for step in model['preprocessing']):
+        return '模型含吸光度变换，输入已是吸光度，请更换输入以避免重复变换。'
+    return ''
+
+
+def candidates(archive, data, axis, check):
+    current = spectrum(data.metadata)
+    options, reasons = [], set()
+    if data.metadata.fitting.scope != 'none' or data.metadata.processing.state != 'known':
+        return [], '该表已拟合或处理历史未知，请换用原始表。'
+    for folder in archive.folders():
+        if check:
+            check()
+        try:
+            model = archive.model_metadata(folder.name, check=check)
+            if model['model_id'] != folder.name:
+                continue
+            if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
+                reasons.add('输入组织方式或邻域不符')
+                continue
+            alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
+        except DataError as error:
+            if error.code == 'INFERENCE_AXIS_MISMATCH':
+                reasons.add('波长不匹配')
+            elif error.code in ('EXPERIMENT_ARTIFACT_CHANGED', 'EXPERIMENT_ARTIFACT_NOT_FOUND'):
+                reasons.add('归档校验失败')
+            elif error.code not in ('EXPERIMENT_MODEL_NOT_READY', 'EXPERIMENT_NOT_FOUND'):
+                raise
+            continue
+        except (OSError, ValueError, KeyError):
+            reasons.add('归档不可读')
+            continue
+        if duplicate := model_conflict(model, current):
+            reasons.add(duplicate)
+            continue
+        if mismatch := spectrum_conflict(model['spectrum'], current):
+            reasons.add(mismatch + '不一致（模型 ' + spectrum_label(model['spectrum']) + '）')
+            continue
+        kind = model['parameters'].get('kind', 'plsda')
+        options.append(dict(model_id=model['model_id'], goal=model['goal'], name=model['name'],
+                            kind=MODEL_NAMES.get(kind, kind.upper()),
+                            score=model['score_summary'], spectrum=model['spectrum_label'],
+                            verified=bool(model['spectrum'] and model['spectrum']['quantity'] != 'unknown'
+                                          and current['quantity'] != 'unknown')))
+    options.sort(key=lambda m: (m['goal'], m['name'], m['kind'], m['model_id']))
+    if options:
+        message = '请选择预测目标和模型。' if len(options)>1 else '光谱物理量无法核实，请核对后选用模型。'
+    else:
+        message = '没有适用模型。' + ('；'.join(sorted(reasons)) or '项目中没有可用的归档模型') + '。请更换输入或查看历史与模型。'
+    return options, message
+
+
+def matching_truth(data, model):
+    """Use only complete, declared targets for the same task. Never infer truth from IDs."""
+    targets = data.metadata.targets
+    if targets.kind != model['task_type'] or targets.missing_count:
+        return None
+    if targets.kind == 'regression':
+        mapping = (data.evidence.get('provenance') or {}).get('mapping') or {}
+        name = mapping.get('target_column')
+        if not name or safe_name(name) != model['target_name'] or targets.unit != model['target_unit']:
+            return None
+        y = np.asarray(data.table.y, dtype=float)
+        return y if np.isfinite(y).all() else None
+    labels = {name: int(key) for key, name in model['classes'].items()}
+    if len(labels) != len(model['classes']) or any(str(v) not in labels for v in data.table.y):
+        return None
+    return np.asarray([labels[str(v)] for v in data.table.y])
+
+
+def values(paths, path, table_id, spec, model, check=None, *, applied=None):
+    target, method = model['wavelengths_nm'], model.get('resample_method')
+    truth = None
     if table_id:
         data = CsvStore(paths).read(table_id, cache=False)
         doc, table, X = data.metadata, data.table, data.X
-        sidecar = path.with_name('metadata.json')
         name = safe_name(data.record['name'])
+        truth = matching_truth(data, model)
     elif canonical := _canonical(path):
-        sidecar, doc, table = canonical
+        doc, table = canonical
+        name = path.name
         X = np.asarray(table.X, dtype=doc.matrix.storage_dtype)
     else:
-        X, axis, rows, identifiers, _, name = _external(path, spec, check)
-        return _aligned(X, axis, target, method, applied), rows, identifiers, sidecar, name
+        X, axis, rows, identifiers, name = _external(path, spec, check)
+        return _aligned(X, axis, target, method, applied), rows, identifiers, name, None, None
     if doc.fitting.scope != 'none' or doc.processing.state != 'known':
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 已经过拟合或处理历史未知，请提供与归档模型入口一致的光谱。')
+    current = spectrum(doc)
+    if duplicate := model_conflict(model, current):
+        raise DataError('INFERENCE_STAGE_MISMATCH', duplicate)
     axis = wavelengths(doc.axis, 'INFERENCE_AXIS_MISMATCH')
     identifiers = tuple(name for name in ID_COLUMNS if any(row.get(name) is not None for row in table.row_info))
-    return _aligned(X, axis, target, method, applied), table.row_info, identifiers, sidecar, name
+    return _aligned(X, axis, target, method, applied), table.row_info, identifiers, name, current, truth
 
 
 def _aligned(X, axis, target, method=None, applied=None):

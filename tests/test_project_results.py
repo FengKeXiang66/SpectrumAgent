@@ -169,7 +169,20 @@ def test_study_and_saved_model_inference_are_project_results(application,tmp_pat
     inference=base.inference.service
     config=InferenceConfig.model_validate(dict(model_id=model,input=dict(kind='npz',paths=[str(source)],spectra_key='X',
         wavelengths_key='wavelengths_nm',input_stage='spectra',neighborhood=1,evaluation_unit='spectrum')))
-    run=inference.submit(other,config,inference.inspect(config))['inference_run_id']
+    from spectrumagent.data import DataError
+    with pytest.raises(DataError) as denied:
+        inference.submit(other,config,inference.inspect(config))
+    assert denied.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    from test_model_planning import stream, ScriptedModel
+    model_stub = ScriptedModel()
+    events = list(stream(app, other, {'ui_action':dict(kind='inference_from_files',model_id=model,paths=[str(source)])},
+                         model_stub, str(uuid4())))
+    assert not model_stub.requests
+    card = next(json.loads(data['result_summary']['inference_card_json']) for kind,data in events
+                if kind=='step' and data['tool']=='experiments.inference_presentation')
+    assert card['ready'] and not base.inference.read(other)['run_id']
+    assert base.inference.config(other) == config and str(source) not in json.dumps(events)
+    run=base.inference.confirm_action(other,str(uuid4()),revision=card['revision'],review_token=card['review_token'])['inference_run_id']
     assert wait_inference(inference,model,run)['status']=='succeeded'
     c=client(app);root=f'/api/v1/agent/projects/{project}/results'
     page=c.get(root);assert page.status_code==200,page.text

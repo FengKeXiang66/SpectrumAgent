@@ -33,7 +33,7 @@ def test_envi_preparation_checks_cancel_at_the_next_row_block(tmp_path, monkeypa
                                metadata={'scale_factor':1, 'wavelength units':'nm'}, read_region=read_region)
 
     monkeypatch.setattr(inputs, 'open_envi', fake_envi)
-    monkeypatch.setattr(inputs, 'roi_maps', lambda *args: (np.ones((96,3),int), np.ones((96,3),int)))
+    monkeypatch.setattr(inputs, 'roi_maps', lambda *args, by_region: (np.ones((96,3),int), np.ones((96,3),int)))
     spec = ImageInput(kind='roi_images', members=members, neighborhood=1, wavelength_unit='nm', mapping_window_nm=5.,
                       nearest_tolerance_nm=0., quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None))
     progress = []

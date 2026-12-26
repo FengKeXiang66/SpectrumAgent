@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 test('submitted and legacy inference cards cannot expose editable controls', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  const server = await createServer({ server: { middlewareMode:true,watch:null,hmr:false }, appType: 'custom' });
   try {
     const { default: Card, inferenceDraft } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
     const { ForegroundSuggestion } = await server.ssrLoadModule('/src/components/assistant/ForegroundProbeCard.tsx');
@@ -30,7 +30,7 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
       {card:pending, active:true, enabled:true, canAct:true, sessionId:'s', canConfirm:true, ...props}));
     assert.match(renderPending({}), /正在读取前景探查预览.*重新探查前景/s);
     assert.doesNotMatch(renderPending({active:false}), /正在读取|重新探查前景|确认推理/);
-    assert.doesNotMatch(renderPending({editing:true}), /重新探查前景|确认推理|取消推理/);
+    assert.doesNotMatch(renderPending({editing:true}), /重新探查前景|确认推理|关闭方案/);
     const rotated={...pending,ready:true,review_token:'old'};
     assert.doesNotMatch(renderPending({card:rotated}), /确认推理/);
     const dock=deriveActiveDock({stage:'inference_draft_ready',inference:{
@@ -53,7 +53,7 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
 });
 
 test('ENVI file votes use classified pixels, coverage uses all input pixels',async()=>{
-  const server=await createServer({server:{middlewareMode:true},appType:'custom'});
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
     const {InferenceSummary,InferenceFileTable}=await server.ssrLoadModule('/src/components/assistant/InferenceResultsView.tsx');
     const rows=[{name:'a',file_index:0,total:100,classified:40,excluded:60,counts:{1:30,2:10}},

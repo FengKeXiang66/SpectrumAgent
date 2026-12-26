@@ -64,11 +64,6 @@ def compact_schema(node):
             result[key] = compact_schema(value)
         else:
             result[key] = value
-    props = result.get('properties', {})
-    if props.get('op', {}).get('const') == 'savgol' and 'derivative' in props:
-        from .tools.experiments import SG_OPERATIONS
-        props['derivative'] = {'type':'string', 'enum':list(SG_OPERATIONS),
-            'description':'求导次数独立于多项式阶数。平滑选 smooth，仅要求求导时选对应导数。'}
     # JSON Schema type arrays preserve explicit null as well as omission.
     options = result.get('anyOf', [])
     if len(options) == 2 and options[1] == {'type': 'null'}:
@@ -155,7 +150,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True, table_bound=False, empty_pipeline=False):
+    def snapshot(self, *, workspace_parameters=True, table_task=None):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -165,7 +160,7 @@ class ToolOffer:
                 # advertise that branch or its definitions for table drafts.
                 tool = deepcopy(tool)
                 fn = tool['function']
-                fn['description'] = '空参数读取当前训练草稿摘要。已有修订和参数可直接用于修改。'
+                fn['description'] = '空参数读取当前训练方案摘要。已有修订和参数可直接用于修改。'
                 fn['parameters'] = {'type': 'object', 'properties': {}, 'additionalProperties': False}
             elif name == ENABLE_KIT:
                 # Narrow only the wire copy. Validation still checks the live policy.
@@ -187,21 +182,20 @@ class ToolOffer:
                 schema = compact_schema(fn['parameters'])
                 if name == 'experiments.draft_update':
                     props = schema['properties']
-                    # A one-element list represents the singular operation too.
-                    if 'preprocessing_edits' in props:
-                        props.pop('preprocessing_edit', None)
-                    fn = {**fn, 'description': fn['description'].replace(
-                        'preprocessing_edit 或按序提交 preprocessing_edits', '有序 preprocessing_edits')}
-                    if empty_pipeline:
-                        # No steps exist to patch. An ordered list expresses every
-                        # new pipeline, including a single append.
-                        props.pop('preprocessing_edits', None)
-                        fn['description'] = '单独修改训练草稿，核对 expected_revision。当前预处理为空，新步骤依次填入 preprocessing。'
-                    if table_bound:
-                        # A table's partitions are changed via csv_split. New local
-                        # attachments and explicit group discovery retain the full form.
-                        for field in ('train', 'test', 'reset'):
+                    if table_task:
+                        # The table owns its target and partitions. Operator schemas
+                        # remain identical for empty and populated pipelines.
+                        for field in ('train', 'test', 'test_numbers', 'inference_numbers', 'isolation_goal',
+                                      'classes', 'task_type', 'sample_evaluation'):
                             props.pop(field, None)
+                        options = props['axis']['anyOf'][0]['oneOf']
+                        options[:] = [branch for branch in options
+                                      if branch['properties']['kind']['const'] != 'archive']
+                        if table_task == 'regression':
+                            props.pop('additional_metrics', None)
+                        else:
+                            props.pop('target_name', None)
+                            props.pop('target_unit', None)
                 tool = {**tool, 'function': {**fn, 'parameters': schema}}
             result.append(tool)
         return result

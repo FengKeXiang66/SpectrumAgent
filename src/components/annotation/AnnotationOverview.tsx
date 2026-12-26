@@ -19,6 +19,7 @@ import './workspace.css';
 import './overview.css';
 
 type Props = {
+  autoSetup?:boolean;
   records: CatalogRecord[]; datasets: DatasetTransport; detail?: string; disabled: boolean;
   projectId: string; projects: {id:string; name:string}[]; switchDisabled: boolean;
   versions: Record<string, number>; restricted: boolean;
@@ -133,7 +134,7 @@ function PreparationSheet({ records, loader, projectId, onClose, onJob, onOpen, 
   </Sheet>;
 }
 
-export default function AnnotationOverview({records, datasets, detail, disabled, projectId, projects, switchDisabled,
+export default function AnnotationOverview({autoSetup,records, datasets, detail, disabled, projectId, projects, switchDisabled,
     versions, restricted, onProject, onOpen, onData, onGuard, onSaved, onReviewQueue, catalogError, onReload}: Props) {
   const [refresh, setRefresh] = useState(0);
   const [batch, setBatch] = useState<CatalogRecord[]>();
@@ -287,6 +288,13 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       </section>;
     });
   }, [matches, flat, categories, collapsed, loader, disabled, open, mountGrid]);
+  const initialSetup=useRef(autoSetup);
+  useEffect(()=>{
+    if(initialSetup.current&&!disabled&&!updating&&targets.length){
+      initialSetup.current=false;
+      setBatch(targets);
+    }
+  },[disabled,updating,targets]);
   const invalidate = () => setRefresh(n => n+1);
   return <section className="annotation-workbench ui-page aw-workspace ao-overview" aria-label="标注总览"
     style={detail ? {display:'none'} : undefined}>

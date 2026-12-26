@@ -174,7 +174,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     </details>
     <div className="work-actions">
       <button className="draft-primary" disabled={disabled || busy || !!overwrite || !summary?.operation}
-        onClick={()=>void confirm()}>{busy?'保存中…':uncertain?'重查本次提交':'确认保存 '+selected.length+' 张'}</button>
+        onClick={()=>void confirm()}>{busy?'保存中…':uncertain?'重查本次提交':(failures.size?'重试保存 ':'确认保存 ')+selected.length+' 张'}</button>
       <button disabled={busy} onClick={cancel}>返回核对</button>
     </div>
   </section>;

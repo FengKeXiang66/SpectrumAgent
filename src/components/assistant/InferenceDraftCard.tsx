@@ -1,9 +1,13 @@
 import type { SendAction } from './ui-actions';
+import {ChangeTable} from './PredictionPicker';
 import DraftReview from './DraftReview';
 import ForegroundProbeCard from './ForegroundProbeCard';
 export { inferenceDraft } from './workflow-guide';
 
 export type InferenceDraft = {
+  csv_input?: {model_id?:string|null;table_ids:string[];choices?:{
+    spectrum:string;options:{model_id:string;goal:string;name:string;kind:string;score:string;spectrum:string}[];
+  }|null};
   probe_id?: string;
   revision: number;
   ready: boolean;
@@ -35,6 +39,8 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
   canAct: boolean;
   send: SendAction;
 }) {
+  const csv=card.csv_input;
+  const choices=csv?.choices;
   const editable = card.editable === true;
   const changed = new Set(card.changes.map(change => change.label));
   const probeId = active && editable && card.envi ? card.probe_id : undefined;
@@ -64,13 +70,31 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
         {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
       </>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>关闭方案</button>
     </>}
     details={<details className="draft-details">
       <summary>原始参数、校验值与科学声明 · 修订 {card.revision}</summary>
       <p>{card.science}</p>
       <pre>{card.raw}</pre>
     </details>}>
+    {csv&&active&&editable&&<>
+      {choices&&<section aria-label="选择预测目标">
+        <p>当前表 · {choices.spectrum}</p>
+        {[...new Set(choices.options.map(option=>option.goal))].map(goal=><section key={goal} className="draft-group">
+          <h3>{goal}</h3>
+          <div className="work-actions prediction-tables">
+            {choices.options.filter(option=>option.goal===goal).map(option=>
+              <button type="button" key={option.model_id} disabled={!canAct}
+                onClick={()=>send({kind:'inference_from_csv',table_id:csv.table_ids[0],model_id:option.model_id})}>
+                <strong>{option.name} · {option.kind} · {option.model_id.slice(0,8)}</strong>
+                <small>{option.score} · {option.spectrum}</small>
+              </button>)}
+          </div>
+        </section>)}
+      </section>}
+      <ChangeTable disabled={!canAct} exclude={csv.table_ids} onSelect={table_id=>
+        send({kind:'inference_from_csv',table_id,...(csv.model_id?{model_id:csv.model_id}:{})})}/>
+    </>}
     {card.advice&&<p className="draft-advice">{card.advice}</p>}
     {card.notes&&<p className="draft-advice">{card.notes}</p>}
     <div className="draft-groups">{card.groups.filter(group => !extra.includes(group)).map(fieldGroup)}</div>

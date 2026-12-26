@@ -37,8 +37,11 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.match(render(InferenceSummary,{result:{task_type:'regression',distribution:{n:1,min:1,p5:1,median:1,p95:1,max:1,mean:1,std:0}}}),/连续预测分布/);
     // Train-only regression metrics without test set render train row cleanly without crashing.
     const trainOnlyHtml=render(RegressionScores,{metrics:{train:score}});
-    assert.match(trainOnlyHtml,/<th>训练<\/th>/);
-    assert.doesNotMatch(trainOnlyHtml,/<th>测试<\/th>/);
+    assert.match(trainOnlyHtml,/<th>训练集拟合<\/th>/);
+    assert.doesNotMatch(trainOnlyHtml,/测试|开发复现/);
+    for(const [purpose,label] of [['independent_test','独立测试'],['development_regression','开发复现核验']]){
+      assert.ok(render(RegressionScores,{metrics:{train:score,test:{...score,purpose}}}).includes(label));
+    }
     // ENVI sub-region inference viewer renders crop bounds and training-overlap audit.
     const {default:InferenceViewer}=await load('InferenceResultsView.tsx');
     const subRegionResult={

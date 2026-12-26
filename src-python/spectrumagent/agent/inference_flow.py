@@ -11,6 +11,9 @@ from .workflow_rules import task_phase
 
 
 
+INPUT_ACTIONS = {'inference_from_csv', 'inference_from_reserve', 'inference_from_files', 'inference_from_holdout'}
+
+
 def task_answer(result):
     status = task_phase(result['status'], result.get('cancel_requested'))
     prefix = '已找到原推理任务，未重复提交。' if result.get('recovered') else ''
@@ -63,7 +66,8 @@ def observation_answer(result):
             text += f"当前文件已处理 {result['completed_rows']}/{result['total_rows']} 行。"
     elif result.get('result_verified'):
         text += (f"共 {result['file_count']} 个文件，得到 {result['predictions']} 条预测，"
-                 f"排除 {result['excluded']} 条。没有真值标签，无法据此评价精度。")
+                 f"排除 {result['excluded']} 条。")
+        text += f"其中 {result['evaluated']} 条有匹配真值。" if result.get('evaluated') else '没有匹配真值，无法据此评价精度。'
     return text, outcome
 
 
@@ -110,20 +114,22 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             else:
                 yield from finish('当前没有待取消的推理草稿。')
             return
-        if kind == 'inference_from_reserve':
+        if kind in INPUT_ACTIONS:
             control = getattr(machine, 'control', None)
             if control:
                 control.begin('tool')
-            count = dialogue.prepare_reserved(owner, ui_action['experiment_id'], check=control.check if control else None)
-            yield from present(f'已绑定本模型预留的 {count} 张仅推理原图，不读取标注。\n')
-            return
-        if kind == 'inference_from_csv':
-            control = getattr(machine,'control',None)
-            if control is not None:
-                control.begin('tool')
-            yield 'progress', {'phase':'tool', 'tool':'experiments.inference_inspect'}
-            dialogue.prepare_csv(owner, ui_action['table_id'], ui_action.get('model_id'), check=control.check if control else None)
-            yield from present()
+            check = control.check if control else None
+            note = ''
+            if kind == 'inference_from_csv':
+                dialogue.prepare_csv(owner, ui_action['table_id'], ui_action.get('model_id'), check=check)
+            elif kind == 'inference_from_files':
+                dialogue.prepare_files(owner, ui_action['model_id'], ui_action['paths'], check=check)
+            elif kind == 'inference_from_holdout':
+                dialogue.prepare_holdout(owner, ui_action['model_id'], check=check, new_plan=True)
+            else:
+                count = dialogue.prepare_reserved(owner, ui_action['experiment_id'], check=check)
+                note = f'已绑定本模型预留的 {count} 张仅推理原图，不读取标注。\n'
+            yield from present(note)
             return
         if kind == 'inference_adjust':
             try:
@@ -185,7 +191,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
         if kind == 'inference_view_latest':
             _, model_id, run_id = dialogue.run_target(owner, 'open')
             if run_id:
-                state = dialogue.focus_run(owner, model_id, run_id)
+                state = dialogue.focus_run(owner, model_id, run_id, view_latest=True)
                 step = store.add_step(row,'experiments.inference_status',{},'ok',
                     {'inference_run_id':run_id,'model_id':model_id,'status':state['status']},0)
                 yield machine._step_event(step)

@@ -322,19 +322,17 @@
 .welcome-brand { display: flex; justify-content: center; align-items: center; gap: 9px; color: #106782; font-size: 16px; font-weight: 650; }
 .project-welcome h2 { padding: 20px 0 8px; color: #132f40; font-size: clamp(22px, 5.1cqi, 34px); line-height: 1.35; letter-spacing: .02em; }
 .project-welcome p { margin: 0; font-size: 13px; line-height: 1.7; color: #566e7d; }
-.welcome-tasks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 34px 0 16px; }
+.welcome-tasks { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin:24px 0 16px; }
 .welcome-tasks button {
   display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center;
   text-align: left; padding: 16px 14px; border-radius: 13px; border-color: #dae6ec;
   background: #ffffffeb; color: #203d4e; box-shadow: 0 2px 4px #122e4005;
 }
-.welcome-tasks button svg { color: #0d7597; grid-row: span 2; }
-.welcome-tasks button:nth-child(2) svg { color: #138579; }
-.welcome-tasks button:nth-child(3) svg { color: #655ab1; }
+.welcome-tasks button:first-child { background:#0d7597; color:white; border-color:#0d7597; }
 .welcome-tasks strong { font-size: 14px; font-weight: 600; }
 .welcome-tasks span { color: #5c7080; font-size: 12px; }
 .welcome-sources {
-  width: min(320px, 90vw); padding: 14px; box-sizing: border-box; border-radius: 15px;
+  width: min(320px, 90vw); max-height: 90dvh; overflow-y: auto; padding: 14px; box-sizing: border-box; border-radius: 15px;
   border: 1px solid #d5e3eb; box-shadow: 0 14px 48px #0c324525; color: #203d4e; text-align: left;
 }
 .welcome-sources:popover-open { display: grid; gap: 7px; }
@@ -415,6 +413,8 @@
 .experiment-task-card ol { padding-left: 24px; }
 .experiment-task-card li { margin: 6px 0; }
 .experiment-results { margin-top: 16px; }
+.prediction-tables { max-height: min(32vh, 280px); overflow-y: auto; }
+.prediction-tables button { text-align: left; overflow-wrap: anywhere; max-width: 100%; }
 .experiment-results button { margin: 4px; }
 .experiment-results button[aria-pressed="true"] { font-weight: bold; outline: 2px solid #3483b6; }
 .experiment-table { overflow-x: auto; margin: 12px 0; }

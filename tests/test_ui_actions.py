@@ -381,6 +381,9 @@ def test_foreground_and_inline_actions_use_current_revision(application, client,
 
 @pytest.mark.parametrize('body', [
     {'ui_action': {'kind': 'unknown'}},
+    {'ui_action': {'kind': 'inference_from_csv', 'table_id':str(uuid4()), 'model_id':'invalid'}},
+    {'ui_action': {'kind': 'inference_from_files', 'model_id':str(uuid4()), 'paths':[]}},
+    {'ui_action': {'kind': 'inference_from_holdout', 'model_id':str(uuid4()), 'paths':['x.hdr']}},
     {'ui_action': {'kind': 'annotation_complete', 'cube_ids': []}},
     {'ui_action': {'kind': 'study_auto_start', 'revision': '1', 'folds': 2}},
     {'ui_action': {'kind': 'study_auto_start', 'revision': 1, 'folds': 11}},
@@ -457,3 +460,56 @@ def test_parameterless_draft_actions_and_work_scope(application, client, tmp_pat
     assert not base.confirmations(sid)
     assert step(action(client,sid,'experiment_resume'), 'experiments.draft_presentation')['draft_ready']
     assert base._read(sid)['active'] and not base.tasks.latest(sid)
+
+
+def test_direct_annotation_attachment_and_selected_preview(application, client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    images, _ = source(tmp_path)
+    sid = session(client)
+    intake = send(client, sid, content=f'导入 "{images}"')[-1]['data_intake']['id']
+    action(client, sid, 'intake_select_mode', intake_id=intake, mode='unlabeled')
+    application.state.agent_sessions.activate(sid)
+    assert '失效' in str(action(client, sid, 'intake_preview_chosen', intake_id=str(uuid4())))
+    cube = next(application.state.agent_tools.data_intake.catalog_rows())['id']
+    other = session(client)
+    application.state.agent_sessions.activate(other)
+    result = action(client, other, 'attach_annotations', cube_id=cube)
+    assert result[-1]['data_intake']['stage'] == 'need_annotations'
+    assert application.state.agent_tools.data_intake.read(other)['images'] == [
+        str(application.state.agent_tools.data_intake.registry.get(cube)[0].header_path)]
+
+
+def test_real_study_progress_and_stop_receipt(application, client, tmp_path, monkeypatch):
+    from threading import Event
+    from test_experiment_study import SpectralPipeline
+
+    no_llm(monkeypatch)
+    base, sid, *_ = grouped_draft(application, tmp_path)
+    application.state.agent_sessions.activate(sid)
+    entered, release = Event(), Event()
+    original = SpectralPipeline.fit_transform
+
+    def pause(pipe, *args, **kwargs):
+        entered.set()
+        assert release.wait(30)
+        return original(pipe, *args, **kwargs)
+
+    monkeypatch.setattr(SpectralPipeline, 'fit_transform', pause)
+    preview = step(action(client, sid, 'study_auto_start', revision=base._read(sid)['revision'],
+                          folds=3), 'experiments.study_preview')
+    rid = str(uuid4())
+    fields = dict(study_preview_id=preview['study_preview_id'])
+    task = step(action(client, sid, 'study_confirm', rid, **fields), 'experiments.study')
+    key = task['study_id']
+    try:
+        assert entered.wait(30)
+        assert step(action(client, sid, 'study_confirm', rid, **fields), 'experiments.study')['study_id'] == key
+        current = base.study.status(sid, key)
+        assert current['fold_stage'] == 'preprocessing'
+        assert current['candidate'] == current['fold'] == 1
+        assert current['folds'] == 3 and current['total'] >= 2
+        receipt = base.study.cancel(sid, key)
+        assert receipt['cancel_requested'] and receipt['status'] == 'running'
+    finally:
+        release.set()
+    assert until(base.study, sid, key)['status'] == 'cancelled'

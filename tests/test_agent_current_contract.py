@@ -138,3 +138,196 @@ def test_paired_training_then_edit(single_app, tmp_path):
     assert record['revision']==result['revision']+1
     assert record['document']['additional_metrics']==['weighted_f1']
     assert not base.tasks.latest(sid)
+
+
+ROI_REQUEST = ('用原图 ROI 建稿：18 张标注图，按文件夹分类，区域均值 region_mean，'
+               'plsda(n_components=3)，波长裁剪 1100–1600 nm，不设每类上限，直接打开新草稿，不要再确认。')
+
+
+def roi_workspace(app, tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from spectral.io import envi
+    import test_workspace_training
+
+    def source(root, count):
+        images, annotations = root/'images', root/'regions'
+        annotations.mkdir()
+        for i in range(count):
+            name = ('pe','pet')[i % 2]
+            folder = images/name
+            folder.mkdir(parents=True, exist_ok=True)
+            header = folder/f'plastic{i}.hdr'
+            cube = np.random.default_rng(i).uniform(.1, .8, (8, 8, 15)).astype(np.float32)
+            envi.save_image(str(header), cube, ext='.dat',
+                            metadata={'wavelength':list(range(1000,1701,50)), 'wavelength units':'nm'})
+            doc = dict(source_hdr=str(header), imagePath=header.with_suffix('.png').name,
+                       imageHeight=8, imageWidth=8, shapes=[
+                           dict(label=name, shape_type='rectangle', points=[[0,0],[2,7]]),
+                           dict(label=name, shape_type='rectangle', points=[[4,0],[7,7]])])
+            (annotations/f'plastic{i}.json').write_text(json.dumps(doc), encoding='utf8')
+        return images, annotations
+
+    monkeypatch.setattr(test_workspace_training, 'source', source)
+    sid, base, _ = imported(app, tmp_path, 18, prepare_training=False)
+    app.state.agent_sessions.activate(sid)
+    return sid, base
+
+
+PREPARE_ROI = 'experiments.workspace_training_prepare'
+
+
+def roi_options(count=18):
+    return dict(saved_images=True, expected_count=count, class_source='folder',
+                extraction=dict(region_method='region_mean', max_per_class=None),
+                model=dict(kind='plsda', n_components=3), axis=dict(kind='crop', start_nm=1100, stop_nm=1600))
+
+
+def check_roi_plan(base, sid, events):
+    assert card(events,'experiments.draft_presentation'), [(k,v.get('code'),(v.get('question') or v.get('content') or '')[:180]) for k,v in events]
+    record = base._read(sid)
+    assert record and record['revision'] == 1 and record['active']
+    doc = record['document']
+    assert len(doc['workspace_selection']) == len(doc['train']['members']) == 18
+    assert {c['name'] for c in doc['classes']} == {'pe','pet'}
+    assert doc['train']['region_method'] == 'region_mean'
+    assert doc['train']['evaluation_unit'] == 'region' and not doc['train'].get('max_per_class')
+    assert doc['model'].get('kind','plsda') == 'plsda' and doc['model']['n_components'] == 3
+    assert list(base.native_wavelengths(doc)) == list(range(1100,1601,50))
+    assert not base.tasks.latest(sid) and not base.study.latest(sid)
+    displayed = card(events, 'experiments.draft_presentation')
+    assert '1100–1600 nm' in displayed['draft_summary']
+    assert '按文件夹分类' in displayed['draft_workspace_notes']
+    assert '确认修改训练草稿' not in str(events)
+    return record
+
+
+def test_configure_saved_roi_in_one_revision_and_edit_in_place(single_app, tmp_path, monkeypatch):
+    sid, base = roi_workspace(single_app, tmp_path, monkeypatch)
+
+    def submit(messages, tools):
+        fn = next(t['function'] for t in tools if t['function']['name'] == PREPARE_ROI)
+        assert set(roi_options()) <= fn['parameters']['properties'].keys()
+        # An explicit classifier takes precedence over the data-only switch.
+        return tool(PREPARE_ROI, dict(roi_options(), no_defaults=True))
+
+    model = Model(submit)
+    original = check_roi_plan(base, sid, send(single_app, sid, ROI_REQUEST, model))
+    assert len(model.requests) == 1
+    assert list(base._config(original, training_only=True).wavelengths_nm) == list(range(1100,1601,50))
+    assert original['document'].get('test_usage') != 'none'
+    edit = 'experiments.draft_update'
+    def update(**patch):
+        return Model(tool(edit, dict(expected_revision=base._read(sid)['revision'], **patch)))
+    changed = send(single_app, sid, '把潜变量改成 4，其他都不动。', update(model={'n_components':4}))
+    second = base._read(sid)
+    assert second['revision'] == 2 and card(changed, 'experiments.draft_presentation')
+    doc = original['document']
+    assert second['document'] == dict(doc, model=dict(doc['model'], n_components=4))
+    send(single_app, sid, '仍用4个潜变量。', update(model={'n_components':4}))
+    assert base._read(sid) == second
+    send(single_app, sid, '撤销上一步', update(undo=True))
+    assert base._read(sid)['document'] == doc
+    modified = send(single_app, sid, '潜变量改为4，范围改回1050到1650，不留测试集。',
+                    update(model={'n_components':4}, axis=dict(kind='crop',start_nm=1050,stop_nm=1650),test_usage='none'))
+    current = base._read(sid)
+    assert card(modified,'experiments.draft_presentation') and current['revision']==4
+    assert current['document']['model']['n_components']==4
+    assert current['document']['workspace_selection']==original['document']['workspace_selection']
+    assert current['document']['train']['region_method']=='region_mean'
+    assert list(base.native_wavelengths(current['document']))==list(range(1050,1651,50))
+    # The explicit fit-only choice makes the actual run configuration available.
+    config = base._config(current)
+    assert list(config.wavelengths_nm) == list(range(1050,1651,50))
+    assert config.train.region_method == 'region_mean' and config.model.n_components == 4
+    assert len(config.train.members) == 18 and config.train.max_per_class is None
+    assert current['review_turn'] and current['review_turn']!=original['review_turn']
+    assert not base.tasks.latest(sid)
+
+
+def test_roi_native_fit_archive_predict_and_export(single_app, tmp_path, monkeypatch):
+    from io import BytesIO
+    import json
+    from zipfile import ZipFile
+    from test_single_loop_agent import journaled
+    from test_csv_unified_workflow import wait_task, wait
+
+    sid, base = roi_workspace(single_app, tmp_path, monkeypatch)
+    def action(**values):
+        return journaled(single_app, sid, {'ui_action': values}, Model())
+
+    plan = check_roi_plan(base, sid, send(single_app, sid, ROI_REQUEST, Model(tool(PREPARE_ROI, roi_options()))))
+    modified = send(single_app, sid, '预留最后两张仅推理，其余只训练，不设测试。', Model(tool(
+        'experiments.draft_update', dict(expected_revision=plan['revision'], inference_numbers=[17,18], test_usage='none'))))
+    assert card(modified, 'experiments.draft_presentation')['draft_ready']
+    ready = base._read(sid)
+    confirm = dict(kind='experiment_confirm', revision=ready['revision'], review_token=ready['review_turn'])
+    job = card(action(**confirm), 'experiments.run')
+    trained = wait_task(base.tasks, sid, job['experiment_task_id'])
+    assert trained['status'] == 'succeeded', trained
+    model = trained['experiment_id']
+    archived = base.service.get(model)['config']
+    assert archived['wavelengths_nm'] == list(range(1100,1601,50))
+    assert archived['model']['n_components'] == 3 and archived['train']['region_method'] == 'region_mean'
+    assert len(archived['train']['members']) == 16 and archived['test'] is None
+    assert base.service.artifact(model, 'model.joblib').stat().st_size
+    replay = card(action(**confirm), 'experiments.run')
+    assert replay['experiment_task_id'] == job['experiment_task_id'] and replay['status'] == 'succeeded'
+    assert base.tasks.latest(sid) == job['experiment_task_id']
+    result = action(kind='inference_from_reserve', experiment_id=model)
+    review = json.loads(card(result, 'experiments.inference_presentation')['inference_card_json'])
+    if not review['ready']:
+        result = action(kind='inference_probe', action='disable', revision=review['revision'], probe_id=review['probe_id'])
+        review = json.loads(card(result, 'experiments.inference_presentation')['inference_card_json'])
+    assert review['ready'] and base.inference.read(sid)['document']['model_id'] == model
+    submitted = action(kind='inference_confirm', revision=review['revision'], review_token=review['review_token'])
+    run_id = card(submitted, 'experiments.inference_run')['inference_run_id']
+    service = base.inference.service
+    assert wait(service, model, run_id)['status'] == 'succeeded'
+    output = BytesIO()
+    service.export(model, run_id, output=output)
+    with ZipFile(output) as archive:
+        assert json.loads(archive.read('result.json'))['run_id'] == run_id
+        assert len([p for p in archive.namelist() if p.endswith('.npz')]) == 2
+
+
+def test_initial_roi_config_never_persists_a_partial_or_wrong_scope(single_app, tmp_path):
+    sid, base, _ = imported(single_app, tmp_path, prepare_training=False)
+    single_app.state.agent_sessions.activate(sid)
+    before = base._read(sid)
+    for change in (dict(expected_count=18), dict(class_source='folder'), dict(model={'n_components':0}),
+                   dict(axis=dict(kind='crop',start_nm=1200,stop_nm=1250)), dict(preprocessing=[dict(op='savgol',window=4,polyorder=2)])):
+        args = {**roi_options(6), 'class_source':'annotation', 'axis':dict(kind='crop',start_nm=1000,stop_nm=1040), **change}
+        events = send(single_app,sid,'用标注图建方案。',Model(tool(PREPARE_ROI,args)))
+        assert not card(events, 'experiments.draft_presentation') and not base.tasks.latest(sid)
+        assert base._read(sid) == before
+
+
+def test_updated_plan_invalidates_former_training_ticket(single_app,tmp_path):
+    from test_single_loop_agent import journaled, seeded
+    sid, base, _, _ = seeded(single_app,tmp_path)
+    single_app.state.agent_sessions.activate(sid)
+    from uuid import uuid4
+    old = base.presented(sid, str(uuid4()))
+    assert old['can_run'] and old['review_token']
+    change = tool('experiments.draft_update',dict(expected_revision=old['revision'], name='新方案'))
+    events = send(single_app,sid,'把训练方案名称改成新方案。',Model(change))
+    new = base._read(sid)
+    assert card(events, 'experiments.draft_presentation') and new['revision']==old['revision']+1
+    assert new['review_turn'] and new['review_turn']!=old['review_token']
+    for rev in (old['revision'],new['revision']):
+        action = dict(kind='experiment_confirm',revision=rev,review_token=old['review_token'])
+        refused = journaled(single_app,sid,dict(ui_action=action),Model())
+        assert not card(refused,'experiments.run') and not base.tasks.latest(sid)
+        assert base._read(sid)==new
+
+
+def test_absent_plan_read_can_continue_to_save_without_another_user_message(single_app,tmp_path):
+    sid, base, _ = imported(single_app,tmp_path,prepare_training=False)
+    single_app.state.agent_sessions.activate(sid)
+    args = dict(roi_options(6), class_source='annotation', axis=dict(kind='crop', start_nm=1000, stop_nm=1040))
+    model = Model(enable('experiment','draft'), tool('experiments.draft_get',{}), say('请点击卡片新建。'), tool(PREPARE_ROI,args))
+    events = send(single_app,sid,'把这些标注图设置为区域均值，取前五个波段，潜变量3。',model)
+    assert card(events,'experiments.draft_get')['state']=='absent'
+    assert card(events,'experiments.draft_presentation') and '请点击卡片新建' not in str(events)
+    assert base._read(sid)['revision']==1 and not base.tasks.latest(sid)

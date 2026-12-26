@@ -8,6 +8,7 @@ from .workflow_rules import receipt_outcome, task_phase, training_editable
 from .llm import _json
 from spectrumagent.experiments.conversation import CONFIRM, PATHS
 from spectrumagent.experiments.inputs import split_check_text
+from spectrumagent.experiments.archive import prediction_goal, score_summary
 
 
 
@@ -30,6 +31,7 @@ def archive_summary(result):
                if has_test else '训练集拟合（无留出测试集）')
     lines = [f"实验 {result['experiment_id'][:8]} 已持久归档。{training_method(result['config'])}"]
     if 'rmse' in score:
+        lines.append(prediction_goal(result['config']))
         values = '，'.join(f'{label} {number(score[key])}' for key, label in
                           (('r2', 'R²'), ('rmse', 'RMSE'), ('mae', 'MAE')))
         lines.append(f"{purpose}（{score['n']} 个{unit}）{values}。")
@@ -61,6 +63,7 @@ def archive_summary(result):
 def regression_answer(result):
     has_test = 'test' in result['metrics']
     lines = [('训练与测试已完成。' if has_test else '仅训练拟合已完成（无留出测试集）。') + '实验编号：' + result['experiment_id']]
+    lines.append(prediction_goal(result['config']))
     for role, name in (('train', '训练集拟合'), ('test', '测试集')):
         if role not in result['metrics']:
             continue
@@ -118,10 +121,13 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
             from .study_lineage import inference_origin
             source = '推理来源：' + _json(inference_origin(dialogue, session, model, run)) + '\n'
         if result.get('task_type') == 'regression':
-            return source+result['note']+'。预测分布：'+str(result['distribution'])
+            from spectrumagent.experiments.report import regression_text
+            evaluation = regression_text(result['metrics']) if result.get('metrics') else ''
+            return source + prediction_goal(result) + '。' + result['note'] + '。预测分布：' + str(result['distribution']) + evaluation
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
-        lines = [source + f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
+        evaluation = (score_summary(result) if result.get('metrics') else '当前关联的是无真值推理，判断错分需要真值。')
+        lines = [source + evaluation + f' 已分类 {classified}/{total}。']
         if total:
             lines.append(f'覆盖率 {classified / total:.2%}，不代表准确率。')
         if classified:
@@ -328,8 +334,13 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             from spectrumagent.experiments.csv_training import prepare_from_csv
             row = store.new_round(session, content, [], 'running')
             yield 'progress', {'phase': 'tool', 'tool': 'experiments.csv_start_training'}
-            prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
-                             test_table_id=ui_action.get('test_table_id'))
+            if ui_action.get('revision') is not None:
+                from spectrumagent.experiments.csv_training import split_csv
+                split_csv(dialogue, dialogue.service.paths, session, test_table_id=ui_action['test_table_id'],
+                          expected_source=(ui_action['revision'], ui_action['table_id']))
+            else:
+                prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
+                                 test_table_id=ui_action.get('test_table_id'))
             yield from present({'draft_changed': True})
             return
         if kind == 'experiment_confirm':

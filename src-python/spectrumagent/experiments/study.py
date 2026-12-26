@@ -659,7 +659,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     def prepare_folds(steps, candidate_id, components, model_label):
         transformed = []
         for fold, (train, validation) in enumerate(folds, 1):
-            progress(candidate=candidate_id, total=total, component=components, model_label=model_label, fold=fold, folds=len(folds))
+            progress(fold_stage='preprocessing', candidate=candidate_id, total=total, component=components, model_label=model_label, fold=fold, folds=len(folds))
             pipe = SpectralPipeline(steps)
             X = pipe.fit_transform(data.X[train], data.y[train], default_components=components,
                                    wavelengths_nm=config.wavelengths_nm)
@@ -704,7 +704,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
             assigned=np.zeros(len(data.y),dtype=np.int16)
             object_folds=[]
             for index,(X,V,y,v,_) in enumerate(transformed,1):
-                progress(candidate=row['id'],total=total,component=components,model_label=label,fold=index,folds=len(folds))
+                progress(fold_stage='fitting',candidate=row['id'],total=total,component=components,model_label=label,fold=index,folds=len(folds))
                 try:
                     model = make_estimator(kind, params)
                     if kind in ('svm','svr'):
@@ -1162,7 +1162,8 @@ class StudyService:
         model_notes.extend(model_description(params)[0] for params in models if params['kind']!='plsda')
         overview += ' · '+('实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值')
         if not config.classes:
-            notice='仅训练集内交叉验证，按 RMSE 从低到高排名，1-SE 内推荐最简模型。'
+            from .archive import prediction_goal
+            notice=prediction_goal(config.model_dump())+'。仅训练集内交叉验证，按 RMSE 从低到高排名，1-SE 内推荐最简模型。'
             model_notes=[model_description(m)[0] for m in models]
         from spectrumagent.agent.workflow_display import plan_notice
         plan_hint = plan_notice(owner, 'study')
@@ -1292,7 +1293,7 @@ class StudyService:
             if cancelled.is_set():
                 raise DataError('STUDY_CANCELLED','寻优已在安全边界取消')
             if changes:
-                phase_changed = changes.get('phase',state['phase']) != state['phase']
+                phase_changed = any(changes[k] != state.get(k) for k in ('phase', 'fold_stage') if k in changes)
                 state.update(status='running',**changes)
                 now = monotonic()
                 if phase_changed or last_write is None or now-last_write >= .25:
@@ -1331,6 +1332,9 @@ class StudyService:
                     result.update(workspace_audit=config.workspace_evidence['audit'], access=access,
                                   validation_groups=[sorted(set(groups[v].tolist())) for _, v in folds])
                 check_sources(data.sources,progress)
+            if config.task_type == 'regression':
+                from .archive import prediction_goal
+                result.update(goal=prediction_goal(draft['config']), target_name=config.target_name, target_unit=config.target_unit)
             result.update(study_id=identifier,folds=opts['folds'],grouping=draft['grouping'],
                           group_count=len(set(groups)) if groups is not None else None,
                           samples=len(data.y),evaluation_unit=data.unit,class_group_support=support,

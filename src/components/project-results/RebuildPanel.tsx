@@ -72,7 +72,7 @@ export default function RebuildPanel({session,item,task,onEdit,onAssistant}:Prop
     finally{if(current(ticket))setBusy(false);}
   };
   const workspace=()=>{
-    session.setContent('使用当前已标注数据新建训练方案');
+    session.setTrainingPicker(true);
     onAssistant();
   };
   const newSession=<button disabled={busy||session.sessionControlsDisabled} onClick={session.startNew}>保留现有工作并另建会话</button>;
@@ -81,7 +81,7 @@ export default function RebuildPanel({session,item,task,onEdit,onAssistant}:Prop
       item.kind==='inference'?'请在助手中重新选择冻结模型、新数据和统计区域。':
       item.kind==='extraction'?'请在助手中重新选择原表或 ROI，核对提取范围。':'请重新选择分类输入和划分。'}仅有摘要时无法还原历史文件。</p>
     <button onClick={onAssistant}>前往助手重新选择</button>
-    {item.kind==='legacy_model'&&<button disabled={!!session.content} onClick={workspace}>填入当前工作台建模请求</button>}
+    {item.kind==='legacy_model'&&<button disabled={!session.canSend} onClick={workspace}>选择已标注图片建方案</button>}
   </section>;
   if(!active||active.scope.kind!=='global')return <section><p>需要当前项目的全局会话。</p>{newSession}</section>;
   const disabled=busy||!session.canSend||!!session.state.pending;
@@ -95,9 +95,10 @@ export default function RebuildPanel({session,item,task,onEdit,onAssistant}:Prop
     {session.state.pending&&<p>请先在助手中处理待确认事项。</p>}
     {archive?<><p>沿用归档输入会保留训练和测试分组。仍需核对文件、重选缺失的 ROI 并独立确认训练。也可重新选择当前已标注数据。</p>
       <button disabled={disabled||copied} onClick={()=>void run('resume_archive')}>确认沿用归档输入建立训练草稿</button>
-      <button disabled={disabled||!!session.content} onClick={workspace}>填入当前工作台建模请求</button>
+      <button disabled={disabled} onClick={workspace}>选择已标注图片建方案</button>
       {newSession}{copied&&<p>已建立归档副本。<button disabled={disabled} onClick={()=>{
-        onAssistant();void session.request({content:'查看训练方案'},{preserveComposer:true});
+        onAssistant();const draft=active.workflow_state?.training_draft;
+        if(draft)void session.sendAction({kind:'experiment_resume',revision:draft.revision});
       }}>在助手查看训练草稿</button></p>}</>:<>
       <p>只定位当前样品。历史摘要无法还原标注文件，返回编辑不会覆盖或自动保存标注。</p>
       {!assembled&&<button disabled={busy} onClick={()=>void run('preview')}>{origin?.source===item.id?'继续重建并核对范围':'只读核对原方案和当前输入'}</button>}

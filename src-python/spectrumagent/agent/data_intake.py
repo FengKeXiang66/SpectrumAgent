@@ -521,6 +521,19 @@ class DatasetIntake:
                        'source_path=excluded.source_path,source_sha256=excluded.source_sha256,header_sha256=excluded.header_sha256',
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
+    def attach(self, machine, content, cube):
+        from spectrumagent import projects
+        with connect_database(self.database) as db:
+            projects.require(db, 'cube', cube)
+        record, _ = self.registry.get(cube)
+        state = self.read(machine.session_id)
+        if state and state['stage'] not in ('imported', 'cancelled'):
+            raise DataError('INVALID_REQUEST', '请先完成或关闭本对话中正在核对的导入。')
+        state = dict(id=str(uuid4()), stage='need_annotations', mode='labeled',
+                     images=[str(record.header_path)], annotations=[], created_at=now(),
+                     preview_only=False, issues=[], pairs=[], imported_ids=[], ready_ids=[])
+        return self.generate(machine, content, 'collect', state)
+
     def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, expected_id=None, completed_cube_ids=None):
         from spectrumagent.projects import session_project
         sid, store = machine.session_id, machine.store
