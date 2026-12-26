@@ -264,6 +264,19 @@ def labels_snapshot(db,project):
 
 
 def labels_plan(session,args):
+    if args.rename_from is not None:
+        from .intake_support import rename
+        machine = session.machine
+        intake = machine.tools.data_intake
+        batch = intake.read(session.sid)
+        if (not batch or batch != session.intake or batch['stage'] == 'cancelled' or machine.tools.work
+                or len(args.names) != 1 or args.rename_from not in session.text or not args.names[0].strip()
+                or len(args.names[0]) > 100 or re.search(r'[\x00-\x1f\x7f]', args.names[0])):
+            raise invalid('请核对当前批次和要改名的标签。')
+        answer = rename(machine, batch, session.text, (args.rename_from, args.names[0].strip()))
+        session.check()
+        session.rename_preview = batch.get('rename_preview')
+        return dict(stage='rename' if session.rename_preview else 'clarify', kind='labels', message=answer)
     # Match LabelStore.ensure_names: the first spelling wins within a batch.
     unique = {}
     for name in args.names:
@@ -324,6 +337,8 @@ def apply_labels(session,data):
 
 
 class LabelIntent(ToolInput):
+    rename_from: str | None = Field(default=None, min_length=1, max_length=100,
+                                    description='改名预览的原标签，names 只传一个新名称')
     names: list[str] = Field(default_factory=list,max_length=100)
     page: int = Field(default=1,ge=1)
 
@@ -400,6 +415,7 @@ class Turn:
         self.intake = machine.tools.data_intake.read(self.sid) or {}
         self.steps = []
         self.business = None
+        self.rename_preview = None
         self.labels_updated = False
         self.facts = {}
         self.fallback = ''

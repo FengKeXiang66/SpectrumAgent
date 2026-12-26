@@ -12666,6 +12666,20 @@
           "labels.plan": {
             "additionalProperties": false,
             "properties": {
+              "rename_from": {
+                "anyOf": [
+                  {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "改名预览的原标签，names 只传一个新名称",
+                "title": "Rename From"
+              },
               "names": {
                 "items": {
                   "type": "string"
@@ -18124,6 +18138,8 @@
                 "intake_preview_auto": "#/components/schemas/IntakeAction",
                 "intake_preview_chosen": "#/components/schemas/IntakeAction",
                 "intake_preview_folders": "#/components/schemas/IntakeAction",
+                "intake_resume": "#/components/schemas/IntakeAction",
+                "intake_retry_failed": "#/components/schemas/IntakeAction",
                 "intake_select_mode": "#/components/schemas/IntakeSelect",
                 "intake_start_training": "#/components/schemas/IntakeAction",
                 "intake_use_paired": "#/components/schemas/IntakeAction",
@@ -26671,6 +26687,8 @@
               "intake_enter_annotation",
               "intake_start_training",
               "intake_cancel",
+              "intake_retry_failed",
+              "intake_resume",
               "intake_preview_auto",
               "intake_preview_chosen",
               "intake_preview_folders"

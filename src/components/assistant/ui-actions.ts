@@ -1,7 +1,7 @@
 import { labelListText } from './label-names.ts';
 /** Desktop card actions have a separate wire format. */
 export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
-  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel'
+  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel' | 'intake_retry_failed' | 'intake_resume'
   | 'intake_preview_auto' | 'intake_preview_chosen' | 'intake_preview_folders';
 
 export type InlineAdjustment = {
@@ -134,7 +134,7 @@ export function actionLabel(action: UiAction): string {
       intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
       intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
       intake_preview_chosen:'预览已选图片自动标注',intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
-      intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
+      intake_cancel:'取消数据导入',intake_resume:'继续上次导入',intake_retry_failed:'重试登记失败项',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
       attach_annotations:'接入已有标注',annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
       experiment_cancel:'关闭训练方案',experiment_resume:'回到训练方案编辑',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案',

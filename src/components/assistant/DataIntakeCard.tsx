@@ -96,7 +96,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   const choose = async (directory: boolean) => {
     setError(''); setPicking(true);
     try {
-      const images = card.stage === 'need_images';
+      const images = card.stage === 'need_images' || card.stage === 'imported';
       const path = await open({ title: images ? '选择原图位置' : '选择标注位置', directory, multiple: !directory,
         ...(!directory ? { filters: [{ name: images ? 'ENVI 原图' : 'ROI 标注', extensions: images ? ['hdr', 'spe', 'img', 'dat', 'raw'] : ['json'] }] } : {}) });
       if (!path || !live.current || !current.current.active || !current.current.enabled) return;
@@ -107,7 +107,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         return;
       }
       const selection = files.map(p=>'"'+p+'"').join(' ');
-      const prompt = (images ? '原图位置为 ' : '标注位置为 ') + selection;
+      const prompt = (card.stage === 'imported' ? '再导入 ' : images ? '原图位置为 ' : '标注位置为 ') + selection;
       if (message && prompt.length <= 3600) message(prompt);
       else edit(prompt);
     } catch { setError('无法打开文件选择器，请输入本地路径。'); }
@@ -147,6 +147,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       {projectName && <span>项目 · {projectName}</span>}
       {card.annotation_names.length > 0 && <span>标注 · {card.annotation_names.length>2 ? card.annotation_names.length+' 个来源' : card.annotation_names.join('、')}</span>}
     </header>}
+    {card.stage === 'cancelled' && card.image_names.length>0 &&
+      <button disabled={!canAct} onClick={()=>act('intake_resume')}>继续上次导入</button>}
     {card.stage === 'labels' && <>
       {!!card.labels?.length && <p role="status">标签已就绪：{card.labels.map(label => label.name).join('、')}</p>}
       {!labelForm && <div className="work-actions">{labelsButton}{cancel}</div>}
@@ -225,8 +227,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
             {!createFirst && folderLabels}
             {message && <>
               {hasLabels && <button disabled={!canAct || mappingBusy} onClick={()=>message('按标签查看')}>查看分类</button>}
-              <button disabled={!canAct || mappingBusy} onClick={()=>message('再导一批')}>继续导入</button>
-              {!!card.issue_count && <button disabled={!canAct || mappingBusy} onClick={()=>message('只重试失败项')}>重试登记失败项</button>}
+              <button disabled={!canAct || mappingBusy} onClick={()=>void choose(true)}>继续导入</button>
+              {!!card.issue_count && <button disabled={!canAct || mappingBusy} onClick={()=>act('intake_retry_failed')}>重试登记失败项</button>}
             </>}
             {(!annotate || createFirst) && preview}
             {(createFirst && folderLabels || !annotate && !manualFirst) && manual}

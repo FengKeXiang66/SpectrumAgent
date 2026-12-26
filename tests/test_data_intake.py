@@ -38,8 +38,8 @@ def session(app):
     sid = AgentStore(app.state.experiments.paths.database).create_session()['id']
     app.state.agent_sessions.activate(sid)
     model = ScriptedModel()
-    def send(text):
-        events = list(machine_for(app, sid, model).message(content=text))
+    def send(text, *, offline=False):
+        events = list(machine_for(app, sid, None if offline else model).message(content=text))
         assert events[-1][0] == 'done', events
         assert not model.requests
         return events[-1][1], events
@@ -104,7 +104,7 @@ def test_large_unlabeled_intake_lists_and_opens_entire_batch(application, tmp_pa
     assert [s['tool'] for s in store.steps(sid)] == ['datasets.import']
     send(choice)
     assert [s['tool'] for s in store.steps(sid)] == ['datasets.import']
-    reply, _ = send('查看已导入的数据')
+    reply, _ = send('查看已导入的数据', offline=True)
     assert '已登记 551 个数据集' in reply['content'] and 'D551 · ' in reply['content']
     reply, _ = send('进入人工标注')
     assert reply['annotation_target_cube_ids'] == state['imported_ids']
@@ -204,7 +204,7 @@ def test_unlabeled_import_choice_and_resume_do_not_infer_labels(application, tmp
         assert db.execute('SELECT count(*) FROM label').fetchone()[0] == 0
         assert db.execute('SELECT count(*) FROM annotation_version').fetchone()[0] == 0
     assert {row['workflow_status'] for row in application.state.dataset_registry.catalog()['datasets']} == {'need_annotation'}
-    reply, _ = send('查看已导入的数据')
+    reply, _ = send('查看已导入的数据', offline=True)
     assert '2 个数据集' in reply['content'] and '训练原图' not in reply['content']
     context = json.loads(AgentStore(application.state.experiments.paths.database).session(sid)['context_json'])
     assert len(context['dataset_catalog']) == 2
@@ -301,7 +301,7 @@ def test_training_prerequisite_keeps_failed_intake_out_of_reply(application, tmp
 
     intake = application.state.agent_tools.data_intake
     failed_card = intake.read(sid)
-    reply, _ = send('使用当前已标注数据新建训练方案')
+    reply, _ = send('使用当前已标注数据新建训练方案', offline=True)
     assert '已保存有效标注 0 张' in reply['content'] and '请指定含有已登记图片' in reply['content']
     assert '数据接入未完成' not in reply['content'] and '。。' not in reply['content']
     assert 'data_intake' not in reply

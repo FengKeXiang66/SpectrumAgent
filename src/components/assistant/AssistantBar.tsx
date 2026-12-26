@@ -452,7 +452,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
         ? {...intake,ready_count:facts.saved} : intake;
       const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
         intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
-      const liveIntake=!canvas && review?.kind!=='automatic' && intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
+      const liveIntake=!canvas && review?.kind!=='automatic' && intakeCard && owner && <DataIntakeCard
         key={[owner.id,intakeCard.id,review?.review_ref,owner.mapping_paused].join('-')}
         card={intakeCard}
         sessionId={owner.id} active enabled={session.canSend && !state.pending}

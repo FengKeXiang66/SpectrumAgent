@@ -163,12 +163,6 @@ def command(text, machine):
     ordinal = ORDINAL.search(selector)
     revision = re.search(r'第(\d{1,8})版',selector)
     if FILLER.sub('',ORDINAL.sub('',selector)).replace('先','').replace('只',''):
-        # Incomplete background selectors are never authority. Without a task
-        # reference or a pending choice an ordinary online turn belongs to the planner.
-        if not (record or pending or bound or domain or ordinal or revision or retained or FILLER.search(selector)):
-            from .annotation_planner import enabled
-            if enabled(getattr(machine, 'llm', None)):
-                return None
         return _blocked()
     if (ordinal and not bound) or len(re.findall(r'第\d+版',selector))>1:
         return _blocked(CHANGED)

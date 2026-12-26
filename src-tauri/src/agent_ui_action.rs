@@ -39,6 +39,8 @@ pub enum UiAction {
     IntakeViewIssues { intake_id: String },
     IntakeEnterAnnotation { intake_id: String },
     IntakeStartTraining { intake_id: String },
+    IntakeRetryFailed { intake_id: String },
+    IntakeResume { intake_id: String },
     IntakeCancel { intake_id: String },
     IntakeSelectMode { intake_id: String, mode: IntakeMode },
     IntakeCreateLabels { intake_id: String, names: Vec<String> },
@@ -581,6 +583,8 @@ impl UiAction {
             | Self::IntakeViewIssues { intake_id }
             | Self::IntakeEnterAnnotation { intake_id }
             | Self::IntakeStartTraining { intake_id }
+            | Self::IntakeRetryFailed { intake_id }
+            | Self::IntakeResume { intake_id }
             | Self::IntakeCancel { intake_id }
             | Self::IntakeSelectMode { intake_id, .. } => canonical_id(intake_id),
             Self::IntakeCreateLabels { intake_id, names } => {

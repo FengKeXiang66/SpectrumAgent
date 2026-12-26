@@ -35,7 +35,7 @@ TOOLS = {
     'automatic.plan': (automatic.PlanIntent, '批量自动标注方案。只预览或调整，不启动。sam_trial_letter 仅指定最新 SAM 试算方案。'),
     'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
     'mapping.plan': (dialogue.MappingIntent, '查看或增量预览整个导入批次的预期类别映射。'),
-    'labels.plan': (dialogue.LabelIntent, '无 names 查看项目标签，有 names 仅预览明确指定的新增或复用。'),
+    'labels.plan': (dialogue.LabelIntent, '查看项目标签，names 预览新增或复用，改名另传 rename_from。'),
     'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览参考登记。不能划分训练图片。'),
     'references.round': (dialogue.RoundIntent, '为已选目标预览冻结或复用参考轮次。引用由服务端核验。'),
 }
@@ -447,7 +447,7 @@ def instructions(request, turn, state, session):
     if 'mapping.plan' in names:
         add('mapping', dialogue.MAPPING_PROMPT)
     if 'labels.plan' in names and ('annotation.guide' in names or kind == 'labels' or view == 'labels.plan'):
-        add('labels', 'labels.plan 仅按明确名称预览新增标签或复用同名标签。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
+        add('labels', 'labels.plan 仅按明确名称预览。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
     if 'references.plan' in names:
         add('references.permission', 'references.plan 仅用本条用户提供的 R 区域，仅按明确授权预览用途、实物或批次。test 是参考用途，不能据此划分训练图片。')
     if 'references.round' in names and (view == 'references.catalog' or facts.get('round_selected')
