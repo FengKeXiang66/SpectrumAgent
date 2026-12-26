@@ -238,16 +238,14 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
 
 
 def respond(machine,content,mode,*,recovery=False):
-    from . import step_plan
     from .workflow import generate
     from .request_recovery import checkpoint
     tools, sid, store = machine.tools,machine.session_id,machine.store
     with reading(tools) as (db,project):
         result = inspect(db,tools,project,content,resume=mode=='resume')
-        plan = step_plan.read_in(db,sid)
-    allowed = mode=='prepare' and result.ready and not plan and not recovery and not store.pending(sid)
+    allowed = mode=='prepare' and result.ready and not recovery and not store.pending(sid)
     if mode=='prepare' and result.ready and not allowed:
-        result.answer = ('当前有待确认步骤，请先核对原方案。' if plan or store.pending(sid)
+        result.answer = ('当前有待确认步骤，请先核对原方案。' if store.pending(sid)
                          else '已重新核对标注。原请求的写入授权需重新确认，是否用这批图片建立训练方案？')
     checkpoint(machine,'checked' if allowed else 'inspected',stamp=result.stamp)
     row = store.new_round(sid,content,[],'running')

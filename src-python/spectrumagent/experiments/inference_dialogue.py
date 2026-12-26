@@ -777,7 +777,7 @@ class InferenceDialogue:
                     plan += '\n' + scale_note
                 plan += '\n整图推理无训练ROI材质隔离，邻域可能跨材质边界；只输出已知类别，未实现背景或未知类拒识。'
             from spectrumagent.agent.workflow_display import plan_notice
-            question = plan_notice(owner, 'inference') or '请核对模型、数据与方案，单独回复“确认推理”后执行。'
+            question = plan_notice(owner, 'inference') or '请核对模型、数据与方案，点击「确认推理」后执行。'
         if row['run_id']:
             question = '该方案已执行，当前为只读记录。如需修改请选择“新建推理方案”，或“查看上次推理结果”。'
         elif not row['active']:
@@ -1134,7 +1134,7 @@ class InferenceDialogue:
     def probe_text(probe):
         return (f"前景探查使用 {probe['sample']} 的 {probe['rows']} 个采样行。{probe['note']}\n"
                 f"建议参数 {json.dumps(probe['suggestion'],ensure_ascii=False)}。\n"
-                '可回复“采用前景建议”、说明要微调的参数，或回复“关闭前景筛选”。审阅最终方案后再回复“确认推理”。')
+                '可采用前景建议、说明要微调的参数或关闭前景筛选。审阅最终方案后点击「确认推理」。')
 
     def apply_probe(self, owner, enabled, *, revision=None, probe_id=None):
         from spectrumagent.agent.tools.inference import InferenceUpdate
@@ -1155,7 +1155,7 @@ class InferenceDialogue:
 
     def confirm(self, owner, content, turn, *, confirmation=UNBOUND):
         if not CONFIRM.fullmatch(content.strip()):
-            raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请先审阅推理方案，再单独回复“确认推理”。')
+            raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请先审阅推理方案，再点击「确认推理」。')
         return self._confirm(owner, turn, confirmation=confirmation)
 
     def confirm_action(self, owner, turn, *, revision=None, review_token=None, confirmation=UNBOUND):

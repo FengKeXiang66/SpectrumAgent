@@ -37,7 +37,7 @@ class DraftIssue(ValueError):
 
 RESUME_TRAINING = ('原训练方案已停用。可回复“恢复原训练方案”重新核对输入与划分，'
                    '也可在寻优结果中采用有效候选。两种操作都需要另行确认训练。')
-CONFIRM_TRAINING = '请核对以上方案；回复“确认训练”启动本次训练测试，或直接说明要修改的内容。'
+CONFIRM_TRAINING = '请核对以上方案，点击卡片上的「确认训练」启动训练测试，或直接说明要修改的内容。'
 
 
 def merge(old, patch):
@@ -159,6 +159,11 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
     if edits:
         patch['preprocessing'] = edit_preprocessing(base, edits, clear_nulls=strict)
     document = merge(base, patch)
+    if selection := patch.get('comparison'):
+        from .schema import Comparison
+        Comparison.model_validate(selection).apply(document)
+    elif patch.keys() & {'model', 'preprocessing', 'comparison'}:
+        document.pop('comparison', None)
     for role in ('train', 'test'):
         spec = document.get(role) or {}
         if spec.get('kind') != 'roi_images':
@@ -495,7 +500,16 @@ def describe(document, *, wavelengths_nm=None):
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
     model = document.get('model', {})
     kind = model.get('kind', 'plsda')
-    if kind == 'svm':
+    if grid := document.get('comparison'):
+        from .classifiers import MODEL_NAMES
+        labels = {'sg1': 'SG 一阶导', 'sg2': 'SG 二阶导', 'snv': 'SNV', 'msc': 'MSC', 'raw': '原谱'}
+        lines.append('预处理候选 ' + '、'.join(labels[k] for k in grid['preprocessing'])
+                     + ' × ' + '、'.join(MODEL_NAMES[k] for k in grid['models']))
+        if len(grid['preprocessing']) * len(grid['models']) > 1:
+            lines.append('逐项预检配置。单次训练仅使用首个组合，比较效果需另行确认寻优。')
+    if kind == 'lda':
+        lines.append('收缩 LDA · lsqr，自动收缩')
+    elif kind == 'svm':
         kernel = model.get('kernel', '待补充')
         gamma = f"，gamma {model.get('gamma', 'scale')}" if kernel == 'rbf' else ''
         from .classifiers import SVM_MAX_ITER
@@ -975,6 +989,7 @@ class ExperimentDialogue:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
         document.pop('resume_pending_revision', None)
+        comparison = document.pop('comparison', None)
         document.pop('split_preview', None)
         no_test = training_only or (document.get('test_usage') == 'none' and not document.get('test'))
         if csv_selection := document.pop('csv_selection', None):
@@ -1159,6 +1174,13 @@ class ExperimentDialogue:
             elif definition.get('mode') in ('MAPPED', 'IMAGE'):
                 document.pop('sample_evaluation')
         config=ExperimentConfig.model_validate(document)
+        if comparison and not training_only:
+            # Check all candidates against the same resolved wavelength axis. No fitting.
+            from .schema import Comparison
+            waves = config.wavelengths_nm
+            delta = float(waves[1] - waves[0]) if len(waves) > 1 else None
+            for candidate in Comparison.model_validate(comparison).combinations(delta):
+                ExperimentConfig.model_validate({**document, **candidate})
         return normalize_config(config, training_only=no_test) if normalize_evaluation else config
 
     def has_paired_inputs(self, session_id):
@@ -2310,7 +2332,8 @@ class ExperimentDialogue:
                 document['preprocessing'] = before + steps[first_aggregate:]
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
-        auto_delta = self._fill_sg_delta(document, record) if edits or 'preprocessing' in patch or csv_grid else None
+        auto_delta = self._fill_sg_delta(document, record) if (
+            edits or patch.keys() & {'preprocessing', 'comparison'} or csv_grid) else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))

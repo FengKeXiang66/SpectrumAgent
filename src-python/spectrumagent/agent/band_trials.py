@@ -127,7 +127,7 @@ def latest(tools):
     return tools.service.band_trials.context(tools)[0]
 
 
-def validate_input(content, call, arguments, tools=None):
+def validate_input(call, arguments, tools=None):
     """Keep payload size guard and selected-plan alias normalization; skip prose regex checks."""
     if len(call.arguments_json.encode()) > 4096:
         raise DataError('OPERATION_NOT_AUTHORIZED', '试算参数过长，请精简后重试。')
@@ -136,8 +136,6 @@ def validate_input(content, call, arguments, tools=None):
         parent = arguments.get('based_on')
         if parent and parent == selected:
             arguments['based_on'] = 'selected'
-    if re.search(r'保留点选|沿用点选|保持点选', content) and not arguments.get('keep_picks'):
-        reject()
 
 
 def instructions(request, tools):

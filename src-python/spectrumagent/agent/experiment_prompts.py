@@ -14,7 +14,7 @@ DRAFT_EDIT = """普通编辑用 experiments.draft_update，试算候选含局部
 直接调整预处理用 preprocessing_edits。未写入的步骤没有序号。裁剪筛原通道，等距重采样用 grid，仅 CSV 可选方法。续改网格沿用原步长和方法，不外推。
 SG 平滑的阶数指多项式次数，只有求导才设非零 derivative。缺窗口或多项式阶数只追问缺项。非等距轴收齐网格间隔与 SG 参数后和全部算子一次提交，等距轴可省略 delta_nm。区分 L2、SNV、标准化与 MSC。"""
 
-DRAFT_MODELS = """同模型只传变化项，切换 kind 清除不兼容参数。PLS 需 n_components、scale、max_iter，支持 tol。SVM/SVR 需 kernel、C，随机森林需 n_estimators，cnn1d 需 epochs 及等长卷积通道和奇数核。分类指标不支持 AUC。回归用 plsr、svr、rfr，不填分类标签、分类指标或实物评价。"""
+DRAFT_MODELS = """同模型只传变化项，切换 kind 清除不兼容参数。lda 为自动收缩 LDA。PLS 需 n_components、scale、max_iter。SVM/SVR 需 kernel、C，随机森林需 n_estimators。回归用 plsr、svr、rfr。"""
 
 DRAFT_BANDS = """先 SG 和波段聚合，再 band_select，最后 PCA。聚合区间不可重叠。SPA 需 top_k，VIP 需 top_k 或 threshold（同时给先筛阈值）。明确波长用 explicit，增删传核实后的完整列表，改容差只改该步，恢复全波段移除该步。"""
 
@@ -37,10 +37,6 @@ def _inputs(request, context):
         add('inputs.probe', '外部 CSV 用于训练或导入项目时须先审阅并确认导入，不能建空训练稿。即使只给文件也先用 experiments.csv_probe 核对 S 引用。列名仅供识别，参数用 C 编号。辅助表、长表、转置或布局不明须说明卡点。')
     if 'experiments.csv_import_draft' in names:
         add('inputs.import', '用 experiments.csv_import_draft 生成导入审阅卡，追问有歧义的标签、波长来源/单位和物理含义。unlabeled_confirmed、ordinary_without_complete_batches、target_kind=regression 仅据明确声明填写。由用户确认导入。')
-    if 'experiments.csv_training_prepare' in names:
-        add('inputs.table', '用 experiments.csv_training_prepare 传真实 table_id 建方案。若同时要求比例划分，'
-            '同次提交 test_fraction 和已指定的 seed，0 是有效种子。明确要求建稿且参数齐全时直接调用，无需先征求确认，建稿不会训练。'
-            '已有分组时按组留出，分类和回归按表的 target_kind 自动确定。未要求划分时不要代选比例。')
     if 'experiments.csv_split' in names:
         add('inputs.split', '用 experiments.csv_split 按 csv_selection 原编号、比例小数、第二张项目表 ID 或每类末尾行数'
             '（test_tail_per_class，仅无分组字段的分类表）划分，不启动训练。仅支持这四种方式；表无分组编号时只能用比例、'
@@ -108,7 +104,7 @@ def _study(request):
     names, add = request.names, request.add
     add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中可单独说“停止后台寻优”。')
     if 'experiments.study_prepare' in names:
-        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC、standard_scale，二者组合时保留用户要求的未归一化候选。调整寻优候选和取谱用本工具。追加模型时保留原 model_kinds。并存的工作台预检独立，目标不明只问改哪份。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
+        add('study.prepare', 'study_prepare 只准备寻优审阅。修改传 edit=true，省略模型继承当前模型族。profiles × normalizations 为组合，模型放 model_kinds。')
     if 'experiments.study_result' in names:
         add('study.result', '用 experiments.study_result 查排行和采纳记录。best 仅表示排名，明确打开排行榜才传 show_card=true。')
     if 'experiments.study_adopt' in names:
@@ -166,7 +162,8 @@ def rules(request, context, facts):
     if 'experiments.history_list' in names:
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:
-        add('tables', '项目表用 experiments.tables_list 核对，工作台和 datasets.list 只列原图。比例划分的实际依据见 group_kind，confirmed_sample 为样品、source 为来源、batch 为批次、row 为逐行、空为未知。sample_grouped 只表示样品编号分组。')
+        add('tables', 'tables_list 核对项目光谱表，datasets.list 只列原图。csv_training_prepare 可同时按 test_fraction 小数比例分组留出并保存 comparison 候选。'
+            '明确建方案时直接保存，正式运行另行确认。group_kind 为 confirmed_sample 样品、source 来源、batch 批次、row 行。')
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')
     if 'experiment' in kits and 'preprocess.operators' in names:

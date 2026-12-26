@@ -278,7 +278,7 @@ def split_warning_banner(test_usage, checks):
 
 
 def configuration_html(config):
-    names = {'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
+    names = {'lda':'收缩 LDA', 'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
              'savgol':'SG 平滑与导数', 'standard_scale':'训练集标准化', 'center':'训练集中心化',
              'snv':'SNV 标准正态变量变换', 'l2':'L2 归一化', 'msc':'多元散射校正',
              'continuum':'连续统去除', 'absorbance':'吸光度变换', 'pca':'PCA 降维',

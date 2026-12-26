@@ -178,7 +178,7 @@ CHOICE_WORDS = {
 }
 
 
-def validate(text, arguments, tools):
+def validate(arguments, tools):
     """Keep real session-scope checks; leave parameter bounds to Pydantic and backend evaluators."""
     mode = arguments['mode']
     if mode == 'clarify':

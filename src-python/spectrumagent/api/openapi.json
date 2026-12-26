@@ -16074,6 +16074,30 @@
               "PreviewModel": {
                 "additionalProperties": false,
                 "properties": {
+                  "solver": {
+                    "anyOf": [
+                      {
+                        "const": "lsqr",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Solver"
+                  },
+                  "shrinkage": {
+                    "anyOf": [
+                      {
+                        "const": "auto",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Shrinkage"
+                  },
                   "epsilon": {
                     "anyOf": [
                       {
@@ -16091,6 +16115,7 @@
                       {
                         "enum": [
                           "plsda",
+                          "lda",
                           "svm",
                           "rf",
                           "cnn1d",
@@ -17289,6 +17314,7 @@
                     "items": {
                       "enum": [
                         "plsda",
+                        "lda",
                         "svm",
                         "rf",
                         "cnn1d",
@@ -24550,6 +24576,9 @@
                 "$ref": "#/components/schemas/PLSDAConfig"
               },
               {
+                "$ref": "#/components/schemas/ShrinkageLDAConfig"
+              },
+              {
                 "$ref": "#/components/schemas/SVMConfig"
               },
               {
@@ -24564,6 +24593,7 @@
               "propertyName": "kind",
               "mapping": {
                 "cnn1d": "#/components/schemas/CNN1DConfig",
+                "lda": "#/components/schemas/ShrinkageLDAConfig",
                 "plsda": "#/components/schemas/PLSDAConfig",
                 "plsr": "#/components/schemas/PLSRConfig",
                 "rf": "#/components/schemas/RandomForestConfig",
@@ -32075,6 +32105,31 @@
           "workflow_state"
         ],
         "title": "SessionWorkflowResponse"
+      },
+      "ShrinkageLDAConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "lda",
+            "title": "Kind",
+            "default": "lda"
+          },
+          "solver": {
+            "type": "string",
+            "const": "lsqr",
+            "title": "Solver",
+            "default": "lsqr"
+          },
+          "shrinkage": {
+            "type": "string",
+            "const": "auto",
+            "title": "Shrinkage",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ShrinkageLDAConfig"
       },
       "SimpleLabelRequest": {
         "properties": {

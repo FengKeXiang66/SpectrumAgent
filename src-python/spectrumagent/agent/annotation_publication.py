@@ -89,7 +89,8 @@ def publish(turn, row, name, arguments, summary, answer, latency=0, call_id=None
                         dialogue.membership(turn.machine, db) != turn.members or
                         (_intake_document(db, sid) or {}) != turn.intake):
                     raise invalid('会话、导入批次或范围已变化，请重新核对。')
-                if call_id is not None and step_plan.read_in(db, sid):
+                request = step_plan.current_request(sid)
+                if call_id is not None and request and step_plan.read_in(db, sid) != request.record:
                     raise invalid('逐步计划已变化，请核对当前步骤。')
                 if name == 'labels.plan' and stage == 'rename':
                     draft = turn.rename_preview

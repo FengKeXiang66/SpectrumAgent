@@ -179,7 +179,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
                'active': bool(train and train['active']), 'ready': bool(train and train['ready']),
                'state': draft_status(train),
                **({} if compact else {'plan': dialogue.describe_plan(document)}),
-               **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'classes', 'test_usage') if key in document}}
+               **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'comparison', 'classes', 'test_usage') if key in document}}
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
     if summary['state'] == 'closed':
@@ -370,11 +370,6 @@ class ExperimentContext:
             r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', PATHS.sub(' ', self.raw)))
         if not document and not focus and not selected_archive and not has_explicit_uuid:
             self.blocked.add('experiments.draft_resume')
-        has_project_data = bool(facts.has_saved_annotations or facts.has_project_tables
-                                or (facts.intake and facts.intake.ready_count))
-        if (not document and not focus and not selected_archive
-                and not self.paths and not self.sources['experiment'] and has_project_data):
-            self.blocked.add('experiments.draft_update')
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
         if not self.infer or self.closed_inference or 'inference' in busy:
@@ -436,8 +431,8 @@ class ExperimentContext:
             self.blocked.add('experiments.workspace_training_prepare')
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
-        if not (editable and document.get('csv_selection')):
-            self.blocked.add('experiments.csv_split')
+        # The preceding call in the same batch can create the CSV draft.
+        # split_csv checks the live selection and verifies its revision on save.
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
         if not self.paths and not self.sources['experiment']:

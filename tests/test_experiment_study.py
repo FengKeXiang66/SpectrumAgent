@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from backend.database import connect_database
 from backend.identity import EngineIdentity
 from test_experiment_conversation import application, session_for, patch_for, ScriptedModel, tool, wait_task, workspace
+from test_experiment_conversation import confirm_current
 from test_experiments import config_for
 from test_experiment_inference import train, wait
 from test_group_split import demo_data
@@ -90,7 +91,7 @@ def test_review_restores_training_confirmation(application,tmp_path,review):
     card = next(row['result_summary'] for event,row in events
                 if event == 'step' and row['tool'] == 'experiments.draft_presentation')
     assert card['draft_ready'] and base.confirmation(owner)[0] == 'experiment'
-    events = chat(application, owner, '确认训练')
+    events = confirm_current(application, owner)
     assert any(event == 'step' and row['tool'] == 'experiments.run' for event,row in events)
     task = wait_task(base.tasks, owner, base.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
@@ -165,7 +166,7 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
                          profiles=['raw','sg1'], normalizations=['none','l2'])))
     assert proposal[-1][0]=='clarify' and '确认寻优' in proposal[-1][1]['question'],proposal
     assert manager.latest(owner) is None
-    submitted = chat(application,owner,'确认运行 Study')
+    submitted = confirm_current(application, owner, 'study')
     identifier = next(payload['result_summary']['study_id'] for kind,payload in submitted if kind=='step')
     completed = until(manager,owner,identifier)
     assert completed['status']=='succeeded',completed
@@ -212,7 +213,7 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
     assert stored.tasks.latest(owner) is None
     config = stored._config(stored._read(owner))
     assert config.train.groups_key=='physical_group' and config.model.n_components==recommended['n_components']
-    chat(fresh,owner,'确认执行')
+    confirm_current(fresh, owner)
     task = wait_task(stored.tasks,owner,stored.tasks.latest(owner))
     assert task['status']=='succeeded',task
 
@@ -284,7 +285,7 @@ def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application
                        svm_kernels=['linear'], svm_c=[1.0], rf_n_estimators=[8], rf_max_depths=[3])))
     assert 'SVM · linear · C=1' in events[-1][1]['question'] and 'RF · 8树' in events[-1][1]['question']
     identifier = base.confirmation(owner)[2]
-    chat(application,owner,'确认寻优')
+    confirm_current(application, owner, 'study')
     completed = until(manager,owner,identifier)
     assert completed['status']=='succeeded',completed
     result = manager.result(owner,identifier)
@@ -306,7 +307,7 @@ def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application
         assert base._config(base._read(owner)).model.model_dump()==candidate['model_params']
         name = 'SVM' if kind == 'svm' else '随机森林'
         assert base._read(owner)['document']['name'] == f'分组划分 {name} 基线 多模型测试'
-        chat(application,owner,'确认执行')
+        confirm_current(application, owner)
         task = wait_task(base.tasks,owner,base.tasks.latest(owner))
         assert task['status']=='succeeded',task
         assert base.service.get(task['experiment_id'])['config']['model']==candidate['model_params']
@@ -468,7 +469,12 @@ def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path
         assert steps[-1]['result_summary']['retained_study_preview_id']==preview_id
         assert '上一张寻优方案仍待确认' in rejected[-1][1]['question']
         assert base.confirmation(owner)==confirmation
-    assert '确认探索性寻优' in chat(application,owner,'确认执行')[-1][1]['question']
+    from test_single_loop_agent import say
+    assert not any(k=='step' and d['tool']=='experiments.study' for k,d in
+                   chat(application, owner, '确认执行', say('请在预览卡确认。')))
+    rejected = action(application, owner, 'study_confirm', study_preview_id=str(uuid4()))
+    assert not any(k == 'step' and d['tool'] == 'experiments.study' for k, d in rejected)
+    assert base.study.latest(owner) is None and base.confirmation(owner)==confirmation
     entered,release = Event(),Event()
     original = SpectralPipeline.fit_transform
     def blocked(pipe,X,*args,**kwargs):
@@ -476,7 +482,7 @@ def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path
         assert release.wait(7)
         return original(pipe,X,*args,**kwargs)
     monkeypatch.setattr(SpectralPipeline,'fit_transform',blocked)
-    task = chat(application,owner,'确认探索性寻优')
+    task = confirm_current(application, owner, 'study')
     identifier = next(payload['result_summary']['study_id'] for kind,payload in task if kind=='step')
     assert identifier==preview_id
     try:
@@ -558,7 +564,7 @@ def test_probe_confirm_exclusions_and_verified_preset(application,tmp_path,via_m
     assert {'label':'前景规则','before':'待选择','after':'亮度与左右边缘'} in card['changes']
     assert str(folder) not in json.dumps(card,ensure_ascii=False)
     assert inference.read(owner)['run_id'] is None
-    chat(application,owner,'确认推理')
+    confirm_current(application, owner, 'inference')
     run = inference.read(owner)['run_id']
     assert wait(inference.service,model,run)['status']=='succeeded'
     assert inference.service.result(model,run)['excluded_files'][0]['file']=='omit_scene.hdr'
@@ -633,7 +639,7 @@ def test_inline_inference_edit_uses_current_probe_without_model_and_requires_new
     reopened = apply(4,foreground={'mode':'brightness_edges','threshold':.11})
     assert reopened['ready'] and reopened['revision']==5 and inference.config(owner).input.foreground.threshold==.11
     assert inference.read(owner)['run_id'] is None
-    chat(application,owner,'确认推理')
+    confirm_current(application, owner, 'inference')
     run = inference.read(owner)['run_id']
     assert run and wait(inference.service,model,run)['status']=='succeeded'
 
@@ -800,7 +806,7 @@ def test_upper_bound_hint_and_progress_write_throttle(application,tmp_path,monke
     monkeypatch.setattr(study,'evaluate',fixed_results)
     chat(application, owner, '寻优，潜变量 1-2',
          tool('experiments.study_prepare', {'components_min':1, 'components_max':2}))
-    submitted = chat(application,owner,'确认寻优')
+    submitted = confirm_current(application, owner, 'study')
     identifier = next(payload['result_summary']['study_id'] for kind,payload in submitted if kind=='step')
     assert until(manager,owner,identifier)['status']=='succeeded'
     assert writes==[('checking','queued',None),('preparing','running',None),('evaluating','running',None),
@@ -932,7 +938,12 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
         assert revised_card['study_preview_id']!=preview_card['study_preview_id']
         ready = answer('寻优，折数 2', tool('experiments.study_prepare', {'folds': 2}))
         assert '确认探索性寻优' in ready and '按原图分组' in ready
-        assert '单独确认探索性寻优' in answer('确认寻优') and base.study.latest(owner) is None
+        from test_single_loop_agent import say
+        token = base.confirmation(owner, 'study')
+        answer('确认寻优', say('请点击确认探索性寻优。'))
+        stale = action(application, owner, 'study_confirm', study_preview_id=revised_card['study_preview_id'])
+        assert not any(k == 'step' and d['tool'] == 'experiments.study' for k, d in stale)
+        assert token and base.study.latest(owner) is None and base.confirmation(owner, 'study')==token
     revision = record['revision']
     with monkeypatch.context() as m:
         m.setattr(inputs,'sha256',lambda *args,**kwargs: pytest.fail('cached review rehashed a source'))
@@ -1069,7 +1080,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     assert limited_card['study_sampling']=='空间邻域：3×3 · 每类上限 1200 · 抽样种子 42'
     proposal = limited[-1][1]['question']
     assert 'SG1' in proposal and 'SG2' in proposal and '确认探索性寻优' in proposal
-    answer('确认探索性寻优')
+    confirm_current(application, owner, 'study')
     sid = base.study.latest(owner)['study_id']
     assert until(base.study,owner,sid)['status']=='succeeded'
     assert base.study.result(owner,sid)['grouping']=='image'
@@ -1088,7 +1099,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
         assert base.view(owner)['can_run'] and base.confirmation(owner)[0] == 'experiment'
     assert sorted(hashes) == sorted(row[key] for row in manifest['rows'] if row['split']=='训练'
                                    for key in ('hdr','img','annotation'))
-    answer('确认执行')
+    confirm_current(application, owner)
     task = wait_task(base.tasks,owner,base.tasks.latest(owner))
     assert task['status']=='succeeded', task
     result = base.service.get(task['experiment_id'])
@@ -1227,7 +1238,7 @@ def _study_process(root, stage):
         SpectralPipeline.fit_transform = suspend
         chat(app, owner, '做一次两折比较', tool('experiments.study_prepare',
              dict(folds=2, profiles=['raw'], normalizations=['none'], components_min=1, components_max=1)))
-        events = chat(app, owner, '确认寻优')
+        events = confirm_current(app, owner, 'study')
         identifier = next(v['result_summary']['study_id'] for k,v in events if k=='step')
         assert entered.wait(15) and base.study.status(owner, identifier)['status']=='running'
         receipt.write_text(json.dumps([owner, identifier, base._read(owner)['revision']]))

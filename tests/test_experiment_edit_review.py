@@ -219,7 +219,7 @@ def test_text_recovery_saves_only_the_structured_call_once(training, answer):
     events = run(app, owner, RANGE, model)
     assert len(model.requests) == 2 and not reviews(app, owner), events
     messages, offered = model.requests[-1]
-    assert [t['function']['name'] for t in offered] == [edits.UPDATE]
+    assert {edits.UPDATE, 'experiments.draft_get'} <= {t['function']['name'] for t in offered}
     assert [m['content'] for m in messages if m['role'] == 'user'][-2:] == [first, RANGE]
     assert answer not in str(messages) and answer not in str(events)
     assert steps(events).count(edits.UPDATE) == 1 and 'experiments.draft_presentation' in steps(events)

@@ -37,6 +37,17 @@ GROUP_HELP = {
     'study': '查寻优结果和排名、调整搜索范围、复用方案或采用指定候选',
 }
 
+# Common work is directly callable. Discovery adds the larger specialist schemas.
+ORCHESTRATION = frozenset({
+    'workspace.current', 'datasets.list', 'datasets.describe', 'tasks.observe',
+    'experiments.tables_list', 'experiments.input_inspect', 'experiments.csv_training_prepare',
+    'experiments.csv_split', 'experiments.draft_get', 'experiments.draft_update',
+    'experiments.data_profile', 'experiments.workspace_training_prepare',
+    'experiments.study_prepare', 'experiments.study_result', 'experiments.history_list',
+    'experiments.explain_result', 'experiments.inference_get', 'experiments.inference_inspect',
+    'experiments.inspect', 'experiments.request_run', 'preprocess.operators', 'preprocess.preview',
+})
+
 
 def tool_kits(name):
     policy = V2_POLICIES.get(name)
@@ -57,7 +68,7 @@ def compact_schema(node):
         return node
     result = {}
     for key, value in node.items():
-        if key == 'default' and value is None:
+        if key in ('title', 'examples') or key == 'default' and value is None:
             continue
         if key == 'properties':
             result[key] = {field: compact_schema(sub) for field, sub in value.items()}
@@ -139,9 +150,9 @@ class ToolOffer:
 
     @classmethod
     def for_turn(cls, tools, kits, enabled_groups, context, workflow, reads, *,
-                 catalogue_seen, adoption, prepared_reads, retry_update, **options):
+                 catalogue_seen, adoption, **options):
         """Project the same scoped capabilities for discovery, retries and model requests."""
-        from . import observations, experiment_authorization as edits
+        from . import observations
         from .experiment_arguments import IMAGE_READS
         from .tools.preprocess_preview import ADOPT, TOOL
 
@@ -164,37 +175,25 @@ class ToolOffer:
                 groups.add('inputs')
                 if workflow.focus or (workflow.training and workflow.training.experiment_id):
                     active.add('inference')
-            elif 'csv_draft' in context.reasons and 'inputs' not in enabled_groups and not context.paths:
-                # A frozen training NPZ is not a new attachment.
-                blocked.update({'experiments.archive_split', 'experiments.input_inspect'})
-                if not workflow.intake:
-                    blocked.add('experiments.workspace_training_prepare')
         offer = cls(tools, active, groups, blocked=blocked, only=only, **options)
         extra = set()
-        if not context or not context.image_read_only and not (context.form and offer.kits == {'results'}):
+        if not context or not context.image_read_only:
             extra.update(observations.READS)
             if context:
-                extra.add('experiments.data_profile')
-                if workflow.has_project_tables:
-                    extra.add('experiments.tables_list')
+                extra.update(ORCHESTRATION)
                 if not reads.issues and any(type(row.get(k)) is int and row[k] > 0
                         for row in reads.cache.values() for k in ('saved', 'annotated_count')):
                     extra.add('experiments.sampling_draft')
         if ADOPT in offer.eligible:
             extra.update((ADOPT, TOOL))
         offer.names.update(offer.eligible & extra)
-        if prepared_reads is not None:
-            offer.names &= {edits.UPDATE, 'experiments.draft_get', 'preprocess.operators'} - prepared_reads
-        if retry_update:
-            edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
-            offer.names = {edits.UPDATE}
         return offer
 
-    def steps(self, definition, *, only):
+    def steps(self, definition):
         """A request-local control, never a registry capability or resumable approval."""
         name = definition['function']['name']
         self.tools[name] = definition
-        self.names = {name} if only else self.names | {name}
+        self.names.add(name)
 
     def default_group(self):
         return next(g for g in EXPERIMENT_GROUPS if g in self.options)
@@ -270,6 +269,23 @@ class ToolOffer:
                         else:
                             props.pop('target_name', None)
                             props.pop('target_unit', None)
+            if name in ORCHESTRATION:
+                # A nested parameter name already describes its role. Keep every
+                # constraint and alternative, but avoid repeating help paragraphs.
+                def concise(node, depth=0):
+                    if isinstance(node, list):
+                        for value in node:
+                            concise(value, depth)
+                    elif isinstance(node, dict):
+                        if depth > 1 and 'description' in node and isinstance(node['description'], str):
+                            node.pop('description')
+                        for key, value in node.items():
+                            concise(value, depth + int(key == 'properties'))
+                concise(schema)
+                if name == 'preprocess.operators':
+                    fn = dict(fn, description='分类与回归用 experiments.pipeline，工作台用 preprocess.image_run。查询算子和参数约束。')
+                elif name == 'preprocess.preview':
+                    fn = dict(fn, description='在当前数据源试算预处理效果，不写入训练方案。')
             tool = {**tool, 'function': {**fn, 'parameters': schema}}
             result.append(tool)
         return result

@@ -89,36 +89,19 @@ def scope_query(name, args):
 
 
 def plan_required(group, *, open_access):
-    # A stored preference or a phrase in the conversation cannot approve a group.
-    return not open_access and sum(effect.writes for effect in group.effects) >= 2
+    # Approval is attached to the specific operation and revision, never a call count.
+    return False
 
 
 def request_refusal(state, content, call, *, open_access):
-    """Request constraints are considered only after scoped group preflight."""
-    from .workflow_rules import workspace_stage_block
-
+    """Only recorded decisions about the actual object survive across turns."""
     name, args = call['name'], call['arguments']
-    stage = workspace_stage_block(state, name)
-    annotation_only = (name in {'workspace.preprocess', 'preprocess.run','preprocess.run_default','preprocess.run_batch'}
-                       and state.get('requested_stages') and 'preprocess' not in state['requested_stages']
-                       and re.search(r'(?:只|仅)(?:做|进行)?标注',content or ''))
     if name == 'annotations.apply_candidate' and state.get('rejected_candidate_ref') == args.get('candidate_ref'):
         return '已遵从你的要求，未接受候选、未保存新版本。'
-    if open_access and not annotation_only:
-        return None
-    if stage == 'manual_required':
-        return '请先人工完成本次要求的标注与保存，再继续预处理和建模。'
-    if stage == 'modeling_not_requested':
-        return '尚未明确授权本次建模，请先确认目标与版本引用。'
-    if stage == 'outside_preprocess':
-        return '你只要求了标注，没有要求预处理。需要我继续预处理吗？'
     if name == 'annotations.apply_candidate':
         candidate = args.get('candidate_ref')
         if state.get('accepted_candidate_ref') != candidate:
-            return '候选预览已生成，尚未写入标注。请查看画布后回复“接受候选”或“不要这个”；已选数据和参数会保留。'
-    if state.get('use_defaults') is False and name in {
-            'annotations.prepare', 'annotations.prepare_batch', 'preprocess.run_default'}:
-        return '已保留当前进度，没有采用默认参数。请指定希望使用的配置。'
+            return '候选尚未接受，请先在画布核对对应的候选。'
     return None
 
 

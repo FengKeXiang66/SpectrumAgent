@@ -148,11 +148,12 @@ def direct(machine, dialogue, content):
     if (wavelength_proposal.ADOPT.fullmatch(text)
             or local and wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
-    if study.CONFIRM.fullmatch(text):
+    if local and study.CONFIRM.fullmatch(text):
         return confirmation_route(machine, dialogue, content, 'study')
     if bare == pairing.TRAIN_COMMAND:
         return experiment(machine,content,paired_training='load')
-    train_confirmation, infer_confirmation = CONFIRM.fullmatch(text), infer.CONFIRM.fullmatch(text)
+    train_confirmation = local and CONFIRM.fullmatch(text)
+    infer_confirmation = local and infer.CONFIRM.fullmatch(text)
     if (train_confirmation and infer_confirmation) or bare == '确认':
         if bare == '确认':
             from .workflow_display import choice_note

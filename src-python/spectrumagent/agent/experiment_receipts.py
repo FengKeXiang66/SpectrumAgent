@@ -167,6 +167,9 @@ class ExperimentReceipts:
     def _card(self, name, summary, turn, note, check):
         """Publish the existing desktop cards after a local tool completes."""
 
+        if name in {'experiments.inspect', 'experiments.request_run'}:
+            name = 'experiments.inference_update' if summary['flow'] == 'inference' else 'experiments.draft_update'
+            note = ''
         if name == 'experiments.draft_cancel':
             if summary['cancelled_draft']:
                 return 'experiments.draft_cancelled', {}, '已关闭当前未提交的训练方案（历史归档保留）。', False

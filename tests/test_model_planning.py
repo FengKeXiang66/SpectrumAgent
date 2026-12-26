@@ -124,11 +124,11 @@ def test_task_read_locks_down_replanning_and_drops_write_tail(application, owner
     events = run(application, owner, text, model)
     assert steps(events) == ['tasks.observe'], events
     assert model.requests[0][0][-1]['content'] == text
-    assert offered(model, 1) <= observations.READS | {
-        'tools.enable_kit', 'datasets.list', 'datasets.resolve', 'datasets.describe', 'experiments.data_profile'}
+    assert {'tasks.observe','experiments.draft_update','experiments.inspect'} <= offered(model, 1)
     assert '不应写入' not in str(model.requests[1][0])
     assert not application.state.agent_tools.experiment_dialogue._read(owner)
-    assert '未查到' in events[-1][1]['content']
+    assert not any(event=='step' and d['tool']=='experiments.draft_update' and d['status']=='ok'
+                   for event,d in events)
 
 
 def test_followup_pins_displayed_order_across_discovery(application, owner, monkeypatch):
@@ -348,13 +348,9 @@ def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
         return SimpleNamespace(arguments_json=json.dumps(payload, ensure_ascii=False))
 
     args = {'mode': 'compare', 'plans': [{'radius': 1}, {'radius': 3}]}
-    for text in ('SAM 的边往里让 1 和 3 个像素，各给一版', '缩进一点对比一下'):
-        sam_intent.precheck(text, call_for(args), None)
-        sam_intent.validate(text, args, None)
+    sam_intent.precheck(call_for(args))
     args['plans'] = [{'minimum': 24, 'radius': r} for r in (1, 3)]
-    for text in ('边缘留 1 或 3，面积统一 24', '面积 24 缩 1，面积 24 缩 3'):
-        sam_intent.precheck(text, call_for(args), None)
-        sam_intent.validate(text, args, None)
+    sam_intent.precheck(call_for(args))
     for bad in (
         {'mode': 'compare', 'plans': [{'density': 24}]},
         {'mode': 'compare', 'plans': [{'radius': 1.5}]},
@@ -363,4 +359,4 @@ def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
         {'mode': 'compare', 'note': 'x' * 4100},
     ):
         with pytest.raises(DataError):
-            sam_intent.precheck('比较 SAM 轮廓', call_for(bad), None)
+            sam_intent.precheck(call_for(bad))

@@ -25,6 +25,7 @@ REVIEW = 'experiment.edit_review'
 PAIRED = 'experiments.paired_training_prepare'
 CONTINUABLE = frozenset({ADOPT, PAIRED, 'experiments.csv_training_prepare',
                          'experiments.workspace_training_prepare'})
+REVERSIBLE = CONTINUABLE | {UPDATE, SPLIT, 'experiments.csv_split', 'experiments.archive_split', 'experiments.reuse_bands'}
 LABELS = {
     RESUME: '恢复训练方案', ADOPT: '采用寻优候选', UPDATE: '修改训练草稿',
     SPLIT: '保存工作台划分', IMAGE_PREVIEW: '放弃工作台预览', STUDY: '更新寻优预览',
@@ -336,7 +337,8 @@ class Edit:
                 and self.name in DRAFT_STEPS):
             require(content == self.plan['document']['steps'][self.plan['step']], DENIED)
             self.content = request.released_input
-        require(args.get('expected_revision', self.revision) == self.revision)
+        if args.get('expected_revision', self.revision) != self.revision:
+            raise EditDenied(f'版本已变化，当前最新修订为 {self.revision}。请核对当前方案。')
         if self.name == IMAGE_PREVIEW:
             require(args.get('based_on') and args['based_on'] == state['reference'] and state['expires'] > time())
             self.expires = min(self.expires, state['expires'])
@@ -524,7 +526,7 @@ class Edit:
             return
         record = self.dialogue._read(self.owner) or {}
         after = record.get('revision', 0)
-        if self.name in CONTINUABLE or self.name in (UPDATE, RESUME, SPLIT):
+        if self.name in REVERSIBLE or self.name == RESUME:
             require(record.get('active') and result.get('revision') == after,
                     '操作已返回，但当前草稿已变化。请核对最新修订，勿重复提交。')
         if self.name == ADOPT:

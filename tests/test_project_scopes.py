@@ -150,11 +150,9 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     events = list(session_for(application, owner, model).message(content=plan))
     assert events[-1][0] == 'done', events
     assert len(model.requests) == 2
-    from spectrumagent.agent.observations import READS
     offered = {t['function']['name'] for t in model.requests[0][1]}
-    assert 'steps.change' in offered and offered - {'steps.change'} <= READS
-    assert not offered & {'experiments.workspace_training_prepare', 'experiments.workspace_split',
-                          'experiments.draft_update', 'experiments.study_prepare'}
+    assert {'steps.change','experiments.workspace_training_prepare',
+            'experiments.draft_update', 'experiments.study_prepare'} <= offered
     assert '将第2、4张设为测试' not in str(model.requests[1])
     document = dialogue._read(owner)['document']
     assert len(document['workspace_selection']) == 4 and 'test' not in document
@@ -176,9 +174,9 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     assert not dialogue.study.latest(owner)
     assert step_plan.read(database,owner)['waiting']
     with pytest.raises(DataError, match='不能跳步'):
-        step_plan.prepare(database,owner,'进入第4步')
-    with pytest.raises(DataError, match='超出当前'):
-        step_plan.validate_operation(database,owner,'study')
+        step_plan.transition(step_plan.read(database,owner), '', dict(action='advance', step=4), str(uuid4()))
+    step_plan.validate_operation(database,owner,'study')
+    assert not dialogue.study.latest(owner) and not dialogue.confirmation(owner,'study')
 
 
 def test_archive_ownership_and_worker_capture_survive_desktop_switch(divided, tmp_path):

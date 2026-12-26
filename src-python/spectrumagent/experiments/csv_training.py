@@ -465,7 +465,7 @@ def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     return test.X, _encode(test, classes), test_groups
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, verify=None, request_id=None):
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
@@ -490,6 +490,12 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         document.update(name=selection['table_name']+' PLSR',task_type='regression',target_name=safe_name(((data.evidence.get('provenance') or {}).get('mapping') or {}).get('target_column') or 'y'),
                         target_unit=data.metadata.targets.unit,additional_metrics=[])
         document['model']['kind']='plsr'
+    if comparison:
+        if not classes:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '分类候选不能用于回归表。')
+        comparison.apply(document)
+        from .conversation import sync_default_model_name
+        sync_default_model_name(document)
     manifest = {**_identity(data), 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
     splits = {'train': (data.X, _encode(data, classes), groups)}
     if test_fraction is not None:
@@ -502,6 +508,8 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         from .split_detail import table_split
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
+    if comparison:
+        dialogue._fill_sg_delta(document, dict(document=document, sources=sources))
     _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
     return (previous or {}).get('revision', 0) + 1
 
@@ -628,7 +636,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     document.pop('resume_pending_revision', None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
     invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'])
-    return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
+    return dict(revision=record['revision'] + 1,
+                training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
                 study_preview_invalidated=invalidated)
 
 

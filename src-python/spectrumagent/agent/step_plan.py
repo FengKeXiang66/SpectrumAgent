@@ -1,5 +1,4 @@
 """Persist ordered excerpts of the user's instructions and release one at a time."""
-from bisect import bisect_left
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -78,7 +77,6 @@ def read_in(db, sid):
 
 
 TOOL = 'steps.change'
-ORDINAL = re.compile(r'第\s*([0-9一二三四五六七八九十]+)\s*步')
 KINDS = ('answer', 'query', 'draft', 'experiment', 'regression', 'study', 'inference')
 
 
@@ -99,10 +97,6 @@ def editable(record):
     if record and kind(record):
         return list(range(record['step'] + 2, len(record['document']['steps']) + 1))
     return []
-
-
-def references(content):
-    return {number(n) for n in ORDINAL.findall(content)}
 
 
 def definition(record, paragraphs, *, expanded=False, content='', edit_target=None):
@@ -127,9 +121,9 @@ def definition(record, paragraphs, *, expanded=False, content='', edit_target=No
             bounds = dict(minItems=2)
             purpose += '按 first、later 顺序传 kinds，保存后只办首项。'
             required.extend(['first', 'later', 'kinds'])
-            props['first'] = dict(type='string', description='只摘录现在要做的第一件事，逐字原文')
+            props['first'] = dict(type='string', maxLength=8000, description='首个任务')
             props['later'] = dict(type='array', minItems=1, items=dict(type='string'),
-                                  description='等用户同意再做的各项，按顺序逐字摘录，不能与 first 重叠')
+                                  description='后续任务，按顺序概括')
         props.update(kinds=dict(type='array', **bounds,
                                items=dict(type='string', enum=list(KINDS)),
                                description='answer 讲解，query 只读查询，draft 新建或修改方案，experiment 正式训练，regression 旧回归，study 寻优，inference 推理'),
@@ -138,21 +132,18 @@ def definition(record, paragraphs, *, expanded=False, content='', edit_target=No
         actions.append('cancel')
         if step_state(record) != 'last':
             actions.append('advance' if record['waiting'] else 'resume')
-            props['step'] = dict(type='integer', description='目标编号，排除回顾、否定和引文')
+            start = record['step'] + 1 + int(record['waiting'])
+            props['step'] = dict(type='integer', enum=list(range(start, len(record['document']['steps']) + 1)))
             purpose += 'advance 执行下一步。' if record['waiting'] else 'resume 继续本步。'
-            if not paragraphs:
-                refs = references(content) - {None}
-                start = record['step'] + 1 + int(record['waiting'])
-                props['step']['enum'] = sorted(refs) or list(range(start, len(record['document']['steps']) + 1))
-                if len(refs) > 1:
-                    required.append('step')
     if targets := editable(record):
         if not edit_target:
             actions.extend(['edit', 'preview'])
             scopes = '、'.join(f"{i}={record['document']['kinds'][i-1]}" for i in targets)
             purpose += f'未来步骤 {scopes}。edit(step,future_task) 只改计划，preview(step) 只读。'
-        props.update(future_task=dict(type='string', description='只摘录未来要做的事及其限制，连续原文，不含本轮如何改计划、何时执行的指示'),
+        props.update(future_task=dict(type='string', maxLength=8000, description='独立可读的任务与约束'),
                      kind=dict(type='string', enum=list(KINDS), description='默认继承。answer 讲解，query 只读，draft 改参，experiment 正式训练'))
+    if record:
+        props['revision'] = dict(type='integer', const=record['revision'])
     return dict(type='function', function=dict(
         name=TOOL, description=purpose + '不批准运行。',
         parameters=dict(type='object', properties=props, additionalProperties=False, required=required)))
@@ -171,10 +162,6 @@ def summary(record):
         if next_step:
             result['next_kind'] = record['document']['kinds'][current]
     return result
-
-
-def matches_target(references, selected):
-    return type(selected) is int and (not references or selected in references)
 
 
 def progress(record, action, draft_revision, *, read_only):
@@ -225,10 +212,9 @@ def mixed_feedback(calls, paragraphs):
 
 
 def transition(record, content, args, request_id, *, expanded=False):
-    """Bind indices to source paragraphs. No generated text enters the plan."""
+    """Validate the board operation against the persisted snapshot."""
     action = args.get('action')
     paragraphs = numbered(content)
-    refs = references(content)
     if 'revision' in args:
         if not record or type(args['revision']) is not int or args['revision'] != record['revision']:
             raise DataError('PLAN_STEP_BOUNDARY', '逐步计划版本不符，未执行。')
@@ -237,7 +223,7 @@ def transition(record, content, args, request_id, *, expanded=False):
         if 'step' not in args and editable(record):
             raise PlanInputError('PLAN_TARGET_REQUIRED', '缺少目标 step，未执行。保存用 edit(step,future_task)，仅查看用 preview(step)。')
         selected = args.get('step')
-        if selected not in editable(record) or not matches_target(refs, selected):
+        if type(selected) is not int or selected not in editable(record):
             raise DataError('PLAN_STEP_BOUNDARY', '请指定尚未进入的一步，计划未变。')
         if action == 'preview' and args.keys() == {'action', 'step'}:
             return record
@@ -246,14 +232,9 @@ def transition(record, content, args, request_id, *, expanded=False):
         field = 'text' if 'text' in args else 'future_task'  # Older calls used text.
         text, scope = args.get(field), args.get('kind', doc['kinds'][index])
         if action != 'edit' or args.keys() - {'action', 'step', field, 'kind'} or scope not in KINDS:
-            raise DataError('INVALID_STEP_PLAN', '请按本轮原文指定单步正文和范围。计划未变。')
-        if not isinstance(text, str) or not text.strip():
-            raise PlanInputError('INVALID_STEP_PLAN', 'edit 缺少 future_task，未执行。请按本轮目标重新选择操作。')
-        if text not in content:
-            # Find the first prefix absent from the source without echoing model text.
-            matched = bisect_left(range(1, len(text) + 1), True, key=lambda n: text[:n] not in content)
-            raise PlanInputError('INVALID_STEP_PLAN',
-                f'edit 未执行。第{matched + 1}字起与本轮原文不符。请重提能独立执行的最短完整原文。', step=selected)
+            raise DataError('INVALID_STEP_PLAN', '请核对目标、正文和步骤类型。计划未变。')
+        if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            raise PlanInputError('INVALID_STEP_PLAN', 'future_task 需要 1–8000 字的任务说明。')
         text = text.strip()
         if (doc['steps'][index], doc['kinds'][index]) == (text, scope):
             return record
@@ -261,18 +242,14 @@ def transition(record, content, args, request_id, *, expanded=False):
                        sources={**doc.get('sources', {}), str(selected): request_id})
         changed['steps'][index], changed['kinds'][index] = text, scope
         return dict(record, document=changed, revision=record['revision'] + 1)
-    if action in ('create', 'replace') and expanded and not paragraphs:
+    if action in ('create', 'replace') and ('first' in args or 'later' in args):
         later = args.get('later')
         if not isinstance(later, list) or not later:
-            raise PlanInputError('INVALID_STEP_PLAN', '请提供至少两段本轮原文。')
+            raise PlanInputError('INVALID_STEP_PLAN', '请提供至少两项任务。')
         parts = [args.get('first'), *later]
-        cursor = 0
-        for part in parts:
-            start = content.find(part, cursor) if isinstance(part, str) and part.strip() else -1
-            if start < 0:
-                raise PlanInputError('INVALID_STEP_PLAN', '各步须摘自原文且不能重叠，请重新切分。计划未变。')
-            cursor = start + len(part)
-        paragraphs = dict(preamble=content[:content.index(parts[0])], steps=parts,
+        if any(not isinstance(part, str) or not part.strip() or len(part) > 8000 for part in parts):
+            raise PlanInputError('INVALID_STEP_PLAN', '每项需要 1–8000 字的任务说明。')
+        paragraphs = dict(preamble='', steps=[part.strip() for part in parts],
                           numbers=list(range(1, len(parts) + 1)))
         args = {k: v for k, v in args.items() if k not in ('first', 'later')}
     if action in ('create', 'replace') and paragraphs and bool(record) == (action == 'replace'):
@@ -283,7 +260,7 @@ def transition(record, content, args, request_id, *, expanded=False):
             raise PlanInputError('INVALID_STEP_PLAN', f'{action} 未执行。kinds 需 {len(steps)} 项，收到 {actual} 项。')
         if (args.keys() - {'action', 'kinds', 'no_defaults'} or type(args.get('no_defaults', False)) is not bool
                 or any(k not in KINDS for k in kinds)
-                or paragraphs.pop('numbers') != list(range(1, len(steps) + 1)) or not all(steps)):
+                or paragraphs.pop('numbers') != list(range(1, len(steps) + 1)) or any(not s or len(s) > 8000 for s in steps)):
             raise DataError('INVALID_STEP_PLAN', '请核对编号和每一步的范围。计划未变。')
         document = dict(paragraphs, plan_id=uuid4().hex, source_request=request_id,
                         kinds=kinds, no_defaults=args.get('no_defaults', False))
@@ -295,10 +272,8 @@ def transition(record, content, args, request_id, *, expanded=False):
         target = record['step'] + int(record['waiting'])
         if target >= len(record['document']['steps']):
             raise DataError('PLAN_FINISHED', '已到最后一步，没有后续步骤。')
-        if 'step' not in args and len(refs) > 1:
-            raise PlanInputError('PLAN_TARGET_REQUIRED', '请用 step 指明用户本轮选定的编号。无法确定时只问清目标。')
         selected = args.get('step', target + 1)
-        if selected == target + 1 and matches_target(refs, selected):
+        if type(selected) is int and selected == target + 1:
             released = dict(record, step=target, waiting=False, revision=record['revision'] + int(record['waiting']))
             if 'kind' in args and (not kind(released) or args['kind'] != kind(released)):
                 raise DataError('PLAN_STEP_BOUNDARY', '步骤类别与已保存的计划不符，未执行。')
@@ -446,14 +421,9 @@ def validate_execution(record, flow):
 
 def validate_tool_in(db, sid, name):
     if name not in {'modeling.regression_plan_execute', 'modeling.regress', 'experiments.study_execute',
-                    'experiments.study_submit', 'workspace.preprocess'}:
+                    'experiments.study_submit'}:
         return
     record = read_in(db, sid)
-    if name == 'workspace.preprocess':
-        if kind(record) or record and re.search(r'不(?:执行|训练)|只.*(?:保存|草稿)|新建.*方案',
-                                record['document']['steps'][record['step']]):
-            raise DataError('PLAN_STEP_BOUNDARY', '该操作超出当前获准步骤；没有执行')
-        return
     request = current_request(sid)
     flow = 'regression' if name.startswith('modeling.') else 'study'
     validate_release(record, flow, admitted=request.record if request else UNBOUND)

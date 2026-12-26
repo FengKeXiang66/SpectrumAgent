@@ -294,7 +294,6 @@ def ambiguous(text, tools):
                 or any(service.preprocess_trials.latest(tools,source=k) for k in ('image','training','table')))
 
 
-def validate(text,args,tools):
-    """Pydantic schema and backend source_use guards enforce real bounds; skip prose regex checks."""
-    if args['mode']=='prepare':
-        validate_pick(text,tools,args.get('plan'))
+def validate(args, tools):
+    if args['mode'] == 'prepare':
+        validate_pick(None, tools, args.get('plan'))

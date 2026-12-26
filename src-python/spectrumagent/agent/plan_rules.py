@@ -100,6 +100,10 @@ def permission(record, flow, *, expected=UNBOUND, admitted=UNBOUND):
         return StepPermission('other_flow', flow)
     if record is None:
         return StepPermission('no_plan', flow)
+    # A typed board is a progress view. Formal execution still consumes a
+    # revision-bound confirmation outside the board. Preserve legacy reviews.
+    if kind(record):
+        return StepPermission('released' if step_state(record) == 'current' and kind(record) == flow else 'no_plan', flow)
     if step_state(record) != 'current':
         return StepPermission('waiting', flow)
     released = execution_step(record)
@@ -108,8 +112,6 @@ def permission(record, flow, *, expected=UNBOUND, admitted=UNBOUND):
     # directive can match both grammars, but an experiment-only directive cannot.
     if (regression if flow == 'regression' else released == flow):
         return StepPermission('released', flow)
-    if kind(record):
-        return StepPermission('other_flow' if released or regression else 'review_only', flow)
     text = record['document']['steps'][record['step']]
     if re.search(r'禁止|不要|不得|不许|别|勿|暂停|暂缓|取消|不(?:执行|训练|启动|提交|推理|寻优)', text):
         return StepPermission('prohibited', flow)
@@ -127,7 +129,7 @@ def reply_can_finish(record, *, completed_run, receipt_only, rejected, needs_inp
     if receipt_only and not saved:
         return False
     if completed_run:
-        return permission(record, 'regression').allowed
+        return kind(record) == 'regression' if kind(record) else permission(record, 'regression').allowed
     if kind(record):
         return saved and kind(record) == 'draft'
     return step_answer and not execution_step(record) and not requires_training(record)

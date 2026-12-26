@@ -27,7 +27,7 @@ def reuse_ranked_bands(dialogue, owner, args, *, check):
                                             tolerance_nm=args.tolerance_nm, check=check)
     if updated is None:
         raise DataError('BAND_REUSE_DRAFT_REQUIRED', BAND_REUSE_ERRORS['BAND_REUSE_DRAFT_REQUIRED'])
-    return {key: updated[key] for key in ('draft_changed', 'study_preview_invalidated', 'auto_delta_nm',
+    return {key: updated[key] for key in ('revision', 'draft_changed', 'study_preview_invalidated', 'auto_delta_nm',
                                          'unapplied_notes') if key in updated}
 
 

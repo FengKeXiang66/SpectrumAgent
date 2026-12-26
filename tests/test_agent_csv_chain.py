@@ -117,7 +117,7 @@ def test_mixed_discovery_expands_group_without_replaying_write(csv_env, tmp_path
 
     model = ScriptedModel(query, decide)
     events = run(app, owner, '看看有什么光谱表，建个训练草稿，留三分之一测试，种子0', model)
-    assert 'experiments.tables_list' in offered(model) and 'experiments.csv_training_prepare' not in offered(model)
+    assert {'experiments.tables_list','experiments.csv_training_prepare'} <= offered(model)
     assert steps(events)[:4] == ['tools.enable_kit', 'workspace.current', 'datasets.list', 'experiments.tables_list'], events[-1]
     assert 'experiments.csv_training_prepare' in offered(model, 1)
     assert steps(events).count('experiments.csv_training_prepare') == 1
@@ -133,13 +133,13 @@ def test_table_inventory_discovers_prepare_without_kit_or_default_selection(csv_
     app.state.agent_sessions.activate(owner)
     cold = ScriptedModel(end())
     run(app, owner, '这个项目里有什么？', cold)
-    assert 'experiments.tables_list' not in offered(cold)
+    assert 'experiments.tables_list' in offered(cold)
     publish(csv_env, tmp_path, kind='regression', group='source')
     model = ScriptedModel(tool('experiments.tables_list', {}), end())
     events = run(app, owner, '只看看有哪些表', model)
     assert steps(events) == ['experiments.tables_list']
     assert 'experiments.tables_list' in offered(model)
-    assert 'experiments.csv_training_prepare' not in offered(model)
+    assert 'experiments.csv_training_prepare' in offered(model)
     assert 'experiments.csv_training_prepare' in offered(model, 1)
     assert not app.state.agent_tools.experiment_dialogue._read(owner)
 
@@ -198,7 +198,7 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         assert any(k=='step' and v['status']=='rejected' for k,v in events)
     if next_step == 'read':
         assert steps(events).count('experiments.draft_get') == 1
-        assert 'experiments.draft_get' not in {t['function']['name'] for t in model.requests[-1][1]}
+        assert 'experiments.draft_get' in {t['function']['name'] for t in model.requests[-1][1]}
     assert steps(events).count('experiments.draft_presentation') == 1, events[-1]
     record = base._read(sid)
     assert record['document']['csv_selection']['table_id'] == table

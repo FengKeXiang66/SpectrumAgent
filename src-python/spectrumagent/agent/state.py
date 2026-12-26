@@ -647,7 +647,10 @@ class StateMachine:
                 annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(
                     self, kwargs.get('content'), online=online)
             configuration = None if query else active_configuration(self)[1]
-            direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
+            # A CSV import can leave a configuration open. Only a reply bound
+            # to it owns this online turn. Keep ordinary tools discoverable.
+            direct_turn = bool(query) or trial or bound is not None or annotation is not None or (
+                configuration is not None and not online)
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
             content, record = ((kwargs.get('content'), None) if direct_turn else
                                (original, step_plan.read(self.store.database, self.session_id)) if online else
@@ -671,8 +674,8 @@ class StateMachine:
             rejected = kwargs.get('decision') == 'reject' or kwargs.get('action') == 'reject'
             # Only original, independent composer turns may create annotation previews.
             self.allow_annotation_planning = bool(
-                content and content == kwargs.get('content') and not record and not direct_turn
-                and not busy and not step_plan.numbered(content) and not content.startswith('切换到普通对话：')
+                content and content == kwargs.get('content') and not direct_turn and configuration is None
+                and not busy and not content.startswith('切换到普通对话：')
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content

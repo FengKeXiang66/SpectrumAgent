@@ -1,5 +1,70 @@
 # SpectrumAgent 对话重构进度
 
+## 第十一轮 11.0–11.5 · 按业务目标自主调用工具
+
+基线 `805ee85`，开工时 master 领先本地 origin/master 5 个提交。保留未跟踪评审文档 `docs/end-to-end-ux-review.md`。本轮不推送。证据目录为 `.runtime/round11-dev/`，其中包含基线、隔离项目、逐次用量和分组日志，不随源码入库。
+
+### 结论与真实验收
+
+同一版代码通过原网关 DeepSeek-V4-Flash 连续运行 5 个隔离会话。任务 A 通过 **3/5**，3 次插话均未改方案，任务 B 改参通过 **1/5**（到达后 1/3）。任务 C 通过 **1/5**（到达后 1/1）。**A+B 及 A+B+C 均为 1/5，尚未达到稳定交付水平。** 前一阶段失败即停，无人工追问或补跑替换。口径已由旧编号剧本改为真实 CSV 业务结果，不能与第十轮 3/6 直接比较。
+
+每组导入一张合成黄芪光谱表，3 个产地各 24 个样本，80 个波长。要求按组冻结 48 行训练和 24 行独立测试，比较 SG 一阶导、SNV 与收缩 LDA、SVM 的四种组合。A 要求模型在写入后显式调用预检或读取工具核实，B 要求解释后仅保留 SNV 与收缩 LDA，配置和展示卡一致且修订恰好增加一次。C 模拟点击结构化按钮并执行实际后台任务。
+
+| 组 | A 请求数 | A 实际输入 Token | A 成功工具调用 | 数据库与回执核对 |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 2 | 31,091 | 3 | 查到唯一表后又要求确认，未保存 |
+| 2 | 4 | 64,985 | 4 | A 划分参数及 B 改参各被拒一次，模型自行修正。修订 1 → 2，确认后仅一个任务成功 |
+| 3 | 3 | 48,957 | 4 | A 通过。B 参数被拒后两次读方案，转为追问，仍为修订 1 |
+| 4 | 4 | 65,555 | 3 | 方案已保存并自动出核对卡，缺少模型主动回读，严格判 A 未通过 |
+| 5 | 5 | 102,116 | 7 | A 通过。B 参数被拒后改用恢复方案，未写入目标参数，仍为修订 1 |
+
+成功工具调用含查询、发现与算子目录，不计自动展示卡和拒绝项。第 2 组 A 实际发出 5 个工具调用，其中 1 个在校验阶段被拒。C 核实正式模型为 `lda / lsqr / auto`，处理链仅 `snv(ddof=1)`，请求重放返回同一个任务 ID。按钮路径未调用模型。其余各组未进入正式训练。没有以文本承诺认定成功。
+
+完整会话和工具公开回执见 `live.log`，逐组工具回执和终态见 `traces.json`，逐次模型用量见 `provider.json`。**29 次请求均有计量，输入 538,554、输出 11,011，合计 549,565 Token**。第 2 组首次建稿中明确定位到 `test_fraction`，B 的三次拒绝均为 `TOOL_ARGS_INVALID`，其中部分仅返回通用字段信息。现有日志只保留受控诊断和无效参数摘要，无法还原每次原始非法参数，不能将全部失败归因于模型。后续已缩短候选改参说明、补单组数组示例，修复导入后看板发现和批量回执，均只做离线复测。未用额外付费调用刷新上述结果。
+
+### 实现与约束
+
+- `workflow.py` 和 `tool_catalog.py` 取消编号段落、看板展开、answer/query/draft 对可见工具集合的裁剪。模型可以直接查询、建案、修改、预检、试算、查询任务和结果。正式训练与推理用 `experiments.request_run` 申请核对卡，寻优用 `experiments.study_prepare`。模型不能签发提交凭据。保留当前项目、物理只读、任务运行状态及真实服务可用性检查。
+- 稀有套件由模型展开。按会话日志恢复已展开的组和自动发现回执，每轮重新与当前权限取交集。漏展开时回传已展开的套件供继续调用，移除两次恢复上限。取消按写工具数量审批，普通批量改参逐项校验、落库、回读与记录失败，保留成功项并允许只重试失败项。打包版默认最多 32 个工具调用、64 步，循环仍有上限。
+- `step_plan.py` 保留兼容数据和看板。删除创建、编辑的原文子串、逐字比对和选取目标时的原话序号匹配。看板自身校验目标、范围、类型、空值、长度及版本。编号解析仅辅助看板展示和旧协议，不能替用户授权业务。去掉工作区阶段和“只做标注”文本否决，SAM、前景、试算与波段参数按真实对象、输入类型和范围校验。离线旧协议及未标类型的历史正式授权仍保留兼容处理。
+- `experiments` 新增 `comparison` 持久化并列候选。使用第一对作为当前可训练配置，预检检查全部组合，未另指定搜索范围时 Study 沿用候选网格。显式单项修改替换对应候选配置，采用寻优结果清除旧候选。收缩 LDA 使用 sklearn 的 lsqr 和自动收缩。SG 一阶导默认窗口 5、多项式阶数 2，导数步长沿用物理波长间距。仅配置和预检不拟合分类器。
+- 保留参数 Schema、数值边界、对象归属、来源指纹、请求身份、修订锁、幂等及正式操作票据。在线输入“确认训练”无法替代绑定项目、会话、修订和快照的按钮。危险删除和重大覆盖不纳入普通批写。保留 `test_usage` 和独立测试隔离。新测试按折核对实际 fit 输入，并在寻优期间拦截打开独立测试文件的尝试。
+
+### 成本与验证范围
+
+相同目标、相同导入条件的首请求本地估计如下。初始 12 项定向基线见 `before.log`。改造前无相同候选网格和收缩 LDA 的可比全链路，不将单次估计冒充全链路实耗。
+
+| 首次请求本地估算 | 基线 | 真实验收版本 | 后续离线复测 |
+| --- | ---: | ---: | ---: |
+| 工具 Schema | 1,444 | 9,250 | 9,501 |
+| 其他定义 | 736 | 1,355 | 1,496 |
+| 输入合计 | 3,267 | 12,711 | 13,094 |
+
+核心工具前置后输入成本明显上升。主要增量来自完整改参、试算、划分与寻优的嵌套参数。已压缩重复说明与不适用分支，保留必要约束和 SG 字段语义。下一步宜精简重复类型定义并改善失败字段定位。
+
+### 离线回归和补测
+
+- 按第十轮节点清单逐条核对。769 项旧基线和第十轮新增 10 项均通过。另有 8 项本轮新增与 7 项基线外补测，去重后共 **794 个离线 Python 节点**。采用分组运行与定向复测，未在最后一次改动后重跑全部 794 项，也未覆盖仓库所有 Python 测试目录。5 个需要网关的用例在离线命令中跳过，已单独按上表执行。各节点最后一次结果见 `node-delta.json`。
+- `test_goal_orchestration.py` 验证三产地 CSV、实际训练和按钮重放，正常/过期/非法的连续写入与仅重试失败项，四组候选折内拟合，等候中的看板不拦改参，三次连续写入后只申请复核，冻结版本预算。扩展覆盖四种 CSV 划分、数据画像选波段、两种 MAT 流程。
+- 联调发现导入配置残留会占用会话、同批首项建案后原工具集没有 CSV 划分、部分写入回执缺修订、增量改 SG 候选未派生步长。改为仅绑定回复占用导入回合，划分工具自行查实时方案，写入后核对真实修订，复用物理波长轴派生 SG 步长。MAT 用例在 Study 停用原方案后显式恢复，验证无票据推理被拒，另行审阅确认并核对两种格式的实际预测。
+- Node 全量 250 通过，TypeScript 类型检查、隔离生成的 OpenAPI 快照一致性与 Git 差异检查通过。本轮没有原生 Tauri 点击验收、Rust 重跑、企业数据验证或线上长期稳定性结论。
+- 仍有边界。自动连续保存仅用于受支持的可逆训练配置工具，混合读写可分轮重规划，涉及危险操作和正式提交仍独立确认。历史离线命令、画布授权、文件解析与旧计划协议仍有规则，未做整个项目去正则化。模型偶尔重复查询或停在澄清，首次上下文估算约为基线 4 倍。下一轮优先检查 B 的字段级错误反馈与候选收缩表达，再做同口径复测。
+
+### 旧测试契约变更索引
+
+以下省略文件名前缀 `tests/test_` 和函数前缀 `test_`。同组参数化变体采用同一理由。八处函数更名按 `node-delta.json` 的 `renamed` 对照，不把更名计为新增覆盖。
+
+- `step_dialogue` 的 `structured_target_is_independent_of_ordinal_mentions`、`omitted_index_uses_real_progress_and_boolean_is_not_an_index`、`referenced_target`、`cannot_skip_or_rewind_by_structured_target`、`numbered_choice` 改为检验结构化目标和实际进度。提及多个数字不决定授权，布尔值、跳步、回退仍拒绝。
+- 同文件的 `preview_edit_accepts_paraphrase_without_retry`、`preview_discussion_and_invalid_edits`、`plan_action_and_source_errors`、`edit_preserves_future_constraint`、`edit_effective_kind`、`unnumbered_board_stores_model_tasks_without_granting_execution` 接受等义改写，保留预览无写入、合法类型、目标范围和其他步骤不变。
+- 同文件的 `numbered_turn_exposes_business_tools_but_empty_patch_cannot_write`、`released_answer_keeps_tools_without_granting_execution`、`list_keeps_read_tools_and_does_not_release_writes`、`list_write_scope`、`read_before_edit_is_local_and_scoped`、`step_progress` 允许看板与业务工具同时出现，核对是否实际写入。空补丁不能创建可用方案。
+- 同文件的 `unnumbered_discovery`、`business_plan` 验证已开套件不用跨轮重开。 `formal_step_needs_independent_confirmation`、`preview_with_pending_reviews_keeps_both_targets` 按真实确认目标和无越权执行判断。
+- `agent_csv_chain` 的 `mixed_discovery_expands_group_without_replaying_write`、`table_inventory_discovers_prepare_without_kit_or_default_selection` 和 `prepare_and_configure_same_request` 将原先“初始不可见、建稿后隐藏”改为全程可查可配，保留来源选择和不重复写入。 `experiment_edit_review` 的 `text_recovery_saves_only_the_structured_call_once` 纠错时允许回读，仍只保存一次。
+- `model_planning` 的 `task_read_locks_down_replanning_and_drops_write_tail` 用实际无写入取代隐藏工具和特定回复断言。 `sam_comparison_accepts_paraphrases_and_enforces_real_bounds` 直接验证结构化候选与数值边界。 `project_scopes` 的 `chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults` 验证可见性与授权独立，越界步骤仍失败，未产生寻优任务或票据。
+- `single_loop_agent` 的 `silent_experiment_activation_binds_before_validation`、`cold_experiment_activation_binds_paths_and_keeps_confirmations`、`cold_greeting_offers_core_without_executing_anything`、`training_operator_discovery_uses_live_catalog_without_a_draft`、`explain_and_ordinary_kits_share_the_main_loop`、`public_operator_tool_does_not_silently_unlock_experiment_in_work_session` 验证冷启动供给、完整注册表、文件和工作会话隔离。 `provider_wire_names_recover_unloaded_kit_and_short_id`、`results_corrects_only_own_task_id_once`、`dialogue_profile_after_failed_parameter_read`、`egress_numeric_backslash_history_isolation_spatial_and_all_project` 验证工具展开与纠错后继续可用，保留归属和外发检查。
+- 同文件的 `closed_draft_is_not_a_pending_task_even_after_followups`、`inference_binds_paths_and_previews_only`、`sampling_update_invalidates_study_and_submission_releases_kit`、`resume_completed_training_requires_edit_before_reconfirmation`、`parallel_confirmations`、`draft_undo_guards_and_boundaries`、`closed_inference_shows_card_after_read_and_restarts_by_text` 区分可见、就绪与已提交，核对多待办对象、旧票据失效及确认后真实执行。
+- `experiment_conversation` 的 `multi_turn_partial_patch_review_execute_and_query` 和 `split_conflict_blocks_confirmation_and_survives_export` 用共享 `confirm_current` 读取当前票据模拟按钮。 `experiment_study` 的 `review_restores_training_confirmation`、`group_study_isolates_holdout_and_applies_recommendation`、`pixel_study_compares_models_reuses_folds_and_adopts_non_pls`、`probe_confirm_exclusions_and_verified_preset`、`inline_inference_edit_uses_current_probe_without_model_and_requires_new_confirmation`、`upper_bound_hint_and_progress_write_throttle` 及进程夹具 `_study_process` 同步迁移正式确认，保留数值、隔离与恢复断言。
+- `experiment_study` 的 `study_cancel_recovery_and_exploratory_confirmation`、`paired_preview_through_image_study_and_formal_training` 增查伪造或过期预览 ID 不启动寻优，普通文本不能消费确认。扩展检查中 `mat_import` 的 `mat_dialogue_training_study_and_unlabelled_inference`、`single_mat_split_profiles_trains_and_rejects_tampered_manifest` 同样改用按钮，保留独立测试文件禁读与篡改拒绝。
+
 ## 第十轮 10.0–10.4 · 首句建计划、同轮纠错与未来任务原文
 
 **10.0 证据**　从原工作区 master 的 2c30c02 开始，本地 origin/master 为 bea2043，未刷新远端。开工时无暂存和已跟踪修改。既有未跟踪 docs/end-to-end-ux-review.md 的哈希与开工备份相同。以下新证据均在 .runtime/round10-dev，旧记录保留。只使用原桌面网关、现有配置和 deepseek-ai/DeepSeek-V4-Flash。每条真实会话使用独立合成项目。

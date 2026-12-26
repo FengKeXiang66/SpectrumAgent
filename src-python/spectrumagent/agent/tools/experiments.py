@@ -7,7 +7,7 @@ from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import MAX_CAP, SourceKind
-from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
+from spectrumagent.experiments.schema import Absorbance, Comparison, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
@@ -47,6 +47,7 @@ class DraftResume(AdviceOnly):
 class CsvTrainingPrepare(AdviceOnly):
     continue_planning: bool = Field(default=False, strict=True,
         description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
+    comparison: Comparison | None = Field(default=None, description='并列候选，保存后用 inspect 核对。sg1 为 SG 一阶导，lda 为收缩 LDA。')
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
@@ -60,6 +61,12 @@ class CsvTrainingPrepare(AdviceOnly):
         if self.seed is not None and self.test_fraction is None:
             raise ValueError('随机种子仅用于按比例划分，请指定测试比例。')
         return self
+
+
+class RunRequest(ToolInput):
+    flow: Literal['training', 'inference']
+    expected_revision: Annotated[int, Field(ge=1, strict=True)]
+
 
 
 class StudyResultQuery(ToolInput):
@@ -160,8 +167,10 @@ class SGDraft(ToolInput):
 
 
 class ModelDraft(ToolInput):
+    solver: Literal['lsqr'] | None = None
+    shrinkage: Literal['auto'] | None = None
     epsilon: Annotated[FiniteFloat, Field(ge=0)] | None = None
-    kind: Literal["plsda", "svm", "rf", "cnn1d","plsr","svr","rfr"] | None = None
+    kind: Literal["plsda", "lda", "svm", "rf", "cnn1d","plsr","svr","rfr"] | None = None
     n_components: int | None = None
     scale: bool | None = None
     max_iter: int | None = Field(default=None, description='PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。')
@@ -286,6 +295,7 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
+    comparison: Comparison | None = Field(default=None, description='替换并列候选或缩减到单组，例如 {"preprocessing":["snv"],"models":["lda"]}。与 model、preprocessing、preprocessing_edits 互斥。')
     task_type: Literal['classification','regression'] | None = None
     target_name: str | None = None
     target_unit: str | None = None
@@ -299,7 +309,7 @@ class DraftUpdate(ToolInput):
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     classes: list[ClassName] | None = None
-    preprocessing: list[PreprocessingStep] | None = Field(default=None, description='完整处理链，清空时传 []。')
+    preprocessing: list[PreprocessingStep] | None = Field(default=None, description='完整处理链，清空传 []。SG 的 polyorder 为局部拟合多项式阶数，derivative 为求导次数。')
     replace_preprocessing: bool = Field(default=False, description='仅明确替换或清空已有完整处理链时与 preprocessing 同传 true。')
     preprocessing_edits: list[PreprocessingEdit] | None = Field(default=None, min_length=1,
         description='按序增删改或移动，单步也传列表。与完整处理链互斥。')
@@ -338,6 +348,8 @@ class DraftUpdate(ToolInput):
 
     @model_validator(mode='after')
     def one_preprocessing_operation(self):
+        if self.comparison and (self.preprocessing is not None or self.preprocessing_edits or self.model):
+            raise ValueError('并列候选使用 comparison，单个配置使用 preprocessing 与 model，请勿同时指定。')
         if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
             raise ValueError('撤销上一步修改须单独提交，不能同时修改其他参数或重置方案')
         if self.inference_numbers is not None and (self.reset or len(set(self.inference_numbers)) != len(self.inference_numbers)
@@ -757,6 +769,7 @@ def register_experiments(registry, dialogue):
         from spectrumagent.experiments.csv_training import prepare_from_csv
         edit = _edit()
         revision = prepare_from_csv(dialogue, dialogue.service.paths, owner_session.get(), args.table_id,
+                                    comparison=args.comparison,
                                     test_table_id=args.test_table_id, test_fraction=args.test_fraction,
                                     seed=args.seed if args.seed is not None else 42, verify=edit.verify,
                                     request_id=edit.tools.request_id)
@@ -878,6 +891,22 @@ def register_experiments(registry, dialogue):
         return {key: _json(value) if isinstance(value, (dict, list)) else value
                 for key, value in draft_metadata(dialogue, owner).items()}
 
+    def review(args):
+        # Only the presenter can mint a local review ticket. Model input has no
+        # confirmation flag, ticket field or access to numerical submission.
+        owner = owner_session.get()
+        flow = getattr(args, 'flow', 'training')
+        row = dialogue.inference.read(owner) if flow == 'inference' else dialogue._read(owner)
+        if not row or not row['active'] or not row['document']:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '请先建立可核对的方案。')
+        revision = row['revision']
+        if getattr(args, 'expected_revision', revision) != revision:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision)
+        return dict(revision=revision, flow=flow, submitted=False)
+
+    registry.register('experiments.inspect', NoArguments, '预检当前训练方案、候选配置和数据划分，显示核对卡，不运行。', review)
+    registry.register('experiments.request_run', RunRequest,
+                      '申请正式训练或推理，执行前需用户在对应卡片确认。工具仅打开核对卡。', review)
     registry.register('experiments.draft_get', DraftGet,
                       '空参数读草稿。query 单独只读查工作台正式或候选参数、合法范围、依赖和修正依据，不生成预览。',
                       get_draft)
@@ -896,7 +925,7 @@ def register_experiments(registry, dialogue):
                       '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',
                       lambda args: archive_split(dialogue, args))
     registry.register('experiments.study_prepare', StudySpec,
-                      '单独准备训练侧寻优预览，不启动任务。新建 edit=false，调整现有预览用 edit=true 和变化项。会替换旧确认，可能恢复训练方案。',
+                      '申请正式寻优，执行前需用户确认。仅准备训练侧预览，调整已有预览用 edit=true。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
     registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',

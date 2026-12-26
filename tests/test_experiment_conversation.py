@@ -189,6 +189,19 @@ def session_for(app, session, model):
     return SimpleNamespace(message=message)
 
 
+def confirm_current(app, session, flow='experiment'):
+    """Click the current review. No text command or additional model call."""
+    base = app.state.agent_tools.experiment_dialogue
+    _, revision, token = base.confirmation(session, flow)
+    action = dict(kind=flow+'_confirm')
+    if flow == 'study':
+        action.update(study_preview_id=token)
+    else:
+        action.update(revision=revision, review_token=token)
+    return list(session_for(app, session, ScriptedModel()).message(ui_action=action))
+
+
+
 def test_metric_update_keeps_same_reply_explanation(application):
     store = AgentStore(application.state.experiments.paths.database)
     session = store.create_session()['id']
@@ -256,7 +269,7 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     # A new service instance sees the same draft and review, not a process-only dictionary.
     reloaded = ExperimentDialogue(app.state.experiments)
     assert reloaded.view(session)['can_run']
-    confirmed = list(session_for(app, session, ScriptedModel()).message(content='确认执行'))
+    confirmed = confirm_current(app, session)
     assert confirmed[-1][0] == 'done', confirmed
     assert confirmed[-1][1]['task_result'] == 'working'
     task = wait_task(draft.tasks, session, draft.tasks.latest(session))
@@ -266,7 +279,7 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     assert result['metrics']['test']['n'] == 18
     assert app.state.experiments.artifact(result['experiment_id'], 'report.html').is_file()
     assert any(step['tool'] == 'experiments.run' and step['tool_call_id'] is None for step in store.steps(session))
-    repeated = list(session_for(app, session, ScriptedModel()).message(content='确认执行'))
+    repeated = list(session_for(app, session, ScriptedModel()).message(content='确认'))
     assert repeated[-1][0] == 'clarify' and not draft.confirmation(session, 'experiment')
     assert draft.tasks.latest(session) == task['task_id']
     query = ScriptedModel(tool('experiments.history_select', {'experiment_id': result['experiment_id']}))
@@ -335,19 +348,20 @@ def test_split_conflict_blocks_confirmation_and_survives_export(tmp_path, applic
     assert blocked['split_checks']['duplicate_test_spectra'] is None
     assert draft.confirmation(owner, 'experiment') is None
     assert draft.confirmation(owner) == ticket
-    denied = list(session_for(application, owner, ScriptedModel()).message(content='确认训练'))
+    denied = list(session_for(application, owner, ScriptedModel()).message(
+        ui_action=dict(kind='experiment_confirm',revision=1,review_token=str(uuid4()))))
     assert denied[-1][0] == 'error' and denied[-1][1]['code'] == 'EXPERIMENT_CONFIRMATION_REQUIRED'
     assert draft.tasks.latest(owner) is None
     change = ScriptedModel(tool('experiments.draft_update', {'expected_revision':1, 'test_usage':'development_regression'}))
     revised = list(session_for(application, owner, change).message(content='改作开发复现核验'))
     assert revised[-1][0] == 'clarify' and draft.view(owner)['can_run']
-    review = draft.presented(owner, 'regression')
+    review = draft.presented(owner, str(uuid4()))
     assert review['can_run'] and review['split_checks']['conflicts'] == blocked['split_checks']['conflicts']
     assert '实物独立性未知' in review['plan']
     assert draft.confirmation(owner, 'inference') == ticket
-    ambiguous = list(session_for(application, owner, ScriptedModel()).message(content='确认执行'))
+    ambiguous = list(session_for(application, owner, ScriptedModel()).message(content='确认'))
     assert ambiguous[-1][0] == 'clarify' and draft.tasks.latest(owner) is None
-    list(session_for(application, owner, ScriptedModel()).message(content='确认训练'))
+    confirm_current(application, owner)
     task = wait_task(draft.tasks, owner, draft.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     with TestClient(application) as client:

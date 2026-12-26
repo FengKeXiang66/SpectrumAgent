@@ -100,7 +100,7 @@ def sampling_text(spec):
     return text + (f' · 抽样种子 {spec.sampling_seed}' if limit is not None else '')
 
 
-MODEL_ALIASES = {'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf',
+MODEL_ALIASES = {'lda': 'lda', 'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf',
                  'cnn1d': 'cnn1d', '1d-cnn': 'cnn1d', '1dcnn': 'cnn1d', 'cnn': 'cnn1d', '一维卷积': 'cnn1d'}
 PROFILES = {'raw': '原谱', 'sg1': 'SG1', 'sg2': 'SG2', 'absorbance': '吸光度', 'continuum': '连续统'}
 NORMALIZATIONS = {'none': '无', 'l2': 'L2', 'snv': 'SNV', 'msc': 'MSC', 'standard_scale': '标准化'}
@@ -192,6 +192,9 @@ def classifier_settings(spec, *, current_model=None):
     other_models = []
     from .schema import SVRConfig, RandomForestRegressorConfig
     current=current_model or {}
+    if 'lda' in kinds:
+        from .schema import ShrinkageLDAConfig
+        other_models.append(ShrinkageLDAConfig().model_dump())
     if 'svr' in kinds:
         base=current if current.get('kind')=='svr' else {}
         for kernel in dict.fromkeys(spec.get('svm_kernels',[base['kernel']] if 'kernel' in base else ['linear','rbf'])):
@@ -293,6 +296,8 @@ def model_description(params):
         key={'svr':'svm','rfr':'rf','plsr':'plsda'}[kind]
         label,complexity=model_description({**params,'kind':key})
         return kind.upper()+' · '+label.split(' · ',1)[1],complexity
+    if kind == 'lda':
+        return '收缩 LDA · 自动收缩', [0, 0]
     if kind == 'plsda':
         components = params['n_components']
         return f'PLS-DA · LV {components}', [0, components]
@@ -1005,6 +1010,15 @@ class StudyService:
         explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
                            'rf_n_estimators', 'rf_max_depths', 'cnn_epochs', 'cnn_learning_rates'}
         model = record['document'].get('model') or {}
+        grid = record['document'].get('comparison') if not spec.reuse_study_id else None
+        if grid and explicit_models.isdisjoint(patch):
+            patch['model_kinds'] = grid['models']
+            if 'svm' in grid['models']:
+                patch.update(svm_kernels=['rbf'], svm_c=[1.])
+            if 'plsda' in grid['models']:
+                patch.update(components_min=1, components_max=1)
+            if 'rf' in grid['models']:
+                patch['rf_n_estimators'] = [100]
         if patch.get('task_type',config.task_type)!=config.task_type:
             raise ValueError('寻优任务类型须与训练草稿一致')
         if not config.classes:
@@ -1014,7 +1028,9 @@ class StudyService:
             raise ValueError('回归与分类候选不可混用')
         if not changing and explicit_models.isdisjoint(patch):
             # The training-only config uses a PLS placeholder. Read the actual model from the draft.
-            if model.get('kind') == 'rf':
+            if model.get('kind') == 'lda':
+                patch['model_kinds'] = ['lda']
+            elif model.get('kind') == 'rf':
                 patch['model_kinds'] = ['rf']
                 if (trees := model.get('n_estimators')) is not None:
                     patch['rf_n_estimators'] = sorted({100, 200, trees})
@@ -1059,6 +1075,17 @@ class StudyService:
             settings = structured_options(patch, config.wavelengths_nm, record['document'].get('preprocessing', []),
                                config.study_selection.evaluation_target if config.study_selection else 'pixel',
                                current_model=model)
+            if grid and not patch.keys() & {'profiles', 'normalizations', 'sg_windows', 'center', 'include_current_preprocessing'}:
+                # Parallel alternatives do not imply a Cartesian product of operators.
+                from .schema import Comparison
+                choice = Comparison.model_validate(grid)
+                waves = config.wavelengths_nm
+                preparations = []
+                delta = float(waves[1] - waves[0]) if len(waves)>1 else None
+                for op, steps in choice.pipelines(delta):
+                    ExperimentConfig.model_validate({**config.model_dump(), 'preprocessing': steps})
+                    preparations.append(dict(name=op.upper(), steps=steps))
+                settings['preparations'] = preparations
             if spec.reuse_study_id and spec.model_fields_set <= {'reuse_study_id', 'edit', 'advice', 'sampling'}:
                 if settings != saved['options']:
                     raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
@@ -1166,7 +1193,7 @@ class StudyService:
             model_notes=[model_description(m)[0] for m in models]
         from spectrumagent.agent.workflow_display import plan_notice
         plan_hint = plan_notice(owner, 'study')
-        instruction = plan_hint or f'审阅后回复“{confirmation}”。'
+        instruction = plan_hint or f'核对方案后点击「{confirmation}」。'
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
                 ('包含中心化。' if patch.get('center', True) else '') +
@@ -1526,6 +1553,7 @@ class StudyService:
         params = candidate.get('model_params')
         if params is None:
             params = {**plan['config']['model'], 'n_components':candidate['n_components']}
+        document.pop('comparison', None)
         document.update(preprocessing=candidate['preprocessing'], model=params)
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
