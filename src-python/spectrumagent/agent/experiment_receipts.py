@@ -3,7 +3,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .draft_actions import profile_card, retained_study
+from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
 
@@ -132,17 +132,7 @@ class ExperimentReceipts:
                 yield Reply(self.context.redact(result['detail']), True)
             return
         if name in ('experiments.workspace_split', 'experiments.draft_update') and result.get('draft_changed') is False:
-            if result.get('unapplied_notes'):
-                from .draft_actions import training_review
-                view = self.dialogue.view(self.owner, include_changes=False)
-                if view['revision'] == result.get('revision'):
-                    card, answer = training_review(self.dialogue, self.owner, turn, result,
-                        check=check, redact=self.context.redact, note=note, view=view)
-                    yield DisplayStep('experiments.draft_presentation', card)
-                    yield Reply(self.context.redact(answer), True)
-                    return
-            answer = result.get('unapplied_notes') or '当前参数与原方案一致，无需重复保存。'
-            yield Reply(self.context.redact(answer), bool(result.get('unapplied_notes')))
+            yield from self._present(name, result, turn, note, check)
             return
         if name == 'experiments.workspace_split' and result.get('spatial_id'):
             from spectrumagent.experiments.spatial_split import answer
@@ -198,10 +188,8 @@ class ExperimentReceipts:
                     'experiments.paired_training_prepare',
                     'experiments.workspace_training_prepare', 'experiments.csv_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
                     'experiments.study_adopt', 'experiments.reuse_bands'}:
-            from .draft_actions import training_review
-            card, answer = training_review(self.dialogue, self.owner, turn, summary, check=check,
-                                           redact=self.context.redact, note=note)
-            return 'experiments.draft_presentation', card, answer, True
+            return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
+                                    redact=self.context.redact, note=note)
         if name == 'experiments.sampling_draft':
             if summary.get('target_kind')=='regression':
                 return 'experiments.sampling_presentation', summary, '已打开回归采样卡。请在本地逐区域核对实测值和单位，确认后执行采样。', True

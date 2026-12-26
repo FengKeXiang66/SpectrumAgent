@@ -7,7 +7,7 @@ from uuid import uuid4
 from spectrumagent import projects
 from spectrumagent.csv_preprocessing import adoption as csv
 from spectrumagent.experiments import (admission, csv_usage, image_preview, workspace_evidence,
-                                       workspace_parameters, workspace_plan, workspace_training)
+                                       workspace_parameters, workspace_plan)
 from spectrumagent.experiments.source_use import digest
 from spectrumagent.preprocess import drafts, preview, spectral_preview, submissions
 from .spectral_snapshot import require
@@ -239,7 +239,7 @@ def persist(db,tools,edit):
     if source=='training':
         dialogue = tools.experiment_dialogue
         require(dialogue._read(owner,db)==edit['original'])
-        workspace_training.persist_edit(dialogue,db,owner,edit['original'],edit['document'])
+        dialogue.persist_edit(db,owner,edit['original'],edit['document'])
     elif source=='table':
         csv.persist(db,tools.clarification_drafts,edit,tools.request_id)
     else:

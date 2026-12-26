@@ -184,3 +184,29 @@ def test_interrupted_goal_uses_fresh_request_and_local_recovery(csv_env, tmp_pat
     assert saved[0]['document']['csv_selection']['split_counts']=={'train':44,'test':4}
     list(stream(app,owner,body,ScriptedModel(),rid))
     assert snapshot()==saved
+
+
+def test_disconnect_after_ordinary_save(csv_env, tmp_path):
+    from backend.database import connect_database
+    from test_model_planning import stream
+    from test_preprocess_adoption import training
+    app, owner, base, record, group = training(csv_env, tmp_path)
+    rid = str(uuid4())
+    body = dict(content='把这个方案命名为蓝莓分类')
+    model = ScriptedModel(tool('experiments.draft_update', dict(expected_revision=2, name='蓝莓分类')))
+    events = stream(app, owner, body, model, rid)
+    assert next(v for k,v in events if k=='step')['tool']=='experiments.draft_update'
+    events.close()
+    saved = base._read(owner)
+    assert saved['document']['name']=='蓝莓分类' and saved['revision']==3
+    with connect_database(base.database) as db:
+        assert db.execute('SELECT phase,revision FROM agent_request_progress WHERE request_id=?',
+                          (rid,)).fetchone()==('draft',3)
+        assert not base.confirmations(owner, db)
+    local = ScriptedModel()
+    duplicate = list(stream(app, owner, body, local, rid))
+    assert '第 3 版' in duplicate[-1][1]['content']
+    events = recover(app, SessionHistory(app.state.agent_sessions), owner, rid, local)
+    assert '第 3 版' in events[-1][1]['content']
+    assert base._read(owner)==saved and not local.requests
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)

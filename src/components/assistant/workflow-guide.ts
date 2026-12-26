@@ -118,8 +118,8 @@ export const spectralPreviewGuide = [
   '项目 CSV 开发表 · 仅限已授权、历史可核验且没有封存关联或既有拟合的 V3 表。整表读取会记为开发用途。除 SG、SNV、L2 外可用吸光度（未缩放反射率）、连续统去除、裁剪和重采样（线性或样条，不外推）。已处理表需明确再次试算。',
   '可以说“咖啡开发表先裁到 700–850 纳米，再比较二阶多项式 SG 9 和 11”。SG 须等距，按当前 nm 间距求导，阶数 0–2 且不高于多项式阶，窗口取大于多项式阶的奇数。SNV 的 ddof 可为 0 或 1，零方差停止。',
   '仅试算，不改表或草稿，不训练。含留出行的混合表请指定实验草稿训练侧。原生 CSV 建模冻结计划须整表核验，不能当作训练快照。历史 NPZ 不走表格试算。',
-  '选定方案后可以说“就用第二个，先看草稿差异”“后面的标准化还在吗”。核对后说“确认写入训练草稿，先别训练”。只改预处理，原划分和模型保留，正式运行会重新拟合。P 候选的其他修改不会一并采用。',
-  '独立表只写同一张表的预处理配置。可以说“采用 B，新建配置，输出名叫咖啡平滑”，核对后说“确认新建 CSV 配置草稿并带入”。有其他活动配置时先处理原配置。再次处理需另作声明，不生成新表。',
+  '只看差异可问“第二个方案改了哪些参数”。确定后可直接说“用 B 的窗口，阶数别动”。局部组合未单独试算。只改预处理，原划分和模型保留，正式运行会重新拟合。P 候选的其他修改不会一并采用。',
+  '独立表只写同一张表的预处理配置。可以说“采用 B，新建配置，输出名叫咖啡平滑”，直接保存配置。有其他活动配置时先处理原配置。再次处理需另作声明，不生成新表。',
 ];
 
 export const imagePreviewGuide = [
@@ -127,7 +127,7 @@ export const imagePreviewGuide = [
   'SG 平滑可调奇数窗口（试算最多 513）、多项式阶数（0–32 且小于窗口）和边界模式。默认 interp 要求窗口不超过波段数。导数另选一阶或二阶，按波段序号求导，训练侧另用 delta_nm。',
   'SNV 按每条谱的均值和标准差校正。标准化可按面积或向量长度逐谱处理，也可用同一批样本分别拟合标准分数或最小最大值。零分母默认置零，可改为缺失值或报错。',
   '可以说“对这张图已标区域，用二阶多项式比较 SG 窗口 9 和 11”，再说“第二个换成 13”“看 700 到 850 nm 的曲线”。仅试算，不写配方，不代表训练精度。',
-  '可以说“把 B 带到配方草稿”，核对差异后说“确认更新配方草稿”。没有草稿时说“确认新建配方草稿并带入”。原草稿与基线不一致时先按草稿重算，正式保存和执行另行确认。',
+  '可以说“把 B 带到配方草稿”，只看差异时请说明暂不修改。原草稿与基线不一致时先按草稿重算，正式保存和执行另行确认。',
   '也可以说“换 A”“取消这次采用，保留对比结果”或“刚才写入的预处理现在生效了吗”。试算过期、来源变化或换会话后需重新核实。',
 ];
 
@@ -239,14 +239,14 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     if (inference?.editable === true) {
       const inputs = action('补充推理数据目录', '推理数据目录为 ');
       const actions = [inputs];
-      if (inference.envi) actions.push(action('重新探查前景', '探查前景'));
-      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, backToTraining, link('inference','取消推理'));
+      if (inference.envi) actions.push(link('inference','查看推理方案'));
+      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, backToTraining);
     }
   }
   if (study?.event === 'step') {
     const { study_overview } = study.data.result_summary;
     return guide('study_preview', 3, firstLine(study_overview) || '请审阅当前寻优方案。',
-      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, link('study','取消寻优'));
+      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining);
   }
   if (draft?.event === 'step' && draft.data.tool === 'experiments.draft_presentation') {
     const { draft_ready, draft_todo, draft_revision, wavelength_label, study_folds } = draft.data.result_summary;
@@ -263,13 +263,13 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
         action('发起 Study 寻优', '用当前项目 CSV 的训练数据发起 Study 寻优'));
     }
     if (draft_ready === true) return reviewed || !!draft.data.result_summary.draft_review_token
-      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', ...(reviewed ? [link('training','确认执行训练','确认训练')] : [link('training','查看训练方案')]), tune)
+      ? guide('training_draft_ready', 2, todo || '请在原卡核对方案。', link('training','查看训练方案'), tune)
       : guide('training_draft_incomplete', 2, '请重新审阅当前训练方案。', backToTraining);
     const suggestions: GuideAction[] = [];
     const wavelengthProposal = typeof wavelength_label === 'string' && typeof draft_revision === 'number';
     if (wavelengthProposal || /波长|网格|nm/.test(todo)) {
-      suggestions.push(action('对齐波长', wavelengthProposal
-        ? '采用波长建议 ' + draft_revision : '请帮我对齐训练和测试数据的波长'));
+      suggestions.push(wavelengthProposal ? link('training','查看波长建议')
+        : action('对齐波长','请帮我对齐训练和测试数据的波长'));
     }
     if (/测试|划分/.test(todo)) suggestions.push(action('指定测试集', '我想指定测试集，测试数据为 '));
     if (typeof study_folds === 'number') suggestions.push(tune);
@@ -315,8 +315,7 @@ const progressLabels = ['导入', '标注', '配方案', '寻优/训练', '解�
 function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[], phase: string | undefined,
   entries: readonly ChatEntry[]): Guide {
   const {stage, training_draft:train, study, inference, data_intake:intake, latest_experiment_id:id} = snapshot;
-  // Legacy sidebar suggestions only fill the composer. Require the current
-  // review binding even when the original card is outside the visible page.
+  // Navigation only. Confirmation stays on the original versioned card.
   const auth=snapshot.active_confirmation;
   const trainingReady=auth?.kind==='experiment' && train?.active && train.ready && train.run_status==='idle'
     && auth.revision===train.revision && !!auth.review_token && auth.review_token===train.review_token;
@@ -333,8 +332,8 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'study_preview':
       return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
         ...(auth?.kind==='study' && study?.preview_pending && auth.review_token===study.study_id
-          && auth.revision===train?.revision ? [link('study',study.exploratory?'确认探索性寻优':'确认寻优')] : []),
-        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, link('study','取消寻优'));
+          && auth.revision===train?.revision ? [link('study','查看寻优方案')] : []),
+        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining);
     case 'study_completed':
       return guide('archived_result', 4, '原训练方案已停用。可恢复原方案或在寻优结果中采用有效候选，核对后再单独确认训练。',
         link('result','查询寻优结果'), link('training','恢复原训练方案'));
@@ -355,9 +354,9 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
       return guide('inference_draft', 4, ready ? '请审阅推理方案，确认后开始推理。' : '请补充推理输入或筛选参数。',
         ...(ready && inference?.active && inference.ready && inference.run_status==='idle'
             && auth?.kind==='inference' && auth.revision===inference.revision
-            && !!auth.review_token && auth.review_token===inference.review_token ? [link('inference','确认推理')] : []),
+            && !!auth.review_token && auth.review_token===inference.review_token ? [link('inference','查看推理方案')] : []),
         inputs,
-        ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, link('inference','取消推理'));
+        backToTraining);
     }
     case 'training_draft_ready':
     case 'training_draft_incomplete': {
@@ -375,7 +374,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
           (!train.ready || (!!train.review_token && entry.data.result_summary.draft_review_token===train.review_token)))
         return deriveLegacyStage(records, phase, [entry], {}, !!trainingReady);
       if (stage==='training_draft_ready' && trainingReady)
-        return guide(stage,2,'请在当前对话核对训练方案。',link('training','确认执行训练','确认训练'),backToTraining);
+        return guide(stage,2,'请在当前对话核对训练方案。',link('training','查看训练方案'),backToTraining);
       if (stage === 'training_draft_ready')
         return guide(stage, 2, '请重新打开当前训练方案，核对后再确认。', backToTraining);
       if (train?.needs_test && train.input_kind === 'csv')

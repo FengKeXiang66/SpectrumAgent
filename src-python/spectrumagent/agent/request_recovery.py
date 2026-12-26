@@ -92,30 +92,6 @@ def respond(machine,history):
     return bound_stream(project,restore(machine,history))
 
 
-def verify_handoff(db,tools,text):
-    """A fresh continuation can release only a checked, never dispatched draft of the same scope."""
-    from .experiment_authorization import require
-    from .training_handoff import intent
-    from spectrumagent.experiments.admission import desktop
-    tools.control.check()
-    tools.service.require_active(tools.session_id,tools.annotation_epoch)
-    require(tools.control.request_id==tools.request_id and intent(text)=='prepare')
-    require(desktop(db)==projects.current(db) and not step_plan.read_in(db,tools.session_id))
-    match = db.execute("""SELECT o.scope_hash,o.stamp FROM agent_request_progress o
-        JOIN agent_session_request r USING(session_id,request_id)
-        JOIN agent_session_event e USING(session_id,request_id)
-        JOIN agent_request_progress p ON p.session_id=o.session_id AND p.root=o.request_id
-        JOIN agent_session_request n ON n.session_id=p.session_id AND n.request_id=p.request_id
-        WHERE o.session_id=? AND o.request_id=? AND o.phase='checked' AND o.stopped=0 AND p.stopped=0
-        AND r.input_kind='content' AND e.kind='user' AND e.origin='live' AND json_extract(e.payload_json,'$.content')=?
-        AND r.status IN ('failed','interrupted') AND r.boot_id=n.boot_id AND n.boot_id=?
-        AND n.status='running' AND n.request_id=? AND (julianday('now')-julianday(r.created_at))*86400 BETWEEN 0 AND 600
-        AND NOT EXISTS(SELECT 1 FROM agent_request_progress x WHERE x.session_id=o.session_id AND x.root=o.request_id
-            AND x.request_id<>n.request_id AND (x.phase IN ('acting','draft') OR x.stopped=1))""",
-        (tools.session_id,tools.recovery_root,text,tools.service.boot_id,tools.request_id)).fetchone()
-    require(match and match[0]==scope_hash(db,tools.session_id,tools.service) and match[1]==tools.handoff_stamp)
-
-
 def sampling_status(db, sid, stamp):
     """Read only the current review, without projecting its token, targets or local files."""
     row = db.execute("""SELECT json_extract(state_json,'$.card.review_token'),
@@ -214,6 +190,10 @@ def restore(machine,history):
         return
     tools.recovery_root = root
     route_trace.observation('restore',reason='restore',conclusion=original['status'])
+    from .preprocess_adoption import recovered as adoption_receipt
+    if receipt := adoption_receipt(tools.service.database, sid, root):
+        yield from receipt
+        return
     if original['phase']=='sampling':
         yield done(SAMPLING_NOTES.get(sampling, '原采样卡已变化，请核对当前方案。')+'本次没有重新开卡或执行采样。',
                    ask=sampling not in ('running','succeeded'))

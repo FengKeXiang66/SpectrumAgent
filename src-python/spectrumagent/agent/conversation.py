@@ -227,6 +227,7 @@ def _pending_configuration(db, sid, current_request, machine):
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
+          AND json_extract(s.result_summary,'$.revision')=p.revision
           AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',
                          'experiments.paired_training_prepare','experiments.draft_resume','experiments.study_adopt')
         ORDER BY e.seq DESC LIMIT 1""", (sid, current_request, current_request)).fetchone()

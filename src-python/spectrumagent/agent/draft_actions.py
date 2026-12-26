@@ -45,6 +45,21 @@ def retained_study(dialogue, owner, previous):
     return None, ''
 
 
+def training_receipt(dialogue, owner, turn, name, summary, *, check, redact, note):
+    """A rejected patch may display the existing review, never issue a fresh one."""
+    view = None
+    if name in ('experiments.workspace_split', 'experiments.draft_update') and summary.get('draft_changed') is False:
+        details = summary.get('unapplied_notes')
+        if not details:
+            return None, {}, '当前参数与原方案一致，无需重复保存。', False
+        view = dialogue.view(owner, include_changes=False)
+        if view['revision'] != summary.get('revision'):
+            return None, {}, details, True
+    card, answer = training_review(dialogue, owner, turn, summary, check=check,
+                                   redact=redact, note=note, view=view)
+    return 'experiments.draft_presentation', card, answer, True
+
+
 def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None):
     """Build a review against the saved revision. Submission remains a separate user action."""
     changed = summary.get('draft_changed')

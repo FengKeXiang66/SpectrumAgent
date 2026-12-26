@@ -549,13 +549,12 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
             const workflow=session.active?.workflow_state;
             const access=draftAccess(workflow,{train:card,infer:inference,study},view);
-            const row=objectFor(view,study?'study':inference?'inference':'training','draft',
-              study?workflow?.training_draft?.revision:inference?.revision??Number(card?.draft_revision));
+            const {row}=access;
             const awaitingEdit = !inference && (card?.draft_awaiting_edit===true ||
               row?.actions.some(a=>a.missing.includes('draft_edit')) ||
               (workflow?.training_draft?.active && (workflow.training_draft.awaiting_edit || workflow.training_draft.experiment_id) && workflow.training_draft.revision===revision));
             const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
-              && ((inference && !inference.editable && workflow?.inference?.revision===inference.revision) || access.current);
+              && access.visible;
             const studyActive = studyIndex===latestStudyPreview && access.current && (!!workflow||current||retained);
             if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;

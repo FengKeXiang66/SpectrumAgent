@@ -165,7 +165,74 @@ def test_adoption_disconnect(csv_env, tmp_path):
     replay = ScriptedModel()
     received = list(stream(app, owner, body, replay, request))
     assert any(k=='step' and v['result_summary'].get('revision')==3 for k,v in received), received
+    recovered = list(stream(app, owner, dict(recover_request_id=request), replay, str(uuid4())))
+    assert any(k=='step' and v['result_summary'].get('adoption_plan')=='B'
+               and v['result_summary'].get('revision')==3 for k,v in recovered), recovered
     assert not replay.requests and base._read(owner)==saved
     assert not base.tasks.latest(owner) and not base.study.latest(owner)
     with connect_database(base.database) as db:
         assert db.execute('SELECT count(*) FROM preprocess_adoption').fetchone()==(1,)
+
+
+@pytest.mark.parametrize('domains', [('sam',), ('band',), ('sam','band')])
+def test_same_letter_is_not_approval(csv_env, tmp_path, domains):
+    from time import monotonic
+    from spectrumagent.agent import band_trials, band_snapshot
+    app, owner, base, record, group = training(csv_env, tmp_path)
+    service = app.state.agent_sessions
+    epoch, expiry = service.annotation_epoch, monotonic()+120
+    # Context fixture only. No synthetic authorization or execution references.
+    if 'sam' in domains:
+        service.sam_trials.groups['other'] = dict(owner=owner, epoch=epoch, current=True,
+            expires=expiry, letters='AB', scope='session')
+    if 'band' in domains:
+        snapshot = dict(epoch=epoch, workspace=band_snapshot.digest(band_snapshot.binding_workspace({}, False)))
+        service.band_trials.entries['other'] = band_trials.Entry(owner, expiry, 0, snapshot, {}, {}, {}, 'shown')
+    model = ScriptedModel(end())
+    events = run(app, owner, '好', model)
+    assert len(model.requests)==1 and not steps(events), events
+    messages = str(model.requests[0][0])
+    assert 'displayed_trials' in messages and group in messages and all(d in messages for d in domains)
+    assert base._read(owner)==record and not base.tasks.latest(owner) and not base.study.latest(owner)
+    assert not service.preparation.read(None, owner=owner)
+
+
+@pytest.mark.parametrize('change', ['source', 'project', 'revision'])
+def test_recheck_during_model_request(csv_env, tmp_path, change):
+    from spectrumagent.projects import Projects
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, owner, base, before, group = training(csv_env, tmp_path)
+    desktop = Projects(base.database)
+    original = desktop.list()['current_project_id']
+    other = desktop.create('隔离项目')['id']
+    attempted = []
+
+    def race(messages):
+        assert group in str(messages)
+        attempted.append(change)
+        if change == 'project':
+            desktop.select(other)
+        elif change == 'source':
+            # This test owns the isolated CSV snapshot.
+            path, = tmp_path.rglob('train.npz')
+            with path.open('ab') as data:
+                data.write(b'changed')
+        else:
+            base.update(owner, DraftUpdate(expected_revision=2, name='并发编辑'))
+        return tool('preprocess.adoption', selection(group))
+
+    try:
+        events = run(app, owner, '采用第二个', ScriptedModel(race))
+    finally:
+        desktop.select(original)
+    assert attempted==[change]
+    assert not any(k=='step' and v['status']=='ok' for k,v in events)
+    current = base._read(owner)
+    if change == 'revision':
+        assert current['revision']==3 and current['document']['name']=='并发编辑'
+        assert current['document']['preprocessing']==before['document']['preprocessing']
+    else:
+        assert current==before
+    with connect_database(base.database) as db:
+        assert db.execute('SELECT count(*) FROM preprocess_adoption').fetchone()==(0,)
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)

@@ -9,7 +9,7 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
   try {
     const { default: Card, inferenceDraft } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
     const { ForegroundSuggestion } = await server.ssrLoadModule('/src/components/assistant/ForegroundProbeCard.tsx');
-    const { deriveActiveDock } = await server.ssrLoadModule('/src/components/assistant/ActiveActionDock.tsx');
+    const { deriveActiveDock, draftAccess } = await server.ssrLoadModule('/src/components/assistant/ActiveActionDock.tsx');
     const base = { revision:3, ready:true, envi:true, foreground_enabled:true,
       todo:'方案说明', groups:[], changes:[], raw:'{}', science:'' };
     const render = card => renderToStaticMarkup(createElement(Card, {card, active:true, canAct:true, canConfirm:true, send() {}}));
@@ -36,6 +36,15 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
     const dock=deriveActiveDock({stage:'inference_draft_ready',inference:{
       active:true,revision:3,run_status:'idle',ready:true,review_token:'old'}},{infer:rotated},false);
     assert.deepEqual(dock.buttons,[]);
+    const state={stage:'inference_draft_ready',inference:{
+      active:true,revision:3,run_status:'idle',ready:true,review_token:'new'}};
+    const access=card=>draftAccess(state,{infer:{...base,...card}});
+    const archivedAccess=access({editable:false});
+    assert.ok(archivedAccess.visible && !archivedAccess.current && !archivedAccess.confirm);
+    assert.equal(access({editable:false,revision:2}).visible,false);
+    assert.equal(access({editable:true,review_token:'old'}).current,false);
+    assert.equal(access({editable:true,review_token:'new'}).confirm,true);
+    assert.equal(access({...rotated,review_token:'new'}).confirm,false);
     const probe={probe_id:'p',revision:3,sample:'a.hdr',rows:128,current:true,
       suggestion:{mode:'brightness_edges',threshold:.198446488},sample_retained:.34,estimated_left:0,estimated_right:0};
     const suggestion = (patch={}, canAct=true) => renderToStaticMarkup(createElement(ForegroundSuggestion,

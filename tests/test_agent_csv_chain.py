@@ -228,12 +228,17 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         with connect_database(base.database) as db:
             progress = db.execute("SELECT phase,revision FROM agent_request_progress WHERE session_id=? AND request_id=?",
                                   (sid, request)).fetchone()
-            assert tuple(progress) == ('draft',1)
+            # Preserve the preparation receipt separately from the last atomic edit.
+            assert tuple(progress) == ('draft', record['revision'])
+            assert db.execute("""SELECT json_extract(result_summary,'$.revision') FROM agent_step
+                WHERE session_id=? AND status='ok' AND tool='experiments.csv_training_prepare'""",
+                (sid,)).fetchall()==[(1,)]
         history = compressed()
         assert (body['content'] in str(history)) == (next_step == 'timeout'), history
         assert record['review_turn'] not in str(history)
         recovery = list(stream(app, sid, {'recover_request_id':request}, replay, str(uuid4())))
         assert recovery[-1][0]=='done' and '没有再次建稿' in str(recovery[-1]), recovery[-1]
+        assert f"第 {record['revision']} 版" in recovery[-1][1]['content']
         assert not replay.requests and base._read(sid)==record and not base.tasks.latest(sid)
         if next_step == 'timeout':
             with connect_database(base.database) as db:

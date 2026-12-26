@@ -913,7 +913,9 @@ def register_experiments(registry, dialogue):
         # Enabling the kit and inspecting its options must not create a draft.
         if not dialogue._read(owner) and args.expected_revision == 0:
             dialogue.capture(owner, '', pairing=True, edit=_edit())
-        return dialogue.update(owner, args, resume_focused=True, verify=_edit().verify_update)
+        edit = _edit()
+        return dialogue.update(owner, args, resume_focused=True, verify=edit.verify_update,
+                               checkpoint=edit.checkpoint_draft)
 
     registry.register('experiments.draft_update', DraftUpdate,
                       '按当前 expected_revision 一次保存训练方案，省略未改字段，不启动训练。',

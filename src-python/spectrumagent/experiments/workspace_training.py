@@ -603,22 +603,9 @@ def save_split(dialogue, owner, original, record, document, *, verify=None):
         document.pop('resume_pending_revision', None)
         if record is not original:
             dialogue._save_resumed_training(db, owner, original, record)
-        persist_edit(dialogue, db, owner, record, document)
+        dialogue.persist_edit(db, owner, record, document)
 
         return dialogue._read(owner, db)
-
-
-def persist_edit(dialogue, db, owner, record, document):
-    """Persist one preflighted revision, keeping the original for draft recovery."""
-    updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
-        "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1,run_status='idle',experiment_id=NULL "
-        "WHERE session_id=? AND revision=?",
-        (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
-         owner, record['revision']))
-    if not updated.rowcount:
-        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
-    dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-    dialogue.study.discard_preview(db, owner)
 
 
 def sides(document, sources):
