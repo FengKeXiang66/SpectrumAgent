@@ -7,7 +7,7 @@ from typing import Iterable, Literal, get_args
 from .local_admin import local_hint
 
 
-Kit = Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
+Kit = Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference", "steps"]
 ExperimentGroup = Literal["inputs", "workspace", "draft", "sampling", "study"]
 EXPERIMENT_GROUPS = get_args(ExperimentGroup)
 Scope = Literal["public", "global", "discovery", "cube", "batch", "nested", "run", "modeling_read", "modeling_write"]

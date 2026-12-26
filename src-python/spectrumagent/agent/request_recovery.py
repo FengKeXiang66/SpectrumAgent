@@ -171,9 +171,11 @@ def training_receipt(db, sid, request, service):
 def interrupted_receipt(db, sid, request, service):
     """A committed checkpoint can precede the first visible step."""
     row = db.execute("""SELECT phase,stamp,revision,scope_hash FROM agent_request_progress
-        WHERE session_id=? AND request_id=? AND phase IN ('sampling','draft')""", (sid,request)).fetchone()
+        WHERE session_id=? AND request_id=? AND phase IN ('sampling','draft','plan_edit')""", (sid,request)).fetchone()
     if not row or row[3] != scope_hash(db,sid,service):
         return
+    if row[0] == 'plan_edit':
+        return done('原请求回执　' + step_plan.edit_note(json.loads(row[1])))
     if row[0] == 'sampling':
         status = sampling_status(db,sid,row[1])
         if status in SAMPLING_NOTES:
@@ -209,6 +211,9 @@ def restore(machine,history):
             (sid, root)).fetchone()
     if root==tools.request_id or changed:
         yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
+        return
+    if original['phase'] == 'plan_edit':
+        yield done('原请求回执　' + step_plan.edit_note(json.loads(original['stamp'])))
         return
     if original['status'] == 'interrupted':
         with reading(tools) as (db, _):

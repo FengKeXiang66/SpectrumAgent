@@ -32,6 +32,10 @@ def live_model(csv_env, monkeypatch, call_budget, request):
 
     class MeteredClient(llm.OpenAICompatibleClient):
         def chat(self, *args, **kwargs):
+            if request.node.name == 'test_live_unnumbered_plan':
+                messages, tools = args[:2]
+                if not tools and 'SNV' in messages[-1]['content']:
+                    assert 'MSC' not in str(messages)
             if call_budget['remaining'] <= 0:
                 pytest.fail('Configured live planning call budget exhausted')
             call_budget['remaining'] -= 1
@@ -442,6 +446,32 @@ def test_live_step_dialogue(csv_env, live_model):
 def test_live_step_training_and_recovery(csv_env, live_model, tmp_path):
     from test_step_dialogue import training_and_recovery
     training_and_recovery(csv_env[0], tmp_path, live_model)
+
+
+def test_live_business_plan(csv_env, live_model, tmp_path):
+    from test_step_dialogue import business_plan
+    business_plan(csv_env[0], tmp_path, live_model, retry_transport=True)
+
+
+def test_live_business_aside(csv_env, live_model, tmp_path):
+    from test_step_dialogue import business_plan
+    business_plan(csv_env[0], tmp_path, live_model, retry_transport=True,
+                  aside='插个问题，简单比较交叉验证和留出法，计划保持原样。')
+
+
+def test_live_unnumbered_plan(csv_env, live_model):
+    from spectrumagent.agent import step_plan
+    app, _, caller = csv_env
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    for i, (text, topic) in enumerate([('先讲 SNV，等我同意再讲 MSC', 'SNV'), ('行，接着说。', 'MSC')]):
+        events = list(stream(app, sid, dict(content=text), live_model, str(uuid4())))
+        record = step_plan.read(app.state.experiments.paths.database, sid)
+        answer = events[-1][1].get('content', '')
+        print('plain_plan', step_plan.summary(record), answer[:200], flush=True)
+        assert record and record['waiting'] and record['step'] == i and topic in answer
+        if not i:
+            assert 'MSC' not in answer
 
 
 def test_live_step_after_example(csv_env, live_model):

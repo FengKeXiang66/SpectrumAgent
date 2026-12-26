@@ -20,6 +20,7 @@ GROUP_MEMBERS = MappingProxyType({
 })
 
 KIT_HELP = {
+    'steps': '保存分次讲解或操作计划',
     'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
     'results': '历史实验对比、归档模型、指标与推理结果解释、实物评价',
     'inference': '归档模型验输入、编辑推理草稿、进度与结果、ENVI 前景阈值和整图试算差异',

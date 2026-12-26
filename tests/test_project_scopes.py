@@ -150,7 +150,11 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     events = list(session_for(application, owner, model).message(content=plan))
     assert events[-1][0] == 'done', events
     assert len(model.requests) == 2
-    assert [t['function']['name'] for t in model.requests[0][1]] == ['steps.change']
+    from spectrumagent.agent.observations import READS
+    offered = {t['function']['name'] for t in model.requests[0][1]}
+    assert 'steps.change' in offered and offered - {'steps.change'} <= READS
+    assert not offered & {'experiments.workspace_training_prepare', 'experiments.workspace_split',
+                          'experiments.draft_update', 'experiments.study_prepare'}
     assert '将第2、4张设为测试' not in str(model.requests[1])
     document = dialogue._read(owner)['document']
     assert len(document['workspace_selection']) == 4 and 'test' not in document

@@ -298,7 +298,7 @@ def _sampling_progress(db, sid, machine):
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
-    from .step_plan import current_request as active_step, numbered
+    from .step_plan import TOOL, current_request as active_step, numbered
     step = active_step(session_id)
     plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
@@ -310,7 +310,8 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             return None
         cursor = db.execute('SELECT e.request_id,e.kind,e.payload_json,r.status FROM agent_session_event e '
                             'LEFT JOIN agent_session_request r ON r.session_id=e.session_id AND r.request_id=e.request_id '
-                            "WHERE e.session_id=? AND e.source_key NOT LIKE 'local:%' "
+                            'LEFT JOIN agent_request_progress p ON p.session_id=e.session_id AND p.request_id=e.request_id '
+                            "WHERE COALESCE(p.phase,'') <> 'plan_edit' AND e.session_id=? AND e.source_key NOT LIKE 'local:%' "
                             'AND (? IS NULL OR e.request_id IS NULL OR e.request_id<>?) '
                             'ORDER BY e.seq DESC', (session_id, current_request, current_request))
         for request, kind, raw, status in cursor:
@@ -339,6 +340,12 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 continue
             if request in egress_blocked:
                 continue
+            if kind == 'step' and request and payload.get('tool') == TOOL and (
+                    payload.get('result_summary', {}).get('action') in ('preview', 'edit') or
+                    payload.get('result_summary', {}).get('action') in ('create', 'replace')
+                    and request != plan.get('source_request')):
+                group.clear()
+                local_queries.add(request)
             if request and (kind == 'done' and payload.get('topic') in ('task_query','task_control')
                             or kind=='step' and payload.get('tool')=='task.control'):
                 local_queries.add(request)
