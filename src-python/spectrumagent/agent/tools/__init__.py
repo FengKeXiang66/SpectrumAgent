@@ -493,9 +493,8 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         from .annotation_observe import AnnotationObserve, observe
         from .task_observe import TaskObserve, observe as observe_task
         registry.register('tasks.observe', TaskObserve,
-                          '只读查本会话长任务、断线受理、历史、算子批处理、预处理或采用。'
-                          '未知领域用空参，哪些失败用 detail=errors，停了吗用 stop，采用后跑了吗用 domain=adoption。'
-                          '追问用 basis=prior，序号用 ordinal。只能传查询条件，不可传标识、停止或重试。',
+                          '只读查询会话任务、断线受理和采用记录。空参查活动任务，detail=stop 查停止状态，'
+                          'propose_stop 展示停止操作，reconcile 展示原记录对账。',
                           observe_task if sessions is not None else None)
         registry.register('annotations.observe', AnnotationObserve,
                           '只读核对自动标注进度、结果、失败、未检出或参考区域和轮次。仅 references 可筛选。不会打开卡片。',

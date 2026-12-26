@@ -87,6 +87,7 @@ def instructions(request, tools):
     request.add('recipe.adopt.scope', '采纳预处理候选用 preprocess.adoption，引用部分参数时 scope=fields、step 从 1 起、fields 如 ["window"]。'
                 '只看已有候选用 inspect；转述、尚未决定或询问区别可直接解释，不发起新的比较。')
     tools.adoption_groups = {key: e['group'] for key, e in entries.items()}
+    tools.adoption_plans = sorted({letter for entry in entries.values() for letter in entry['plans']})
     request.fact('recipe.adopt', dict(preprocess_candidates=[
         dict(source=key, group=e['group'], revision=e['target'][1] if e['target'] else 0,
              plans=projected(e)) for key, e in entries.items()]))

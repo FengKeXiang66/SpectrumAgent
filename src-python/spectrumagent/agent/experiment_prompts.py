@@ -10,7 +10,7 @@ WORKSPACE_AUDIT = """用户主动询问数据独立性、泄漏检查或缺编�
 
 WORKSPACE_DIRECT = """整图仅推理图片用 experiments.draft_update 的 inference_numbers 指定完整编号列表，省略保留，明确取消全部预留才传 []。可同时传 test_numbers，二者互斥，剩余为训练。仅推理不参与本方案训练、寻优、体检和测试，不等于图内区域留出，也不表示独立盲测。整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。整图划分时若用户未明确要求设为独立测试，请省略 test_usage，由系统按独立性审计自动确定用途。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
-DRAFT_EDIT = """用户直接指定的训练参数用 experiments.draft_update，引用已展示试算候选（含局部参数）用 preprocess.adoption。普通编辑 合并同一目标下用户已给的信息，补充或纠正以最新要求为准。中断后用户要求继续，结合原用户参数和最新方案，只补未保存的改动，不重复建方案。保留零、false 和显式清空。仅用户明确重置才 reset。只看影响时只读，不保存。助手建议不能代替用户决定。无法生效的要求记入 unapplied_requests，说明原因。
+DRAFT_EDIT = """普通编辑用 experiments.draft_update，试算候选含局部采纳用 preprocess.adoption。合并同一目标的参数，以最新更正为准。续办只补未保存项，不重建。保留零、false 和显式清空。仅明确重置才 reset。只看影响不保存，建议不代替决定。未生效项及原因写 unapplied_requests。
 直接调整预处理用 preprocessing_edits。未写入的步骤没有序号。裁剪筛原通道，等距重采样用 grid，仅 CSV 可选方法。续改网格沿用原步长和方法，不外推。
 SG 平滑的阶数指多项式次数，只有求导才设非零 derivative。缺窗口或多项式阶数只追问缺项。非等距轴收齐网格间隔与 SG 参数后和全部算子一次提交，等距轴可省略 delta_nm。区分 L2、SNV、标准化与 MSC。"""
 
@@ -163,8 +163,6 @@ def rules(request, context, facts):
         add('workspace.read_only', '本轮只读，仅查询或预检，不修改正式草稿。不可用时说明缺少清单、权限或任务占用，禁止改走其他入口。')
         _workspace(request, context, facts)
         return
-    if 'tasks.observe' in names:
-        add('tasks', '任务进度以 tasks.observe 为准。detail=propose_stop 或 reconcile 只展示停止或对账操作，由用户决定。')
     if 'experiments.session_summary' in names:
         add('session', '查待办、下一步和关闭状态用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:
@@ -174,7 +172,7 @@ def rules(request, context, facts):
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')
     if 'experiment' in kits and 'preprocess.operators' in names:
-        add('draft.operators', '分类和回归共用训练方案。训练算子用 preprocess.operators(adapter="experiments.pipeline")，查具体算子再传 op，区分支持与适用性。')
+        add('draft.operators', '训练算子用 preprocess.operators(adapter="experiments.pipeline")。')
     if 'experiments.draft_update' in names:
         add('isolation', '仅明确不设测试集时用 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
     if 'inputs' in groups and names & {'experiments.csv_probe', 'experiments.csv_training_prepare',

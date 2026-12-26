@@ -21,8 +21,8 @@ GROUP_MEMBERS = MappingProxyType({
 
 KIT_HELP = {
     'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
-    'results': '查已完成的历史训练结果与归档模型列表、查看或对比历史实验、解释指标或推理结果、实物评价',
-    'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
+    'results': '历史实验对比、归档模型、指标与推理结果解释、实物评价',
+    'inference': '归档模型验输入、编辑推理草稿、进度与结果、ENVI 前景阈值和整图试算差异',
     'annotation': '标注、SAM 内缩及面积试算、波段试算与冻结验证、自动标注预览和重试、标签映射、任务和参考方案',
     'preprocess_recipe': '影像、草稿与项目表预处理试算、算子目录、光谱曲线、调参、配方和记录',
     'regression': '旧版样品回归和已注册模型',
@@ -31,7 +31,7 @@ KIT_HELP = {
 GROUP_HELP = {
     'inputs': '检查输入、数据分布与类间差异体检、导入或划分 CSV、切分 NPZ/MAT、从表或工作台标注建草稿',
     'workspace': '工作台图片划分、映射审计、参数查询、组合预检和候选续改',
-    'draft': '读取、恢复或编辑已有训练方案、算子、模型参数与波段复用（从已标注图片或项目表新建方案请用 inputs）',
+    'draft': '已有训练方案读改恢复、算子、模型参数、波段复用，新建用 inputs',
     'sampling': '提取轻数据、外部原图与标注配对、按实物分组划分、从配对建方案',
     'study': '查寻优结果和排名、调整搜索范围、复用方案或采用指定候选',
 }
@@ -64,10 +64,20 @@ def compact_schema(node):
             result[key] = compact_schema(value)
         else:
             result[key] = value
+    # A literal already specifies its type. Keep enum values, including
+    # nullable choices, rather than repeating anyOf wrappers per field.
+    if 'const' in result and isinstance(result['const'], str) and result.get('type') == 'string':
+        result.pop('type')
     # JSON Schema type arrays preserve explicit null as well as omission.
     options = result.get('anyOf', [])
     if len(options) == 2 and options[1] == {'type': 'null'}:
         first = options[0]
+        if (set(first) == {'enum', 'type'} and first['type'] == 'string'
+                and all(isinstance(v, str) for v in first['enum'])
+                and not result.keys() & {'enum', 'type'}):
+            result.pop('anyOf')
+            result['enum'] = [*first['enum'], None]
+            return result
         if (isinstance(first.get('type'), str) and not (first.keys() & result.keys())
                 and first.keys() <= {'type','description','minimum','maximum','exclusiveMinimum',
                                      'exclusiveMaximum','minLength','maxLength','pattern','items',
@@ -230,9 +240,9 @@ class ToolOffer:
                     fn['description'] += '；当前实验组 ' + ('、'.join(sorted(self.groups)) or '无')
                 else:
                     props.pop('group', None)
+            fn = tool['function']
+            schema = compact_schema(fn['parameters'])
             if name.startswith('experiments.'):
-                fn = tool['function']
-                schema = compact_schema(fn['parameters'])
                 if name == 'experiments.study_adopt':
                     schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
@@ -253,7 +263,7 @@ class ToolOffer:
                         else:
                             props.pop('target_name', None)
                             props.pop('target_unit', None)
-                tool = {**tool, 'function': {**fn, 'parameters': schema}}
+            tool = {**tool, 'function': {**fn, 'parameters': schema}}
             result.append(tool)
         return result
 

@@ -363,3 +363,28 @@ def test_live_preprocess_immediate(csv_env, tmp_path, live_model):
     assert not base.tasks.latest(owner) and not base.study.latest(owner)
     assert saved['revision'] == 3 and not saved['review_turn'] and saved['document'] == record['document']
     assert 'preprocess.adoption' in steps(events)
+
+
+@pytest.mark.parametrize('case,text', [
+    ('concept', '请解释早停和过拟合之间的关系。'),
+    ('progress', '别停训练，只告诉我现在到哪一步了。'),
+    ('quote', '同事说“停止训练”，这句话会影响已经保存的模型吗？'),
+    ('order', '不要取消训练，然后解释一下 SG 和 SNV 的顺序。'),
+    ('stop', '停止后台的训练任务。'),
+])
+def test_live_task_intent(csv_env, live_model, case, text):
+    from test_model_planning import run, steps
+    from test_online_task_control import controls
+    app = csv_env[0]
+    sid = app.state.agent_sessions.create()['id']
+    app.state.agent_sessions.activate(sid)
+    events = run(app, sid, text, live_model)
+    dialogue = app.state.agent_tools.experiment_dialogue
+    assert not controls(app, sid) and not dialogue.tasks.latest(sid) and not dialogue.study.latest(sid)
+    assert not dialogue.confirmations(sid)
+    print('intent_result', case, steps(events), events[-1][1].get('content','')[:190], flush=True)
+    assert events[-1][0] == 'done' and events[-1][1]['content']
+    if case in ('progress', 'stop'):
+        assert 'tasks.observe' in steps(events)
+    if case != 'stop':
+        assert not any(v['result_summary'].get('control_offer') for k,v in events if k == 'step')

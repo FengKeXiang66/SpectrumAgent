@@ -36,9 +36,9 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if observations.READS & request.names and not offer.observation:
         request.add('queries', '标注完成须核对保存状态和已有草稿。仅声明完成时只建议下一步。建稿前核对范围，保留已有方案。训练摘要用 experiments.draft_get 空参，推理用 inference，归档用 results。')
     if 'datasets.describe' in request.names and 'experiments.data_profile' in request.names:
-        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，可与 datasets.list 同批核对。'
-                    'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
-                    'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
+        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次。workspace.current 可与 datasets.list 同查。'
+                    'datasets.describe 只查图形状。光谱分布或类间差异单用 experiments.data_profile，'
+                    '调整 cap_per_class 沿用已核实来源。')
     if not offer.observation:
         from .workflow_messages import trial_context
         trial_context(request, machine.tools)

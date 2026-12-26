@@ -121,11 +121,17 @@ def instructions(request, tools, facts):
         groups=[s for s,v in tools.preview_focus.items() if v], training=tools.preview_training,
         training_ops=sources.get('chain'), csv_training=sources.get('csv'), tables=sources.get('count',0),
         candidate=bool(sources.get('candidate')), last_view_step=prior.get('view_step'))))
+    # Do not repeat a displayed candidate chain in both trial and adoption facts.
+    offered = getattr(tools, 'adoption_groups', {}) if 'preprocess.adoption' in request.names else {}
+    tools.spectral_preview_only = bool(
+        domain is None and offered and 'image' not in offered and not tools.preview_focus['image']
+        and not tools.preview_draft and not (tools.annotation_workspace or {}).get('cube_id')
+        and not any(tools.sam_lists['counts'].values()))
     if domain != 'image':
         request.add('recipe.preview.spectra',
             'preprocess.preview 仅试算。实验草稿 source=training（含 CSV 训练），独立项目开发表 source=table，原生 CSV 建模冻结计划 native 只解释限制。'
             '算子能力与参数查 preprocess.operators，adapter 分别 experiments.pipeline、csv.preprocess。仅新方案用 compare，必填 plans，每项 changes=[] 继承完整原链，或只传用户修改，按一基 step 区分同名。'
-            '例如训练第二个改 13 用 source=training mode=revise plan=B changes=[{"op":"savgol","window":13}]。SG 为 savgol，平滑 derivative=0，delta_nm 自动核实。'
+            '改试算用 revise、plan 和 changes。SG 为 savgol，平滑 derivative=0，delta_nm 自动核实。'
             '表名 table 用原文或明确项目清单编号，裁剪 crop.range，重采样 resample.target 或 grid_nm=[起,止,间隔] 及 method。不要猜补或跳步。candidate=true 只指明确活动训练候选。prefix 仅明确只计算前缀。'
             '续改、纠错 correct、回看 inspect 必须同来源。参数解释 show=parameters，拟合和测试侧追问 fit，分组 details，曲线 curves，指定中间步 view_step，局部查看 nm。'
             '回看仅传 mode=inspect、source、plan，核对差异用 prepare。多对象、步骤或追加位置不清用 clarify，只问一句。')
@@ -133,12 +139,12 @@ def instructions(request, tools, facts):
         if focus and focus != 'image':
             current = cache.latest(tools, source=focus)
             pending = cache.latest(tools, source=focus, correction=True)
-            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=focus, plans=projected(current),
+            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=focus, **({} if focus in offered else dict(plans=projected(current))),
                 issue_code=prior.get('issue_code'), issue_field=prior.get('issue_field'),
                 ambiguous_op=prior.get('ambiguous_op'), last_curves=prior.get('show_curves'),
                 correction=projected(pending) if pending and prior.get('preprocess_group')==pending['group'] else {})))
-            if domain:
-                return
+        if tools.spectral_preview_only:
+            return
     current = cache.latest(tools, source='image')
     pending = cache.latest(tools, source='image', correction=True)
     if adjacent != 'image':
@@ -146,16 +152,16 @@ def instructions(request, tools, facts):
     request.add('recipe.preview', '影像试算单独用 preprocess.preview，不读写草稿工具。问算子用 preprocess.operators，显式 adapter=preprocess.image_run。'
         '影像与训练意图不明用 mode=clarify,question=target。只看用户指定的一张，清单不明问 image。'
         'compare 从校正输入 input、已有草稿 draft、明确名称 saved 或已选配方 selected 开始。要求和完整原链比时首项 changes=[]。标注默认 labeled，明确无标签才 unlabeled。'
-        '按原文顺序给 plans，例如二阶多项式 SG 9、11 为 [{"changes":[{"op":"sg_smooth","window":9,"polyorder":2}]},{"changes":[{"op":"sg_smooth","window":11,"polyorder":2}]}]。'
+        'plans 按原文顺序，SG 用 sg_smooth。'
         '每项继承完整链，仅传用户明确的值，缺失值省略，禁止补猜或代改。polyorder 多项式阶，order 求导阶，step 从1起。'
-        '改第二个窗口只传 {"mode":"revise","plan":"B","changes":[{"op":"sg_smooth","window":13}]}。'
+        '续改用 revise、plan 和 changes。'
         '上轮错误用 correct，只传 issue_field 所指方案、步骤和用户补充项。若有 ambiguous_op 则只提交 op 与 step。PCA、MNF、ICA 仅查算子。'
-        '回看、回看仅传 mode=inspect、source、plan，核对差异用 prepare。show 默认 summary，曲线 curves，明细 details，参数 parameters，改动小 closest。局部 nm=[700,850]。'
+        '回看仅传 mode=inspect、plan，核对差异用 prepare。show 默认 summary，曲线 curves，明细 details，参数 parameters，改动小 closest。局部 nm=[700,850]。'
         '跨领域或不确定字母用 clarify，禁止推断精度、最优或真实信号损失。')
     request.fact('recipe.preview.facts', dict(image_trial=dict(
         current_image=bool((tools.annotation_workspace or {}).get('cube_id')),
         lists=tools.sam_lists['counts'], training=tools.preview_training, image_draft=bool(tools.preview_draft),
-        adjacent=bool(prior), plans=projected(current), issue_field=prior.get('issue_field'),
+        adjacent=bool(prior), **({} if 'image' in offered else dict(plans=projected(current))), issue_field=prior.get('issue_field'),
         issue_code=prior.get('issue_code'), last_curves=bool(prior.get('show_curves')),
         correction=projected(pending) if pending and prior.get('preprocess_group')==pending['group'] else {},
         ambiguous_op=prior.get('ambiguous_op'),
@@ -211,19 +217,24 @@ def narrow(offered, tools):
     from spectrumagent.csv_preprocessing.models import MODELS
     for i, item in enumerate(offered):
         if item['function']['name'] == 'preprocess.adoption':
-            from .preprocess_adoption import available
-            groups = {key: entry['group'] for key, entry in available(tools).items()}
+            groups = tools.adoption_groups
             if groups:
                 offered[i] = deepcopy(item)
                 props = offered[i]['function']['parameters']['properties']
                 props['group']['enum'] = list(groups.values())
                 props['source']['enum'] = list(groups)
+                props['plan']['enum'] = tools.adoption_plans
+                if 'table' not in groups:
+                    props.pop('output_name', None)
             continue
         if item['function']['name'] != TOOL:
             continue
         offered[i] = deepcopy(item)
         fn = offered[i]['function']
         image, spectral = fn['parameters']['anyOf']
+        if getattr(tools, 'spectral_preview_only', False):
+            fn['parameters'] = spectral
+            continue
         if not source:
             # Make the common discriminator visible even to providers that
             # cannot infer the top-level properties of a union.
