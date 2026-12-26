@@ -686,9 +686,9 @@ def test_business_plan(application, tmp_path):
     model = Model(*query_replies(),
         tool('steps.change', dict(action='advance')),
         tool('experiments.draft_update', dict(expected_revision=1, model=dict(n_components=3))),
-        tool('steps.change', dict(action='advance')))
+        say('已按要求保存。'), tool('steps.change', dict(action='advance')))
     business_plan(application, tmp_path, model)
-    assert len(model.requests) == 10
+    assert len(model.requests) == 11
     assert all('experiments.draft_update' in str(model.requests[i][1]) for i in (0, 3))
     assert '尚无计划' not in str(model.requests[0][0])
     assert '潜变量数改为3' not in str(model.requests[4:8])
@@ -698,7 +698,7 @@ def test_business_plan(application, tmp_path):
     assert '"step_plan"' not in str(model.requests[8][0])
     assert [m['content'] for m in model.requests[8][0] if m['role'] == 'user'][-1] == NEW_STEP
     assert '前两步不变' not in str(model.requests[8])
-    change = next(t['function'] for t in model.requests[9][1] if t['function']['name'] == 'steps.change')
+    change = next(t['function'] for t in model.requests[10][1] if t['function']['name'] == 'steps.change')
     assert change['parameters']['properties']['step']['enum'] == [4]
 
 
@@ -707,18 +707,18 @@ def test_business_plan_corrected_revision_is_one_save(application, tmp_path):
         tool('steps.change', dict(action='advance')),
         tool('experiments.draft_update', dict(expected_revision=4, model=dict(n_components=3))),
         tool('experiments.draft_update', dict(expected_revision=1, model=dict(n_components=3))),
-        tool('steps.change', dict(action='advance')))
+        say('已按要求保存。'), tool('steps.change', dict(action='advance')))
     business_plan(application, tmp_path, model)
-    assert len(model.requests) == 11
+    assert len(model.requests) == 12
 
 
 def test_released_draft_without_receipt_can_replan_once(application, tmp_path):
     model = Model(*query_replies(), tool('steps.change', dict(action='advance')),
         say('已修改潜变量数。'),
         tool('experiments.draft_update', dict(expected_revision=1, model=dict(n_components=3))),
-        tool('steps.change', dict(action='advance')))
+        say('已按要求保存。'), tool('steps.change', dict(action='advance')))
     business_plan(application, tmp_path, model)
-    assert len(model.requests) == 11 and '尚无保存或执行回执' in str(model.requests[9][0])
+    assert len(model.requests) == 12 and '尚无保存或执行回执' in str(model.requests[9][0])
     assert '正式训练。' not in str(model.requests[9][0])
 
 
@@ -936,6 +936,8 @@ def test_step_progress(application, tmp_path, case):
         replies.extend([tool('steps.change', dict(action='advance')), stale if case == 'failed' else update])
         if case == 'failed':
             replies.append(stale)
+        else:
+            replies.append(say('已保存。'))
     else:
         replies.append(say(answer))
     rid = str(uuid4())

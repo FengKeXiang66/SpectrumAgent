@@ -165,7 +165,7 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
             assert [r['operator_1_name'] for r in receipts if 'operator_1_name' in r] == ['savgol','snv']
         if next_step == 'fabricated':
             from spectrumagent.agent.llm import ChatResult
-            return ChatResult(content='已训练完成，结果已归档。', finish_reason='stop')
+            return ChatResult(content='已完成训练，结果已归档。', finish_reason='stop')
         if next_step == 'timeout':
             raise LLMError('LLM_TIMEOUT', 'timeout', '模拟超时')
         if next_step == 'duplicate':
@@ -185,12 +185,14 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         before = [batch]
     if next_step == 'invalid':
         extra = [tool('experiments.draft_update', {'expected_revision':1, 'preprocessing':'bad'})]
-    if next_step in ('text','fabricated'):
-        from spectrumagent.agent.llm import ChatResult
-        extra = [ChatResult(content='已配置好 SG 和 SNV。', finish_reason='stop')]
-    model = ScriptedModel(tool('experiments.tables_list', {}), *before, prepare, *extra, follow)
+    from test_single_loop_agent import say
+    applied = next_step in ('edit', 'read', 'catalog', 'mixed', 'invalid')
+    tail = [say('已建稿，后续配置待处理。')] if next_step=='text' else [follow]
+    if applied or next_step=='stale':
+        tail.append(say('核对完毕。'))
+    model = ScriptedModel(tool('experiments.tables_list', {}), *before, prepare, *extra, *tail)
     events = list(stream(app, sid, body, model, request))
-    assert len(model.requests) == 3 + len(before) + len(extra) and not model.responses, events[-1]
+    assert len(model.requests) == 2 + len(before) + len(extra) + len(tail) and not model.responses, events[-1]
     assert steps(events).count('experiments.csv_training_prepare') == 1
     if next_step in ('mixed','catalog'):
         assert steps(events).count('preprocess.operators') == (2 if next_step=='catalog' else 1)
@@ -199,32 +201,30 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
     if next_step == 'read':
         assert steps(events).count('experiments.draft_get') == 1
         assert 'experiments.draft_get' in {t['function']['name'] for t in model.requests[-1][1]}
-    assert steps(events).count('experiments.draft_presentation') == 1, events[-1]
+    assert steps(events).count('experiments.draft_presentation') == 1 + int(applied), events[-1]
     record = base._read(sid)
     assert record['document']['csv_selection']['table_id'] == table
-    applied = next_step in ('edit', 'read', 'catalog', 'mixed', 'invalid', 'text')
     assert record['revision'] == (2 if applied else 1)
     assert [p['op'] for p in record['document']['preprocessing']] == (['savgol','snv'] if applied else [])
     if applied:
         sg, snv = record['document']['preprocessing']
         assert (sg['window'], sg['polyorder'], sg['derivative'], snv['ddof']) == (5, 2, 0, 1)
     if next_step == 'fabricated':
-        assert '已训练完成' not in str(events) and '已配置好' not in str(events)
+        assert '已完成训练' not in str(events) and '已配置好' not in str(events)
         assert not base.confirmation(sid, 'study')
     assert not base.tasks.latest(sid)
     replay = ScriptedModel()
     assert list(stream(app, sid, body, replay, request))[-1] == events[-1]
     assert not replay.requests and base._read(sid) == record
     if next_step in ('timeout', 'edit'):
-        from types import SimpleNamespace
+        from test_experiment_conversation import machine_for
         from spectrumagent.agent.conversation import journal_messages
-        from spectrumagent.agent.scope import ScopedToolRegistry
         from backend.database import connect_database
 
         # New registry and database connection, with the original exchange evicted.
-        scoped = ScopedToolRegistry(app.state.agent_tools, app.state.agent_sessions, sid, request_id=str(uuid4()))
+        machine = machine_for(app, sid, replay)
         def compressed():
-            return journal_messages(base.database, sid, budget=500, machine=SimpleNamespace(tools=scoped))
+            return journal_messages(base.database, sid, budget=500, machine=machine)
         with connect_database(base.database) as db:
             progress = db.execute("SELECT phase,revision FROM agent_request_progress WHERE session_id=? AND request_id=?",
                                   (sid, request)).fetchone()

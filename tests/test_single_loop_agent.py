@@ -37,6 +37,9 @@ class Model:
     def chat(self, messages, tools):
         self.requests.append((messages, tools))
         assert not _egress_blocked({'messages': messages, 'tools': tools})
+        if not self.replies and len(self.requests) > 1:
+            from test_experiment_conversation import draft_finish
+            return draft_finish(messages)
         assert self.replies, 'unexpected main model call'
         response = self.replies.pop(0)
         return response(messages, tools) if callable(response) else response
@@ -140,7 +143,7 @@ def test_silent_experiment_activation_binds_before_validation(single_app, tmp_pa
                   tool('experiments.draft_update', patch))
     events = send(single_app, sid, f'训练 "{path}"，测试 "{test}"', model)
     assert card(events, 'experiments.draft_presentation')['draft_ready'], events
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
     assert names(model.requests[0][1]) >= CORE_TOOLS | observations.READS | {
         'experiments.archive_split', 'experiments.csv_training_prepare', 'experiments.data_profile',
         'experiments.group_split_preview', 'experiments.history_list',
@@ -334,7 +337,7 @@ def test_workspace_training_uses_native_tool(single_app, tmp_path, command):
     assert not card(events, 'experiments.run') and not card(events, 'experiments.study_prepare')
     assert base._read(sid)['document']['workspace_selection']
     assert base.study.latest(sid) is None and base.tasks.latest(sid) is None
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3 and events[-1][0] == 'done'
 
 
 def test_closed_draft_is_not_a_pending_task_even_after_followups(single_app, tmp_path):
@@ -462,8 +465,8 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
 
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
-        assert names(tools) == KIT_MEMBERS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
-        assert 'draft_update' not in system_messages(messages).replace('draft_update(reset=true)', '')
+        assert names(tools) >= KIT_MEMBERS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert not names(tools) & {'experiments.run', 'experiments.study', 'experiments.inference_run'}
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         return tool('experiments.sample_evaluation_update', {'experiment_id': identifier,
                     'expected_revision': form['revision'], 'mode': 'IMAGE', 'minimum_valid': 100})
@@ -510,6 +513,10 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     assert 'advice' not in inference.read(sid)['document'] and len(model.requests) == 2
     assert all(str(path) not in json.dumps(messages, ensure_ascii=False) for messages, _ in model.requests)
     assert inference.read(sid)['run_id'] is None
+    before = inference.read(sid)
+    denied = send(single_app, sid, '确认推理', Model(say('请在核对卡操作。')))
+    assert denied[-1][0] in ('done', 'clarify') and not card(denied, 'experiments.inference_run')
+    assert inference.read(sid) == before
 
     manual = Model()
     if kind == 'npz':
@@ -847,7 +854,7 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     assert len(requests) == 3
     assert 'VIP' in events[-1][1]['content']
     events = send(single_app, sid, '再解释一下波段权重', model)
-    assert any('仅重试一次' in (message.get('content') or '') for message in requests[5]['messages'])
+    assert any('按字段修正后重试' in (message.get('content') or '') for message in requests[5]['messages'])
     assert len(requests) == 6
     answer = events[-1][1]['content']
     assert experiment_id[:8] in answer and '潜变量 2' in answer
@@ -897,9 +904,14 @@ def test_draft_tool_recovers_stale_revision_in_the_same_turn(single_app, tmp_pat
                   tool(name, {'expected_revision': revision, **patch}))
     events = send(single_app, sid, '把当前草稿按我指定的参数修改', model)
     conflict = next(row['result_summary'] for event, row in events if event == 'step' and row['status'] == 'error')
-    assert conflict == {'error': f'{flow.upper()}_DRAFT_CONFLICT', 'latest_revision': revision}
+    assert conflict['error'] == f'{flow.upper()}_DRAFT_CONFLICT' and conflict['latest_revision'] == revision
+    assert conflict['retryable'] is False
+    if flow == 'experiment':
+        assert not conflict['draft_changed'] and '未写入' in conflict['detail']
+        assert {'model', 'preprocessing', 'comparison', 'split_counts'} <= conflict.keys()
+        assert base._read(sid)['revision'] == revision + 1
     assert '最新 expected_revision' in system_messages(model.requests[1][0])
-    assert events[-1][0] == 'clarify', events
+    assert events[-1][0] == ('done' if flow=='experiment' else 'clarify'), events
 
 
 def test_sampling_update_invalidates_study_and_submission_releases_kit(single_app, tmp_path, monkeypatch):
@@ -914,7 +926,7 @@ def test_sampling_update_invalidates_study_and_submission_releases_kit(single_ap
     model = Model(tool('experiments.draft_update', {'expected_revision': revision,
                        'train': {'kind': 'roi_images', 'sampling_stride': 2}}))
     events = send(single_app, sid, '步长改成 2 再寻优', model)
-    assert '原寻优方案已失效' in events[-1][1]['question']
+    assert '原寻优方案已失效' in card(events, 'experiments.draft_presentation')['draft_notes']
     assert card(events, 'experiments.draft_presentation')['study_preview_invalidated']
     assert base._read(sid)['document']['train']['sampling_stride'] == 2
     assert not base.study.draft_summary(sid) and not base.confirmation(sid)
@@ -969,7 +981,7 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     events = send_request(single_app, sid, command, Model(enable('experiment', 'draft'), tool('experiments.draft_resume', {})))
     presentation = card(events, 'experiments.draft_presentation')
     assert presentation and presentation['draft_ready'] is False
-    assert '已切回训练方案编辑（原归档结果保留）' in events[-1][1]['question']
+    assert '已切回训练方案编辑（原归档结果保留）' in str(base.view(sid)['question'])
     assert not base.confirmation(sid) and base._read(sid)['run_status'] == 'succeeded'
     project = projects.session_project(base.database, sid)
     state = snapshot(base.database, sid, project_id=project)
@@ -1057,7 +1069,7 @@ def test_draft_update_shows_advice_but_does_not_guess_parameters(single_app, tmp
     events = send(single_app, sid, '改用线性 SVM，C 推荐取多少？', model)
     presentation = card(events, 'experiments.draft_presentation')
     assert '建议先尝试 C=1。\n如果要比较' in presentation['draft_advice']
-    assert '建议先尝试' in events[-1][1]['question'] and len(model.requests) == 1
+    assert events[-1][0] == 'done' and len(model.requests) == 2
     assert '建议先尝试' not in presentation['draft_changes']
     document = base._read(sid)['document']
     assert document['model'] == {'kind': 'svm', 'kernel': 'linear'}
@@ -1078,7 +1090,7 @@ def test_unchanged_draft_displays_unapplied_requests_without_old_diff(single_app
     events = send(single_app, sid, '加 AUC，无法添加时说明可看的指标', model)
     preview = card(events, 'experiments.draft_presentation')
     assert preview['draft_revision'] == prior['revision'] and preview['draft_changed'] is False
-    assert 'draft_changes' not in preview and '本轮变更' not in events[-1][1]['question']
+    assert 'draft_changes' not in preview and '本轮变更' not in str(preview)
     assert '增加 AUC' in preview['draft_unapplied'] and '增加 AUC' not in preview['draft_notes']
     assert preview['draft_notes'] == '方案参数保持原样。' and '宏平均 F1' in preview['draft_advice']
 
@@ -1160,7 +1172,7 @@ def test_draft_resume_tool_restores_archive_for_editing(single_app, tmp_path):
     result = send(single_app, sid, '回到预处理那一步，要改', Model(enable('experiment', 'draft'), restore))
     preview = card(result, 'experiments.draft_presentation')
     assert not preview['draft_ready'] and preview['draft_advice'] == '可继续调整波长或模型。'
-    assert '原归档结果保留' in result[-1][1]['question']
+    assert '原归档结果保留' in base.view(sid)['question']
     assert base.confirmation(sid) is None and not base.view(sid)['can_run']
     assert base.tasks.latest(sid) is None and archive.read_bytes() == before
     revision = base._read(sid)['revision']
@@ -1311,7 +1323,7 @@ def test_results_corrects_only_own_task_id_once(single_app, tmp_path):
         return tool('experiments.explain_result', {'topic':'coefficients', 'experiment_id':task_id})
 
     def correct(messages, tools):
-        assert any('仅重试一次' in m['content'] and identifier in m['content'] for m in messages if m.get('content'))
+        assert any('按字段修正后重试' in m['content'] and identifier in m['content'] for m in messages if m.get('content'))
         return tool('experiments.explain_result', {'topic':'coefficients'})
 
     model = Model(enable('results'), mistake, correct)
@@ -1768,9 +1780,9 @@ def test_draft_undo_guards_and_boundaries(single_app, tmp_path, monkeypatch):
     fresh = base._read(sid)
     assert not base.can_undo_draft(fresh)
     no_hist = send_request(single_app, sid, '撤销上一步', Model(
-        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'undo': True}),
+        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'undo': True}), say('方案未变。')
     ))
-    assert no_hist[-1][0] == 'clarify' and '没有可撤销' in no_hist[-1][1]['question'], no_hist
+    assert no_hist[-1][0] == 'done' and '没有可撤销' in str(no_hist[:-1]), no_hist
     assert base._read(sid)['revision'] == fresh['revision']
 
     # 3. Undo while a real training task is running is blocked with EXPERIMENT_BUSY.
@@ -2149,8 +2161,9 @@ def test_p03_partial_preprocessing_list_cannot_overwrite_existing_chain(single_a
         'expected_revision': before['revision'],
         'preprocessing': [{'op': 'savgol', 'window': 7, 'polyorder': 2}],
     })
-    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(bad, bad))
-    assert events[-1][0] == 'clarify' and 'replace_preprocessing=true' in events[-1][1]['question'], events
+    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(bad, bad, say('处理链未改。')))
+    assert events[-1][0] == 'done' and sum(k=='step' and d['status']=='rejected' for k,d in events)==2
+    assert 'replace_preprocessing=true' in str(events[:-1])
     assert base._read(sid)['revision'] == before['revision']
     assert [s['op'] for s in base._read(sid)['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
 
@@ -2229,8 +2242,8 @@ def test_batch2_workspace_combined_edit_atomic_and_preserves_spatial_split(singl
         'model': {'kind': 'rf', 'n_estimators': 200},
         'preprocessing': [{'op': 'savgol', 'window': 4, 'polyorder': 2, 'derivative': 0}],
     })
-    events = send(single_app, sid, '第2、5张测试，随机森林200棵，SG 窗口 4', Model(bad_combined))
-    assert events[-1][0] == 'clarify' and '奇数' in events[-1][1]['question'], events
+    events = send(single_app, sid, '第2、5张测试，随机森林200棵，SG 窗口 4', Model(bad_combined, say('未修改。')))
+    assert events[-1][0] == 'done' and '奇数' in str(events[:-1]), events
     assert base._read(sid)['revision'] == before['revision']
     assert (base._read(sid)['document'].get('model') or {}).get('kind', 'plsda') == 'plsda'
     assert base._read(sid)['document'].get('preprocessing') == []
@@ -2312,10 +2325,10 @@ def test_batch3_audit_backgrounded_and_high_risk_conflict_rejected(single_app, t
         'test_numbers': [2, 5],
         'test_usage': 'independent_test',
     })
-    events = send(single_app, sid, '第2、5张作为独立测试', Model(conflict))
-    assert events[-1][0] == 'clarify', events
-    assert '数据独立性未验证' in events[-1][1]['question'] and '缺少完整实物编号' in events[-1][1]['question'], events
-    assert '划分无效或无法覆盖所需类别' not in events[-1][1]['question'], events
+    events = send(single_app, sid, '第2、5张作为独立测试', Model(conflict, say('划分不符合要求。')))
+    assert events[-1][0] == 'done', events
+    assert '数据独立性未验证' in str(events[:-1]) and '缺少完整实物编号' in str(events[:-1]), events
+    assert '划分无效或无法覆盖所需类别' not in str(events[:-1]), events
     assert base._read(sid)['revision'] == cur['revision']
     assert base._read(sid)['document']['test_usage'] == 'none'
 

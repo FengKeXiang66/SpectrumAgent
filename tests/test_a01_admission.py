@@ -281,8 +281,14 @@ def reject(kind, ref):
     return dict(plan_id=ref, action='reject', reason='明确拒绝') if kind == 'plan' else dict(check_id=ref, decision='reject')
 
 
-def observe(app, sid):
-    model = ScriptedModel()
+class OfflineModel(ScriptedModel):
+    """Exercise the legacy offline admission path with a spy for accidental calls."""
+    def __bool__(self):
+        return False
+
+
+def observe(app, sid, *, offline=False):
+    model = OfflineModel() if offline else ScriptedModel()
     machine = machine_for(app, sid, model)
     machine.tools.invoke = Mock(wraps=machine.tools.invoke)
     return machine, model, machine.tools.invoke
@@ -434,10 +440,11 @@ def test_real_experiment_and_generic_allow_chat_history_and_explicit_training(ap
     store = application.state.agent_sessions.store
     card(store, sid, 'check')
     pending, token = store.pending(sid), base.confirmation(sid)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     choices = request_events(machine, content='确认执行')
     local_only(choices, model, invoke)
-    assert '训练方案' in str(choices) and '审批' in str(choices)
+    assert '另有业务方案等待确认' in str(choices) and '对应卡片' in str(choices)
+    assert store.pending(sid) == pending and base.confirmation(sid) == token
     assert not base.tasks.latest(sid)
     for question, calls in [('什么是光谱角？', []), ('查询历史实验结果', [tool('experiments.history_list', {})])]:
         chat = ScriptedModel(*calls, ChatResult(content='已收到查询。', finish_reason='stop'))
@@ -460,7 +467,7 @@ def test_old_ambiguous_message_stays_ambiguous_on_replay(application):
     sid = service.create()['id']
     card(service.store, sid, 'check')
     plan = card(service.store, sid, 'plan')
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     body, rid = dict(content='确认执行'), str(uuid4())
     machine.tools.request_id = rid
     events = list(SessionHistory(service).execute(sid, body, lambda _: machine, rid))
@@ -477,7 +484,7 @@ def test_old_ambiguous_message_stays_ambiguous_on_replay(application):
 def test_domain_short_reply_cannot_take_later_card_or_replacement_preview(application, tmp_path):
     sid, base, _, _ = seeded(application, tmp_path)
     assert base.presented(sid, 'first')['can_run']
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     pending = machine.message(content='确认执行')
     plan = card(machine.store, sid, 'plan')
     before = state(machine.store, sid)
@@ -518,7 +525,7 @@ def test_blocked_card_and_step_continuation_do_not_fall_through(application):
     assert after[0][:-1] == before[0] and after[1:] == before[1:]
     assert after[0][-1][3:6] == ('继续下一项', '[]', 'error')
     invoke.assert_not_called()
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     blocked = card(store, sid, 'plan', 'workspace.save_annotation', {'cube_id': 'private'})
     before = state(store, sid)
     local_only(list(machine.message(content='确认执行')), model, invoke)

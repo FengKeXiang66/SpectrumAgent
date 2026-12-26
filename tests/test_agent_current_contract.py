@@ -213,7 +213,7 @@ def test_configure_saved_roi_in_one_revision_and_edit_in_place(single_app, tmp_p
 
     model = Model(submit)
     original = check_roi_plan(base, sid, send(single_app, sid, ROI_REQUEST, model))
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2 and 'draft_images' not in str(model.requests[-1][0])
     assert list(base._config(original, training_only=True).wavelengths_nm) == list(range(1100,1601,50))
     assert original['document'].get('test_usage') != 'none'
     edit = 'experiments.draft_update'

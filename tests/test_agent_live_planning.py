@@ -285,8 +285,8 @@ def recovery_scenario(csv_env, tmp_path, live_model, fault):
     # Reproduce a fault at a known boundary without depending on provider randomness.
     setup = ScriptedModel(tool('experiments.tables_list', {}), tool('experiments.csv_training_prepare', {
         'table_id':table, 'test_fraction':1/3, 'seed':0, 'continue_planning':True}), interrupt)
-    if fault in ('parameter','text_only','false_completion'):
-        setup.responses.append(interrupt)
+    if fault == 'parameter':
+        setup.responses.extend([interrupt, llm.ChatResult(content='参数未保存。', finish_reason='stop')])
     body = {'content':'用这张表按来源留三分之一测试，种子0，建稿后加SG平滑窗口5二阶和SNV，不要训练。'}
     request = str(uuid4())
     interrupted = list(stream(app,owner,body,setup,request))

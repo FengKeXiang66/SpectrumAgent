@@ -44,7 +44,7 @@ def application(workspace):
             assert not db.execute(f"SELECT 1 FROM {table} WHERE status IN ('running', 'queued')").fetchone()
 
 
-def prepare(app, path, flow):
+def prepare(app, path, flow, *, offline=False):
     d, sid, *_ = grouped_draft(app, path)
     if flow == 'experiment':
         assert d.presented(sid, str(uuid4()))['can_run']
@@ -54,7 +54,7 @@ def prepare(app, path, flow):
         d.study.prepare_structured(sid, str(uuid4()), SPEC)
         target = d.confirmation(sid, flow)
         button = dict(kind='study_confirm', study_preview_id=target[2])
-    m, model, invoke = observe(app, sid)
+    m, model, invoke = observe(app, sid, offline=offline)
     return d, sid, m, target, dict(ui_action=button)
 
 
@@ -90,6 +90,18 @@ def no_write(d, sid, m, target, expected, files):
 
 
 @pytest.mark.parametrize('flow', ACTION)
+def test_online_text_cannot_consume_valid_review(application, tmp_path, flow):
+    d, sid, machine, target, _ = prepare(application, tmp_path, flow)
+    assert target
+    machine.llm.responses.append(ChatResult(content='请在核对卡操作。', finish_reason='stop'))
+    events = list(begin(machine, content=TEXT[flow]))
+    assert events[-1][0] in ('done', 'clarify'), events
+    assert not task_rows(d, sid) and d.confirmation(sid, flow) == target
+    assert not machine.tools.invoke.called
+    assert_idle(machine)
+
+
+@pytest.mark.parametrize('flow', ACTION)
 def test_directives(flow):
     allow = (['正式训练', '执行训练', '确认训练', '开始训练', '训练并测试', '请现在按当前方案执行训练。']
              if flow == 'experiment' else
@@ -109,7 +121,7 @@ def test_directives(flow):
 @pytest.mark.parametrize('flow', ACTION)
 @pytest.mark.parametrize('button', [False, True])
 def test_negative_review_cross_action_and_waiting(application, tmp_path, monkeypatch, flow, button):
-    d, sid, m, target, action = prepare(application, tmp_path, flow)
+    d, sid, m, target, action = prepare(application, tmp_path, flow, offline=not button)
     files = set(d.service.root.rglob('*'))
     start = Mock(side_effect=AssertionError('no thread'))
     monkeypatch.setattr(MODULE[flow], 'Thread', start)
@@ -131,7 +143,7 @@ def test_negative_review_cross_action_and_waiting(application, tmp_path, monkeyp
 @pytest.mark.parametrize('when', ['accepted', 'claim'])
 @pytest.mark.parametrize('change', ['recreate', 'add', 'remove', 'advance', 'waiting', 'switch', 'archive'])
 def test_deferred_and_transaction_interleaving(application, tmp_path, monkeypatch, flow, when, change):
-    d, sid, m, target, action = prepare(application, tmp_path, flow)
+    d, sid, m, target, action = prepare(application, tmp_path, flow, offline=when == 'claim')
     service = projects.Projects(d.database)
     current = projects.session_project(d.database, sid)
     other = service.create('临时项目')['id']
@@ -188,7 +200,7 @@ def test_deferred_and_transaction_interleaving(application, tmp_path, monkeypatc
 @pytest.mark.parametrize('button', [False, True])
 @pytest.mark.parametrize('planned', [False, True])
 def test_success_history_and_old_receipts(application, tmp_path, flow, button, planned):
-    d, sid, m, target, action = prepare(application, tmp_path, flow)
+    d, sid, m, target, action = prepare(application, tmp_path, flow, offline=True)
     expected = plan(d, sid, ACTION[flow]) if planned else None
     history = SessionHistory(m.tools.service)
     rid = str(uuid4())
@@ -334,7 +346,7 @@ def test_two_independent_services_race_one_review(application, tmp_path, monkeyp
 
 @pytest.mark.parametrize('flow', ACTION)
 def test_only_explicit_confirmation_can_choose_between_cards(application, tmp_path, flow):
-    d, sid, m, target, action = prepare(application, tmp_path, flow)
+    d, sid, m, target, action = prepare(application, tmp_path, flow, offline=True)
     expected = plan(d, sid, ACTION[flow])
     other = card(m.store, sid, 'plan')
     files = set(d.service.root.rglob('*'))
@@ -379,7 +391,7 @@ def test_exploratory_text_and_preview_ownership(application, tmp_path):
     d.study.prepare_structured(sid, str(uuid4()), SPEC)
     target = d.confirmation(sid, 'study')
     expected = plan(d, sid, '执行寻优')
-    m, *_ = observe(application, sid)
+    m, *_ = observe(application, sid, offline=True)
     files = set(d.service.root.rglob('*'))
     for text in ('确认执行', '确认寻优'):
         assert '确认探索性寻优' in list(begin(m, content=text))[-1][1]['question']
@@ -530,7 +542,7 @@ def test_bound_legacy_work_scope(application, tmp_path, monkeypatch, flow):
 
 
 def test_bound_old_training_receipt_needs_exact_review(application, tmp_path):
-    d, sid, m, target, action = prepare(application, tmp_path, 'experiment')
+    d, sid, m, target, action = prepare(application, tmp_path, 'experiment', offline=True)
     assert list(begin(m, **action))[-1][0] == 'done'
     identifier, status = settled(d, sid)
     assert status == 'succeeded'

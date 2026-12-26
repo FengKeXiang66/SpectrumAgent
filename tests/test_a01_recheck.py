@@ -59,7 +59,7 @@ def assert_ambiguous(events):
 
 def test_no_review_at_admission_cannot_authorize_later_training(application, tmp_path):
     sid, base, _, _ = seeded(application, tmp_path)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     assert not base.confirmations(sid)
     stream = begin(machine, content='确认训练')
     first = next(stream)
@@ -75,7 +75,7 @@ def test_no_review_at_admission_cannot_authorize_later_training(application, tmp
 
 def test_optional_ui_reference_cannot_claim_later_review(application, tmp_path):
     sid, base, _, _ = seeded(application, tmp_path)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     for fields in ({}, dict(revision=base._read(sid)['revision'])):
         stream = begin(machine, ui_action=dict(kind='experiment_confirm', **fields))
         assert next(stream)[0] == 'progress'
@@ -90,7 +90,7 @@ def test_optional_ui_reference_cannot_claim_later_review(application, tmp_path):
 @pytest.mark.parametrize('flow', ['experiment', 'inference', 'study'])
 def test_empty_or_replaced_text_target_cannot_be_used_at_submit(application, tmp_path, monkeypatch, flow):
     sid, base, config, _ = seeded(application, tmp_path)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     if flow == 'experiment':
         assert base.presented(sid, 'first')['can_run']
         change = lambda: base.presented(sid, 'same-revision-new-token')
@@ -143,7 +143,7 @@ def test_experiment_training_step_waits_for_success_and_ignores_repeated_receipt
         application, tmp_path, monkeypatch, outcome):
     from threading import Event
     sid, base, _, _ = seeded(application, tmp_path)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     instruction = '每步确认【第一步】执行训练【第二步】查看结果'
     _, record = step_plan.prepare(base.database, sid, instruction)
     assert base.presented(sid, 'train')['can_run']
@@ -187,7 +187,7 @@ def test_second_real_review_after_progress_and_explicit_retry(application, tmp_p
     trained = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
     path, *_ = input_file(tmp_path)
     assert base.presented(sid, 'training-review')['can_run']
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     stream = begin(machine, content='确认执行')
     assert next(stream)[0] == 'progress'
     prepare(base.inference, sid, trained, path)
@@ -199,7 +199,7 @@ def test_second_real_review_after_progress_and_explicit_retry(application, tmp_p
     assert base.confirmations(sid) == both
     assert_chat_available(machine, model, invoke)
     assert base.confirmations(sid) == both
-    explicit, model, invoke = observe(application, sid)
+    explicit, model, invoke = observe(application, sid, offline=True)
     assert list(begin(explicit, content='确认训练'))[-1][0] == 'done'
     identifier = base.tasks.latest(sid)
     assert wait_task(base.tasks, sid, identifier)['status'] == 'succeeded'
@@ -230,7 +230,7 @@ def test_generic_competitor_at_domain_transaction(application, tmp_path, monkeyp
             module = tasks
     target = base.confirmation(sid)
     assert target[0] == flow
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     store = machine.store
     other = str(uuid4())
     calls = json.dumps([dict(id='private', name='datasets.list', arguments={})])
@@ -289,7 +289,7 @@ def test_single_training_or_referenced_ui_does_not_consume_other_card(applicatio
     sid, base, _, _ = seeded(application, tmp_path)
     assert base.presented(sid, str(uuid4()))['can_run']
     _, revision, token = base.confirmation(sid)
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     if implicit:
         events = list(begin(machine, content='确认执行'))
     else:
@@ -307,7 +307,7 @@ def test_inference_claim_rechecks_domain_competitor(application, tmp_path, monke
     sid, base, config, _ = seeded(application, tmp_path)
     trained = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
     prepare(base.inference, sid, trained, input_file(tmp_path)[0])
-    machine, model, invoke = observe(application, sid)
+    machine, model, invoke = observe(application, sid, offline=True)
     target = base.confirmation(sid)
     service = base.inference.service
     submit = service.submit

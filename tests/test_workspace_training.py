@@ -94,7 +94,7 @@ def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application,
 
     model = ScriptedModel(tool('datasets.list', {'offset':100}), choose)
     events = request(application, sid, model, content='用 D131–D142（PE_01 到 PP_04）这 12 张已标注图新建训练方案')
-    assert events[-1][0] == 'clarify' and pages[-1] == 100, events
+    assert events[-1][0] == 'done' and pages[-1] == 100, events
     local = next(row['result_summary'] for event, row in events if event == 'step' and row['tool'] == 'datasets.list')
     assert local['dataset_142_workflow_status'] == 'need_preprocess'
     result = base._read(sid)['document']
@@ -196,14 +196,14 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert [row['number'] for row in draft['workspace_selection']] == list(range(1,7))
     assert {key for row in draft['workspace_selection'] for key in row} == {
         'number', 'class_counts', 'role', 'annotation_version', 'registry_version'}
-    assert events[-1][0] == 'clarify', events
+    assert events[-1][0] == 'done', events
     record = dialogue._read(owner)
     assert len(record['document']['train']['members']) == 4
     assert len(record['document']['test']['members']) == 2
     assert dialogue.view(owner)['can_run']
     model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [6]}))
     events = request(application, owner, model, content='每类最后一张当测试')
-    assert events[-1][0]=='clarify'
+    assert events[-1][0]=='done'
     current = dialogue.workspace_selection(owner)
     assert [item['number'] for item in current if item['role']=='test'] == [6]
     from spectrumagent.experiments.workspace_training import split
@@ -251,7 +251,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert not (dialogue._read(resume) or {}).get('document')
     events = chat(application, resume, '改成第 6 张用于测试', enable_kit('experiment', 'workspace'),
                   tool('experiments.workspace_split', {'test_numbers': [6]}))
-    assert events[-1][0] == 'clarify', events
+    assert events[-1][0] == 'done', events
     assert [row['number'] for row in dialogue.workspace_selection(resume) if row['role'] == 'test'] == [6]
     assert saved_config.read_bytes() == before and dialogue.tasks.latest(resume) is None
 
@@ -334,7 +334,7 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     application.state.agent_sessions.activate(sid)
     model = ScriptedModel(tool('experiments.workspace_split', {'region_test_fraction': .2}))
     events = request(application, sid, model, content='请按每张图内标注区域固定留出20%测试')
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2
     names = {t['function']['name'] for t in model.requests[0][1]}
     assert 'experiments.workspace_split' in names and 'dialogue.delegate' not in names
     assert any(k == 'step' and v['tool'] == 'experiments.workspace_split' and v['status'] == 'ok'
@@ -488,7 +488,7 @@ def test_numbered_workspace_split_has_no_reference_permission_target(application
     assert route(machine, text) is None
     with capture_logs() as logs:
         events = request(application, sid, model, content=text)
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2
     names = {t['function']['name'] for t in model.requests[0][1]}
     assert 'experiments.workspace_split' in names and 'references.plan' not in names
     steps = [v for k, v in events if k == 'step' and v['tool'] != 'experiments.draft_presentation']

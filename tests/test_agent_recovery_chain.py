@@ -22,7 +22,7 @@ def test_recover_without_repeating_preparation(csv_env, tmp_path, fault):
 
     planner = ScriptedModel(resume)
     recovery_scenario(csv_env, tmp_path, planner, fault)
-    assert len(planner.requests)==1 and not planner.responses
+    assert len(planner.requests)==2 and not planner.responses
     update = next(t['function'] for t in planner.requests[0][1]
                   if t['function']['name']=='experiments.draft_update')
     schema = json.dumps(update['parameters'], ensure_ascii=False)

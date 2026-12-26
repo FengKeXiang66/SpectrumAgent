@@ -286,7 +286,7 @@ def test_ranked_bands_match_button_without_model_supplied_wavelengths(applicatio
         model = Model(tool('experiments.reuse_bands', args))
         events = ask(application, chat, '用刚才的波段重新建方案', model)
         actual = card(events, 'experiments.draft_presentation')
-        assert actual and len(model.requests) == 1, events
+        assert actual and len(model.requests) == 2 and events[-1][0] == "done", events
         assert actual['draft_ready'] == expected['draft_ready'] and actual['draft_review_token']
         assert dialogue._read(chat)['document'] == dialogue._read(button)['document']
         assert dialogue._read(chat)['base_experiment_id'] == identifier

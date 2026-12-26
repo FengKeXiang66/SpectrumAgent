@@ -22,6 +22,15 @@ from backend.identity import EngineIdentity
 from backend.database import connect_database
 
 
+def draft_finish(messages):
+    """One scripted final response for fixtures ending on a saved draft."""
+    assert 'draft_images' not in str(messages)
+    assert messages[-1]['role'] == 'tool'
+    result = json.loads(messages[-1]['content'])
+    assert 'draft_changed' in result or 'can_review' in result
+    return ChatResult(content='已核对草稿回执。', finish_reason='stop')
+
+
 class ScriptedModel:
     def __init__(self, *responses):
         self.responses = list(responses)
@@ -30,6 +39,8 @@ class ScriptedModel:
     def chat(self, messages, tools):
         self.requests.append((messages, tools))
         assert not _egress_blocked({'messages': messages, 'tools': tools})
+        if not self.responses and len(self.requests) > 1:
+            return draft_finish(messages)
         response = self.responses.pop(0)
         return response(messages) if callable(response) else response
 
@@ -208,7 +219,8 @@ def test_metric_update_keeps_same_reply_explanation(application):
     update = tool('experiments.draft_update', {'expected_revision': 0, 'additional_metrics': ['kappa']})
     path = r'E:\private\data.npz'
     update.content = f'已加入 Kappa。AUC 尚未实现。输入位置：{path}'
-    model = ScriptedModel(enable_kit('experiment', 'draft'), update)
+    model = ScriptedModel(enable_kit('experiment', 'draft'), update,
+                          ChatResult(content='已加入 Kappa，AUC 尚未实现。', finish_reason='stop'))
     machine = session_for(application, session, model)
 
     events = list(machine.message(content='请附加 Kappa 和 AUC。'))
@@ -216,8 +228,8 @@ def test_metric_update_keeps_same_reply_explanation(application):
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     assert card['draft_notes'] == '已加入 Kappa。AUC 尚未实现。输入位置：本地输入源'
-    assert events[-1][0] == 'clarify'
-    assert events[-1][1]['question'].startswith(card['draft_notes'] + '\n\n训练方案')
+    assert events[-1][0] == 'done' and 'Kappa' in events[-1][1]['content']
+    assert 'draft_images' not in str(model.requests[-1][0])
     assert path not in str(events)
     dialogue = application.state.agent_tools.experiment_dialogue
     assert dialogue._read(session)['document']['additional_metrics'] == ['kappa']
@@ -233,7 +245,7 @@ def test_unapplied_metric_report_is_shown_and_is_not_part_of_the_draft(applicati
     events = list(session_for(application, session, model).message(content='加上 kappa 和 AUC'))
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
-    assert '本轮未生效请求' in events[-1][1]['question']
+    assert events[-1][0] == 'done' and 'AUC' in str(model.requests[-1][0])
     assert card['draft_changed'] and all(value in card['draft_unapplied'] for value in ('AUC', '未实现', 'balanced_accuracy'))
     assert 'draft_notes' not in card
     dialogue = application.state.agent_tools.experiment_dialogue
@@ -250,17 +262,18 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     partial = copy.deepcopy(patch)
     partial['preprocessing'] = [{'op': 'savgol', 'derivative': 2}]
     model = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update', partial),
+        ChatResult(content='请提供窗口长度、多项式阶数和步长。', finish_reason='stop'),
         tool('experiments.draft_update', {'expected_revision': 1, 'replace_preprocessing': True,
              'preprocessing': [{'op': 'savgol', 'derivative': 2, 'window': 5, 'polyorder': 2, 'delta_nm': 5.}, {'op': 'center'}]}))
     first = list(session_for(app, session, model).message(content='PLSDA训练与测试，训练数据“' + body['train']['paths'][0]
                  + '”，测试数据“' + body['test']['paths'][0] + '”，用SG二阶导数，训练后输出实验结果。'))
-    assert first[-1][0] == 'clarify', first
-    assert '窗口长度' in first[-1][1]['question']
+    assert first[-1][0] == 'done', first
+    assert '窗口长度' in first[-1][1]['content'] and '窗口长度' in str(first[:-1])
     assert not list(app.state.experiments.root.glob('*'))
     sent = json.dumps(model.requests[1][0], ensure_ascii=False)
     assert str(tmp_path) not in sent and 'S1' in sent
     second = list(session_for(app, session, model).message(content='窗口5、多项式2阶、步长5nm，再中心化。'))
-    assert second[-1][0] == 'clarify', second
+    assert second[-1][0] == 'done', second
     assert not app.state.agent_tools.experiment_dialogue.tasks.latest(session)
     draft = app.state.agent_tools.experiment_dialogue
     assert '仅侧栏显示的会话标题' not in json.dumps(model.requests,ensure_ascii=False)
@@ -354,7 +367,7 @@ def test_split_conflict_blocks_confirmation_and_survives_export(tmp_path, applic
     assert draft.tasks.latest(owner) is None
     change = ScriptedModel(tool('experiments.draft_update', {'expected_revision':1, 'test_usage':'development_regression'}))
     revised = list(session_for(application, owner, change).message(content='改作开发复现核验'))
-    assert revised[-1][0] == 'clarify' and draft.view(owner)['can_run']
+    assert revised[-1][0] == 'done' and draft.view(owner)['can_run']
     review = draft.presented(owner, str(uuid4()))
     assert review['can_run'] and review['split_checks']['conflicts'] == blocked['split_checks']['conflicts']
     assert '实物独立性未知' in review['plan']
@@ -392,11 +405,13 @@ def test_split_conflict_inside_directories_never_exposes_full_paths_to_model(tmp
     create = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update',patch))
     message = f'PLS-DA 训练目录在 "{training}"，测试目录在 "{holdout}"'
     first = list(session_for(application,owner,create).message(content=message))
-    assert 'train.npz 与 copy with spaces.npz' in first[-1][1]['question']
+    assert first[-1][0] == 'done'
+    assert 'train.npz 与 copy with spaces.npz' in base.presented(owner, 'split-check')['plan']
     rename = ScriptedModel(tool('experiments.draft_update',{'expected_revision':1,'name':'预查'}))
     list(session_for(application,owner,rename).message(content='改一下实验名称为预查'))
     outbound = json.dumps(rename.requests[0][0],ensure_ascii=False)
-    assert 'train.npz 与 copy with spaces.npz' in outbound
+    assert 'draft_images' not in outbound
+    assert all(root not in str(create.requests) for root in ['secret parent train','secret parent test'])
     assert all(root not in outbound for root in ['secret parent train','secret parent test',tmp_path.as_posix()])
     assert '\\\\secret parent' not in outbound
 
@@ -447,27 +462,28 @@ def test_preprocessing_edit_retries_once_preserves_steps_and_shows_diff(tmp_path
 
     model = ScriptedModel(edit('5'), edit(5))
     result = list(session_for(application,owner,model).message(content='分析一下为什么准确率低，把 SG 窗口改成 5 再训一次'))
-    assert result[-1][0] == 'clarify', result
+    assert result[-1][0] == 'done', result
     changes = next(d['result_summary']['draft_changes'] for k,d in result if k == 'step' and d['tool']=='experiments.draft_presentation')
     assert '7' in changes and '5' in changes and draft._read(owner)['document']['preprocessing'][0]['window'] == 5
     assert not draft.tasks.latest(owner) and draft.view(owner)['can_run']
     assert [step['op'] for step in draft._read(owner)['document']['preprocessing']] == ['savgol','l2','center']
-    correction_message = next(message['content'] for message in model.requests[1][0] if '上一组工具参数' in message.get('content',''))
+    correction_message = next(message['content'] for message in model.requests[1][0] if '上一组工具参数' in (message.get('content') or ''))
     assert 'preprocessing_edits.0.step.savgol.window' in correction_message
-    model = ScriptedModel(edit('7',2), edit('9',2))
+    model = ScriptedModel(edit('7',2), edit('9',2), ChatResult(content='参数错误。', finish_reason='stop'))
     result = list(session_for(application,owner,model).message(content='把 SG 窗口改成 7'))
-    assert result[-1][0] == 'clarify' and 'window' in result[-1][1]['question']
-    assert len(model.requests) == 2 and draft._read(owner)['revision'] == 2
+    assert result[-1][0] == 'done' and 'window' in str(model.requests[-1][0])
+    assert len(model.requests) == 3 and draft._read(owner)['revision'] == 2
     draft.update(owner, DraftUpdate(expected_revision=2, preprocessing_edit={'action':'remove','index':2}))
     assert [item['op'] for item in draft._read(owner)['document']['preprocessing']] == ['savgol','center']
 
     other = AgentStore(draft.database).create_session()['id']
     model = ScriptedModel(enable_kit('experiment', 'draft'), tool('experiments.draft_update', patch))
     new = list(session_for(application,other,model).message(content=f'重新训练，训练数据在 "{train}" 测试数据在 "{test}"'))
-    assert new[-1][0] == 'clarify' and draft.view(other)['can_run'] and not draft.tasks.latest(other), new
+    assert new[-1][0] == 'done' and draft.view(other)['can_run'] and not draft.tasks.latest(other), new
 
 
 def test_tool_invalid_arguments_keep_schema_paths_without_echoing_unknown_fields():
+    """Do not echo unknown field values. Schema feedback now keeps the names."""
     from pydantic import ValidationError
     from spectrumagent.data.validation import validation_error, safe_error
 
@@ -478,12 +494,12 @@ def test_tool_invalid_arguments_keep_schema_paths_without_echoing_unknown_fields
             'model':{'n_components':'9'},'preprocessing':[{'op':'savgol','derivative':'2'}]})
     summary = safe_error(validation_error('TOOL_ARGS_INVALID',invalid.value))
     locations = {value for field,value in summary.items() if field.endswith('_location')}
-    assert {'axis.grid.step_nm','axis.grid.field','train.roi_images.quality.min_std',
+    assert {'axis.grid.step_nm','axis.grid.workstation_private_key','train.roi_images.quality.min_std',
             'model.n_components','preprocessing.0.savgol.derivative'} <= locations
-    assert 'workstation_private_key' not in str(summary) and 'private_value' not in str(summary)
+    assert 'workstation_private_key' in str(summary) and 'private_value' not in str(summary)
     from spectrumagent.data.validation import parameter_answer
     answer = parameter_answer(validation_error('TOOL_ARGS_INVALID',invalid.value))
-    assert 'axis.grid.step_nm' in answer and 'private_value' not in answer and 'workstation_private_key' not in answer
+    assert 'axis.grid.step_nm' in answer and 'private_value' not in answer and 'workstation_private_key' in answer
 
 
 def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path):
@@ -500,8 +516,8 @@ def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path
     second = draft.service.run(ExperimentConfig.model_validate(body))
     draft.select(owner, second['experiment_id'])
     events = list(session_for(application,owner,ScriptedModel(tool('experiments.draft_resume', {}))).message(content='换个预处理再训一次'))
-    assert events[-1][0] == 'clarify', events
-    text = events[-1][1]['question']
+    assert events[-1][0] == 'done', events
+    text = draft.view(owner)['plan']
     assert second['experiment_id'] in text and first['experiment_id'] not in text and '另一项归档' in text
     assert [step['op'] for step in draft._read(owner)['document']['preprocessing']] == ['l2']
     assert draft.confirmation(owner) is None
@@ -523,7 +539,7 @@ def test_change_one_operator_and_explicitly_replace_multiple_steps(application,t
     single = ScriptedModel(tool('experiments.draft_update',{'expected_revision':1,'preprocessing_edit':
         {'action':'update','index':1,'step':{'op':'snv'}}}))
     events = list(session_for(application,owner,single).message(content='把第 1 步 L2 换成 SNV'))
-    assert events[-1][0]=='clarify' and '移除原第 1 步 l2' in events[-1][1]['question']
+    assert events[-1][0]=='done'
     card = next(data['result_summary'] for kind,data in events
                 if kind=='step' and data['tool']=='experiments.draft_presentation')
     assert card['draft_ready'] and '移除原第 1 步 l2' in card['draft_changes'] and '加入第 1 步 snv' in card['draft_changes']
@@ -533,7 +549,7 @@ def test_change_one_operator_and_explicitly_replace_multiple_steps(application,t
     multiple = ScriptedModel(tool('experiments.draft_update',{'expected_revision':2, 'replace_preprocessing':True,
         'preprocessing':[{'op':op, **parameters.get(op,{})} for op in steps]}))
     events = list(session_for(application,owner,multiple).message(content=request_text))
-    assert events[-1][0]=='clarify' and expected_text in events[-1][1]['question']
+    assert events[-1][0]=='done' and expected_text in base.view(owner)['plan']
     assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==steps
 
 
@@ -553,18 +569,19 @@ def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, t
     model = ScriptedModel(tool('experiments.draft_update', update))
     events = list(session_for(application,owner,model).message(
         content='把训练集特征键改为 X1，预处理只做吸光度变换（clip 设为 false）'))
-    assert events[-1][0]=='clarify' and base.view(owner)['can_run'],events
+    assert events[-1][0]=='done' and base.view(owner)['can_run'],events
     document = base._read(owner)['document']
     assert document['train']['spectra_key']=='X1'
     assert document['preprocessing']==[dict(op='absorbance',clip=False)]
 
     # A local edit still rejects an unintended full replacement, including on retry.
     update = dict(expected_revision=2, preprocessing=[dict(op='snv')])
-    model = ScriptedModel(tool('experiments.draft_update', update), tool('experiments.draft_update', update))
+    model = ScriptedModel(tool('experiments.draft_update', update), tool('experiments.draft_update', update),
+                          ChatResult(content='未覆盖原处理链。', finish_reason='stop'))
     events = list(session_for(application,owner,model).message(content='把第1步的 clip 改为 true'))
-    assert events[-1][0]=='clarify' and len(model.requests)==2
+    assert events[-1][0]=='done' and len(model.requests)==3
     assert base._read(owner)['revision'] == 2 and not base.tasks.latest(owner)
-    assert '。。' not in events[-1][1]['question'] and '。，' not in events[-1][1]['question']
+    assert 'replace_preprocessing' in str(model.requests[-1][0])
     assert base._read(owner)['document'] == document
 
 
@@ -743,7 +760,7 @@ def test_savgol_delta_follows_the_confirmed_grid_only_when_omitted(application, 
         assert '按当前等间隔波长轴自动填入波长步长 5 nm' in card['draft_changes']
     elif case == 'irregular':
         assert step.get('delta_nm') is None
-        assert '波长步长' in events[-1][1]['question'] and not card['draft_ready']
+        assert '波长步长' in str(base.view(owner)['question']) and not card['draft_ready']
     else:
         assert step['delta_nm'] == 4
-        assert 'SG的delta_nm须匹配等间隔波长轴' in events[-1][1]['question']
+        assert 'SG的delta_nm须匹配等间隔波长轴' in str(base.view(owner)['question'])

@@ -137,11 +137,12 @@ def test_foreign_registered_model_and_training_ids_are_rejected(divided):
 def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(application, tmp_path):
     owner, dialogue, _ = imported(application, tmp_path, 4, prepare_training=False)
     database = application.state.experiments.paths.database
+    from test_model_planning import end
     model = ScriptedModel(tool('steps.change', dict(action='create', no_defaults=True,
                               kinds=['draft', 'draft', 'draft', 'study'])),
-                          tool('experiments.workspace_training_prepare', dict(expected_count=4)),
+                          tool('experiments.workspace_training_prepare', dict(expected_count=4)), end(),
                           tool('steps.change', dict(action='advance', step=2)),
-                          tool('experiments.workspace_split', {'test_numbers': [2,4]}))
+                          tool('experiments.workspace_split', {'test_numbers': [2,4]}), end())
     plan = '''请按顺序执行，每完成一步先报告实际状态，然后停下等我确认。不要跳步，不要使用默认值。
 【第1步】用当前已导入数据新建分类方案。报告数据数量、标签和当前是否有训练/测试划分。
 【第2步】将第2、4张设为测试，其余用于训练。
@@ -149,7 +150,7 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
 【第4步】发起寻优，实物评分，一图一物，折数3，潜变量1-2。'''
     events = list(session_for(application, owner, model).message(content=plan))
     assert events[-1][0] == 'done', events
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
     offered = {t['function']['name'] for t in model.requests[0][1]}
     assert {'steps.change','experiments.workspace_training_prepare',
             'experiments.draft_update', 'experiments.study_prepare'} <= offered
@@ -164,10 +165,10 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     assert not workspace_training_requested('不要用当前已导入数据新建分类方案')
     assert not workspace_training_requested('如何用已导入数据新建分类方案？')
     events = list(session_for(application, owner, model).message(content='确认，继续'))
-    assert len(model.requests) == 4
+    assert len(model.requests) == 6
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok'
                for kind,data in events),events
-    prompt = json.dumps(model.requests[3][0], ensure_ascii=False)
+    prompt = json.dumps(model.requests[4][0], ensure_ascii=False)
     assert '将第2、4张设为测试' in prompt and '实物评分，一图一物，折数3' not in prompt
     assert step_plan.read(database,owner)['step'] == 1
     assert len(dialogue._read(owner)['document']['test']['members']) == 2

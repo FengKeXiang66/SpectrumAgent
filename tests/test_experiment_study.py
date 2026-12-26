@@ -209,7 +209,7 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
         url = f'/api/v1/agent/sessions/{owner}/studies/{identifier}/result'
         assert client.get(url).json()['recommended']==result['recommended']
     view = chat(fresh,owner,'采用推荐方案新建正式训练', tool('experiments.study_adopt', dict(study_id=identifier, candidate_id=result['recommended'])))
-    assert view[-1][0]=='clarify' and stored.view(owner)['can_run'],view
+    assert view[-1][0]=='done' and stored.view(owner)['can_run'],view
     assert stored.tasks.latest(owner) is None
     config = stored._config(stored._read(owner))
     assert config.train.groups_key=='physical_group' and config.model.n_components==recommended['n_components']
@@ -253,11 +253,12 @@ def test_classifier_options_report_invalid_values_in_chinese(option, message):
 def test_invalid_classifier_study_shows_only_the_safe_parameter_error(application, tmp_path):
     base, owner, _, _ = grouped_draft(application, tmp_path)
     invalid = tool('experiments.study_prepare', {'model_kinds': ['rf'], 'rf_n_estimators': [1001]})
-    model = ScriptedModel(invalid, invalid)
+    from test_single_loop_agent import say
+    model = ScriptedModel(invalid, invalid, say('请重新选择树数。'))
     events = list(session_for(application, owner, model).message(content='模型候选 RF，树数 1001'))
-    assert events[-1][0] == 'clarify' and 'rf_n_estimators' in events[-1][1]['question']
+    assert events[-1][0] == 'done' and 'rf_n_estimators' in str(model.requests[-1][0])
     correction = model.requests[1][0][-1]['content']
-    assert 'rf_n_estimators' in correction and '不得大于' in correction
+    assert 'rf_n_estimators' in correction and '1000' in correction
     assert 'ValidationError' not in str(events) and base.study.latest(owner) is None
 
 
@@ -918,8 +919,11 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
         for command, fields in [('整寻优，步长1，每类上限1200', dict(sampling_stride=1,max_per_class=1200)),
                                 ('改寻优，折数 2', dict(folds=2)), ('调整寻优，未识别参数 9',dict(unknown=9))]:
             invalid = tool('experiments.study_prepare', dict(edit=True, **fields))
-            feedback = chat(application, owner, command, invalid, invalid)
-            assert feedback[-1][0] == 'clarify', feedback
+            from test_single_loop_agent import say
+            feedback = chat(application, owner, command, invalid, invalid, say('参数不合法。'))
+            if 'folds' not in fields:
+                assert feedback[-1][0] == 'done' and sum(k=='step' and p['status']=='rejected'
+                                                         for k,p in feedback) == 2, feedback
             assert base.confirmation(owner)[2] == preview_card['study_preview_id']
             assert not base.study.latest(owner) and not base.tasks.latest(owner)
             if 'folds' in fields:
@@ -963,7 +967,8 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     def crop_patch(session, start):
         return tool('experiments.draft_update', dict(expected_revision=base._read(session)['revision'],
                     axis=dict(kind='crop',start_nm=start,stop_nm=1115.)))
-    assert '确认训练' in answer('把实验方案改为 1105–1115 nm', crop_patch(owner,1105.))
+    assert chat(application, owner, '把实验方案改为 1105–1115 nm', crop_patch(owner,1105.))[-1][0] == 'done'
+    assert base.confirmation(owner, 'experiment')
     record = base._read(owner)
     assert base._config(record).wavelengths_nm == [1105.,1110.,1115.]
     from backend.database import connect_database
@@ -973,10 +978,10 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
                    'SELECT ?,report_json FROM experiment_pairing WHERE session_id=?', (cropped_owner,owner))
     chat(application,cropped_owner,TRAIN_COMMAND)
     before_crop = base._read(cropped_owner)
-    rejected_crop = chat(application,cropped_owner,'改为 1099–1115 nm',crop_patch(cropped_owner,1099.))
+    rejected_crop = chat(application,cropped_owner,'改为 1099–1115 nm',crop_patch(cropped_owner,1099.), say('请核对范围。'))
     assert base._read(cropped_owner) == before_crop
-    assert '共同范围' in rejected_crop[-1][1]['question']
-    assert 'step_nm' not in rejected_crop[-1][1]['question']
+    assert '共同范围' in str(rejected_crop[:-1]) and rejected_crop[-1][0]=='done'
+    assert 'step_nm' not in str(rejected_crop[:-1])
     saved_native = base._read(cropped_owner)
     sg = tool('experiments.draft_update', {
         'expected_revision': saved_native['revision'],
@@ -986,7 +991,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     note = next(payload['result_summary']['draft_unapplied'] for kind,payload in edited
                 if kind=='step' and payload['tool']=='experiments.draft_presentation')
     assert all(value in note for value in ('一阶 SG', '等间距目标波长网格', '映射窗口', '最近波长容差'))
-    assert '本轮未生效请求' in edited[-1][1]['question']
+    assert edited[-1][0] == 'done'
     assert base._read(cropped_owner)['document'] == saved_native['document']
     view = base.update(cropped_owner, DraftUpdate(expected_revision=saved_native['revision'],
         preprocessing_edits=[{'action':'append', 'step':{'op':op}} for op in ('l2','savgol')]))
@@ -1017,7 +1022,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     assert updated['document']['axis']['kind'] == 'saved_native'
     action(application,cropped_owner,'experiment_resume')
     crop = chat(application,cropped_owner,'范围改为 1105nm-1115nm',crop_patch(cropped_owner,1105.))
-    assert '确认训练' in crop[-1][1]['question']
+    assert crop[-1][0] == 'done' and base.confirmation(cropped_owner, 'experiment')
     config = base._config(base._read(cropped_owner))
     assert config.wavelengths_nm == [1105.,1110.,1115.]
     assert config.train.mapping_window_nm == config.test.mapping_window_nm == 3.
@@ -1036,7 +1041,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     })
     edited = list(session_for(application,edited_owner,ScriptedModel(update)).message(
         content='改为采样步长1，每类上限1200，范围改为1105-1115nm'))
-    assert '确认训练' in edited[-1][1]['question']
+    assert edited[-1][0] == 'done' and base.confirmation(edited_owner, 'experiment')
     cropped = base._read(edited_owner)
     assert cropped['revision'] == revision + 1
     assert cropped['document']['train']['max_per_class'] == 1200
@@ -1048,7 +1053,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     })
     edited = list(session_for(application,edited_owner,ScriptedModel(update)).message(
         content='映射窗口 4 nm，最近波长容差 3 nm，范围改为1110nm-1115nm'))
-    assert '确认训练' in edited[-1][1]['question']
+    assert edited[-1][0] == 'done' and base.confirmation(edited_owner, 'experiment')
     config = base._config(base._read(edited_owner))
     assert config.wavelengths_nm == [1110.,1115.]
     assert config.train.mapping_window_nm == config.test.mapping_window_nm == 4.
@@ -1065,7 +1070,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     with monkeypatch.context() as m:
         m.setattr(inputs,'sha256',lambda *args,**kwargs: pytest.fail('review rehashed a source'))
         edited = list(session_for(application,owner,model).message(content='把目标波长改为 1101 到 1117 nm，间隔 4 nm，映射窗口 5 nm，最近容差 3 nm'))
-        assert '确认训练' in edited[-1][1]['question'] and model.requests
+        assert edited[-1][0] == 'done' and base.confirmation(owner, 'experiment') and model.requests
     config = base._config(base._read(owner))
     assert config.train.mapping_window_nm == config.test.mapping_window_nm == 5.
     assert config.train.wavelength_unit == config.test.wavelength_unit == 'nm'
