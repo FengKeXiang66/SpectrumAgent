@@ -235,6 +235,9 @@ def _pending_configuration(db, sid, current_request, machine):
         return None
     if scope_hash(db, sid, tools.service) != row[0]:
         return None
+    from .step_plan import numbered
+    if numbered(json.loads(row[2]).get('content')):
+        return None
     goal = _message('user', json.loads(row[2]))
     if not goal:
         return None
@@ -295,7 +298,7 @@ def _sampling_progress(db, sid, machine):
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
-    from .step_plan import current_request as active_step
+    from .step_plan import current_request as active_step, numbered
     step = active_step(session_id)
     plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
@@ -344,9 +347,14 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             if kind=='step' and request and payload.get('tool')=='foreground.adoption':
                 local_adoptions.add(request)
             if kind == 'user' and request and request == plan.get('source_request'):
-                # The journal retains the entire numbered plan for audit. The
-                # first turn only saw step one, even when replayed as history.
+                # Keep the source in the audit journal. Replay only the first release.
                 payload = {'content': plan['steps'][0]}
+            elif kind == 'user' and numbered(payload.get('content')):
+                # Do not replay an answer about a different list as this plan's
+                # instructions. Keep receipts, and leave the audit journal intact.
+                if request and plan:
+                    group[:] = [m for m in group if m['role'] != 'assistant' or m.get('tool_calls')]
+                payload = {'content': '此前提供过其他编号材料。'}
             if kind=='user' and request in local_adoptions:
                 # The journal keeps exact consent for audit. It cannot prime a later model call.
                 continue

@@ -138,7 +138,7 @@ def register_tools(registry, dialogue):
         no_defaults = args.no_defaults or bool(edit.plan and edit.plan['document'].get('no_defaults'))
         prepare(dialogue, intake.registry, intake.sessions, owner, edit.handoff_ids,
                 control.check if control else lambda: None, no_defaults=no_defaults,
-                fit_only=args.test_usage == "none", authorize=edit.verify, request_id=edit.tools.request_id,
+                fit_only=args.test_usage == "none", authorize=edit.verify, checkpoint=edit.checkpoint_draft,
                 initial=initial, class_source=args.class_source)
         return {'status': 'draft', 'revision': edit.revision+1, 'draft_changed': True}
 

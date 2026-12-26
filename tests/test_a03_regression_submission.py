@@ -15,7 +15,7 @@ from spectrumagent.agent.regression_plan import PlanPatch, PlanReview, Regressio
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.data import DataError
 from spectrumagent.modeling import regression, run
-from test_a01_admission import EXECUTE, card, reviewed, runs, spy_fit
+from test_a01_admission import EXECUTE, propose_check, card, reviewed, runs, spy_fit
 from test_a01_recheck import TRAIN, assert_idle, begin, form
 from test_experiment_conversation import application, workspace, machine_for, ScriptedModel, tool
 from test_regression_plan import prepared, read, submit
@@ -103,7 +103,9 @@ def test_new_mixed_proposal_and_existing_check_stop_before_any_write(prepared, m
     assert events[-1][1]['code'] == BOUNDARY
     assert not any(k in ('human_check', 'plan') for k, _ in events)
     ref = card(m.store, sid, 'check', DIRECT, direct(p))
-    assert list(begin(m, check_id=ref, decision='approve'))[-1][1]['code'] == BOUNDARY
+    with pytest.raises(DataError) as denied:
+        begin(m, check_id=ref, decision='approve')
+    assert denied.value.code == BOUNDARY
     assert m.store.pending(sid)[1] == ref
     assert list(begin(m, check_id=ref, decision='reject'))[-1][0] == 'done'
     assert not m.store.pending(sid)
@@ -143,7 +145,7 @@ def test_replacement_cannot_be_borrowed(prepared, monkeypatch, timing):
     sid, db = p['sid'], p['plans'].database
     fit = spy_fit(p, monkeypatch)
     _, original = step_plan.prepare(db, sid, TRAIN)
-    ref = card(m.store, sid, 'check', DIRECT, direct(p))
+    ref = propose_check(p, DIRECT, direct(p))
     history = SessionHistory(m.tools.service)
     body = dict(check_id=ref, decision='approve')
     request = str(uuid4())
@@ -190,7 +192,7 @@ def test_direct_claim_rechecks_after_preparation_in_insert_transaction(prepared,
     if change != 'add':
         step_plan.prepare(db, sid, TRAIN)
     other = projects.Projects(db).create('临时项目')['id']
-    ref = card(m.store, sid, 'check', DIRECT, direct(p))
+    ref = propose_check(p, DIRECT, direct(p))
     folds, check = run.plan_folds, admission.preflight_direct
     connections = []
     final = Mock(wraps=regression.final_fit)
@@ -271,7 +273,7 @@ def test_tool_then_form_and_concurrent_duplicate_use_one_run(prepared, monkeypat
     args = reviewed(p)
     fit = spy_fit(p, monkeypatch)
     m = machine(p, answer())
-    ref = card(m.store, sid, 'check', EXECUTE, args.model_dump())
+    ref = propose_check(p, EXECUTE, args.model_dump())
     stream = begin(m, check_id=ref, decision='approve')
     with pytest.raises(DataError) as busy:
         begin(machine(p), content=form(args))
@@ -316,7 +318,7 @@ def test_published_run_survives_projection_failure_and_restart(prepared, monkeyp
     history = SessionHistory(m.tools.service)
     request = str(uuid4())
     body = (dict(content=form(args)) if entry == 'form' else
-            dict(check_id=card(m.store, sid, 'check', EXECUTE, args.model_dump()), decision='approve'))
+            dict(check_id=propose_check(p, EXECUTE, args.model_dump()), decision='approve'))
     missed = []
 
     def fail_get(identifier):
@@ -498,7 +500,7 @@ def test_project_switch_after_admission_denies_all_three_entries(prepared, monke
         if name is None:
             stream = begin(m, content=form(args))
         else:
-            ref = card(m.store, sid, 'check', name, args.model_dump() if name == EXECUTE else direct(p))
+            ref = propose_check(p, name, args.model_dump() if name == EXECUTE else direct(p))
             stream = begin(m, check_id=ref, decision='approve')
         service.select(other)
         try:

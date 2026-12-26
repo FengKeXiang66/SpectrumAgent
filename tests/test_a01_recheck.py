@@ -12,9 +12,9 @@ from spectrumagent.agent.llm import ChatResult
 from spectrumagent.agent.regression_plan import PREFIX
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.data import DataError
-from spectrumagent.experiments import inference_dialogue, study, tasks
+from spectrumagent.experiments import inference, study, tasks
 from spectrumagent.experiments.schema import ExperimentConfig
-from test_a01_admission import EXECUTE, card, observe, reviewed, runs, seeded, spy_fit
+from test_a01_admission import EXECUTE, propose_check, card, observe, reviewed, runs, seeded, spy_fit
 from test_experiment_conversation import application, machine_for, ScriptedModel, tool, wait_task, workspace
 from test_experiment_inference import input_file, prepare, wait
 from test_experiment_study import grouped_draft
@@ -26,8 +26,11 @@ REVIEW = '每步确认【第一步】只审阅，不执行训练【第二步】�
 
 
 def begin(machine, **body):
-    return SessionHistory(machine.tools.service).execute(
-        machine.session_id, body, lambda _: machine, str(uuid4()))
+    rid = str(uuid4())
+    def factory(request):
+        machine.tools.request_id = request
+        return machine
+    return SessionHistory(machine.tools.service).execute(machine.session_id, body, factory, rid)
 
 
 def assert_idle(machine):
@@ -99,7 +102,16 @@ def test_empty_or_replaced_text_target_cannot_be_used_at_submit(application, tmp
         service, method, text = base.inference, 'confirm', '确认推理'
     else:
         spec = dict(folds=2, profiles=['raw'], normalizations=['none'], components_min=1, components_max=1)
-        change = lambda: base.study.prepare_structured(sid, 'later', spec)
+        empty = list(begin(machine, content='确认探索性寻优'))
+        assert empty[-1][0] == 'clarify' and not base.confirmations(sid) and not base.study.latest(sid)
+        base.study.prepare_structured(sid, 'initial', spec)
+        old = base.confirmation(sid, flow)
+        assert old
+
+        def change():
+            base.study.cancel_preview(sid)
+            base.study.prepare_structured(sid, 'later', spec)
+            assert base.confirmation(sid, flow) != old
         service, method, text = base.study, 'submit', '确认探索性寻优'
     original = getattr(service, method)
     changed = []
@@ -212,7 +224,7 @@ def test_generic_competitor_at_domain_transaction(application, tmp_path, monkeyp
         if flow == 'inference':
             trained = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
             prepare(base.inference, sid, trained, input_file(tmp_path)[0])
-            module = inference_dialogue
+            module = inference
         else:
             assert base.presented(sid, str(uuid4()))['can_run']
             module = tasks
@@ -261,6 +273,15 @@ def test_generic_competitor_at_domain_transaction(application, tmp_path, monkeyp
     assert not (base.inference.read(sid) or {}).get('run_id')
     assert not base.service.lock.locked()
     assert_chat_available(machine, model, invoke)
+    if flow == 'inference':
+        action = dict(kind='inference_confirm', revision=target[1], review_token=target[2])
+        assert list(begin(machine, ui_action=action))[-1][0] == 'done'
+        run = base.inference.read(sid)['run_id']
+        assert wait(base.inference.service, trained, run)['status'] == 'succeeded'
+        assert [row['id'] for row in original(sid)] == [other]
+        assert not base.confirmations(sid)
+        with connect_database(base.database) as db:
+            assert db.execute('SELECT run_id FROM experiment_inference_task WHERE session_id=?', (sid,)).fetchall() == [(run,)]
 
 
 @pytest.mark.parametrize('implicit', [True, False])
@@ -356,7 +377,8 @@ def test_explicit_approval_rechecks_plan_before_claim_and_reject_is_not_completi
     before = plans._read(sid)
     machine, model, invoke = observe(p['app'], sid)
     store = machine.store
-    ref = card(store, sid, kind, EXECUTE, args.model_dump())
+    ref = (propose_check(p, EXECUTE, args.model_dump()) if kind == 'check' else
+           card(store, sid, kind, EXECUTE, args.model_dump()))
     approve = dict(plan_id=ref, action='approve') if kind == 'plan' else dict(check_id=ref, decision='approve')
     fit = spy_fit(p, monkeypatch)
     prepare_inputs = Mock(wraps=plans._prepare)
@@ -364,6 +386,14 @@ def test_explicit_approval_rechecks_plan_before_claim_and_reject_is_not_completi
     for initial in (None, REVIEW, TRAIN):
         if initial:
             step_plan.prepare(plans.database, sid, initial)
+        if initial == REVIEW:
+            with pytest.raises(DataError) as blocked:
+                begin(machine, **approve)
+            assert blocked.value.code == 'PLAN_STEP_BOUNDARY'
+            assert_idle(machine)
+            assert not runs(p) and plans._read(sid) == before
+            assert (store.pending(sid)[1] or store.pending(sid)[0]['id']) == ref
+            continue
         stream = begin(machine, **approve)
         _, record = step_plan.prepare(plans.database, sid, TRAIN)
         events = list(stream)
@@ -392,7 +422,7 @@ def test_approval_cannot_borrow_replacement_after_tool_progress(prepared, monkey
     args = reviewed(p)
     before = plans._read(sid)
     machine, model, invoke = observe(p['app'], sid)
-    ref = card(machine.store, sid, 'check', EXECUTE, args.model_dump())
+    ref = propose_check(p, EXECUTE, args.model_dump())
     fit = spy_fit(p, monkeypatch)
     step_plan.prepare(plans.database, sid, TRAIN)
     stream = begin(machine, check_id=ref, decision='approve')
@@ -412,17 +442,20 @@ def test_only_new_success_releases_step_and_old_receipt_stays_readable(prepared,
     db = plans.database
     args = reviewed(p)
     fit = spy_fit(p, monkeypatch)
+    p['app'].state.agent_sessions.activate(sid)
     machine, model, invoke = observe(p['app'], sid)
     step_plan.prepare(db, sid, TRAIN)
-    ref = card(machine.store, sid, 'check', EXECUTE, args.model_dump())
+    ref = propose_check(p, EXECUTE, args.model_dump())
     model.responses.append(ChatResult(content='本次结果已返回。', finish_reason='stop'))
     events = list(begin(machine, check_id=ref, decision='approve'))
     run, = runs(p)
     assert any(k == 'step' and v['status'] == 'ok' and v['result_summary']['run_id'] == run
                for k, v in events)
     assert events[-1][1]['step_plan']['waiting'] and step_plan.read(db, sid)['waiting']
+    model.responses.append(tool('steps.change', dict(action='advance', step=2)))
     model.responses.append(ChatResult(content='查看结果。', finish_reason='stop'))
-    assert list(begin(machine, content='下一步'))[-1][0] == 'done'
+    advanced = list(begin(machine, content='下一步'))
+    assert advanced[-1][0] == 'done', advanced
     assert step_plan.read(db, sid)['step'] == 1
     _, fresh = step_plan.prepare(db, sid, TRAIN)
     receipt = list(begin(machine, content=form(args)))
@@ -460,8 +493,14 @@ def test_successful_direct_regression_still_releases_training_step(prepared):
     sid, db = p['sid'], p['plans'].database
     step_plan.prepare(db, sid, TRAIN)
     machine = machine_for(p['app'], sid, ScriptedModel(ChatResult(content='已返回结果。', finish_reason='stop')))
-    check = card(machine.store, sid, 'check', 'modeling.regress', dict(
-        preprocess_run_ids=p['runs'], target_schema_id=p['schema'], cv_folds=2, n_components=1, max_components=1))
+    args = dict(preprocess_run_ids=p['runs'], target_schema_id=p['schema'],
+                cv_folds=2, n_components=1, max_components=1)
+    old = card(machine.store, sid, 'check', 'modeling.regress', args)
+    denied = list(begin(machine, check_id=old, decision='approve'))
+    assert denied[-1][1]['code'] == 'TOOL_NOT_FOUND' and not runs(p)
+    assert machine.store.pending(sid)[1] == old and not step_plan.read(db, sid)['waiting']
+    assert list(begin(machine, check_id=old, decision='reject'))[-1][0] == 'done'
+    check = propose_check(p, 'modeling.regress', args)
     events = list(begin(machine, check_id=check, decision='approve'))
     assert len(runs(p)) == 1, events
     assert events[-1][0] == 'done' and events[-1][1]['step_plan']['waiting']

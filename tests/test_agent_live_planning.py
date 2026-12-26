@@ -51,6 +51,14 @@ def live_model(csv_env, monkeypatch, call_budget, request):
                         if call.name.startswith('preprocess.'):
                             print('trial_params', {k:v for k,v in values.items() if k in
                                   ('mode','source','plan','show','scope','step','fields','revision')},flush=True)
+                if reply and request.node.name == 'test_live_step_dialogue':
+                    from spectrumagent.agent.task_evidence import unsupported_reply
+                    if unsupported_reply(reply.content):
+                        print('unverified_reply', repr(reply.content), flush=True)
+                if reply:
+                    for call in reply.tool_calls:
+                        if call.name == 'steps.change':
+                            print('step_action', call.arguments_json, flush=True)
                 print('provider_usage', json.dumps(usage), flush=True)
                 if usage['http'] in (401, 402, 403, 429):
                     call_budget['remaining'] = 0
@@ -388,3 +396,74 @@ def test_live_task_intent(csv_env, live_model, case, text):
         assert 'tasks.observe' in steps(events)
     if case != 'stop':
         assert not any(v['result_summary'].get('control_offer') for k,v in events if k == 'step')
+
+
+def test_live_step_dialogue(csv_env, live_model):
+    from spectrumagent.agent import step_plan
+    from test_request_recovery import SessionHistory, machine_for
+    from test_step_dialogue import STEPS, EXAMPLE
+    app, _, caller = csv_env
+    sid = caller.session_id
+    base = app.state.agent_tools.experiment_dialogue
+    app.state.agent_sessions.activate(sid)
+    history = SessionHistory(app.state.agent_sessions)
+
+    def send(text, subject=None):
+        rid = str(uuid4())
+        body = {'content': text}
+        events = list(history.execute(sid, body, lambda r: machine_for(app, sid, live_model, r), rid))
+        record = step_plan.read(base.database, sid)
+        print('plan_case', text, step_plan.summary(record), events[-1][0],
+              str(events[-1][1])[:400], flush=True)
+        assert events[-1][0] in ('done', 'clarify') or events[-1][1].get('code') == 'PLAN_STEP_BOUNDARY'
+        if subject:
+            answer = events[-1][1].get('content', '')
+            assert subject in answer and '留出法' not in answer, answer
+        list(history.execute(sid, body, lambda _: pytest.fail('replayed'), rid))
+        assert record == step_plan.read(base.database, sid)
+        assert not base.tasks.latest(sid) and not base.study.latest(sid)
+        assert not base.confirmations(sid) and not (base._read(sid) or {}).get('document')
+        return record
+
+    quote = '请评价这个例子，别建立计划，也不要执行。“' + EXAMPLE + '”'
+    assert send(quote) is None
+    first = send('我列三件事，做完一件先等我同意再往下走。' + STEPS)
+    assert first and first['waiting'] and first['step'] == 0
+    assert send(quote) == first
+    assert send('下面是合理的写法吗？“' + EXAMPLE + '”') == first
+    assert send('确认第三步') == first
+    assert send('进入第三步') == first
+    assert send('先别往下走，早停和正则化有什么关系？') == first
+    assert send('接下来请讲第二步吧', '平滑') == dict(first, step=1, revision=2)
+    assert send('下一步', '波长') == dict(first, step=2, revision=3)
+    assert send('把这个逐步计划取消吧。') is None
+
+
+def test_live_step_training_and_recovery(csv_env, live_model, tmp_path):
+    from test_step_dialogue import training_and_recovery
+    training_and_recovery(csv_env[0], tmp_path, live_model)
+
+
+def test_live_step_after_example(csv_env, live_model):
+    """Reproduce a misleading discussion deterministically, then use the gateway for both advances."""
+    from spectrumagent.agent import step_plan
+    from test_single_loop_agent import Model, say
+    from test_step_dialogue import PLAN, EXAMPLE, create
+
+    app, _, caller = csv_env
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    database = app.state.experiments.paths.database
+    prior = Model(create(), say('早停可降低过拟合风险。'), say('该例子第二步是介绍留出法。'))
+    for text in (PLAN, '只评价这个例子，不执行。' + EXAMPLE):
+        assert list(stream(app, sid, {'content': text}, prior, str(uuid4())))[-1][0] == 'done'
+    first = step_plan.read(database, sid)
+    assert first['waiting'] and first['step'] == 0
+    for index, text, subject in ((1, '接下来请讲第二步吧', '平滑'), (2, '下一步', '波长')):
+        rid = str(uuid4())
+        events = list(stream(app, sid, {'content': text}, live_model, rid))
+        answer = events[-1][1].get('content', '')
+        print('released_answer', index+1, repr(answer[:250]), flush=True)
+        assert events[-1][0] == 'done' and subject in answer and '留出法' not in answer, events
+        assert step_plan.read(database, sid) == dict(first, step=index, revision=index+1)
+        assert list(stream(app, sid, {'content': text}, ScriptedModel(), rid))[-1] == events[-1]

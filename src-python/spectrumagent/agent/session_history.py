@@ -259,11 +259,13 @@ class SessionHistory:
         if receipt := self.inference_receipt(sid, request):
             return iter(receipt)
         if old['status'] not in {'completed','failed'} or not old['events_complete']:
-            if old['status'] != 'running' and old['input_kind'] == 'content':
-                from .request_recovery import interrupted_receipt
+            if old['status'] != 'running' and old['input_kind'] in ('content', 'ui_action'):
+                from .request_recovery import interrupted_receipt, training_receipt
                 with connect_database(self.database) as db:
                     db.execute('BEGIN')
-                    if receipt := interrupted_receipt(db,sid,request,self.service):
+                    if receipt := training_receipt(db, sid, request, self.service):
+                        return iter(receipt)
+                    if old['input_kind'] == 'content' and (receipt := interrupted_receipt(db,sid,request,self.service)):
                         return iter([receipt])
             recovered = self.project_receipts(sid, request)
             if recovered:

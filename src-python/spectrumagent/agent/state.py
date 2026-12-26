@@ -650,6 +650,7 @@ class StateMachine:
             direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
             content, record = ((kwargs.get('content'), None) if direct_turn else
+                               (original, step_plan.read(self.store.database, self.session_id)) if online else
                                step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy,
                                                  request_id=getattr(self.tools, 'request_id', None)))
             if record and content and content != original:
@@ -664,18 +665,22 @@ class StateMachine:
             request = step_plan.StepRequest(
                 self.session_id, admitted, control=getattr(self, 'control', None),
                 project=project, desktop=selected, scope=binding,
-                inference_review=inference_review,
+                inference_review=inference_review, online=online and not direct_turn,
                 released_input=original if record and content != original else None,
                 check_id=kwargs.get('check_id') if kwargs.get('decision') == 'approve' else None)
             rejected = kwargs.get('decision') == 'reject' or kwargs.get('action') == 'reject'
             # Only original, independent composer turns may create annotation previews.
             self.allow_annotation_planning = bool(
                 content and content == kwargs.get('content') and not record and not direct_turn
-                and not busy and not content.startswith('切换到普通对话：')
+                and not busy and not step_plan.numbered(content) and not content.startswith('切换到普通对话：')
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
-            if annotation is not None:
+            if online and not direct_turn and step_plan.numbered(content):
+                from .workflow import generate
+                self.store.preflight(self.session_id)
+                events = generate(self, content=content, workspace=kwargs.get('workspace'))
+            elif annotation is not None:
                 route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
                 events = annotation
@@ -701,6 +706,7 @@ class StateMachine:
                     else:
                         raise
         def stream():
+            nonlocal record
             receipt_only = bool(trial or query or
                                 (kwargs.get('ui_action') or {}).get('kind') in ('band_trial_apply', 'band_trial_select', 'band_validation_start'))
             # An unrelated follow-up or an ordinary chat answer is not evidence
@@ -717,11 +723,14 @@ class StateMachine:
                     events.close()
                     yield sensitive_error()
                     return
-                if record and item[0] == 'step':
+                if request.online and request.released_input:
+                    record = request.record
+                if record and not step_plan.kind(record) and item[0] == 'step':
                     result = item[1].get('result_summary', {})
-                    if item[1].get('tool') in ('workspace.current', 'experiments.draft_get', 'tasks.observe', 'experiments.session_summary', 'annotations.observe',
-                                               'experiments.inference_foreground_preview', 'preprocess.preview', 'annotations.sam_preview', 'annotations.band_options', 'annotations.band_preview', 'annotations.band_eligibility', 'annotations.band_validation') or (
-                            item[1].get('tool') == 'experiments.inference_get' and result.get('query')):
+                    from .observations import READS, INFERENCE
+                    from .tool_policy import TRIAL_READS
+                    tool = item[1].get('tool')
+                    if tool in READS | TRIAL_READS and (tool != INFERENCE or result.get('query')):
                         receipt_only = True
                     if item[1].get('status') == 'ok' and (kwargs.get('action') == 'approve'
                             or kwargs.get('decision') == 'approve'
@@ -735,15 +744,18 @@ class StateMachine:
                     if (item[1].get('tool') == 'modeling.regress' or result.get('regression_plan')) and result.get('run_id'):
                         # Replaying a previous run cannot complete a newly released step.
                         receipt_only = receipt_only or result['run_id'] != request.completed_run
-                if record and request.draft_revision and step_answer and item[0] == 'clarify' and 'guard' not in kwargs:
+                if record and request.draft_revision and (request.released_input or step_answer) and item[0] == 'clarify' and 'guard' not in kwargs:
                     after = dialogue._read(self.session_id)
                     if after and after['revision'] == request.draft_revision:
                         item = ('done', {**item[1], 'content':item[1].get('question',item[1].get('content','')),
                                          'request_status':'finished','reply_status':'replied'})
                 if (item[0] == 'done' and step_plan.reply_can_finish(record, completed_run=request.completed_run,
-                        receipt_only=receipt_only, rejected=rejected, step_answer=step_answer,
+                        receipt_only=receipt_only, rejected=rejected,
+                        step_answer=request.answered if step_plan.kind(record) else step_answer,
+                        saved=bool(request.draft_revision and request.released_input),
                         needs_input=item[1].get('reply_status') == 'needs_input')
-                        and step_plan.wait(self.store.database, self.session_id, record)):
+                        and step_plan.wait(self.store.database, self.session_id, record,
+                                tools=self.tools if request.online and request.released_input else None)):
                     item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
                                      'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
                 yield item
@@ -960,7 +972,10 @@ class StateMachine:
             if turn_id == exclude_turn_id:
                 continue
             if turn_id not in seen_turns:
-                messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
+                from .step_plan import numbered
+                source = prior_round["user_message"]
+                messages.append({"role": "user", "content": '此前提供过编号段落。' if numbered(source)
+                                 else reference_message(source)})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
             if prior_round.get("assistant_content") and not any(

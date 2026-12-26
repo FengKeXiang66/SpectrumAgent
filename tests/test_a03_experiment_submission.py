@@ -121,7 +121,8 @@ def test_negative_review_cross_action_and_waiting(application, tmp_path, monkeyp
             assert step_plan.wait(d.database, sid, expected)
             expected['waiting'] = True
         events = list(begin(m, **(action if button else dict(content=TEXT[flow]))))
-        assert events[-1][0] == 'error' and events[-1][1]['code'] == 'PLAN_STEP_BOUNDARY', events
+        assert events[-1][0] == 'clarify' and events[-1][1]['reply_status'] == 'needs_input', events
+        assert not step_plan.permission(expected, flow).allowed
         no_write(d, sid, m, target, expected, files)
     start.assert_not_called()
 
@@ -208,7 +209,12 @@ def test_success_history_and_old_receipts(application, tmp_path, flow, button, p
         history.execute(sid, dict(content='不同请求'), never, rid)
     assert conflict.value.code == 'REQUEST_ID_CONFLICT'
     never.assert_not_called()
-    assert list(begin(m, **action))[-1][0] in ('error', 'clarify')
+    previous = list(begin(m, **action))
+    if flow == 'experiment':
+        assert previous[-1][0] == 'done'
+        assert [p['result_summary']['experiment_task_id'] for k, p in previous if k == 'step'] == [identifier]
+    else:
+        assert previous[-1][0] == 'clarify'
     query = list(begin(m, content=TEXT[flow]))
     if flow == 'experiment':
         assert [p['result_summary']['experiment_task_id'] for k, p in query if k == 'step'] == [identifier]
@@ -260,7 +266,13 @@ def test_completion_belongs_to_one_live_task(application, tmp_path, monkeypatch,
             (d.tasks if flow == 'experiment' else d.study).cancel(sid, identifier)
         if outcome == 'interrupt':
             # Simulate the startup writer settling the task before a late callback.
-            (d.tasks if flow == 'experiment' else d.study).recover()
+            from spectrumagent import execution_owner
+            fresh = tasks.ExperimentTasks(d) if flow == 'experiment' else study.StudyService(d)
+            fresh.recover()
+            assert task_rows(d, sid)[0][1] in ('running', 'queued')
+            with monkeypatch.context() as restart:
+                restart.setattr(tasks if flow == 'experiment' else execution_owner, 'may_be_active', lambda _: False)
+                fresh.recover()
             assert task_rows(d, sid) == [(identifier, 'interrupted')]
     finally:
         release.set()
@@ -306,7 +318,7 @@ def test_two_independent_services_race_one_review(application, tmp_path, monkeyp
                 return service.submit_action(sid, 'approved', revision=target[1], review_token=target[2])['task_id']
             return service.submit_action(sid, 'approved', target[2])['study_id']
         except DataError as error:
-            assert error.code in ('EXPERIMENT_BUSY', 'EXPERIMENT_CONFIRMATION_REQUIRED', 'STUDY_CONFIRMATION_REQUIRED')
+            assert error.code in ('EXPERIMENT_DRAFT_CONFLICT', 'EXPERIMENT_BUSY', 'EXPERIMENT_CONFIRMATION_REQUIRED', 'STUDY_CONFIRMATION_REQUIRED')
             return None
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(submit, services))
@@ -354,7 +366,10 @@ def test_replaced_target_and_missing_button_reference(application, tmp_path, flo
     assert list(pending)[-1][0] in ('error', 'clarify')
     no_write(d, sid, m, changed, expected, files)
     if flow == 'experiment':
-        assert list(begin(m, **action))[-1][0] == 'done'
+        assert list(begin(m, **action))[-1][1]['code'] == 'EXPERIMENT_CONFIRMATION_REQUIRED'
+        no_write(d, sid, m, changed, expected, files)
+        exact = dict(kind='experiment_confirm', revision=changed[1], review_token=changed[2])
+        assert list(begin(m, ui_action=exact))[-1][0] == 'done'
         assert settled(d, sid)[1] == 'succeeded'
 
 
@@ -418,7 +433,12 @@ def test_disconnect_after_acceptance_never_resubmits(application, tmp_path, flow
     row = settled(d, sid)
     assert row[1] == 'succeeded'
     expected = plan(d, sid, ACTION[flow])
-    assert list(history.execute(sid, action, lambda _: m, rid))[-1][1]['code'] == 'REQUEST_INTERRUPTED'
+    replay = list(history.execute(sid, action, lambda _: pytest.fail('resubmitted'), rid))
+    if flow == 'experiment':
+        assert replay[0][1]['result_summary']['experiment_task_id'] == row[0]
+        assert replay[0][1]['result_summary']['status'] == 'succeeded'
+    else:
+        assert replay[-1][1]['code'] == 'REQUEST_INTERRUPTED'
     assert task_rows(d, sid) == [row] and step_plan.read(d.database, sid) == expected
     assert_idle(m)
 
@@ -455,8 +475,12 @@ def test_bound_chat_answer_does_not_finish_execution(application, tmp_path, flow
     d, sid, m, target, action = prepare(application, tmp_path, flow)
     for title, waiting in [(ACTION[flow], False), ('解释光谱角', True)]:
         expected = plan(d, sid, title)
-        m.llm.responses.append(ChatResult(content='光谱角比较两条光谱的方向。', finish_reason='stop'))
-        events = list(begin(m, content='什么是光谱角？'))
+        answer = ChatResult(content='光谱角比较两条光谱的方向。', finish_reason='stop')
+        m.llm.responses.append(answer)
+        aside = list(begin(m, content='什么是光谱角？'))
+        assert aside[-1][0] == 'done' and step_plan.read(d.database, sid) == expected
+        m.llm.responses.append(answer)
+        events = list(begin(m, content=title if waiting else '再解释一次光谱角。'))
         assert events[-1][0] == 'done'
         assert ('step_plan' in events[-1][1]) == waiting
         assert step_plan.read(d.database, sid) == dict(expected, waiting=waiting)

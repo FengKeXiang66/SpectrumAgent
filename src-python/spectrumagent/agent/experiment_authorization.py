@@ -486,7 +486,14 @@ class Edit:
                     '还会改变其他设置，请先预检完整差异。')
 
     def checkpoint_draft(self, db, revision):
-        if self.followup or self.name == UPDATE:
+        request = step_plan.current_request(self.owner)
+        released = (request and request.released_input and self.name in DRAFT_STEPS
+                    and step_plan.kind(self.plan) == 'draft' and revision > self.revision)
+        if released and not self.followup:
+            # The write and its release survive a disconnect together. An
+            # intermediate save cannot complete a multi-call configuration.
+            require(step_plan.wait_in(db, self.owner, self.plan), DENIED)
+        if self.followup or self.name in DRAFT_STEPS:
             require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
                        WHERE session_id=? AND request_id=? AND stopped=0""",
                        (revision, self.owner, self.tools.request_id)).rowcount == 1)

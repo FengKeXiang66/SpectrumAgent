@@ -671,7 +671,8 @@ def workspace_split(dialogue, args):
     if args.spatial:
         from spectrumagent.experiments.spatial_split import preview
         return preview(dialogue, owner_session.get(), args.spatial.model_dump(exclude_none=True))
-    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed, goal=args.goal, authorize=_edit().verify)
+    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed,
+                 goal=args.goal, authorize=_edit().verify, checkpoint=_edit().checkpoint_draft)
 
 
 def study_prepare(dialogue, args):

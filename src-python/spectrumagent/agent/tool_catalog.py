@@ -189,6 +189,12 @@ class ToolOffer:
             offer.names = {edits.UPDATE}
         return offer
 
+    def steps(self, definition, *, only):
+        """A request-local control, never a registry capability or resumable approval."""
+        name = definition['function']['name']
+        self.tools[name] = definition
+        self.names = {name} if only else self.names | {name}
+
     def default_group(self):
         return next(g for g in EXPERIMENT_GROUPS if g in self.options)
 

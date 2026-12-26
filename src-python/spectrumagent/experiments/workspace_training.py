@@ -108,7 +108,8 @@ def _label_map(snapshot):
 
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
-            fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation"):
+            fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation",
+            checkpoint=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -304,7 +305,9 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                    "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False), owner))
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-        if request_id:
+        if checkpoint:
+            checkpoint(db, dialogue._read(owner, db)['revision'])
+        elif request_id:
             db.execute("""UPDATE agent_request_progress SET phase='draft', revision=(
                 SELECT revision FROM experiment_dialogue WHERE session_id=?)
                 WHERE session_id=? AND request_id=?""",(owner,owner,request_id))
@@ -504,7 +507,7 @@ def _partition(original, selected, plans, *, no_test=False):
     return document
 
 
-def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None):
+def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None, checkpoint=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner) or (record and record['run_status'] == 'running'):
@@ -565,7 +568,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         if any(file_snapshot(path) != stamp for path, (stamp, _) in files.items()):
             raise DataError('EXPERIMENT_INPUT_CHANGED', workspace_evidence.CHANGED)
 
-    saved = save_split(dialogue, owner, original, record, document, verify=verify)
+    saved = save_split(dialogue, owner, original, record, document, verify=verify, checkpoint=checkpoint)
     receipt = dict(revision=saved['revision'], draft_changed=saved != original)
     if plans:
         if no_test:
@@ -579,7 +582,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     return {**receipt, 'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 
-def save_split(dialogue, owner, original, record, document, *, verify=None):
+def save_split(dialogue, owner, original, record, document, *, verify=None, checkpoint=None):
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         if verify:
@@ -605,7 +608,10 @@ def save_split(dialogue, owner, original, record, document, *, verify=None):
             dialogue._save_resumed_training(db, owner, original, record)
         dialogue.persist_edit(db, owner, record, document)
 
-        return dialogue._read(owner, db)
+        saved = dialogue._read(owner, db)
+        if checkpoint:
+            checkpoint(db, saved['revision'])
+        return saved
 
 
 def sides(document, sources):

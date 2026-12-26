@@ -6,7 +6,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
-from . import context as memory, observations, route_trace
+from . import context as memory, observations, route_trace, step_plan
 from .llm import validate_tool_response
 from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
@@ -26,7 +26,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
               context, planning, correction, inquiry=None, prior_query=None):
     from . import sam_intent
     request = RequestMessages(offer, read_only=offer.observation or bool(context and context.image_read_only))
-    if context and not offer.observation:
+    if context and not offer.observation and offer.names:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
     if prior_query and observations.READS & request.names:
@@ -55,12 +55,15 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         band_instructions(request, machine.tools)
     if offer.observation and not request.names & TRIAL_READS:
         observations.instructions(request, facts, inquiry)
-    elif context and not offer.observation:
+    elif context and not offer.observation and offer.names:
         context.system(request, facts.workflow)
     if request.previews:
         from .annotation_planner import instructions as planning_instructions
         planning_instructions(request, planning, state, facts)
-    if not offer.observation:
+    step = step_plan.current_request(machine.session_id)
+    # A released paragraph already has an authoritative source. Earlier
+    # discussion (including assistant paraphrases) is not a plan amendment.
+    if not offer.observation and not (step and step.online and step.released_input):
         from .experiment_authorization import history_for_model
         history = machine._history_messages(version, exclude_turn_id=turn_id)
         request.extend(history_for_model(history), 'history')
@@ -74,6 +77,16 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if planning or observations.READS & request.names:
         from .conversation import reference_message
         content = reference_message(content)
+    if step and step.online and step.record:
+        request.fact('steps', {'step_plan': step_plan.summary(step.record)})
+        if step.released_input:
+            from .llm import _hide_user_paths
+            preamble = step.record['document'].get('preamble', '')
+            extra = '' if step_plan.numbered(step.released_input) else step.released_input
+            constraints = '\n'.join(filter(None, (preamble, extra)))
+            if constraints:
+                request.extend(_hide_user_paths([{'role': 'user', 'content': constraints}]), 'input')
+            request.add('released', '只回答或处理当前步骤。进度和等待提示由系统显示。')
     request.extend([{'role': 'user', 'content': content}], 'input')
     if turn_id:
         for row in machine.store.turn_rounds(machine.session_id, turn_id):
@@ -102,6 +115,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     from .single_loop import SingleLoop
     from .task import evaluate_task, RECOVERABLE, REVISION_CONFLICTS, SOURCE_ERRORS
     store, session_id = machine.store, machine.session_id
+    step_request = step_plan.current_request(session_id)
+    from .plan_rules import kind as step_kind
+    released_scope = step_kind(step_request.record) if step_request and step_request.released_input else None
+    interactive = bool(step_request and step_request.online and not (step_request.released_input or continuation
+                       or inquiry or read_only or trial_only or edit_action))
+    paragraphs = step_plan.numbered(content) if interactive else None
     row, turn_id, creation_attempted = None, None, False
     reasoning_by_round = {}
     workspace_sent = None
@@ -467,7 +486,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         prior_steps = [] if observing else store.steps(session_id)
         single = review = requested_edit = None
         source_text = continuation[0]['user_message'] if continuation else content
-        if not observing and not continuation:
+        if not observing and not continuation and not (step_request and step_request.released_input):
             if name := edits.confirmation(content):
                 review, source_text = edits.previous(machine, name)
                 requested_edit = name, review['arguments']
@@ -535,6 +554,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             if reason := offline_reason(machine.llm):
                 yield from conclude(reason)
                 return
+            calls, offset, followup_kit = None, 0, None
+        elif paragraphs or released_scope:
+            # Neither numbered source material nor a stored paragraph is
+            # a new workbench command.
             calls, offset, followup_kit = None, 0, None
         elif continuation is None and planning and planning.sam_transfer:
             context_pending = True
@@ -730,6 +753,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if single and not trial_only:
                         single.context.refresh(facts.workflow)
                 offer = current_offer()
+                change = (interactive and (paragraphs or step_request.record)
+                          and not (business_started or write_attempted or reads.issues or reads.split
+                                   or single and single.context.image_read_only))
+                if change:
+                    offer.steps(step_plan.definition(step_request.record, paragraphs), only=bool(paragraphs))
+                if released_scope == 'answer':
+                    offer.names = set()
+                elif released_scope == 'query':
+                    offer.names &= observations.READS
+                elif released_scope == 'draft':
+                    offer.names &= READ_TOOLS | edits.DRAFT_STEPS | {ENABLE_KIT}
                 table = (single and not single.context.paths
                          and (facts.workflow.training_document or {}).get('csv_selection'))
                 offered_tools = offer.snapshot(
@@ -787,6 +821,32 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
+                if released_scope and selected - offer.names:
+                    raise DataError('PLAN_STEP_BOUNDARY', '该工具不属于当前步骤，未执行。')
+                if step_plan.TOOL in selected or paragraphs and selected:
+                    if not change or len(reply.tool_calls) != 1 or selected != {step_plan.TOOL}:
+                        raise DataError('PLAN_STEP_BOUNDARY', '分步操作必须单独提交，未执行。')
+                    call = reply.tool_calls[0]
+                    if row:
+                        store.round_status(row['id'], 'done')
+                    record, action = step_plan.commit(machine, content, call)
+                    yield 'step', dict(seq=1, tool=step_plan.TOOL, status='ok', operation_receipt=True,
+                                       result_summary=dict(action=action, plan=step_plan.summary(record)))
+                    if not record:
+                        yield 'done', dict(content='逐步计划已取消。', step_count=1)
+                        return
+                    released = record['document']['steps'][record['step']]
+                    from .router import confirmation_command
+                    from .regression_plan import PREFIX
+                    if (step_kind(record) in ('regression', 'experiment', 'inference', 'study')
+                            or confirmation_command(released) or released.startswith(PREFIX)):
+                        yield 'clarify', dict(question='已进入当前步骤。请核对对应方案并独立确认运行，尚未提交。',
+                                              reply_status='needs_input')
+                        return
+                    # Start with a fresh tool offer and history. Never dispatch
+                    # stored text through user confirmation or command handlers.
+                    yield from generate(machine, content=released, workspace=workspace)
+                    return
                 # Catalogue lookups may be batched. Never admit a write from a mixed batch.
                 lookup = ('preprocess.operators' in selected & offer.names
                           and len(reply.tool_calls) <= MAX_TOOL_CALLS
@@ -968,6 +1028,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 model_note = '' if reserved else (reply.content or '').strip()
                 if not reply.tool_calls:
                     if not write_attempted and unsupported_reply(reply.content):
+                        if released_scope == 'answer' and not correction_used:
+                            correction_used = True
+                            correction = '没有业务操作回执。请直接讲解本步内容，省略进度和确认提示。'
+                            continue
                         yield from conclude(note='本轮没有对应的操作回执，无法确认变更或执行结果。请核对当前状态。')
                         return
                     if not (single and single.context.image_read_only):
@@ -982,6 +1046,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if mapping:
                         answer = mapping + "\n" + answer
                     store.save_answer(row["id"], answer)
+                    if step_request and step_request.released_input and not reads.issues:
+                        step_request.answered = bool((reply.content or '').strip() and answer.strip()
+                                                     and (released_scope != 'query' or reads.answers))
                     count = turn_step_count()
                     machine.state = State.DONE
                     # Discovery is part of the transcript, not evidence of a

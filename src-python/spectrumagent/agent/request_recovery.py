@@ -146,6 +146,28 @@ SAMPLING_NOTES = {
 }
 
 
+def training_receipt(db, sid, request, service):
+    """Recover the committed claim even if the stream closed before its first event."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_task'").fetchone():
+        return
+    rows = db.execute("""SELECT t.task_id,t.revision,t.status FROM experiment_task t
+        JOIN agent_session s ON s.id=t.session_id
+        JOIN agent_request_progress p ON p.session_id=t.session_id
+        WHERE t.session_id=? AND p.request_id=? AND p.scope_hash=?
+          AND json_extract(t.snapshot,'$._request_id')=p.request_id
+          AND json_extract(t.snapshot,'$._project')=s.project_id
+          AND json_extract(t.snapshot,'$.session_id')=s.id
+          AND json_extract(t.snapshot,'$.task_id')=t.task_id
+          AND json_extract(t.snapshot,'$.revision')=t.revision""",
+        (sid,request,scope_hash(db,sid,service))).fetchall()
+    if len(rows) == 1:
+        task, revision, status = rows[0]
+        summary = dict(experiment_task_id=task, revision=revision, status=status, recovered=True)
+        event = 'step', dict(seq=1, tool='experiments.run', status='ok', operation_receipt=True,
+                             result_summary=summary)
+        return [event, done(f'原请求已提交第 {revision} 版训练，当前状态为 {status}。未重复提交。')]
+
+
 def interrupted_receipt(db, sid, request, service):
     """A committed checkpoint can precede the first visible step."""
     row = db.execute("""SELECT phase,stamp,revision,scope_hash FROM agent_request_progress
@@ -188,6 +210,12 @@ def restore(machine,history):
     if root==tools.request_id or changed:
         yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
         return
+    if original['status'] == 'interrupted':
+        with reading(tools) as (db, _):
+            receipt = training_receipt(db, sid, root, tools.service)
+        if receipt:
+            yield from receipt
+            return
     tools.recovery_root = root
     route_trace.observation('restore',reason='restore',conclusion=original['status'])
     from .preprocess_adoption import recovered as adoption_receipt
