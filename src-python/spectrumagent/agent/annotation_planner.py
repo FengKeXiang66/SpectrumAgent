@@ -359,6 +359,23 @@ def route_request(machine,content,delegate):
     from .authorization import annotation_mode, annotation_text, operations, canvas_requested as direct_canvas
     from .data_intake import IMPORT_REQUEST, PATHS
     text = content.strip()
+    if enabled(machine.llm):
+        if not text or PATHS.search(text) or machine.tools.service.active_session != machine.session_id:
+            yield from delegate()
+            return
+        with dialogue.LOCK:
+            turn = PreviewContext(machine, text)
+        # An existing conversation card is context, not a command. Only expose
+        # legacy canvas mutations with an actual workspace or a scoped target.
+        workspace = machine.tools.annotation_workspace or {}
+        if turn.relevant or turn.intake.get('stage') == 'imported':
+            machine.tools.annotation_delegate = ('canvas' if workspace.get('cube_id')
+                or turn.memory.get('annotation_pending_target') else 'other')
+        try:
+            yield from delegate(planning=turn)
+        finally:
+            machine.tools.annotation_delegate = None
+        return
     direct = annotation_text(text)
     transfer = automatic.sam_transfer.requested(text,machine.tools)
     batch = transfer or bool(re.search(r'自动标注|自动分割|批量|提纯|映射|参考轮次|整批|剩余图片|重新分割',direct))
@@ -377,14 +394,6 @@ def route_request(machine,content,delegate):
     with dialogue.LOCK:
         turn = PreviewContext(machine, text)
         before = turn.before
-    if enabled(machine.llm):
-        if batch or turn.relevant or turn.intake.get('stage') == 'imported':
-            machine.tools.annotation_delegate = 'canvas' if canvas_requested(text) and not batch else 'other'
-        try:
-            yield from delegate(planning=turn)
-        finally:
-            machine.tools.annotation_delegate = None
-        return
     # The local fallback has no model to choose a tool.
     if (not batch and not turn.relevant and turn.intake.get('stage') != 'imported'
             and not re.search('标注|标签|映射|参考|轮廓|材质|核验|分割|最小面积|重试|未尝试|未检出', text)):

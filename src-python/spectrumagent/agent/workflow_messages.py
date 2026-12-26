@@ -225,3 +225,21 @@ def request_hints(request, state, content, facts):
         hints = guidance(facts, content, projected=request.offer.groups | kits)
         if hints:
             request.fact('guidance', {'workflow_guidance': hints})
+
+
+def trial_context(request, tools):
+    """Only expose scoped trial facts, never a cached grant or an implicit selection."""
+    if not getattr(tools, 'request_id', None) or not hasattr(tools, 'annotation_epoch'):
+        return
+    service = tools.service
+    active = {}
+    if sam := service.sam_trials.latest(tools):
+        active['sam'] = sam['letters']
+    if service.band_trials.context(tools)[0]:
+        active['band'] = True
+    if fg := service.foreground_trials.latest(tools):
+        if not (fg.get('blocked') or fg.get('superseded')) and fg.get('row') == tools.experiment_dialogue.inference.read(tools.session_id):
+            active['foreground'] = fg['order']
+    if active:
+        request.fact('trial.context', dict(displayed_trials=active))
+        request.add('trial.scope', '不同试算的同名候选互不通用，指代不清时问清对象。简短回应不授予批准或执行权限。')

@@ -73,7 +73,7 @@ class ScopedToolRegistry:
         elif self.annotation_grant:
             self.service.authorization_records[self.annotation_grant].setdefault('turn',turn)
 
-    def capture_intent(self, content, workspace, state):
+    def capture_intent(self, content, workspace, state, *, batch=None):
         self.user_content = content
         from .authorization import AnnotationAuthorization, annotation_text
         from spectrumagent.experiments.language import PATHS
@@ -96,7 +96,7 @@ class ScopedToolRegistry:
                     and (draft := dialogue._read(self.session_id)) and draft.get('active') and draft.get('document')
                 )
                 AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state,
-                    denials_only=read_only, training_active=training_active)
+                    denials_only=read_only, training_active=training_active, batch=batch)
                 grant = state.get('operation_authorization') or {}
                 if not read_only and grant.get('source_request_id') == self.request_id:
                     self.annotation_grant = grant.get('authorization_id')
@@ -686,8 +686,8 @@ class ScopedToolRegistry:
         """Discovery can still end in a pure read. Preserve explicit grants and refusals."""
         from .authorization import annotation_intent
         from .preprocess_authorization import requested
-        return bool(content and self.workflow_bound
-                    and not any(annotation_intent(content)) and not requested(content))
+        return bool(content and self.workflow_bound and (
+            self.annotation_delegate == 'other' or not any(annotation_intent(content)) and not requested(content)))
 
     def check_workspace(self, workspace, *, bind=True):
         if workspace and workspace.get('cube_id'):

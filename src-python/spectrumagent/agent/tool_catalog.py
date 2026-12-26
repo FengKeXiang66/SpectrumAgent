@@ -126,6 +126,59 @@ class ToolOffer:
         if not self.allowed:
             self.names.discard(ENABLE_KIT)
 
+    @classmethod
+    def for_turn(cls, tools, kits, enabled_groups, context, workflow, reads, *,
+                 catalogue_seen, adoption, prepared_reads, retry_update, **options):
+        """Project the same scoped capabilities for discovery, retries and model requests."""
+        from . import observations, experiment_authorization as edits
+        from .experiment_arguments import IMAGE_READS
+        from .tools.preprocess_preview import ADOPT, TOOL
+
+        blocked = set(context.blocked) if context else set()
+        if not adoption:
+            blocked.add(ADOPT)
+        groups = set(enabled_groups)
+        active = set(kits)
+        only = None
+        if context:
+            active.update(context.kits)
+            groups.update(context.groups)
+            if context.image_read_only:
+                only = IMAGE_READS
+            if reads.answers or reads.issues:
+                blocked.update({'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'})
+            inventory = catalogue_seen or any(k[0]=='experiments.tables_list' for k in reads.answers)
+            if inventory:
+                active.add('experiment')
+                groups.add('inputs')
+                if workflow.focus or (workflow.training and workflow.training.experiment_id):
+                    active.add('inference')
+            elif 'csv_draft' in context.reasons and 'inputs' not in enabled_groups and not context.paths:
+                # A frozen training NPZ is not a new attachment.
+                blocked.update({'experiments.archive_split', 'experiments.input_inspect'})
+                if not workflow.intake:
+                    blocked.add('experiments.workspace_training_prepare')
+        offer = cls(tools, active, groups, blocked=blocked, only=only, **options)
+        extra = set()
+        if not context or not context.image_read_only and not (context.form and offer.kits == {'results'}):
+            extra.update(observations.READS)
+            if context:
+                extra.add('experiments.data_profile')
+                if workflow.has_project_tables:
+                    extra.add('experiments.tables_list')
+                if not reads.issues and any(type(row.get(k)) is int and row[k] > 0
+                        for row in reads.cache.values() for k in ('saved', 'annotated_count')):
+                    extra.add('experiments.sampling_draft')
+        if ADOPT in offer.eligible:
+            extra.update((ADOPT, TOOL))
+        offer.names.update(offer.eligible & extra)
+        if prepared_reads is not None:
+            offer.names &= {edits.UPDATE, 'experiments.draft_get', 'preprocess.operators'} - prepared_reads
+        if retry_update:
+            edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
+            offer.names = {edits.UPDATE}
+        return offer
+
     def default_group(self):
         return next(g for g in EXPERIMENT_GROUPS if g in self.options)
 
@@ -180,7 +233,11 @@ class ToolOffer:
             if name.startswith('experiments.'):
                 fn = tool['function']
                 schema = compact_schema(fn['parameters'])
+                if name == 'experiments.study_adopt':
+                    schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
+                    if 'preprocess.adoption' in self.names:
+                        fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
                     props = schema['properties']
                     if table_task:
                         # The table owns its target and partitions. Operator schemas

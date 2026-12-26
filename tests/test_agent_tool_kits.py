@@ -7,12 +7,12 @@ from typing import Annotated
 import pytest
 from pydantic import Field, TypeAdapter, ValidationError
 
-from test_experiment_conversation import application, machine_for, tool, workspace
+from test_experiment_conversation import application, machine_for, session_for, tool, workspace
 from backend.database import connect_database
-from spectrumagent.agent import single_loop, workflow
+from spectrumagent.agent import single_loop, workflow, tool_catalog, workbench_turn
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
-from spectrumagent.agent.tool_catalog import WORKSPACE_KITS
+from spectrumagent.agent.tool_policy import CORE_TOOLS, FOCUSED_CORE, PLANNING, EXPERIMENT_GROUPS
 from spectrumagent.agent.tool_policy import V2_POLICIES as CATALOG, ToolPolicy, index_policies
 from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, NoArguments, ToolInput, _parameters, build_registry
 from spectrumagent.data import DataError
@@ -48,14 +48,15 @@ def test_core_and_hidden_compatibility_handlers(application):
     events = list(machine_for(application, owner, model).message(content='请整理一下当前的信息'))
     assert events[-1][0] == 'done', events
     _, offered = model.requests[0]
-    assert names(offered) == workflow.CORE_TOOLS
-    assert len(offered) == 5
+    assert CORE_TOOLS <= names(offered)
+    assert names(offered).isdisjoint(HIDDEN_CLASSIFICATION_TOOLS | {'experiments.draft_update','preprocess.adoption'})
+    assert all(not CATALOG[name].effect({}).writes for name in names(offered))
 
     registry = application.state.agent_tools
     snapshot = names(registry.snapshot())
     assert not snapshot & HIDDEN_CLASSIFICATION_TOOLS
     assert all(registry.resolve(name).ready for name in HIDDEN_CLASSIFICATION_TOOLS)
-    assert not [name for name in snapshot if name not in workflow.CORE_TOOLS and not workflow.tool_kits(name)]
+    assert not [name for name in snapshot if name not in CORE_TOOLS and not workflow.tool_kits(name)]
     assert POLICIES.keys() == registry._tools.keys()
     with pytest.raises(DataError, match='工具未注册'):
         registry.resolve('training_sets.confirm')
@@ -71,23 +72,22 @@ def check_live_catalog(registry):
         assert (spec.count_as == 'read') == (name in workflow.READ_TOOLS)
         assert set(spec.kits) == workflow.tool_kits(name)
         assert (spec.hidden) == (name not in visible)
-        assert (bool(spec.core)) == (name in workflow.CORE_TOOLS)
+        assert (bool(spec.core)) == (name in CORE_TOOLS)
     assert set(POLICIES.values()) <= {'public', 'cube', 'modeling_write', 'run', 'global',
                                      'modeling_read', 'nested', 'batch', 'discovery'}
     assert live - visible == HIDDEN_CLASSIFICATION_TOOLS | {
         'annotations.draft_add_region', 'annotations.draft_select_candidates'}
-    kits = single_loop.KITS | WORKSPACE_KITS
+    kits = tool_catalog.KIT_MEMBERS
     assert set(EnableKitArguments.model_json_schema()['properties']['kit']['enum']) == set(kits)
     for kit, members in kits.items():
         assert members == {name for name in visible if kit in workflow.tool_kits(name)}, kit
-    assert set.union(set(workflow.CORE_TOOLS), *kits.values()) == visible
-    reads, writes = single_loop.READS, single_loop.WRITES
-    assert not reads & writes
-    assert reads | writes == {name for name in visible if name.startswith('experiments.')} | {
-        'datasets.list', 'datasets.resolve', 'preprocess.operators'}
-    assert reads <= workflow.READ_TOOLS
-    assert not writes & workflow.READ_TOOLS
-    assert not (workflow.CORE_TOOLS | writes) & (live - visible)
+    assert set.union(set(CORE_TOOLS), *kits.values()) == visible
+    experiments = {n for n in visible if CATALOG[n].experiment}
+    assert experiments == {n for n in visible if single_loop.experiment_tool(n)}
+    writes = {n for n in experiments if single_loop._draft_write(n)}
+    assert 'experiments.draft_update' in writes and not writes & workflow.READ_TOOLS
+    assert all(CATALOG[n].count_as=='write' for n in writes)
+    assert not (CORE_TOOLS | writes) & (live - visible)
     # Only the frozen v1 catalogue can replay the old training-set queries.
     assert workflow.READ_TOOLS - live <= {'training_sets.list', 'training_sets.members', 'training_sets.candidates'}
 
@@ -106,12 +106,12 @@ def test_catalog_rejects_ambiguous_or_incomplete_declarations():
 def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
     registry = application.state.agent_tools
     check_live_catalog(registry)
-    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0, active_session=None, registry=None)
     work = ScopedToolRegistry(registry, service, 'work')
     assert not work.allowed('unknown.tool')
     assert not work.allowed('experiments.reuse_bands')
-    assert 'experiments.reuse_bands' in single_loop.WRITES
-    assert names(work.snapshot()) == {n for n in names(registry.snapshot()) if POLICIES[n] != 'global'}
+    assert single_loop._draft_write('experiments.reuse_bands')
+    assert names(work.snapshot()) == {n for n in names(registry.snapshot()) if work.allowed(n)}
     with monkeypatch.context() as patch:
         from spectrumagent.agent import scope
         with pytest.raises(TypeError):
@@ -122,32 +122,37 @@ def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
         assert not work.allowed('experiments.draft_update')
         with pytest.raises(AssertionError):
             check_live_catalog(registry)
-    for field, invalid in [
-        ('READS', single_loop.READS | {'experiments.draft_update'}),
-        ('WRITES', single_loop.WRITES - {'experiments.draft_update'}),
-        ('KITS', {**single_loop.KITS, 'experiment': single_loop.KITS['experiment'] | {'experiments.deleted'}}),
-        ('KITS', {**single_loop.KITS, 'experiment': single_loop.KITS['experiment'] - {'experiments.draft_update'}}),
-    ]:
+    for invalid in (tool_catalog.KIT_MEMBERS['experiment'] | {'experiments.deleted'},
+                    tool_catalog.KIT_MEMBERS['experiment'] - {'experiments.draft_update'}):
         with monkeypatch.context() as patch:
-            patch.setattr(single_loop, field, invalid)
+            patch.setattr(tool_catalog, 'KIT_MEMBERS', {**tool_catalog.KIT_MEMBERS, 'experiment':invalid})
+            with pytest.raises(AssertionError):
+                check_live_catalog(registry)
+    for wrong in (workflow.READ_TOOLS | {'experiments.draft_update'}, workflow.READ_TOOLS - {'experiments.draft_get'}):
+        with monkeypatch.context() as patch:
+            patch.setattr(workflow, 'READ_TOOLS', wrong)
             with pytest.raises(AssertionError):
                 check_live_catalog(registry)
 
 
 def test_every_kit_combination_preserves_scope_and_order(application):
     registry = application.state.agent_tools
-    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0, active_session=None, registry=None)
     kits = EnableKitArguments.model_json_schema()['properties']['kit']['enum']
-    focused = {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
     for view in (registry, ScopedToolRegistry(registry, service, 'work')):
         snapshot = view.snapshot()
+        available = names(snapshot)
         for size in range(len(kits) + 1):
             for selection in combinations(kits, size):
-                active = set(selection)
-                core = focused if active and active <= {'experiment', 'results', 'inference'} else workflow.CORE_TOOLS
-                expected = [tool for tool in snapshot if (name := tool['function']['name']) in core
-                            or active.intersection(CATALOG[name].kits)]
-                assert workflow.request_tools(snapshot, active) == expected, selection
+                # No group projection can expand the underlying scoped registry.
+                offer = tool_catalog.ToolOffer(snapshot, selection, EXPERIMENT_GROUPS)
+                active = offer.kits
+                assert active <= set(selection)
+                assert offer.eligible == available - PLANNING
+                core = FOCUSED_CORE if active and active <= {'experiment', 'results', 'inference'} else CORE_TOOLS
+                expected = [n for tool in snapshot if (n := tool['function']['name']) not in PLANNING
+                            and (n in core or active.intersection(CATALOG[n].kits))]
+                assert [t['function']['name'] for t in offer.snapshot()] == expected, selection
 
 
 def test_no_prefix_grants_kit_membership_and_v1_keeps_its_pinned_tools(monkeypatch):
@@ -180,12 +185,12 @@ def test_seven_kits_offer_only_tools_for_the_selected_context(application):
         'inference': 'experiments.inference_update',
     }
     for kit, representative in kits.items():
-        visible = names(workflow.request_tools(tools, {kit}))
+        visible = names(tool_catalog.request_tools(tools, {kit}, EXPERIMENT_GROUPS))
         assert representative in visible
         assert not visible & (set(kits.values()) - {representative})
         assert ENABLE_KIT in visible
     for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref', 'annotation_selection'):
-        assert workflow.context_kits({key: 'cube', 'recipe_editing': True}) == {'annotation'}
+        assert workbench_turn.context_kits({key: 'cube', 'recipe_editing': True}) == {'annotation'}
     reuse = CATALOG['experiments.reuse_bands']
     assert reuse.scope == 'global' and reuse.kits == ('experiment',) and reuse.effect({}).writes
 
@@ -223,8 +228,8 @@ def test_direct_regression_followup_requires_success_and_editable_plan():
         tools = SimpleNamespace(has_active_regression_plan=lambda *, editable_only: editable_only and editable)
         step = dict(round_id='last', tool='modeling.regress', status=status)
         expected = 'regression' if status == 'ok' and editable else None
-        assert workflow._editor_followup(tools, {}, [step], {'last'}) == expected
-        assert workflow._editor_followup(tools, {}, [step], {'other'}) is None
+        assert workbench_turn.editor_followup(tools, {}, [step], {'last'}) == expected
+        assert workbench_turn.editor_followup(tools, {}, [step], {'other'}) is None
 
 
 def test_recipe_switch_and_return_preserves_draft_without_extra_calls(application, tmp_path):
@@ -234,7 +239,7 @@ def test_recipe_switch_and_return_preserves_draft_without_extra_calls(applicatio
 
     def ask(text, *steps):
         model = Model(*steps, answer())
-        events = list(machine_for(application, sid, model).message(content=text))
+        events = list(session_for(application, sid, model).message(content=text))
         assert events[-1][0] == 'done', events
         assert len(model.requests) == len(steps) + 1
         return model.requests
@@ -249,22 +254,25 @@ def test_recipe_switch_and_return_preserves_draft_without_extra_calls(applicatio
     assert get in names(ask('加一步 SNV', update)[0][1])
     before = drafts.get(sid)
     assert before['pipeline']['steps'][0]['op'] == 'snv'
-    history = ask('先看实验记录', tool('experiments.history_list', {}))
+    history = ask('先看实验记录', tool(ENABLE_KIT, {'kit':'results'}), tool('experiments.history_list', {}))
+    assert any(
+        step['tool']=='experiments.history_list' and step['status']=='ok'
+        for step in application.state.agent_sessions.store.steps(sid))
     assert get in names(history[0][1])
     assert get not in names(history[-1][1])
     messages, tools = ask('谢谢')[0]
-    assert names(tools) == workflow.CORE_TOOLS
+    assert CORE_TOOLS <= names(tools) and get not in names(tools)
     assert 'recipe_editing' not in messages[1]['content']
 
     config, patch = patch_for(tmp_path)
-    model = Model(tool('experiments.draft_update', patch))
+    model = Model(tool(ENABLE_KIT,{'kit':'experiment','group':'draft'}),tool('experiments.draft_update', patch))
     content = f'训练 "{config["train"]["paths"][0]}"，测试 "{config["test"]["paths"][0]}"'
-    events = list(machine_for(application, sid, model).message(content=content))
+    events = list(session_for(application, sid, model).message(content=content))
     assert any(k == 'step' and p['tool'] == 'experiments.draft_presentation' for k, p in events), events
     assert get not in names(model.requests[0][1])
     dialogue = application.state.agent_tools.experiment_dialogue
     training = dialogue._read(sid)
-    inference = ask('看看推理方案', tool('experiments.inference_get', {}))
+    inference = ask('看看推理方案', tool(ENABLE_KIT, {'kit':'inference'}), tool('experiments.inference_get', {}))
     assert all(get not in names(tools) for _, tools in inference)
     back = ask('继续原配方', enable, tool(get, {}))
     assert get in names(back[1][1])
@@ -321,7 +329,7 @@ def test_enable_kit_replays_tools_and_does_not_expose_them_in_the_next_turn(appl
     feedback = [message['content'] for message in second_messages if message['role'] == 'system']
     assert any('TOOL_KIT_NOT_ENABLED' in text and 'kit=admin' in text for text in feedback)
     steps = [(step['tool'], step['status']) for step in machine.store.steps(owner)]
-    assert steps == [('settings.llm_get', 'rejected'), (ENABLE_KIT, 'ok'), ('settings.llm_get', 'ok')]
+    assert steps == [('settings.llm_get', 'rejected'), ('settings.llm_get', 'ok')]
 
     assert list(machine.message(content='请再整理一下现有信息'))[-1][0] == 'done'
     messages, pool = model.requests[-1]
@@ -329,7 +337,7 @@ def test_enable_kit_replays_tools_and_does_not_expose_them_in_the_next_turn(appl
     wire_messages, wire_tools, _ = _workflow_wire(messages, pool)
     assert 'sa_tools__enable_kit' in names(wire_tools)
     historical_names = {call['function']['name'] for message in wire_messages for call in message.get('tool_calls', [])}
-    assert {'sa_tools__enable_kit', 'sa_settings__llm_get'} <= historical_names
+    assert 'sa_settings__llm_get' in historical_names and 'sa_tools__enable_kit' not in historical_names
 
 
 def test_schema_strips_metadata_but_preserves_title_property_and_constraints():

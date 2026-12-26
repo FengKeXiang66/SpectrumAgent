@@ -39,6 +39,9 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，可与 datasets.list 同批核对。'
                     'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
                     'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
+    if not offer.observation:
+        from .workflow_messages import trial_context
+        trial_context(request, machine.tools)
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
     if preprocess_adoption.APPLIED in request.names:
@@ -147,14 +150,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     business_started = False
     context_pending = False
 
-    def commit_context():
+    def commit_context(batch=()):
         """Commit a provisional workspace only on a non-query path, never on discovery."""
         nonlocal context_pending
         if context_pending:
             context_pending = False
             machine.tools.check_workspace(workspace)
             try:
-                machine.tools.capture_intent(content, workspace, state)
+                if planning:
+                    machine.tools.capture_intent(content, workspace, state, batch=batch)
+                else:
+                    machine.tools.capture_intent(content, workspace, state)
             finally:
                 store.save_context(session_id, state)
 
@@ -166,10 +172,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return ToolOffer(tools, (), blocked=single.context.blocked if single else (),
                              only=only if trial_only else observations.READS,
                              observation=True)
-        if not preprocess_adoption.available(machine.tools):
-            options_blocked = {preprocess_adoption.APPLIED}
-        else:
-            options_blocked = set()
         active = workbench.context_kits(state) | enabled_kits
         if followup_kit:
             active.add(followup_kit)
@@ -185,46 +187,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             options = dict(planning=eligible, preferred=preferred, expanded='annotation' in enabled_kits)
             if planning.sam_transfer:
                 return ToolOffer(tools, (), only={'automatic.plan'}, **options)
-        if not single:
-            offer = ToolOffer(tools, active, blocked=options_blocked, **options)
-            offer.names.update(offer.eligible & observations.READS)
-            return offer
-        context = single.context
-        only = IMAGE_READS if context.image_read_only else None
-        blocked = context.blocked | options_blocked
-        if reads.answers or reads.issues:
-            blocked = blocked | {'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'}
-        groups = enabled_groups | context.groups
-        if catalogue_seen or any(key[0] == 'experiments.tables_list' for key in reads.answers):
-            # Only advertise related definitions. A catalogue receipt never
-            # selects a table, authorizes an edit or queues a write.
-            active.add('experiment')
-            groups.add('inputs')
-            if facts.workflow.focus or (facts.workflow.training and facts.workflow.training.experiment_id):
-                active.add('inference')
-        offer = ToolOffer(tools, active | context.kits, groups,
-                          blocked=blocked, only=only, **options)
-        if ('csv_draft' in context.reasons and 'inputs' not in enabled_groups and not context.paths
-                and not catalogue_seen and not any(key[0]=='experiments.tables_list' for key in reads.answers)):
-            # Frozen CSV training snapshots are internal NPZ files, not new user attachments.
-            offer.names.difference_update({'experiments.archive_split','experiments.input_inspect'})
-            if not facts.workflow.intake:
-                offer.names.discard('experiments.workspace_training_prepare')
-        # A verified form already has a focused result kit, workspace and task reads.
-        # Expanding another kit restores the general cross-workflow queries.
-        focused_form = context.form and offer.kits == {'results'}
-        if not context.image_read_only and not focused_form:
-            offer.names.update(offer.eligible & observations.READS)
-            offer.names.update(offer.eligible & {'experiments.data_profile'})
-            if facts.workflow.has_project_tables:
-                offer.names.update(offer.eligible & {'experiments.tables_list'})
-            if (not reads.issues and 'experiments.sampling_draft' in offer.eligible
-                    and any(type(result.get(key)) is int and result[key] > 0
-                            for result in reads.cache.values() for key in ('saved', 'annotated_count'))):
-                offer.names.add('experiments.sampling_draft')
-        if preprocess_adoption.APPLIED in offer.eligible:
-            offer.names.update(offer.eligible & {preprocess_adoption.APPLIED, image_trial.TOOL})
-        return offer
+        if prepared:
+            edits.require(edits.pin(single.context) == single.context.initial_training)
+        return ToolOffer.for_turn(
+            tools, active, enabled_groups, single.context if single else None, facts.workflow, reads,
+            catalogue_seen=catalogue_seen, adoption=bool(preprocess_adoption.available(machine.tools)),
+            prepared_reads=prepared_reads if prepared else None,
+            retry_update=bool(recovering_edit or range_options or revision_retry), **options)
 
     def expand(target):
         kit, group = target
@@ -509,7 +478,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         state = {} if observing else memory.upgrade_context(store.context(session_id))
         if not observing and hasattr(machine.tools, 'hydrate'):
             state = machine.tools.hydrate(state)
-            if not (planning and planning.sam_transfer) and not machine.tools.defer_context(content):
+            if not planning and not machine.tools.defer_context(content):
                 machine.tools.check_workspace(workspace)
         last_tool = next((step["tool"] for step in reversed(prior_steps) if step["status"] in {"ok", "error"}), None)
         prior_rounds = [] if observing else store.rounds(session_id)
@@ -571,7 +540,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             context_pending = True
             calls, offset, followup_kit = None, 0, None
         elif continuation is None:
-            action = workbench.initial_action(machine.tools, state, content, workspace)
+            action = None if planning else workbench.initial_action(machine.tools, state, content, workspace)
             if isinstance(action, workbench.Answer):
                 yield from reference_answer(action)
                 return
@@ -637,7 +606,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 # Reapply explicit task-local permission AFTER the reference
                 # is hydrated, so resolving a new cube cannot inherit old consent.
                 state = memory.remember_user(state, content, last_tool=last_tool, recent_round_ids=recent_ids)
-            if hasattr(machine.tools, 'defer_context') and machine.tools.defer_context(content):
+            if planning or hasattr(machine.tools, 'defer_context') and machine.tools.defer_context(content):
                 context_pending = True
                 state.pop('preprocess_selection', None)
             elif hasattr(machine.tools, 'capture_intent'):
@@ -761,13 +730,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if single and not trial_only:
                         single.context.refresh(facts.workflow)
                 offer = current_offer()
-                if prepared:
-                    edits.require(edits.pin(single.context) == single.context.initial_training)
-                    offer.names.intersection_update({edits.UPDATE, 'experiments.draft_get', 'preprocess.operators'})
-                    offer.names.difference_update(prepared_reads)
-                if recovering_edit or range_options or revision_retry:
-                    edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
-                    offer.names = {edits.UPDATE}
                 table = (single and not single.context.paths
                          and (facts.workflow.training_document or {}).get('csv_selection'))
                 offered_tools = offer.snapshot(
@@ -1136,7 +1098,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if (not observing and not selected_plan and not (single and single.context.image_read_only)
                         and not any(edits.protected(c['name'], c['arguments']) for c in calls)
                         and any(call['name'] != ENABLE_KIT and call['name'] not in DISCOVERY_READS for call in calls)):
-                    commit_context()
+                    commit_context(calls)
                 group = decide_group(machine.tools, calls, experiment=bool(single) or observing)
                 if calls and edits.protected(calls[0]['name'], calls[0]['arguments']):
                     chaining = prepared and len(calls) == 1 and calls[0]['name'] == edits.UPDATE

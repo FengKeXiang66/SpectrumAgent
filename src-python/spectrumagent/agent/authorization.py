@@ -244,7 +244,7 @@ class AnnotationAuthorization:
             return target
         return None
 
-    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False, training_active=False):
+    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False, training_active=False, batch=None):
         from backend.database import connect_database
         registry = self.service.registry
         if registry is None:
@@ -273,6 +273,11 @@ class AnnotationAuthorization:
         # must not create a canvas target or grant a new operation.
         if denials_only:
             return
+        if batch is not None:
+            # A planning turn can only request permissions for an actual canvas
+            # operation. A tool selection alone never grants an operation.
+            if not any(tool_operation(c['name'], c['arguments']) for c in batch):
+                return
         pending = self.pending_target(sid, state)
         if not ops and not re.search(r'标注|分割|超像素|SAM|画布|选区', clean, re.I) and re.search(
                 r'(?:创建|新建|新增|添加|删除|清除|移除|修改|编辑|更新|合并|查询|查看|列出)[^，,。；;\n]*标签', clean):

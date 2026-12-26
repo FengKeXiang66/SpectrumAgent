@@ -29,7 +29,7 @@ def ready(read, key):
     raise AssertionError('background task timed out')
 
 
-def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=False, fault=False):
+def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=False, fault=False, check_pending=False):
     app, _, caller = csv_env
     sid = caller.session_id
     sessions = app.state.agent_sessions
@@ -65,6 +65,14 @@ def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=Fal
     card = sessions.annotation_dialogue[sid].card
     assert card and card['total'] == 12 and not card['blocked'], preview[-1][0]
     assert not sessions.preparation.read(None, owner=sid)
+    if check_pending:
+        from test_model_planning import end, steps
+        before = dict(card)
+        neutral = ScriptedModel(end())
+        events = run(app, sid, '好', neutral)
+        assert len(neutral.requests)==1 and not steps(events) and 'automatic' in str(neutral.requests[0][0])
+        assert sessions.annotation_dialogue[sid].card == before and not sessions.preparation.read(None, owner=sid)
+        return
     action = dict(kind='annotation_card', operation='start', card_ref=card['review_ref'])
     submitted = list(stream(app, sid, {'ui_action':action}, ScriptedModel(), str(uuid4())))
     assert submitted[-1][0] == 'done', submitted[-1]
@@ -280,3 +288,7 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
         assert len(rows)==48 and all(row['prediction' if regression else 'class_name'] for row in rows)
         if regression:
             assert np.isfinite([float(row['prediction']) for row in rows]).all()
+
+
+def test_short_reply_preserves_automatic_review(csv_env, tmp_path):
+    extracted(csv_env, tmp_path, check_pending=True)
