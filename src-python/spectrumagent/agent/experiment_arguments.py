@@ -93,7 +93,7 @@ def validate_arguments(context, name, arguments, raw):
             and not arguments.get('reset') and not arguments.get('replace_preprocessing')):
         document = ((context.initial_training or {}).get('record') or {}).get('document') or {}
         existing = document.get('preprocessing') or []
-        if existing:
+        if existing and not document.get('comparison'):
             steps_text = '、'.join(f'{i}:{step.get("op", "?")}' for i, step in enumerate(existing, 1))
             raise DataError(
                 'TOOL_ARGS_INVALID',

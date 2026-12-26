@@ -124,6 +124,11 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool.startswith('experiments.') and 'draft_changed' in raw:
+        result = json.loads(raw)
+        if 'draft_changed' in result and 'split_counts' in result:
+            # Keep the presentation notes local, including on journal replay.
+            return _json({k:v for k,v in result.items() if k not in ('draft_advice', 'draft_notes', 'draft_notice')})
     if tool in ('tasks.observe','annotations.observe','experiments.draft_get','experiments.inference_get') or 'task_window' in raw:
         return _json(_workbench_summary(tool, json.loads(raw)))
     if tool in TRIAL_READS:
@@ -340,6 +345,8 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 continue
             if request in egress_blocked:
                 continue
+            if kind == 'step' and payload.get('tool') == 'experiments.draft_presentation':
+                continue  # Local projection only. Replay the paired native receipt.
             if kind == 'step' and request and payload.get('tool') == TOOL and (
                     payload.get('result_summary', {}).get('action') in ('preview', 'edit') or
                     payload.get('result_summary', {}).get('action') in ('create', 'replace')

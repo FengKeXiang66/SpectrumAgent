@@ -319,7 +319,7 @@ class ToolRegistry:
             # No raw arguments, coordinate arrays or provider text in errors.
             model = getattr(tool.adapter, '_type', None)
             allowed = tuple(getattr(model, 'model_fields', ()))
-            failure = validation_error("TOOL_ARGS_INVALID", error, allowed)
+            failure = validation_error("TOOL_ARGS_INVALID", error, allowed, schema=_parameters(tool.adapter))
             fields = failure.payload.context.get('fields')
             if isinstance(fields, list):
                 if allowed and any(isinstance(item, dict) and item.get('rule') == 'extra_forbidden' for item in fields):
@@ -353,6 +353,8 @@ class ToolRegistry:
         try:
             summary = tool.handler(validated)
         except DataError as error:
+            if getattr(error, "validated_fields", False):
+                raise
             safe = safe_error(error)
             fields = [{"field": safe[f"field_{i}_location"], "message": safe[f"field_{i}_message"]}
                       for i in range(1, 9) if f"field_{i}_location" in safe]

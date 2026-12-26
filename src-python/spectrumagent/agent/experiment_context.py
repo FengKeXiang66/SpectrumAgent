@@ -219,8 +219,11 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
             'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
         if compact:
             selection = summary['csv_selection']
-            selection['groups'], selection['group_page'] = _numbered(
-                selection['groups'], requested, '查看项目表划分清单或指定原组号核对。')
+            if selection.get('split_counts') and not requested:
+                selection['group_count'] = len(selection.pop('groups'))
+            else:
+                selection['groups'], selection['group_page'] = _numbered(
+                    selection['groups'], requested, '查看项目表划分清单或指定原组号核对。')
     from spectrumagent.experiments.conversation import draft_wavelengths
     waves = draft_wavelengths(document)
     if waves is not None and len(waves):

@@ -155,6 +155,7 @@ class ReadPlan:
     def __init__(self, machine):
         self.machine = machine
         self.cache = {}
+        self.diagnostics = {}
         self.answers = {}
         self.issues = {}
         self.argument_errors = set()
@@ -203,6 +204,11 @@ class ReadPlan:
                 bindings[raw.id] = q
             except (DataError, ValueError) as error:
                 code = getattr(error, 'code', 'TOOL_ARGS_INVALID')
+                if isinstance(error, DataError):
+                    from .argument_debug import record_rejection
+                    from spectrumagent.data.validation import safe_error
+                    record_rejection(raw, error)
+                    self.diagnostics[raw.id] = safe_error(error)
                 if isinstance(error, DataError) and error.payload.detail == obs.CHANGED:
                     self.target_changed = True
                 # Never put unvalidated input into model history or executable plans.
@@ -267,7 +273,7 @@ class ReadPlan:
                 failed.add(name)
                 if q == 'TOOL_ARGS_INVALID':
                     self.argument_errors.add(name)
-                step = machine.store.add_step(row,name,{},'rejected',{'error':q},0,tool_call_id=cid)
+                step = machine.store.add_step(row,name,{},'rejected',self.diagnostics.pop(cid, {'error':q}),0,tool_call_id=cid)
                 route_trace.observation('denied',tool=name,reason='arguments' if q=='TOOL_ARGS_INVALID' else 'target')
                 self.issues[name] = LABELS[name]+('的查询条件不完整。' if q=='TOOL_ARGS_INVALID' else '的对象或可用范围需重新核对。')
                 yield machine._step_event(step)

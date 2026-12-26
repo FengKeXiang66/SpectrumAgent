@@ -7,6 +7,20 @@ from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
 
+def saved_configuration(record):
+    """Project saved parameters without source paths, review tickets or member lists."""
+    doc = record.get('document') or {}
+    split = (doc.get('csv_selection') or {}).get('split_counts')
+    if not split:
+        split = {}
+        for side in ('train', 'test'):
+            spec = doc.get(side) or {}
+            split[side] = len(spec['members']) if spec.get('members') else bool(spec)
+    return dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
+                model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
+                split_counts=_json(split), test_usage=doc.get('test_usage'))
+
+
 @dataclass(frozen=True)
 class DisplayStep:
     tool: str
@@ -64,7 +78,7 @@ class ExperimentReceipts:
         # Present the already recorded restart choice without another update.
         return self._present('experiments.inference_update', {}, turn, '', check)
 
-    def after_tool(self, call, result, error, *, last, turn, note, check) -> Iterator[DisplayStep | Reply]:
+    def after_tool(self, call, result, error, *, last, turn, note, check, display_only=False) -> Iterator[DisplayStep | Reply]:
         name = call['name']
         if name == 'experiments.inference_inspect' and result.get('restart_requested'):
             yield from self.restart(turn, check)
@@ -131,9 +145,6 @@ class ExperimentReceipts:
                           'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
                 yield Reply(self.context.redact(result['detail']), True)
             return
-        if name in ('experiments.workspace_split', 'experiments.draft_update') and result.get('draft_changed') is False:
-            yield from self._present(name, result, turn, note, check)
-            return
         if name == 'experiments.workspace_split' and result.get('spatial_id'):
             from spectrumagent.experiments.spatial_split import answer
             yield Reply(answer(result), True)
@@ -150,9 +161,9 @@ class ExperimentReceipts:
                     'experiments.paired_training_prepare', 'experiments.workspace_training_prepare',
                     'experiments.study_prepare', 'experiments.inference_update'}:
             note = '\n\n'.join(filter(None, (self.explanation, note)))
-        yield from self._present(name, result, turn, note, check)
+        yield from self._present(name, result, turn, note, check, display_only=display_only)
 
-    def _present(self, name, result, turn, note, check) -> Iterator[DisplayStep | Reply]:
+    def _present(self, name, result, turn, note, check, *, display_only=False) -> Iterator[DisplayStep | Reply]:
         receipt = self._card(name, result, turn, note, check)
         if receipt is None:
             return
@@ -162,7 +173,8 @@ class ExperimentReceipts:
                 yield DisplayStep('experiments.foreground_probe', {'foreground_probe': True,
                     'probe_id':json.loads(summary['inference_card_json'])['probe_id']})
             yield DisplayStep(tool, {k:v for k,v in summary.items() if k!='foreground_probe'})
-        yield Reply(self.context.redact(answer), clarify)
+        if not display_only:
+            yield Reply(self.context.redact(answer), clarify)
 
     def _card(self, name, summary, turn, note, check):
         """Publish the existing desktop cards after a local tool completes."""

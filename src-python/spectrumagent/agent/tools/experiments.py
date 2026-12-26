@@ -44,10 +44,17 @@ class DraftResume(AdviceOnly):
     )
 
 
+SINGLE = dict(expected_revision=1, preprocessing=['snv'], model=dict(kind='lda'))
+GRID_HELP = '并列组合用 comparison，sg1 为 SG 一阶导（默认 5/2），lda 为收缩 LDA。'
+SINGLE_HELP = ('缩减为 SNV 和收缩 LDA 用 {"expected_revision":1,"preprocessing":["snv"],"model":{"kind":"lda"}}，'
+               '替换修订号，省略 comparison 和 SG 的 window、polyorder。')
+
+
 class CsvTrainingPrepare(AdviceOnly):
     continue_planning: bool = Field(default=False, strict=True,
-        description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
-    comparison: Comparison | None = Field(default=None, description='并列候选，保存后用 inspect 核对。sg1 为 SG 一阶导，lda 为收缩 LDA。')
+        description='兼容旧调用，保存后均可继续改参。')
+    comparison: Comparison | None = Field(default=None, description=GRID_HELP,
+        examples=[dict(preprocessing=['sg1', 'snv'], models=['lda', 'svm'])])
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
@@ -295,7 +302,8 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
-    comparison: Comparison | None = Field(default=None, description='替换并列候选或缩减到单组，例如 {"preprocessing":["snv"],"models":["lda"]}。与 model、preprocessing、preprocessing_edits 互斥。')
+    model_config = dict(json_schema_extra={'description': SINGLE_HELP, 'examples': [SINGLE]})
+    comparison: Comparison | None = Field(default=None, description=GRID_HELP + '与单配置或局部编辑互斥。')
     task_type: Literal['classification','regression'] | None = None
     target_name: str | None = None
     target_unit: str | None = None
@@ -309,8 +317,9 @@ class DraftUpdate(ToolInput):
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     classes: list[ClassName] | None = None
-    preprocessing: list[PreprocessingStep] | None = Field(default=None, description='完整处理链，清空传 []。SG 的 polyorder 为局部拟合多项式阶数，derivative 为求导次数。')
-    replace_preprocessing: bool = Field(default=False, description='仅明确替换或清空已有完整处理链时与 preprocessing 同传 true。')
+    preprocessing: list[PreprocessingStep] | None = Field(default=None,
+        description='完整处理链，SNV 可简写为 "snv"。清空传 []。SG 用 polyorder（局部拟合多项式阶数）和 derivative（求导次数）。')
+    replace_preprocessing: bool = Field(default=False, description='替换已有非候选链时传 true。')
     preprocessing_edits: list[PreprocessingEdit] | None = Field(default=None, min_length=1,
         description='按序增删改或移动，单步也传列表。与完整处理链互斥。')
     model: ModelDraft | None = None
@@ -334,6 +343,14 @@ class DraftUpdate(ToolInput):
         description='仅工作台草稿配合 test_numbers 使用：指定按实物或按批次隔离目标。',
     )
 
+    @field_validator('preprocessing', mode='before',
+                     json_schema_input_type=list[PreprocessingStep | Literal['snv']] | None)
+    @classmethod
+    def expand_steps(cls, value):
+        if isinstance(value, list):
+            return [dict(op='snv', ddof=1) if step == 'snv' else step for step in value]
+        return value
+
     @model_validator(mode='before')
     @classmethod
     def legacy_step(cls, value):
@@ -350,6 +367,11 @@ class DraftUpdate(ToolInput):
     def one_preprocessing_operation(self):
         if self.comparison and (self.preprocessing is not None or self.preprocessing_edits or self.model):
             raise ValueError('并列候选使用 comparison，单个配置使用 preprocessing 与 model，请勿同时指定。')
+        if self.model and self.model.kind == 'lda':
+            if self.model.solver is None:
+                self.model.solver = 'lsqr'
+            if self.model.shrinkage is None:
+                self.model.shrinkage = 'auto'
         if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
             raise ValueError('撤销上一步修改须单独提交，不能同时修改其他参数或重置方案')
         if self.inference_numbers is not None and (self.reset or len(set(self.inference_numbers)) != len(self.inference_numbers)
@@ -372,6 +394,8 @@ class DraftUpdate(ToolInput):
         edits = self.preprocessing_edits or []
         added = [edit.step for edit in edits if edit.action in ('append', 'insert')]
         for step in [*(self.preprocessing or []), *added]:
+            if isinstance(step, SNV) and 'ddof' not in step.model_fields_set:
+                step.ddof = 1
             if isinstance(step, SGDraft) and 'derivative' not in step.model_fields_set:
                 step.derivative = 0
         return self
@@ -763,7 +787,7 @@ def register_experiments(registry, dialogue):
             tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
                                storage_kind=storage, target_kind=target, group_kind=group_kind,
                                wavelength_range_nm=[min(waves), max(waves)] if waves else None))
-        return {'tables_json': _json(tables)}
+        return {'tables_json': _json(tables), 'group_kind_note': 'group_kind 是源表分组标签类型，不表示已有测试表。'}
 
     def csv_training_prepare(args):
         from spectrumagent.experiments.csv_training import prepare_from_csv
@@ -902,7 +926,15 @@ def register_experiments(registry, dialogue):
         revision = row['revision']
         if getattr(args, 'expected_revision', revision) != revision:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision)
-        return dict(revision=revision, flow=flow, submitted=False)
+        result = dict(revision=revision, flow=flow, submitted=False)
+        if flow == 'training':
+            view = dialogue.view(owner, include_changes=False)
+            if view['revision'] != revision:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新。', latest_revision=view['revision'])
+            result.update(can_review=view['can_review'], missing_count=view['missing_count'])
+            if not view['can_review']:
+                result['detail'] = dialogue.redact(owner, view['question'])[:500]
+        return result
 
     registry.register('experiments.inspect', NoArguments, '预检当前训练方案、候选配置和数据划分，显示核对卡，不运行。', review)
     registry.register('experiments.request_run', RunRequest,

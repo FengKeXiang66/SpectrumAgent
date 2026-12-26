@@ -1,6 +1,6 @@
 """Experiment adapter for one conversational request. No registration or execution."""
 from spectrumagent.data import DataError
-from spectrumagent.data.validation import parameter_answer
+from spectrumagent.data.validation import parameter_answer, safe_error
 from .experiment_arguments import IMAGE_READS, MODEL_HINT, RESULT_TOPIC_HINT, TABLE_HINT, validate_arguments
 from .experiment_context import TRAINING_INPUT_TOOLS, ExperimentContext, input_references
 from .experiment_receipts import ExperimentReceipts
@@ -65,18 +65,16 @@ class SingleLoop:
         if (error.payload.detail in (RESULT_TOPIC_HINT, MODEL_HINT, TABLE_HINT, '续改请引用当前候选。') or
                 error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源', '当前草稿已有 '))):
             detail = error.payload.detail
-        declared = error.payload.context.get('declared_fields')
-        extra = f' 本工具允许的顶层字段为：{"、".join(declared)}。' if isinstance(declared, list) and declared else ''
-        return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail + extra
+        if not safe_error(error).get('retryable'):
+            return '本次调用被拒绝，未执行。请先核对对象、权限和来源。' + detail
+        return '上一组工具参数未通过校验，业务操作未执行。请按字段修正后重试：' + detail
 
     def rejected_group(self, names, rejected, retryable, invalid, turn, check):
         """Return a presentation or a parameter error, never issue a replacement call."""
         if retryable and retryable.code == 'STUDY_PREPARE_INVALID':
             return self.receipts.study_rejected(retryable.payload.detail), None
-        if rejected and any(_draft_write(name) for name in names):
-            invalid = invalid or next((error for _, _, error, _ in rejected
-                                       if error.code == 'INFERENCE_DRAFT_READ_ONLY'), None)
-            invalid = invalid or DataError('EXPERIMENT_TOOL_PROTOCOL', '方案未修改，请先完成工具启用和输入核对。')
+        invalid = invalid or next((error for _, _, error, _ in rejected
+                                   if error.code == 'INFERENCE_DRAFT_READ_ONLY'), None)
         if invalid and invalid.code == 'INFERENCE_DRAFT_READ_ONLY':
             return self.receipts.restart(turn, check), None
         return None, invalid

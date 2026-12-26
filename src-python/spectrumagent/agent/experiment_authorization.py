@@ -1,4 +1,4 @@
-"""One scoped training change per live request. No intent routing or model-issued grants."""
+"""Each training change consumes a distinct scoped authorization. No intent routing or model-issued grants."""
 import json
 import re
 from time import time
@@ -26,6 +26,7 @@ PAIRED = 'experiments.paired_training_prepare'
 CONTINUABLE = frozenset({ADOPT, PAIRED, 'experiments.csv_training_prepare',
                          'experiments.workspace_training_prepare'})
 REVERSIBLE = CONTINUABLE | {UPDATE, SPLIT, 'experiments.csv_split', 'experiments.archive_split', 'experiments.reuse_bands'}
+TRAINING_WRITES = REVERSIBLE | {RESUME}
 LABELS = {
     RESUME: '恢复训练方案', ADOPT: '采用寻优候选', UPDATE: '修改训练草稿',
     SPLIT: '保存工作台划分', IMAGE_PREVIEW: '放弃工作台预览', STUDY: '更新寻优预览',
@@ -396,7 +397,7 @@ class Edit:
                     elif not args.get('axis'):
                         check_native_pipeline(document, args)
                 except DataError as exc:
-                    raise EditDenied(exc.payload.detail + ' 未修改草稿。') from exc
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', exc.payload.detail + ' 未修改草稿。') from exc
         elif self.name == STUDY and args.get('edit'):
             require(state['study'], '当前没有可续改的寻优方案，请先核对原方案。')
         self.handoff = None

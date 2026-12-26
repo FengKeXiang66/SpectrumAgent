@@ -68,7 +68,7 @@ def compact_schema(node):
         return node
     result = {}
     for key, value in node.items():
-        if key in ('title', 'examples') or key == 'default' and value is None:
+        if key == 'title' or key == 'default' and value is None:
             continue
         if key == 'properties':
             result[key] = {field: compact_schema(sub) for field, sub in value.items()}
@@ -219,7 +219,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True, table_task=None):
+    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -255,6 +255,15 @@ class ToolOffer:
                     if 'preprocess.adoption' in self.names:
                         fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
                     props = schema['properties']
+                    if empty_training and 'draft' not in self.groups:
+                        # No existing draft, archive, workspace or attached source to edit.
+                        # Full editing parameters appear with a source or the draft kit.
+                        props = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage')}
+                        props.update(preprocessing=dict(type='array', items=dict(enum=['snv'])),
+                                     model=dict(type='object', properties={'kind': dict(enum=['lda'])},
+                                                required=['kind'], additionalProperties=False))
+                        schema['properties'] = props
+                        fn = dict(fn, description='项目表先用 csv_training_prepare。建稿或展开 draft 后提供完整编辑字段。')
                     if table_task:
                         # The table owns its target and partitions. Operator schemas
                         # remain identical for empty and populated pipelines.

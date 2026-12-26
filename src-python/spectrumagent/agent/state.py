@@ -1059,7 +1059,7 @@ class StateMachine:
             return result
         return self.llm.chat(messages, tools, **options)
 
-    def _execute(self, round_, call, pending=None, *, binding=None):
+    def _execute(self, round_, call, pending=None, *, binding=None, draft_context=None):
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
         started = perf_counter_ns()
@@ -1070,6 +1070,15 @@ class StateMachine:
             token = draft_binding.set(binding)
             try:
                 summary = self.tools.invoke(call["name"], call["arguments"])
+                if draft_context and 'revision' in summary and not summary.get('spatial_id'):
+                    from .experiment_receipts import saved_configuration
+                    record = draft_context.dialogue._read(draft_context.owner)
+                    if record and record['revision'] == summary['revision']:
+                        summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
+                        if summary.get('can_review'):
+                            summary.pop('question', None)
+                        summary.update(saved_configuration(record))
+                        summary.setdefault('draft_changed', True)
             finally:
                 draft_binding.reset(token)
             from .tool_context import annotation_request

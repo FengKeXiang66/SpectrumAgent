@@ -11,7 +11,7 @@ WORKSPACE_AUDIT = """用户主动询问数据独立性、泄漏检查或缺编�
 WORKSPACE_DIRECT = """整图仅推理图片用 experiments.draft_update 的 inference_numbers 指定完整编号列表，省略保留，明确取消全部预留才传 []。可同时传 test_numbers，二者互斥，剩余为训练。仅推理不参与本方案训练、寻优、体检和测试，不等于图内区域留出，也不表示独立盲测。整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。整图划分时若用户未明确要求设为独立测试，请省略 test_usage，由系统按独立性审计自动确定用途。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
 DRAFT_EDIT = """普通编辑用 experiments.draft_update，试算候选含局部采纳用 preprocess.adoption。合并同一目标的参数，以最新更正为准。续办只补未保存项，不重建。保留零、false 和显式清空。仅明确重置才 reset。只看影响不保存，建议不代替决定。未生效项及原因写 unapplied_requests。
-直接调整预处理用 preprocessing_edits。未写入的步骤没有序号。裁剪筛原通道，等距重采样用 grid，仅 CSV 可选方法。续改网格沿用原步长和方法，不外推。
+局部调整用 preprocessing_edits，缩减候选直接传 preprocessing 和 model。未写入的步骤没有序号。裁剪筛原通道，等距重采样用 grid，仅 CSV 可选方法。续改网格沿用原步长和方法，不外推。
 SG 平滑的阶数指多项式次数，只有求导才设非零 derivative。缺窗口或多项式阶数只追问缺项。非等距轴收齐网格间隔与 SG 参数后和全部算子一次提交，等距轴可省略 delta_nm。区分 L2、SNV、标准化与 MSC。"""
 
 DRAFT_MODELS = """同模型只传变化项，切换 kind 清除不兼容参数。lda 为自动收缩 LDA。PLS 需 n_components、scale、max_iter。SVM/SVR 需 kernel、C，随机森林需 n_estimators。回归用 plsr、svr、rfr。"""
@@ -162,6 +162,7 @@ def rules(request, context, facts):
     if 'experiments.history_list' in names:
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:
+        add('unique.table', '项目内仅有唯一匹配的数据表且用户已给定划分、预处理或模型要求时，直接执行并预检，不反问用户已明确的信息；仅当目标对象不唯一或关键要求缺失时才提问。')
         add('tables', 'tables_list 核对项目光谱表，datasets.list 只列原图。csv_training_prepare 可同时按 test_fraction 小数比例分组留出并保存 comparison 候选。'
             '明确建方案时直接保存，正式运行另行确认。group_kind 为 confirmed_sample 样品、source 来源、batch 批次、row 行。')
     if 'experiments.input_inspect' in names:

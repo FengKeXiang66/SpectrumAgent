@@ -1,9 +1,14 @@
 """Bounded validation diagnostics; never serialize inputs or exception context."""
+import json
+import math
 import re
 
 from .errors import DataError
 
 
+CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID',
+                         'EXPERIMENT_SAMPLING_INVALID', 'EXPERIMENT_STEP_NOT_FOUND',
+                         'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT'})
 PARAMETER_ERRORS = frozenset({'TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'})
 BAND_REUSE_ERRORS = {
     'BAND_REUSE_AXIS_REQUIRED': '该体检没有物理波长轴，不能把特征编号当作波长。',
@@ -69,67 +74,103 @@ _MESSAGES = {
     '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview': (
         'wrong_spatial_tool', 'experiments.workspace_split', '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview'),
 }
-_SEGMENTS = frozenset('''
-    pipeline steps params op version window polyorder mode order zero_std method code name description note
-    query topic target field page show category plan_ref based_on changes preprocessing_edits clear_preprocessing restore
-    extraction region_method erosion_radius non_overlapping tolerance_nm explicit
-    spatial position shift test_side image_number region_test_fraction goal declaration same_numbers rows fraction number region_id
-    isolation_goal undo replace_preprocessing continue_planning all_project_images class_names folder_names cube_ids no_defaults
-    reuse_study_id sampling svr_epsilon svr_max_iter cap_per_class source_kind
-    recipe recipe_id recipe_version_id source_recipe_version_id cube_id annotation_version_id annotation_version_no
-    retry_of_submission run_id items members source_ref draft_id expected_revision revision action snv sg_smooth
-    operation scope categories images plans letters repeat schemes protocol objective group directory exclude source image_class use_reference single radius density minimum
-    question explanation names name basis status purpose object_id edge_mode cross_acquisition
-    sg_derivative standardize body response
-    axis grid archive saved_native start_nm stop_nm step_nm role kind train test roi_images npz envi
-    input input_stage evaluation_unit source_refs spectra_key labels_key wavelengths_key groups_key
-    header_ref roi_ref sample_id batch data_ref centers_ref neighborhood sampling_stride max_per_class sampling_seed
-    wavelength_unit mapping_window_nm nearest_tolerance_nm
-    classes label preprocessing preprocessing_edit index step savgol derivative delta_nm center standard_scale
-    l2 epsilon ddof pca absorbance clip msc continuum model n_components scale max_iter tol model_id reset additional_metrics test_usage
-    sample_evaluation minimum_valid mapping evaluation_target study_selection definition_digest scoring
-    archive_id edit folds seed components_min components_max sg_windows profiles normalizations include_current_preprocessing
-    model_kinds svm_kernels svm_c rf_n_estimators rf_max_depths grouping sample_mode sample_minimum_valid
-    test_numbers test_fraction split_mode band_aggregate reducer target_bands width_nm intervals band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
-    cnn1d cnn_epochs cnn_learning_rates epochs conv_channels kernel_sizes dropout batch_size learning_rate weight_decay device
-    quality min_mean min_std max_zero_fraction saturation
-    plans channel by value tolerance_nm adjacent polarity min_area fill keep_picks preserve small_limit inspect
-    foreground brightness_edges none wavelengths_nm threshold left_min right_min edge_search_columns
-    edge_bad_fraction edge_low edge_high exclusions exclusions_ref name_fragments prefixes
-'''.split())
+_BOUNDS = {'greater_than': ('gt', '>'), 'greater_than_equal': ('ge', '>='),
+           'less_than': ('lt', '<'), 'less_than_equal': ('le', '<=')}
+_PRIVATE = re.compile(r'(?i)[a-z]:[\\/]|[\\/]{2}|(?:^|\s)/\S|sk-[\w-]{8,}|bearer\s|api[_-]?key\s*[:=]')
 
 
 def location(parts, allowed_fields=()):
     if isinstance(parts, str):
         parts = parts.split('.')
-    if not isinstance(parts,(list,tuple)):
-        parts=('field',)
-    allowed = _SEGMENTS | set(allowed_fields)
-    return '.'.join(str(p) if (type(p) is int and 0<=p<1000000)
-                    or (isinstance(p,str) and (p in allowed or len(p)<=6 and p.isdecimal())) else 'field'
-                    for p in list(parts)[:10]) or 'arguments'
+    if not isinstance(parts, (list, tuple)):
+        return 'field'
+    def segment(part):
+        value = ''.join(c for c in str(part) if c.isprintable())
+        return 'field' if _PRIVATE.search(value) else value[:64] or 'field'
+    return '.'.join(map(segment, parts)) or 'arguments'
 
 
-def field_errors(error, allowed_fields=()):
-    """Pydantic's msg for value_error can contain arbitrary validator text."""
+def _declared(schema, path):
+    """Walk the inline adapter schema, including Pydantic's union tag in loc."""
+    if not isinstance(schema, dict):
+        return set()
+    if not path:
+        names = set(schema.get('properties', {}))
+        for key in ('anyOf', 'oneOf', 'allOf'):
+            for branch in schema.get(key, []):
+                names.update(_declared(branch, ()))
+        return names
+    head, *tail = path
+    names = set()
+    for key in ('anyOf', 'oneOf', 'allOf'):
+        for branch in schema.get(key, []):
+            tag = any(v.get('const') == head for v in branch.get('properties', {}).values())
+            names.update(_declared(branch, tail if tag else path))
+    child = schema.get('items') if isinstance(head, int) else schema.get('properties', {}).get(head)
+    return names | _declared(child, tail)
+
+
+def _controlled(raw, ctx):
+    # Only literal messages from application validators, never f-strings,
+    # exception representations, arbitrary supplied text or path fragments.
+    exc = ctx.get('error')
+    tb = exc.__traceback__ if isinstance(exc, ValueError) else None
+    if not tb or not re.search('[\u4e00-\u9fff]', raw) or _PRIVATE.search(raw):
+        return False
+    while tb.tb_next:
+        tb = tb.tb_next
+    frame = tb.tb_frame
+    return (frame.f_globals.get('__name__', '').startswith('spectrumagent.')
+            and raw in frame.f_code.co_consts)
+
+
+def field_errors(error, allowed_fields=(), *, schema=None):
     result = []
     try:
-        items=error.errors(include_input=False, include_context=False, include_url=False)
+        items = error.errors(include_url=False)
     except TypeError:
-        items=error.errors()  # FastAPI wrapper; only the three fields below are read.
+        items = error.errors()
     for item in items[:8]:
         rule = item['type']
+        ctx = item.get('ctx') or {}
+        path = item['loc']
         expected, message = _RULES.get(rule, ('declared constraint', '请按字段声明修正参数'))
         raw = item['msg'].removeprefix('Value error, ')
+        extra = {}
         if raw in _MESSAGES:
             rule, expected, message = _MESSAGES[raw]
-        result.append({'field': location(item['loc'], allowed_fields), 'rule': rule if rule in _RULES or rule in {'odd_window', 'polynomial_window'} else 'constraint',
-                       'expected': expected, 'message': message})
+        elif rule == 'extra_forbidden':
+            names = _declared(schema, path[:-1]) or (allowed_fields if len(path) == 1 else ())
+            if names:
+                expected = json.dumps(sorted(names), ensure_ascii=False)
+            message = '存在未声明字段 ' + location(path[-1:]) + '，请移除。'
+        elif rule in ('literal_error', 'union_tag_invalid'):
+            choices = re.findall(r"'([\w.-]{1,64})'", ctx.get('expected') or ctx.get('expected_tags', ''))
+            if choices:
+                expected = json.dumps(choices, ensure_ascii=False)
+        elif rule in _BOUNDS:
+            key, symbol = _BOUNDS[rule]
+            bound, actual = ctx.get(key), item.get('input')
+            if type(bound) in (float, int):
+                expected = f'{symbol} {bound}'
+                message = f'数值必须满足 {expected}'
+                if type(actual) is int or type(actual) is float and math.isfinite(actual):
+                    extra['actual'] = actual
+                    message += f'，本次为 {actual}'
+        elif rule == 'value_error' and _controlled(raw, ctx):
+            message = raw[:200]
+        elif rule not in _RULES:
+            rule = 'constraint'
+        result.append(dict(field=location(path), rule=rule, expected=expected, message=message, **extra))
     return result
 
 
-def validation_error(code, error, allowed_fields=()):
-    return DataError(code, '参数不合法，请按字段说明修正', fields=field_errors(error, allowed_fields))
+def validation_error(code, error, allowed_fields=(), *, schema=None):
+    failure = DataError(code, '参数不合法，请按字段说明修正',
+                        fields=field_errors(error, allowed_fields, schema=schema))
+    # A serialized context (e.g. from an old run) cannot self-declare its messages trusted.
+    failure.validated_fields = True
+    return failure
 
 
 def safe_error(error):
@@ -149,8 +190,16 @@ def safe_error(error):
     if error.code in recovery:
         action, detail = recovery[error.code]
         result.update(outcome='blocked', next_action=action, retryable=False, detail=detail)
-    elif error.code == 'TOOL_ARGS_INVALID':
-        result.update(outcome='rejected', next_action='check_arguments', retryable=False)
+    if error.code in CORRECTABLE:
+        result.update(outcome='invalid_arguments', next_action='fix_arguments_and_retry', retryable=True)
+    if error.code in {'OPERATION_NOT_AUTHORIZED', 'SESSION_REFERENCE_INVALID', 'SESSION_RESULT_SCOPE_MISMATCH',
+                      'INFERENCE_DRAFT_READ_ONLY', 'EXPERIMENT_TOOL_PROTOCOL', 'INFERENCE_DRAFT_CONFLICT'}:
+        result.update(outcome='blocked', retryable=False, detail='对象、版本或操作授权无效，未执行。')
+    if error.code == 'TOOL_ARGS_INVALID' and (error.payload.detail == '模型不得提供服务端操作身份或授权上下文'
+            or error.payload.detail.startswith(('输入引用不属于当前来源', 'model_id 需要本项目', 'input.table_ids 需要本项目',
+                                              '本轮只允许', '本轮仅可', '工具参数只接受本机引用'))):
+        return dict(error=error.code, retryable=False, outcome='blocked', next_action='check_scope',
+                    detail=error.payload.detail)
     if error.payload.context.get('workspace_sample_error') is True:
         return {**result, 'detail': error.payload.detail, 'workspace_sample_error': True}
     if error.code in {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}:
@@ -248,7 +297,10 @@ def safe_error(error):
         return {**result, 'detail': '请先启用所需工具套件'}
     if error.code not in PARAMETER_ERRORS:
         return result
-    result['detail'] = '参数不合法，请按字段说明修正；后续操作未执行'
+    result['detail'] = ('参数不合法，请按字段说明修正后重试。' if error.code == 'TOOL_ARGS_INVALID'
+                        else '参数不合法，请按字段说明修正；后续操作未执行')
+    if error.code == 'TOOL_ARGS_INVALID' and error.payload.detail.startswith('当前草稿已有 '):
+        result['detail'] = '局部修改用 preprocessing_edits，明确替换完整处理链或清空时传 replace_preprocessing=true。'
     identifier = error.payload.context.get('run_id')
     if isinstance(identifier,str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',identifier):
         result['run_id'] = identifier
@@ -263,6 +315,10 @@ def safe_error(error):
         curated = next((v for k, v in _MESSAGES.items() if message == k or message == v[2]), None)
         known = next(((key,value[0],value[1]) for key,value in _RULES.items() if value[1] == message),None)
         rule, expected, message = curated or known or ('constraint', 'declared constraint', '请按字段声明修正参数')
+        if getattr(error, 'validated_fields', False):
+            rule, expected, message = field['rule'], field['expected'], field['message']
+            if 'actual' in field:
+                result[f'field_{i}_actual'] = field['actual']
         result.update({f'field_{i}_location': location(field.get('field', 'arguments')),
                        f'field_{i}_rule': rule, f'field_{i}_expected': expected, f'field_{i}_message': message})
     return result

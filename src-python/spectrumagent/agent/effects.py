@@ -242,6 +242,8 @@ def check_repeat(machine, turn_id, call, effect):
         for step in steps:
             if step["status"] not in {"ok", "error"} or step["tool"] != name:
                 continue
+            if step['status'] == 'error' and json.loads(step['result_summary']).get('retryable') is True:
+                continue
             if _key(machine.tools, name, json.loads(step["arguments_json"])) == key:
                 if effect.writes and prior_effect(batch, step, steps) is Effect.READ:
                     continue

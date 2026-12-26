@@ -164,6 +164,26 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
         Comparison.model_validate(selection).apply(document)
     elif patch.keys() & {'model', 'preprocessing', 'comparison'}:
         document.pop('comparison', None)
+        # Keep a one-pair grid only for an exact subset. This preserves the
+        # requested study scope without discarding explicit model parameters.
+        if (old := base.get('comparison')) and not edits and 'comparison' not in patch:
+            from .schema import Comparison
+            grid = Comparison.model_validate(old)
+            chain = document.get('preprocessing') or []
+            delta = chain[0].get('delta_nm') if chain else None
+            for op, steps in grid.pipelines(delta):
+                if steps != chain:
+                    continue
+                for kind in grid.models:
+                    subset = Comparison(preprocessing=[op], models=[kind],
+                                        window=grid.window, polyorder=grid.polyorder)
+                    if next(subset.combinations())['model'] == document.get('model'):
+                        keep = subset.model_dump(exclude_defaults=True)
+                        if not op.startswith('sg'):
+                            keep.pop('window', None)
+                            keep.pop('polyorder', None)
+                        document['comparison'] = keep
+                        break
     for role in ('train', 'test'):
         spec = document.get(role) or {}
         if spec.get('kind') != 'roi_images':
@@ -1818,6 +1838,7 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
                                                 for text in details))
+        summary.extend(line for line in plan_lines if line.startswith(('预处理候选 ', '收缩 LDA ·')))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
