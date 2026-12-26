@@ -164,7 +164,7 @@ def rules(request, context, facts):
         _workspace(request, context, facts)
         return
     if 'tasks.observe' in names:
-        add('tasks', '查任务、断线核实、停止是否生效或历史进度时用 tasks.observe。采用和执行分开。后台停止和原记录对账由服务端按本轮原文独立核验，不能用工具参数代发。只有无法定位时才询问对象。')
+        add('tasks', '任务进度以 tasks.observe 为准。detail=propose_stop 或 reconcile 只展示停止或对账操作，由用户决定。')
     if 'experiments.session_summary' in names:
         add('session', '查待办、下一步和关闭状态用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:

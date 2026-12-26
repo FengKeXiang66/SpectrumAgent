@@ -14588,7 +14588,9 @@
                   "empty",
                   "results",
                   "stop",
-                  "retry"
+                  "retry",
+                  "propose_stop",
+                  "reconcile"
                 ],
                 "title": "Detail",
                 "type": "string"
@@ -17966,6 +17968,9 @@
                 "$ref": "#/components/schemas/AnnotationTask"
               },
               {
+                "$ref": "#/components/schemas/TaskConfirmation"
+              },
+              {
                 "$ref": "#/components/schemas/ExperimentCancel"
               },
               {
@@ -18134,6 +18139,8 @@
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
+                "task_reconcile_confirm": "#/components/schemas/TaskConfirmation",
+                "task_stop_confirm": "#/components/schemas/TaskConfirmation",
                 "wavelength_adopt": "#/components/schemas/WavelengthAdopt",
                 "workspace_image_roles": "#/components/schemas/WorkspaceImageRoles",
                 "workspace_repreview": "#/components/schemas/WorkspaceRepreview",
@@ -33649,6 +33656,30 @@
           "value"
         ],
         "title": "TargetValue"
+      },
+      "TaskConfirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task_stop_confirm",
+              "task_reconcile_confirm"
+            ],
+            "title": "Kind"
+          },
+          "offer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Offer Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "offer_id"
+        ],
+        "title": "TaskConfirmation"
       },
       "TaskQuery": {
         "properties": {

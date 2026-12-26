@@ -19,6 +19,11 @@ LabelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
                                              pattern=r'^[^\x00-\x1f\x7f]+$')]
 
 
+class TaskConfirmation(ToolInput):
+    kind: Literal['task_stop_confirm', 'task_reconcile_confirm']
+    offer_id: Uuid
+
+
 class IntakeAction(ToolInput):
     kind: Literal['intake_check_same_dir', 'intake_use_paired', 'intake_adjust_annotations', 'intake_view_issues',
                   'intake_enter_annotation', 'intake_start_training', 'intake_cancel',
@@ -344,7 +349,7 @@ class DataProfileRunAction(DataProfileQuery):
 UiAction = Annotated[
     BandTrialSelect | BandTrialApply | BandValidationStart |
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
-    ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
+    TaskConfirmation | ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AttachAnnotations | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
@@ -380,6 +385,10 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind == 'task_stop_confirm':
+        return '确认停止后台任务'
+    if kind == 'task_reconcile_confirm':
+        return '仅核对原执行记录'
     if kind == 'band_validation_start':
         return '开始开发验证'
     if kind == 'band_trial_select':
@@ -484,6 +493,9 @@ def dispatch(machine, action):
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
+    if kind in ('task_stop_confirm', 'task_reconcile_confirm'):
+        from .task_control import confirm
+        return confirm(machine, label(action), action)
     if kind == 'band_validation_start':
         from .band_validation import dispatch as start_validation
         return start_validation(machine.tools, action)

@@ -13,7 +13,7 @@ def require(value):
         raise ValueError('task binding changed')
 
 
-def check_input(db, tools, text):
+def check_input(db, tools, text, ui_action=None):
     from spectrumagent.experiments.admission import desktop
     sid, request = tools.session_id, tools.request_id
     tools.control.check()
@@ -21,26 +21,32 @@ def check_input(db, tools, text):
     project = projects.current(db)
     projects.require(db,'session',sid)
     require(project==desktop(db) and tools.service._scope_in(db,sid)==tools.binding)
-    event = db.execute("""SELECT json_extract(e.payload_json,'$.content') FROM agent_session_event e
+    event = db.execute("""SELECT json_extract(e.payload_json,'$.content'),r.payload_hash FROM agent_session_event e
         JOIN agent_session_request r USING(session_id,request_id)
         JOIN agent_session s ON s.id=r.session_id
-        WHERE r.session_id=? AND r.request_id=? AND r.status='running' AND r.input_kind='content'
+        WHERE r.session_id=? AND r.request_id=? AND r.status='running' AND r.input_kind=?
           AND s.project_id=? AND r.boot_id=? AND e.origin='live' AND e.kind='user' AND e.source_key=?
           AND NOT EXISTS(SELECT 1 FROM agent_session_archive WHERE session_id=r.session_id)""",
-        (sid,request,project,tools.service.boot_id,request+':input')).fetchone()
-    require(event and event[0]==text==tools.annotation_original and tools.control.request_id==request)
+        (sid,request,'ui_action' if ui_action else 'content',project,tools.service.boot_id,request+':input')).fetchone()
+    require(event and event[0]==text and tools.control.request_id==request)
+    if ui_action:
+        from .sessions import digest as payload_digest
+        require(event[1] == payload_digest({'ui_action': ui_action}))
+    else:
+        require(text == tools.annotation_original)
 
 
 class Control:
-    def __init__(self, tools, text, action, item, scope):
+    def __init__(self, tools, text, action, item, scope, ui_action=None):
         self.tools, self.text, self.action = tools,text,action
         self.item, self.scope, self.sid = item,scope,tools.session_id
         self.fact, self.ref = item.fact,item.fact.reference
         self.service = tools.service
+        self.ui_action = ui_action
         self.signaled = False
 
     def check(self, db):
-        check_input(db,self.tools,self.text)
+        check_input(db,self.tools,self.text,self.ui_action)
         from .task_index import inventory
         names = {t['function']['name'] for t in self.tools.snapshot()}
         # Re-evaluate the scope hash, not the current display order.
@@ -102,6 +108,7 @@ class Control:
         from .annotation_dialogue import Turn
         from .annotation_observation import _baseline, _members
         turn = Turn(machine,self.text.strip(),control_only=True)
+        turn.ui_action = self.ui_action
         turn.require_user()
         progress = auto.progress(self.service,self.sid)
         require(progress and progress['job_ref']==self.ref)

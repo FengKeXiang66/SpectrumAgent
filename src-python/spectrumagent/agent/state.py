@@ -550,7 +550,7 @@ class StateMachine:
             from .data_intake import IMPORT_REQUEST, PATHS
             local_import = bool(original and PATHS.search(original) and
                                 IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
-            task_read = (command(original, self) if original and not local_import and not edit_reply and not bound_reply(original)
+            task_read = (command(original, self) if not online and original and not local_import and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
@@ -564,9 +564,9 @@ class StateMachine:
             from .annotation_dialogue import LOCK as annotation_lock
             with annotation_lock:
                 state = self.tools.service.annotation_dialogue.get(self.session_id)
-                auto_control = not task_read and original and automatic.decision(original.strip(),state)
+                auto_control = not task_read and original and automatic.decision(original.strip(),state,online=online)
                 pending_auto = state and state.peek() and state.peek().kind=='automatic'
-                if (not task_read and original and state and state.control and not busy and not pending_auto
+                if (not online and not task_read and original and state and state.control and not busy and not pending_auto
                         and not (dialogue and dialogue.inference.service.has_active(self.session_id))
                         and text in ('停下','停下来','先停下','先停下来','停止','停止当前任务','停一下','停止这个任务')):
                     auto_control = ('automatic','stop',state.control[1],False)

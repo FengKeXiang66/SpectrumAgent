@@ -60,7 +60,7 @@ def _task_query(machine, args, previous):
         elif prior.get('choices') or domain and prior.get('query_domain') != domain:
             obs.deny('target')
     return obs.Inquiry('model', 'task', domain, tool=obs.TASKS, previous=prior, basis=basis,
-                       detail=args.get('detail', prior.get('detail', 'progress')),
+                       detail=args.get('detail', 'progress' if prior.get('control_offer') else prior.get('detail', 'progress')),
                        page=args.get('page', 1), ordinal=args.get('ordinal'), revision=args.get('revision'),
                        source_hint=args.get('source') or '', letter=args.get('letter') or '')
 

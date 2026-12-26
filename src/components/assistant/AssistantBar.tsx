@@ -425,6 +425,13 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
           row.data.result_summary.stage==='completed' &&
           ['labels','mapping','freeze','reuse'].includes(String(row.data.result_summary.kind))));
       const lastReply=state.entries.reduce((last,entry,index)=>entry.event==='done'?index:last,-1);
+      const taskOffers = logs.flatMap(entry => {
+        if (entry.event !== 'step' || entry.data.tool !== 'tasks.observe' || entry.data.status !== 'ok') return [];
+        const {control_offer, detail} = entry.data.result_summary;
+        if (typeof control_offer !== 'string' || (detail !== 'propose_stop' && detail !== 'reconcile')) return [];
+        return [{offer_id:control_offer, stop:detail==='propose_stop'}];
+      });
+      const taskOffer = taskOffers.length===1 ? taskOffers[0] : undefined;
       const showNext=!canvas && lastReply>=requestStart && nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
         !intake.annotation_retry && !['queued','running','canceling'].includes(facts?.task?.status??'');
       const manualOnly=nextAnnotation?.event==='step' && nextAnnotation.data.result_summary.kind==='manual';
@@ -648,6 +655,12 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 entry.data.data_intake.id===intake?.id && review?.kind!=='mapping' ? liveIntake :
                 entry.data.data_intake.imported_count>0 && entry.data.data_intake.id!==intake?.id &&
                   <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
+              {current && index===lastReply && entry.event==='done' && entry.data.topic==='task_query' && taskOffer &&
+                <div className="work-actions">
+                  <button type="button" disabled={nextDisabled} onClick={()=>void sendAction({
+                    kind:taskOffer.stop?'task_stop_confirm':'task_reconcile_confirm', offer_id:taskOffer.offer_id
+                  })}>{taskOffer.stop?'确认停止后台任务':'仅核对原执行记录'}</button>
+                </div>}
               {index===lastReply && <BandEligibilityChoices session={session}/>}
               {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>

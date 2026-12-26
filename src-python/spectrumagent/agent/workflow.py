@@ -857,6 +857,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     # Provider reasoning can contain discarded actions and private selectors.
                     # Only the validated call/receipt pairs are returned to the planner.
                     yield from reads.run(row,batch,bindings,inquiry,execute,facts,on_expand=expand)
+                    if (not prepared and not reads.issues and not reads.split and len(batch) == 1
+                            and batch[0]['name'] == observations.TASKS
+                            and batch[0]['arguments'].get('detail') in ('propose_stop', 'reconcile')):
+                        yield from conclude()
+                        return
                     if prepared and (reads.issues or reads.stalls):
                         yield from prepared_card('已建稿，后续查询没有取得新的配置依据，请核对当前方案。')
                         return

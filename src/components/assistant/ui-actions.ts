@@ -30,6 +30,7 @@ export type ReferencePurpose = 'reference'|'exclude'|'test'|'revoke';
 export type AnnotationAction =
   | {kind:'annotation_card'; card_ref:string; operation:AnnotationOperation; declare?:boolean; radius?:number}
   | {kind:'annotation_catalog'; operation:'catalog'|'rounds'}
+  | {kind:'task_stop_confirm'|'task_reconcile_confirm'; offer_id:string}
   | {kind:'annotation_task'; control_ref:string; operation:TaskOperation}
   | {kind:'annotation_regions'; card_ref:string; samples:string[]; batch?:string; object_id?:string; purpose?:ReferencePurpose}
   | {kind:'annotation_round'; card_ref:string; operation:'use'|'renew'; code:string};
@@ -93,6 +94,8 @@ export function actionLabel(action: UiAction): string {
     case 'annotation_catalog': return action.operation==='catalog'?'查看参考样本':'查看参考轮次';
     case 'annotation_regions': return action.purpose||action.object_id||action.batch?'预览登记参考区域':'预览所选区域的参考轮次';
     case 'annotation_round': return action.operation==='use'?'使用参考轮次':'重新预览参考轮次';
+    case 'task_stop_confirm': return '确认停止后台任务';
+    case 'task_reconcile_confirm': return '仅核对原执行记录';
     case 'annotation_task': return {progress:'查看当前任务',stop:'停止当前自动标注',errors:'查看失败原因',results:'查看本次自动标注结果',
       retry_failed:'重试失败项',resume:'继续未尝试图片',retry_empty:'重新处理未检出图片',verify_task:'重新核验本次自动标注结果'}[action.operation];
     case 'annotation_card': return (action.declare?'确认参考实物编号真实，待处理图片中没有参考实物的重复采集，':'') + {

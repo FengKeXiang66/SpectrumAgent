@@ -937,11 +937,11 @@ _ACTIONS = {
 }
 
 
-def natural_decision(text, state):
+def natural_decision(text, state, *, online=False):
     if not state:
         return None
     raw = re.sub(r'[ ，,]', '', text.strip().rstrip('。！!'))
-    if re.fullmatch(r'(?:请|帮我|先)?(?:停止|停下|取消)(?:当前|正在运行的|这次|这个)?(?:SAM|自动标注|SAM自动标注)(?:任务|处理)?(?:吧)?',raw,re.I):
+    if not online and re.fullmatch(r'(?:请|帮我|先)?(?:停止|停下|取消)(?:当前|正在运行的|这次|这个)?(?:SAM|自动标注|SAM自动标注)(?:任务|处理)?(?:吧)?',raw,re.I):
         return 'automatic','stop',state.control[1] if state.control else 'missing',False
     review = state.peek()
     if review and review.kind!='automatic':
@@ -966,17 +966,17 @@ def natural_decision(text, state):
     return None
 
 
-def decision(text,state):
+def decision(text,state,*,online=False):
     if state and text.strip(' 。！!') in ('取消','放弃','取消本次方案','放弃自动标注'):
         review = state.current()
         if review and review.kind=='automatic' and (review.card.get('chat_method') or review.card.get('guide')):
             return 'automatic','cancel',review.ref,False
     stop = STOP.fullmatch(text)
-    if stop:
+    if stop and (not online or stop[1]):
         return ('automatic','stop',stop[1] or (state.control[1] if state and state.control else 'missing'),False)
     match = ACTION.fullmatch(text)
     if not match or not (match[1] or match[2]):
-        return natural_decision(text,state)
+        return natural_decision(text,state,online=online)
     review = state.current() if state else None
     if match[2] in ('确认开始','确认重试') and not match[3] and not (
             review and review.kind=='automatic' or not review and state and state.receipt and state.receipt[1]=='automatic'):

@@ -1,5 +1,15 @@
 # SpectrumAgent 对话重构进度
 
+## 第六轮 6.1 · 在线任务选择和用户授权
+
+移除在线 message 对 task_commands 的调用、无编号自动标注停止和通用停止短句分流。离线 Command 与本地查询保留。tasks.observe 复用原会话历史、页码、序号和任务范围，propose_stop 与 reconcile 只作检查并给出操作。单独请求操作卡直接结束。唯一可操作对象才产生随机卡号。用户点击后，按相邻已展示回执、租约、项目、任务键、原始 UI 载荷摘要及执行侧证据复核，断流按 accepted/signal/checked 记录读回。对账只进入原服务的 reconcile。普通读、停止回复、原任务卡停止、关闭方案仍各自独立。
+
+red 复现四次拦截，另一个进度对照因脚本输出替换查询结果失败，改用空结束让服务展示实际结果。green2 为八句和规划共 56 项通过。real1 三项通过，含多项反序、无任务、禁传确认和合成寻优。运行中查进度及插话无控制记录，错误动作和旧卡无效，正确点击后断流，同请求重放及再次提交只有一次 cancel、一次 signal，最终 cancelled。browser1 在 Chrome 模拟桌面 IPC 挂载真实页面，确认卡切页返回、草稿保留、发送绑定动作和撤下按钮通过。未点原生窗口。cost0 11/11、47 次模型、43 次工具请求、38 次执行、估算输入/输出 302800/1061，78.39 秒。此阶段未单独测净降幅。
+
+## 第六轮 6.0 · 接手和复现
+
+原工作区 master 为 c7cd4c3，领先本地 origin/master 五个提交，暂存区空。保留未跟踪的 docs/end-to-end-ux-review.md。开工记录和本轮日志在 .runtime/round6-dev/。routes0 用独立空会话复现四组 0/1，否定、转述、早停概念和复合请求都在模型前被拦。8 项只证明无任务和确认，不能证明答对。recheck 单独复测闭合推理复制和 CSV 同请求配置，两项通过。此阶段未删业务逻辑，真实网关 0 次。
+
 ## 第五轮 5.5 · 保存、断流回执与当前卡片
 
 5.4 本地提交 `99d6b643c878e69c674017420d8b4ea639c8ff8c`。本节对应本地提交 `refactor(agent): share draft persistence and render only current receipts`。各次提交完整 SHA 见 `.runtime/round5-dev/commits.txt`，115 份备份再次比对 SHA-256 全部匹配。所有回归均在原工作区运行，分组提交前后未创建新工作树，未推送。

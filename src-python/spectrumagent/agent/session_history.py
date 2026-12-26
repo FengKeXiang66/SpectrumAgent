@@ -229,7 +229,7 @@ class SessionHistory:
             from .band_application import committed
             if events := committed(self.database, sid, request):
                 return iter(events)
-        if old['input_kind'] == 'content' and old['status'] != 'running':
+        if old['input_kind'] in ('content','ui_action') and old['status'] != 'running':
             with connect_database(self.database) as db:
                 phases = set(db.execute("""SELECT c.action,c.phase FROM agent_task_control c
                     JOIN agent_session s ON s.id=c.session_id AND s.project_id=c.project_id
@@ -249,6 +249,7 @@ class SessionHistory:
                     answer += '请查询原记录，未重新执行。'
                 return iter([('done',dict(content=answer,topic='task_control',step_count=0,
                      request_status='finished',reply_status='replied',task_result='observed'))])
+        if old['input_kind'] == 'content' and old['status'] != 'running':
             from .foreground_adoption import recovered as foreground_receipt
             if receipt := foreground_receipt(self.service, sid, request):
                 return iter(receipt)

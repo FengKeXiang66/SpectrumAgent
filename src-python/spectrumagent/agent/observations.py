@@ -90,7 +90,7 @@ def recent(machine):
             return {'expired': True}
         # Local names and rendered answers never become follow-up input.
         keys = ('query_binding', 'query_domain', 'query', 'choices', 'topic', 'source_binding',
-                'page_binding', 'page', 'pages', 'task_window', 'detail', 'pending_control', 'control_proof')
+                'page_binding', 'page', 'pages', 'task_window', 'detail', 'pending_control', 'control_proof', 'control_offer')
         return dict({k: result[k] for k in keys if k in result}, arguments=arguments)
     except (ValueError, TypeError, AttributeError):
         return {'expired': True}

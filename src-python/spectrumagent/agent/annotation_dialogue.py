@@ -738,7 +738,7 @@ def route(machine, content, *, online=False):
     text = content.strip()
     from . import automatic_dialogue as auto
     with LOCK:
-        bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id))
+        bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id),online=online)
         if bound:
             return generate(machine,text,bound)
         if text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:

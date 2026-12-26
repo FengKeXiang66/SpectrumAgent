@@ -97,8 +97,8 @@ def _stop_limit(control):
     return ''
 
 
-def _outcome(machine,control,c,result):
-    item, action = control.item,c.action
+def _check(control, result, *, ask, confirmation, previous):
+    item, action = control.item,control.action
     title = _title(item)
     if _terminal(item):
         return 'terminal',_status(control.tools,item)+'未执行新的控制操作。'
@@ -107,7 +107,7 @@ def _outcome(machine,control,c,result):
             return 'duplicate',title+ALREADY
         if reason:=_stop_limit(control):
             return 'unavailable',title+reason
-        if c.ask:
+        if ask:
             result['pending_control']='stop'
             return 'preview',f'要停止{title}吗？请回复“确认停止”。尚未发出请求。'
     else:
@@ -116,10 +116,48 @@ def _outcome(machine,control,c,result):
                 proof = control.reconciliation(db)
         except INVALID:
             return 'unavailable',title+EVIDENCE
-        if not c.confirmation:
+        if not confirmation:
             result.update(pending_control='reconcile',control_proof=proof)
             return 'preview',f'核对{title}可能更新原任务及成员的状态记录，不会重算或派发。确认只核对原执行记录吗？'
-        require(c.previous.get('control_proof')==proof and c.previous.get('pending_control')=='reconcile')
+        require(previous.get('control_proof')==proof and previous.get('pending_control')=='reconcile')
+    return None
+
+
+def preview(machine, query, item, result):
+    # The read path cannot reach the actuator.
+    from uuid import uuid4
+    action = 'stop' if query.detail == 'propose_stop' else 'reconcile'
+    tools = machine.tools
+    with reading(tools) as (db, _):
+        check_input(db, tools, tools.annotation_original)
+    scope, _ = inventory(tools, _names(tools), item.fact.domain)
+    require(query.target == digest([scope, [item.key], query.page]))
+    control = Control(tools, tools.annotation_original, action, item, scope)
+    code, answer = _check(control, result, ask=True, confirmation=False, previous={})
+    if code == 'preview':
+        result['control_offer'] = str(uuid4())
+        if action == 'stop':
+            answer = f'停止{_title(item)}后可能无法续跑。尚未发送停止请求。'
+    result.update(conclusion=code, local_answer=answer)
+
+
+def confirm(machine, text, action):
+    from .observations import recent
+    from .task_commands import Command
+    previous = recent(machine)
+    operation = 'stop' if action['kind'] == 'task_stop_confirm' else 'reconcile'
+    valid = (previous.get('control_offer') == action['offer_id']
+             and previous.get('pending_control') == operation and not previous.get('choices'))
+    command = Command(operation, previous if valid else {}, basis='prior', confirmation=True)
+    return respond(machine, text, pin(machine, text, command, action) if valid else command, action)
+
+
+def _outcome(machine,control,c,result):
+    item, action = control.item, c.action
+    if outcome := _check(control, result, ask=c.ask, confirmation=c.confirmation, previous=c.previous):
+        return outcome
+    proof = c.previous.get('control_proof')
+    title = _title(item)
     control.record('accepted')
     try:
         if action=='stop':
@@ -150,26 +188,26 @@ def _outcome(machine,control,c,result):
     return 'unverified',title+'已接收停止指令，信号送达和最终状态尚未核实。'
 
 
-def pin(machine,text,c):
+def pin(machine,text,c,ui_action=None):
     """Materialize the order at admission, before the first stream advance."""
     from dataclasses import replace
     try:
         with reading(machine.tools) as (db,_):
-            check_input(db,machine.tools,text)
+            check_input(db,machine.tools,text,ui_action)
         scope,rows = inventory(machine.tools,_names(machine.tools))
         selected = _locate(machine,c,scope,rows)
         return replace(c,scope=scope,pinned=tuple(r.key for r in selected))
     except INVALID:
-        return Inquiry('explicit','task',blocked=CHANGED)
+        return c if ui_action else Inquiry('explicit','task',blocked=CHANGED)
 
 
-def _respond(machine,text,c,result):
+def _respond(machine,text,c,result,ui_action):
     tools = machine.tools
     with reading(tools) as (db,_):
-        check_input(db,tools,text)
+        check_input(db,tools,text,ui_action)
     names = _names(tools)
     scope,rows = inventory(tools,names)
-    require(c.scope==scope)
+    require(c.scope==scope and (not ui_action or len(c.pinned)==1))
     lookup = {r.key:r for r in rows}
     selected = [lookup[key] for key in c.pinned]
     if not selected:
@@ -193,17 +231,17 @@ def _respond(machine,text,c,result):
             and c.basis not in ('revision','current') and c.action=='stop' and not _terminal(item)):
         result['pending_control']=c.action
         return 'preview',f'历史记录较多。请核对是否指{_title(item)}，可明确回复“确认停止”或重新指定任务。'
-    return _outcome(machine,Control(tools,text,c.action,item,scope),c,result)
+    return _outcome(machine,Control(tools,text,c.action,item,scope,ui_action),c,result)
 
 
-def respond(machine,text,c):
+def respond(machine,text,c,ui_action=None):
     from .execution import RequestCancelled
     from .state import State
     store = machine.store
     row = store.new_round(machine.session_id,text,[],'running')
     result = dict(topic='task',detail='progress',action=c.action)
     try:
-        code,answer = _respond(machine,text,c,result)
+        code,answer = _respond(machine,text,c,result,ui_action)
     except RequestCancelled:
         store.cancel_running(row['id'])
         raise

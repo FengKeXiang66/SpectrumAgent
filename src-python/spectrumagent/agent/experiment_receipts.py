@@ -33,7 +33,7 @@ def observation_reply(name, result):
         return draft_answer(name, result), 'succeeded', 'observed'
     if name == ANNOTATION or 'local_answer' in result and (result.get('topic') == 'task' or name == INFERENCE):
         conclusion = result.get('conclusion', 'needs_input')
-        outcome = 'needs_input' if conclusion in ('needs_input', 'absent', 'ambiguous', 'changed', 'result_invalid', 'unverified') else 'succeeded'
+        outcome = 'needs_input' if conclusion in ('needs_input', 'preview', 'unavailable', 'absent', 'ambiguous', 'changed', 'result_invalid', 'unverified') else 'succeeded'
         return result['local_answer'], outcome, conclusion
     if name == SUMMARY:
         from .session_summary import next_steps
