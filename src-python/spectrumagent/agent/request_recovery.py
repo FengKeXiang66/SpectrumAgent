@@ -165,7 +165,8 @@ def training_receipt(db, sid, request, service):
         summary = dict(experiment_task_id=task, revision=revision, status=status, recovered=True)
         event = 'step', dict(seq=1, tool='experiments.run', status='ok', operation_receipt=True,
                              result_summary=summary)
-        return [event, done(f'原请求已提交第 {revision} 版训练，当前状态为 {status}。未重复提交。')]
+        state = '训练已成功完成' if status == 'succeeded' else f'当前状态为 {status}'
+        return [event, done(f'原请求已提交第 {revision} 版训练，{state}。未重复提交。')]
 
 
 def interrupted_receipt(db, sid, request, service):
@@ -231,9 +232,12 @@ def restore(machine,history):
         yield done(SAMPLING_NOTES.get(sampling, '原采样卡已变化，请核对当前方案。')+'本次没有重新开卡或执行采样。',
                    ask=sampling not in ('running','succeeded'))
         return
+    terminal = next((v for k,v in reversed(events) if k in ('done','clarify','error')), {})
+    progress = terminal.get('step_plan', {}).get('note')
     if draft:
         note = configuration(record) if record and record['revision']==draft[0] else '当前草稿已变化，保留后续修改。'
-        yield done(f'已核实原请求写入第 {draft[0]} 版。'+note+'本次没有再次建稿或启动训练。')
+        prefix = '原请求进度 · ' + progress + '\n' if progress else ''
+        yield done(prefix+f'已核实原请求写入第 {draft[0]} 版。'+note+'本次没有再次建稿或启动训练。')
         return
     names = {item['function']['name'] for item in tools.snapshot()}
     if observations.TASKS in names and original['phase'] not in ('admitted','inspected','checked','planning','reading'):
@@ -257,7 +261,9 @@ def restore(machine,history):
     if machine.store.pending(sid) or any(k in ('human_check','plan') for k,_ in events):
         yield done('原请求有待确认步骤，请先核对原方案和当前待办。未代为确认或提交。',ask=True)
         return
-    answer = next((v.get('content') or v.get('question') for k,v in reversed(events) if k in ('done','clarify')),None)
+    answer = terminal.get('content') or terminal.get('question')
+    if progress:
+        answer = progress + ('\n' + answer if answer else '')
     if answer:
         yield done('原请求当时的答复如下。\n'+answer+'\n本次没有重复执行。')
         return

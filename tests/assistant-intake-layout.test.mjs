@@ -31,6 +31,23 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('persisted progress precedes the model reply in live and restored chat', async () => {
+    const {parseSse,reduceChat,initialChat} = await server.ssrLoadModule('/src/components/assistant/sse.ts');
+    const note = '第2步已完成 · 第3步未执行 · 本轮未改方案';
+    const event = {content:'继续第3步。',step_count:1,task_result:'succeeded',
+      step_plan:{step:2,total:4,waiting:true,revision:3,advanced:false,note}};
+    const events = parseSse('event: done\ndata: '+JSON.stringify(event)+'\n\n');
+    const live = reduceChat(initialChat,{type:'events',events});
+    const restored = reduceChat(initialChat,{type:'hydrate',entries:JSON.parse(JSON.stringify(live.entries)),pending:null});
+    for (const state of [live,restored]) {
+      const html = render(Bar,{session:{...session,state}});
+      assert.ok(html.includes(note) && html.indexOf(note)<html.indexOf(event.content));
+    }
+    const failed = {event:'error',data:{code:'PLAN_STEP_BOUNDARY',detail:'版本不符',
+      step_plan:{step:3,total:4,waiting:false,revision:4,advanced:true,note:'本轮进入第3步 · 未完成'}}};
+    const html = render(Bar,{session:{...session,state:{entries:[...live.entries,failed]}}});
+    assert.match(html,/本轮进入第3步 · 未完成/);
+  });
   await t.test('a missing draft receipt can refill only the original user request', async () => {
     const {unsavedWorkspacePrompt} = await server.ssrLoadModule('/src/components/assistant/workflow-guide.ts');
     const original = '使用当前项目中全部18张图片，建立分类训练方案。只建稿不启动训练。';

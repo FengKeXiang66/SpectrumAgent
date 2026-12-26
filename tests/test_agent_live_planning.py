@@ -450,13 +450,23 @@ def test_live_step_training_and_recovery(csv_env, live_model, tmp_path):
 
 def test_live_business_plan(csv_env, live_model, tmp_path):
     from test_step_dialogue import business_plan
-    business_plan(csv_env[0], tmp_path, live_model, retry_transport=True)
+    business_plan(csv_env[0], tmp_path, live_model)
 
 
 def test_live_business_aside(csv_env, live_model, tmp_path):
     from test_step_dialogue import business_plan
-    business_plan(csv_env[0], tmp_path, live_model, retry_transport=True,
+    business_plan(csv_env[0], tmp_path, live_model,
                   aside='插个问题，简单比较交叉验证和留出法，计划保持原样。')
+
+
+def test_live_business_read_only(csv_env, live_model, tmp_path):
+    from test_step_dialogue import through_query, step_plan
+    sid, base, initial, old, send = through_query(csv_env[0], tmp_path, live_model)
+    before = step_plan.read(base.database, sid)
+    for question in ('只告诉我目前做到哪一步，别继续。', '第二步结果为什么是 2？'):
+        plan, draft, events = send(question, (2, 3, True))
+        assert plan == before and draft == initial and base.confirmation(sid, 'experiment') == old
+        assert events[-1][0] == 'done' and not events[-1][1]['step_plan']['advanced']
 
 
 def test_live_unnumbered_plan(csv_env, live_model):

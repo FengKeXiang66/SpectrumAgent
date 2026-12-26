@@ -300,7 +300,6 @@ def instructions(request, facts, inquiry):
     if SUMMARY in request.names:
         pending, running = work_items(facts)
         context.update(pending=len(pending), running=len(running), has_plan=bool(facts.plan))
-        request.add('query.session', '待办、下一步和需确认的事项用 experiments.session_summary 核实。')
     if INFERENCE in request.names:
         context.update(active_inference_draft=bool(w.inference and w.inference.active),
                        linked_inference_task=bool(w.inference_task))

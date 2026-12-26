@@ -26,14 +26,14 @@ _STATUS = dict(queued='排队中，请查看原任务卡。', running='执行中
                succeeded='任务已成功，可查询原任务结果。', completed='处理结束，请核对各项结果。',
                needs_reconciliation='结果待核对，请查看原任务，勿重复提交。', closed='方案已停用。',
                input='请补充卡片中缺少的信息。', imported='已导入，可查看原始记录。', archived='可查询归档结果。',
-               current='只处理当前已释放的步骤。', waiting='本步已结束，等待你确认进入下一步。', last='已到最后一步。',
+               current='本步尚未完成。', waiting='本步已完成，可继续下一步。', last='最后一步已完成。',
                stale='原审阅已失效。', check='请核对原记录。', review='请审阅当前修订。', confirmation='请核对原卡。',
                blocked='原卡已阻断。', entry='请核对来源。')
 _REASON = dict(
     CARD_BLOCKED='原卡已阻断，请拒绝后重新审阅。', REVIEW_STALE='原审阅已失效，请核对当前输入、方案修订及所选模型，再重新审阅。',
     REVIEW_REQUIRED='请先审阅当前方案。', REVIEW_CONSUMED='该确认已使用，请查看原任务。',
     DRAFT_CLOSED='原方案已停用，请先核对原记录。', PLAN_REPLACED='逐步计划已变化，请核对当前步骤。',
-    PLAN_WAITING='逐步计划正在等待下一步，不能提交。', PLAN_OTHER_FLOW='当前步骤未开放这项任务。',
+    PLAN_WAITING='当前计划位置不可正式提交。', PLAN_OTHER_FLOW='当前步骤未开放这项任务。',
     PLAN_REVIEW_ONLY='当前步骤只允许准备或审阅，不能执行。', PLAN_PROHIBITED='当前步骤明确禁止执行。',
     PLAN_BUSY='请先核对正在执行的任务或待审批卡。', PLAN_FINISHED='已到最后一步。',
     TASK_IN_PROGRESS='关联任务尚未结束，请查看原任务卡。', TASK_NEEDS_RECONCILIATION=_STATUS['needs_reconciliation'],
@@ -150,8 +150,6 @@ def project_actions(facts):
                 note += '重新审阅后仍需独立确认。'
             elif 'preview_retry' in active:
                 note += '可先预览可重试的范围。'
-        if state == 'waiting' and primary.phase == 'blocked':
-            note = '正在等待下一步。' + note
         if state == 'succeeded' and 'adopt' in group and group['adopt'].phase == 'domain_check':
             note += describe(group['adopt'])
         if state == 'closed' and primary.action == 'resume':
@@ -193,6 +191,8 @@ def guidance(facts, content, *, local=False, projected=()):
         current = [r for r in relevant if r['kind'] == 'entry']
     lines = []
     for r in current:
+        if not local and r['kind'] == 'step' and any(a['reason'] == 'NEXT_STEP_CONFIRMATION' for a in r['actions']):
+            continue  # The model already has the structured step position.
         label = r['label'] if local or r['kind']=='entry' else subject_label(r['domain'], r['kind'])
         if not local and r['domain'] not in covered and r['revision'] is not None and r['kind']=='draft':
             label += f" · 修订 {r['revision']}"

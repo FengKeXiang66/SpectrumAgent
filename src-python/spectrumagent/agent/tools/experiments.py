@@ -832,7 +832,7 @@ def register_experiments(registry, dialogue):
 
     registry.experiment_dialogue = dialogue
     registry.register('experiments.session_summary', NoArguments,
-                      '只读核对本会话待办、待确认项、下一步建议、运行中任务和阻断原因。已关闭草稿不属于待办。',
+                      '只读查询本会话待办、审批、运行和阻断。已关闭草稿不计待办。查询不会推进计划。',
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', ProfileSamplingQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'

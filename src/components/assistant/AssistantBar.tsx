@@ -566,7 +566,10 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
             if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
             const draftEnabled = session.canSend && (!!view||actionsEnabled&&!workflow?.stage.endsWith('_running'));
-            const visible=index!==pendingAnchor&&!['step','error','workspace','progress'].includes(entry.event);
+            const progress = entry.event==='done'||entry.event==='clarify'||entry.event==='error'
+              ? entry.data.step_plan?.note : undefined;
+            const visible=index!==pendingAnchor&&!['step','workspace','progress'].includes(entry.event)
+              && (entry.event!=='error'||!!progress);
             const historical=modeChoices.get(index);
             const choice=historical && {...historical,active:historical.active && !!entry.requestId &&
               owner?.annotation_target_request===entry.requestId};
@@ -619,6 +622,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 ? draftTitle+(inference?' · 修订 '+String(revision):card?.draft_changed===true?' · 已保存':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
+                {progress && <strong aria-label="计划进度">{progress}</strong>}
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
                   ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
                     : study ? <section className="draft-review">

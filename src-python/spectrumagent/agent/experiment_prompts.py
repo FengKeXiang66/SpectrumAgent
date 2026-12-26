@@ -163,8 +163,6 @@ def rules(request, context, facts):
         add('workspace.read_only', '本轮只读，仅查询或预检，不修改正式草稿。不可用时说明缺少清单、权限或任务占用，禁止改走其他入口。')
         _workspace(request, context, facts)
         return
-    if 'experiments.session_summary' in names:
-        add('session', '查待办、下一步和关闭状态用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:

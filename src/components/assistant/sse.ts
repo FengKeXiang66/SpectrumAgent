@@ -2,6 +2,8 @@ import type { ModelingScalarSummary } from './modeling-summary.ts';
 import type { DataIntake } from './DataIntakeCard.tsx';
 
 export type Scalars = ModelingScalarSummary;
+type StepProgress = {step:number; total:number; waiting:boolean; revision:number; advanced?:boolean;
+  draft_revision?:number|null; note?:string};
 export type PlanEventData = { blocked?: boolean; plan_id: string; steps: { seq: number; tool: string; summary: Scalars; gpu: boolean; estimate_ms: number | null }[]; reason: string };
 export type PlanDecision = { action: 'approve' } | { action: 'reject'; reason: string }
   | { action: 'skip' | 'rollback'; step_ref: number; reason: string };
@@ -9,15 +11,15 @@ export type WorkspaceEventData = { cube_id: string; gesture_ref?: string; displa
 export type AgentEvent =
   | { event: 'progress'; data: {phase:'model'|'tool';tool?:string} }
   | { event: 'step'; data: { seq: number; tool: string; status: string; result_summary: Scalars } }
-  | { event: 'clarify'; data: { question: string; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
+  | { event: 'clarify'; data: { question: string; step_plan?:StepProgress; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
   | { event: 'human_check'; data: { blocked?: boolean; check_id: string; tool: string; summary: Scalars; reason: string } }
   | { event: 'plan'; data: PlanEventData }
   | { event: 'workspace'; data: WorkspaceEventData }
   | { event: 'done'; data: { content: string; step_count: number; task_result?: string; topic?:'sam_trial'|'preprocess_trial'|'foreground_trial'|'task_query'|'task_control';
-      request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
+      step_plan?:StepProgress; request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
       annotation_task_id?:string;annotation_flow_id?:string;annotation_mode?:'per_image'|'all';annotation_member_count?:number;
       annotation_target_cube_ids?:string[]; data_intake?: DataIntake } }
-  | { event: 'error'; data: { code: string; detail: string;annotation_target_cube_ids?:string[] } };
+  | { event: 'error'; data: { code: string; detail: string;step_plan?:StepProgress;annotation_target_cube_ids?:string[] } };
 
 // Same framing as the Rust collector. No event-count cutoff: rejected calls
 // also produce step events; the forwarder's 8MiB body cap is the hard limit.

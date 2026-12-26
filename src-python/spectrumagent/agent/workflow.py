@@ -23,7 +23,7 @@ from .workflow_messages import RequestMessages, instructions, readable, request_
 
 
 def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, offer, facts,
-              context, planning, correction, inquiry=None, prior_query=None):
+              context, planning, correction, inquiry=None, prior_query=None, can_advance=False):
     from . import sam_intent
     request = RequestMessages(offer, read_only=offer.observation or bool(context and context.image_read_only))
     step = step_plan.current_request(machine.session_id)
@@ -59,7 +59,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     elif context and not offer.observation and offer.names:
         if step and step.released_input and step_plan.kind(step.record) == 'query' and observations.DRAFT in request.names:
             # Replace the normal draft advice to skip reads of known parameters.
-            request.add('draft', 'draft_get 核实草稿状态和版本，参数见同版本的 experiment_draft。')
+            request.add('draft', 'draft_get 空参核对一次版本，同版参数直接用 experiment_draft 回答。')
         context.system(request, facts.workflow)
     if request.previews:
         from .annotation_planner import instructions as planning_instructions
@@ -81,8 +81,12 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         from .conversation import reference_message
         content = reference_message(content)
     if step and step.online and step.record:
-        request.fact('steps', {'step_plan': step_plan.summary(step.record)})
-        if step.released_input:
+        if not step.released_input:
+            position = step_plan.summary(step.record)
+            request.fact('steps', {'step_plan': position})
+            if can_advance and position['next_step']:
+                request.add('steps.advance', '下一步正文已保存。用户要求继续执行时单独调用 steps.change(action="advance") 取出并办理，毋需预览或重述。只问进度直接答。')
+        else:
             from .llm import _hide_user_paths
             preamble = step.record['document'].get('preamble', '')
             extra = ('' if step.record['document'].get('source_request') == machine.tools.request_id
@@ -96,6 +100,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
                 request.add('query.step', '本步需实际调用查询工具核实后回答。')
     if 'steps' in offer.allowed:
         request.add('steps.discovery', '需等待用户同意再继续的讲解或操作，必须先用 tools.enable_kit 选择 steps 保存计划，口头约定无法续办。')
+    elif step_plan.TOOL in request.names and step and not step.record:
+        request.add('steps.create', '尚无计划。要求逐步等待时先调用 steps.change 的 create 保存，再处理第一步。讨论或引用直接回答。')
     request.extend([{'role': 'user', 'content': content}], 'input')
     if turn_id:
         for row in machine.store.turn_rounds(machine.session_id, turn_id):
@@ -793,9 +799,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
-                                    correction=correction, inquiry=inquiry, prior_query=reads.prior_summary())
+                                    correction=None if previewed else correction, inquiry=inquiry, prior_query=reads.prior_summary(),
+                                    can_advance=change and not (previewed or paragraphs or expanded_steps))
                 if previewed:
                     request.extend(preview_messages, 'feedback')
+                    if correction:
+                        request.add('correction', correction, 'feedback')
                 if image_trial.TOOL in offer.names:
                     image_trial.narrow(offered_tools, machine.tools)
                 reasons = {'observation'} if observing else set(single.context.reasons) if single else set()
@@ -863,6 +872,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if (paragraphs or expanded_steps) and selected - offer.names:
                     raise DataError('PLAN_STEP_BOUNDARY', '请先明确列表的执行范围，未执行。')
                 if step_plan.TOOL in selected:
+                    if (change and not correction_used and len(selected) > 1
+                            and selected - {step_plan.TOOL} <= observations.READS):
+                        correction_used = True
+                        correction = '计划操作与查询混在同批，整批未执行。请按用户目标重新选择，steps.change 必须单独调用。'
+                        continue
                     if not change or len(reply.tool_calls) != 1 or selected != {step_plan.TOOL}:
                         raise DataError('PLAN_STEP_BOUNDARY', '分步操作必须单独提交，未执行。')
                     call = reply.tool_calls[0]
@@ -871,7 +885,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                           previewed=previewed)
                     except DataError as error:
                         if correction_used or not (error.code in ('PLAN_TARGET_REQUIRED', 'PLAN_SCOPE_REQUIRED')
-                                                   or expanded_steps and error.code == 'INVALID_STEP_PLAN'):
+                                                   or (expanded_steps or previewed) and error.code == 'INVALID_STEP_PLAN'):
                             raise
                         correction_used = True
                         correction = error.payload.detail
@@ -1008,6 +1022,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         failed_tools = '、'.join(sorted(reads.argument_errors))
                         correction = (f'{failed_tools} 查询参数未通过校验。请根据工具定义只重试未成功的查询，'
                                       '省略无关的可选字段。成功的查询仍有效，核实前不执行写入。')
+                    elif released_scope == 'query':
+                        correction = '依据已核实的结果直接回答本步问题，省略操作和进度说明。'
+                    elif change and step_request.record and not reads.issues:
+                        correction = '本轮仅查询，计划未改。改计划或继续执行需调用 steps.change。只问情况则据实回答。'
                     else:
                         correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
                     calls = None
@@ -1088,22 +1106,24 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if (not selected and single and not (discovery_replanned or write_attempted or business_started
                         or observing or trial_only or continuation or correction_used or reads.issues
                         or single.context.image_read_only or getattr(machine.tools, 'recovery_root', None))
-                        and (reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
+                        and (released_scope == 'draft' and not step_request.draft_revision
+                             or reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
                                            'experiments.csv_training_prepare'} & offer.names
                              or ('experiments.workspace_training_prepare' in offer.names
                                  and not facts.workflow.training_document and (
                                      'inputs' in enabled_groups or any(
                                          key[0] == 'experiments.draft_get' for key in reads.answers))))):
                     discovery_replanned = True
-                    correction = ('本轮只展开了能力或核对了数据，尚无保存或执行回执。若用户要求操作且信息充分，'
+                    correction = ('本轮尚无保存或执行回执。若用户要求操作且信息充分，'
                                   '现在调用相应工具。仅查询、预览或缺少必要信息时直接回答。')
                     continue
                 model_note = '' if reserved else (reply.content or '').strip()
                 if not reply.tool_calls:
                     if not write_attempted and unsupported_reply(reply.content):
-                        if released_scope == 'answer' and not correction_used:
+                        if not correction_used and (released_scope == 'answer' or (
+                                released_scope == 'query' and reads.answers and not reads.issues)):
                             correction_used = True
-                            correction = '没有业务操作回执。请直接讲解本步内容，省略进度和确认提示。'
+                            correction = '没有写入或提交回执。请直接回答本步问题，省略进度和确认提示。'
                             continue
                         yield from conclude(note='本轮没有对应的操作回执，无法确认变更或执行结果。请核对当前状态。')
                         return

@@ -707,6 +707,7 @@ class StateMachine:
                         raise
         def stream():
             nonlocal record
+            plan_action, read_only = None, True
             receipt_only = bool(trial or query or
                                 (kwargs.get('ui_action') or {}).get('kind') in ('band_trial_apply', 'band_trial_select', 'band_validation_start'))
             # An unrelated follow-up or an ordinary chat answer is not evidence
@@ -725,6 +726,12 @@ class StateMachine:
                     return
                 if request.online and request.released_input:
                     record = request.record
+                if request.online and item[0] == 'step':
+                    from .observations import READS
+                    if item[1].get('tool') == step_plan.TOOL:
+                        plan_action = item[1]['result_summary']['action']
+                    elif item[1].get('tool') not in READS:
+                        read_only = False
                 if record and not step_plan.kind(record) and item[0] == 'step':
                     result = item[1].get('result_summary', {})
                     from .observations import READS, INFERENCE
@@ -756,8 +763,15 @@ class StateMachine:
                         needs_input=item[1].get('reply_status') == 'needs_input')
                         and step_plan.wait(self.store.database, self.session_id, record,
                                 tools=self.tools if request.online and request.released_input else None)):
-                    item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
-                                     'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
+                    record = dict(record, waiting=True)
+                    if not request.online or not step_plan.kind(record):
+                        item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
+                                         'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
+                if (request.online and step_plan.kind(record) and item[0] in ('done', 'clarify', 'error')
+                        and plan_action not in ('edit', 'preview') and item[1].get('code') != 'SESSION_SCOPE_MISMATCH'
+                        and step_plan.read(self.store.database, self.session_id) == record):
+                    snapshot = step_plan.progress(record, plan_action, request.draft_revision, read_only=read_only)
+                    item = (item[0], {**item[1], 'step_plan': snapshot})
                 yield item
         return stream()
 
