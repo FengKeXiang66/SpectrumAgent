@@ -12,7 +12,7 @@ from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only, plan_summary
 from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, SCOPES, Effect, call_is_read_only, validated_arguments
-from . import preprocess_intent as image_trial, foreground_intent as foreground
+from . import preprocess_adoption, preprocess_intent as image_trial, foreground_intent as foreground
 from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
 from .tool_context import experiment_inputs
@@ -41,6 +41,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
                     'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
+    if preprocess_adoption.APPLIED in request.names:
+        preprocess_adoption.instructions(request, machine.tools)
     if image_trial.TOOL in request.names:
         image_trial.instructions(request, machine.tools, facts)
     if sam_intent.TOOL in request.names:
@@ -134,13 +136,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 yield from respond(machine,content)
                 machine.state = State.DONE
                 return
-        elif getattr(machine.tools, 'adoption_turn', False) or image_trial.relevant(content, machine.tools):
+        elif image_trial.relevant(content, machine.tools):
             requested_read = image_trial.TOOL
-            if getattr(machine.tools, 'adoption_control', None):
-                from .preprocess_adoption import respond
-                yield from respond(machine, content)
-                machine.state = State.DONE
-                return
         elif sam_intent.relevant(content, machine.tools):
             requested_read = sam_intent.TOOL
         elif band_validation.relevant(content, machine.tools):
@@ -169,6 +166,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return ToolOffer(tools, (), blocked=single.context.blocked if single else (),
                              only=only if trial_only else observations.READS,
                              observation=True)
+        if not preprocess_adoption.available(machine.tools):
+            options_blocked = {preprocess_adoption.APPLIED}
+        else:
+            options_blocked = set()
         active = workbench.context_kits(state) | enabled_kits
         if followup_kit:
             active.add(followup_kit)
@@ -185,12 +186,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             if planning.sam_transfer:
                 return ToolOffer(tools, (), only={'automatic.plan'}, **options)
         if not single:
-            offer = ToolOffer(tools, active, **options)
+            offer = ToolOffer(tools, active, blocked=options_blocked, **options)
             offer.names.update(offer.eligible & observations.READS)
             return offer
         context = single.context
         only = IMAGE_READS if context.image_read_only else None
-        blocked = context.blocked
+        blocked = context.blocked | options_blocked
         if reads.answers or reads.issues:
             blocked = blocked | {'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'}
         groups = enabled_groups | context.groups
@@ -221,6 +222,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     and any(type(result.get(key)) is int and result[key] > 0
                             for result in reads.cache.values() for key in ('saved', 'annotated_count'))):
                 offer.names.add('experiments.sampling_draft')
+        if preprocess_adoption.APPLIED in offer.eligible:
+            offer.names.update(offer.eligible & {preprocess_adoption.APPLIED, image_trial.TOOL})
         return offer
 
     def expand(target):
@@ -245,7 +248,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             checkpoint(machine,'acting')
         business_started |= call['name'] != ENABLE_KIT and not query and call['name'] not in DISCOVERY_READS
         token = experiment_inputs.set(single.context if single and not observing and not query else None)
-        band_token = band_request.set(machine.tools if trial_only else None)
+        band_token = band_request.set(machine.tools if trial_only or call['name'] == preprocess_adoption.APPLIED else None)
         read_token = observation_request.set((machine, query) if query else None)
         plan_token = annotation_request.set(planning if call['name'] in PLANNING else None)
         try:
@@ -930,6 +933,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 require_agent_access(call.name for call in reply.tool_calls)
                 if planning and planning.sam_transfer and (selected != {'automatic.plan'} or len(reply.tool_calls)!=1):
                     raise DataError('OPERATION_NOT_AUTHORIZED','请单独指定要带入的 SAM 方案与范围。本轮未提交。')
+                if preprocess_adoption.APPLIED in selected and (
+                        len(reply.tool_calls) != 1 or observing or continuation or write_attempted or business_started
+                        or content != machine.tools.annotation_original):
+                    observations.deny('mixed')
                 selected_plan = selected & PLANNING
                 if trial_only and trial_correction is None and requested_read == image_trial.TOOL and selected == {image_trial.CATALOG}:
                     requested_read = image_trial.CATALOG
@@ -1379,6 +1386,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 step, error = execute(call, binding=binding)
                 if effect.writes and not (error and error.code in REVISION_CONFLICTS):
                     write_attempted = True
+                if call['name'] == preprocess_adoption.APPLIED:
+                    yield machine._step_event(step)
+                    result = json.loads(step['result_summary'])
+                    answer = error.payload.detail if error else result['local_answer']
+                    yield from finish_query(answer, 'needs_input' if error else 'observed', 'adoption')
+                    return
                 if trial_only:
                     result = json.loads(step['result_summary'])
                     yield machine._step_event(step)

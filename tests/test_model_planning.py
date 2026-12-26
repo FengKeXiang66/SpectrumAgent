@@ -289,7 +289,7 @@ def test_interrupted_model_read_restores_the_recorded_call(application, owner, m
     resumed = ScriptedModel(end())
     events = list(stream(application, owner, {'recover_request_id': original}, resumed, str(uuid4())))
     assert steps(events) == ['tasks.observe'], events
-    assert offered(resumed) <= observations.READS and events[-1][0] == 'done'
+    assert len(resumed.requests) == 1 and offered(resumed) <= observations.READS and events[-1][0] == 'done'
 
 
 def test_model_timeout_does_not_reinterpret_request(application, owner):

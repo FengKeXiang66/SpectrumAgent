@@ -39,8 +39,6 @@ def relevant(text, tools=None):
     from .preprocessing_editor import PREFIX
     if not text or text.startswith(PREFIX):
         return False
-    if getattr(tools, 'adoption_turn', False):
-        return True
     domain = source_hint(text)
     if OTHER.search(text) and not (domain and DOMAIN.search(text) and ACTION.search(text)):
         return False
@@ -102,8 +100,6 @@ def instructions(request, tools, facts):
     prior_catalog = previous(tools,CATALOG)
     # Show every adapter in scope. Adjacent results are context, not a source selection.
     domain = 'image' if tools.work or not tools.experiment_dialogue else None
-    from .preprocess_adoption import instructions as adoption_instructions
-    domain = adoption_instructions(request, tools, domain)
     if not hasattr(tools, 'preview_focus'):
         tools.preview_focus = {s:entry and entry['group'] for s in ('image','training','table')
                                for entry in [cache.latest(tools, source=s)]}
@@ -128,11 +124,11 @@ def instructions(request, tools, facts):
     if domain != 'image':
         request.add('recipe.preview.spectra',
             'preprocess.preview 仅试算。实验草稿 source=training（含 CSV 训练），独立项目开发表 source=table，原生 CSV 建模冻结计划 native 只解释限制。'
-            '算子能力与参数查 preprocess.operators，adapter 分别 experiments.pipeline、csv.preprocess。仅试算用 compare，plans 每项 changes=[] 继承完整原链，或只传用户修改，按一基 step 区分同名。'
+            '算子能力与参数查 preprocess.operators，adapter 分别 experiments.pipeline、csv.preprocess。仅新方案用 compare，必填 plans，每项 changes=[] 继承完整原链，或只传用户修改，按一基 step 区分同名。'
             '例如训练第二个改 13 用 source=training mode=revise plan=B changes=[{"op":"savgol","window":13}]。SG 为 savgol，平滑 derivative=0，delta_nm 自动核实。'
             '表名 table 用原文或明确项目清单编号，裁剪 crop.range，重采样 resample.target 或 grid_nm=[起,止,间隔] 及 method。不要猜补或跳步。candidate=true 只指明确活动训练候选。prefix 仅明确只计算前缀。'
             '续改、纠错 correct、回看 inspect 必须同来源。参数解释 show=parameters，拟合和测试侧追问 fit，分组 details，曲线 curves，指定中间步 view_step，局部查看 nm。'
-            '偏好只 inspect，选定采用用 prepare。多对象、步骤或追加位置不清用 clarify，只问一句。')
+            '回看仅传 mode=inspect、source、plan，核对差异用 prepare。多对象、步骤或追加位置不清用 clarify，只问一句。')
         focus = domain or adjacent
         if focus and focus != 'image':
             current = cache.latest(tools, source=focus)
@@ -154,7 +150,7 @@ def instructions(request, tools, facts):
         '每项继承完整链，仅传用户明确的值，缺失值省略，禁止补猜或代改。polyorder 多项式阶，order 求导阶，step 从1起。'
         '改第二个窗口只传 {"mode":"revise","plan":"B","changes":[{"op":"sg_smooth","window":13}]}。'
         '上轮错误用 correct，只传 issue_field 所指方案、步骤和用户补充项。若有 ambiguous_op 则只提交 op 与 step。PCA、MNF、ICA 仅查算子。'
-        '回看、偏好只 inspect，选定采用用 prepare。show 默认 summary，曲线 curves，明细 details，参数 parameters，改动小 closest。局部 nm=[700,850]。'
+        '回看、回看仅传 mode=inspect、source、plan，核对差异用 prepare。show 默认 summary，曲线 curves，明细 details，参数 parameters，改动小 closest。局部 nm=[700,850]。'
         '跨领域或不确定字母用 clarify，禁止推断精度、最优或真实信号损失。')
     request.fact('recipe.preview.facts', dict(image_trial=dict(
         current_image=bool((tools.annotation_workspace or {}).get('cube_id')),
@@ -181,10 +177,6 @@ def validate(text, arguments, tools):
     mode = arguments['mode']
     if mode == 'clarify':
         return
-    if mode == 'prepare':
-        from .preprocess_adoption import validate_selection
-        validate_selection(tools, text, arguments)
-        return
     source = arguments.get('source', 'image')
     if source != 'image' and (tools.work or not getattr(tools, 'preview_sources', None)):
         raise DataError('OPERATION_NOT_AUTHORIZED', '请在对应项目的全局会话核对来源。')
@@ -202,6 +194,9 @@ def block_rejected(tools,calls):
             continue
         if not isinstance(raw,dict) or raw.get('mode') not in ('compare','revise','correct'):
             continue
+        # A malformed read with no proposal cannot supersede a displayed group.
+        if raw.get('mode') == 'compare' and raw.keys() <= {'source', 'mode', 'show', 'plan', 'nm', 'view_step'}:
+            continue
         source = raw.get('source') or getattr(tools,'preview_domain',None) or 'image'
         if source in ('training','table','image'):
             if entry := tools.service.preprocess_trials.latest(tools,source=source):
@@ -211,17 +206,34 @@ def block_rejected(tools,calls):
 def narrow(offered, tools):
     """Project one adapter's public request model. The registry still validates the full contract."""
     source = getattr(tools, 'preview_domain', None)
-    if not source:
-        return
     from copy import deepcopy
     from spectrumagent.preprocess.spectral_preview import TRAIN
     from spectrumagent.csv_preprocessing.models import MODELS
     for i, item in enumerate(offered):
+        if item['function']['name'] == 'preprocess.adoption':
+            from .preprocess_adoption import available
+            groups = {key: entry['group'] for key, entry in available(tools).items()}
+            if groups:
+                offered[i] = deepcopy(item)
+                props = offered[i]['function']['parameters']['properties']
+                props['group']['enum'] = list(groups.values())
+                props['source']['enum'] = list(groups)
+            continue
         if item['function']['name'] != TOOL:
             continue
         offered[i] = deepcopy(item)
         fn = offered[i]['function']
         image, spectral = fn['parameters']['anyOf']
+        if not source:
+            # Make the common discriminator visible even to providers that
+            # cannot infer the top-level properties of a union.
+            fn['parameters'].update(type='object', properties={
+                'mode': spectral['properties']['mode'],
+                'source': dict(type='string', enum=['training','table','native'], description='影像省略'),
+                'plan': dict(type='string', enum=['A','B','C']),
+            }, required=['mode'])
+            fn['description'] += ' 回看已有候选只传 mode=inspect、plan 和原 source，不传 plans 或 group。'
+            continue
         if source == 'image':
             fn['parameters'] = image
             continue

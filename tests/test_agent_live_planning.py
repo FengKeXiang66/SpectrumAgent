@@ -45,6 +45,12 @@ def live_model(csv_env, monkeypatch, call_budget, request):
                         FROM llm_call WHERE id=?""", (self.last_audit_id,)).fetchone()
                 usage = dict(zip(('status','http','input','output','total','error','ms'), row or [None]*7))
                 usage.update(case=request.node.name, tools=[c.name for c in reply.tool_calls] if reply else [])
+                if reply and request.node.name == 'test_live_preprocess_choice':
+                    for call in reply.tool_calls:
+                        values = json.loads(call.arguments_json)
+                        if call.name.startswith('preprocess.'):
+                            print('trial_params', {k:v for k,v in values.items() if k in
+                                  ('mode','source','plan','show','scope','step','fields','revision')},flush=True)
                 print('provider_usage', json.dumps(usage), flush=True)
                 if usage['http'] in (401, 402, 403, 429):
                     call_budget['remaining'] = 0
@@ -326,3 +332,21 @@ def test_live_read_and_edit(training, live_model):
     assert after['revision'] == before['revision'] + 1 and not base.tasks.latest(owner)
     sg, = after['document']['preprocessing']
     assert (sg['op'], sg['window'], sg['polyorder'], sg['derivative']) == ('savgol', 7, 2, 0)
+
+
+def test_live_preprocess_choice(csv_env, tmp_path, live_model):
+    from test_preprocess_adoption import training
+    from test_model_planning import run
+    app, owner, base, record, _ = training(csv_env, tmp_path)
+    for text in ('先看 B 的效果', '他说用 B，我还没决定', '别应用，讲讲区别', '好', '用 B 的窗口，阶数别动'):
+        events = run(app, owner, text, live_model)
+        current = base._read(owner)
+        print('choice_result', text, steps(events), current['revision'], current['document']['preprocessing'], flush=True)
+        assert events[-1][0] != 'error', events[-1]
+        assert not base.tasks.latest(owner) and not base.study.latest(owner)
+        if text != '用 B 的窗口，阶数别动':
+            assert current == record
+    assert 'preprocess.adoption' in steps(events)
+    record['document']['preprocessing'][0]['window'] = 7
+    assert current['document'] == record['document'] and current['revision'] == 3
+    assert not current['review_turn']

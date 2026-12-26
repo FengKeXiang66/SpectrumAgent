@@ -206,6 +206,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("workspace.save_annotation", "cube", "guide", ("annotation",)),
 
     # preprocess_recipe
+    ToolPolicy("preprocess.adoption", "nested", "write", ("preprocess_recipe",), arguments="patch"),
     ToolPolicy("preprocess.preview", "nested", "read", ("preprocess_recipe",), arguments="patch"),
     ToolPolicy("preprocess.draft_get", "public", "draft", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),

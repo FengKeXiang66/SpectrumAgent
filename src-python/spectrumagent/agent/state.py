@@ -555,12 +555,11 @@ class StateMachine:
             if isinstance(task_read,Command):
                 from .task_control import pin
                 task_read = pin(self,original,task_read)
-            from . import preprocess_adoption
             from . import foreground_intent
             foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
-                foreground_intent.admit(self, original) or not online and foreground_intent.relevant(original, self.tools))
+                foreground_intent.bound_control(self, original) if online else
+                foreground_intent.admit(self, original) or foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
-            adoption = not edit_reply and not task_read and not foreground and preprocess_adoption.admit(self, original)
             from . import automatic_dialogue as automatic
             from .annotation_dialogue import LOCK as annotation_lock
             with annotation_lock:
@@ -571,16 +570,16 @@ class StateMachine:
                         and not (dialogue and dialogue.inference.service.has_active(self.session_id))
                         and text in ('停下','停下来','先停下','先停下来','停止','停止当前任务','停一下','停止这个任务')):
                     auto_control = ('automatic','stop',state.control[1],False)
-            if adoption or foreground:
+            if foreground:
                 auto_control = pending_auto = None
             if auto_control and auto_control[1] not in ('stop','cancel') and busy:
                 return _choose_card(note='另有待办或运行中的任务，请先核对要处理的对象。')
-            if pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
+            if not online and pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
                 return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
                     task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
             approve = _APPROVE.fullmatch(text)
             from .band_trials import restricted
-            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
+            if not online and not foreground and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
                 from .band_eligibility import previous
                 if previous(self.tools, 'preprocess.preview'):
                     self.store.preflight(self.session_id)
@@ -590,12 +589,12 @@ class StateMachine:
                     self.store.preflight(self.session_id)
                     return iter([('clarify', dict(topic='sam_trial', request_status='finished', reply_status='needs_input',
                         task_result='needs_input', question='本轮 SAM 仅供试算。若要继续，请指定字母和要改的数值。'))])
-            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and restricted(text, self):
+            if not online and not foreground and text in ('好', '好的', '可以', '就这样') and restricted(text, self):
                 self.store.preflight(self.session_id)
                 return iter([('clarify', dict(topic='band_trial', request_status='finished',
                     reply_status='needs_input', task_result='needs_input',
                     question='草稿未变。验证请在准备卡核对声明并点击“开始开发验证”。应用请在原对比卡点击“应用到当前草稿”。'))])
-            if (not task_read and not foreground and not adoption and not auto_control and (approve or _REJECT.fullmatch(text))
+            if (not online and not task_read and not foreground and not auto_control and (approve or _REJECT.fullmatch(text))
                     and all(v is None for k, v in kwargs.items() if k not in ('content', 'workspace'))):
                 self.store.preflight(self.session_id)
                 try:
@@ -634,7 +633,7 @@ class StateMachine:
             from .preprocess_intent import relevant as image_read
             # Only a bound trial control or offline fallback can preselect a tool.
             local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
-            image = foreground or adoption or local_trial and image_read(original, self.tools)
+            image = foreground or local_trial and image_read(original, self.tools)
             transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
             eligibility = local_trial and not sam and not transfer and relevant(original, self)

@@ -365,8 +365,8 @@ class SessionHistory:
                 with self.lock:
                     self.controls.pop((sid, request), None)
                 return iter([(event, payload)])
-            from .request_recovery import continuation, respond, checkpoint
-            restore = continuation(body)
+            from .request_recovery import respond, checkpoint
+            restore = 'recover_request_id' in body
             if 'recover_request_id' in body:
                 kind,shown = 'decision', {'recover_request_id':body['recover_request_id']}
             elif 'ui_action' in body:
@@ -377,13 +377,6 @@ class SessionHistory:
             else:
                 kind = 'decision'
                 shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
-            if restore:
-                with connect_database(self.database) as db:
-                    root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
-                                      (sid,request)).fetchone()[0]
-                restore = root != request
-                if restore:
-                    shown['recover_request_id'] = root
             # Persist admission before the first generator advance: disconnects
             # during setup must not erase the user's interrupted instruction.
             self.append(sid,kind,shown,request,request+':input')
@@ -459,9 +452,6 @@ class SessionHistory:
                         trial = getattr(machine.tools, 'pending_preprocess', None)
                         if trial and (answered or 'outputs' not in trial):
                             self.service.preprocess_trials.publish(machine.tools, preprocess_group)
-                    if complete and not failed and preprocess_group and answered and not control.cancelled.is_set():
-                        from .preprocess_adoption import publish
-                        publish(machine.tools)
         iterator=stream()
         outer=self
         class LeasedStream:

@@ -140,3 +140,47 @@ def test_interrupted_plan_recovers_in_fresh_process(csv_env, tmp_path):
                     '_reopen_interrupted_plan; _reopen_interrupted_plan(*sys.argv[1:])',
                     str(app.state.experiments.paths.root), owner, rid, table], cwd=root, env=env, check=True, timeout=120)
     assert base._read(owner) == saved and not base.tasks.latest(owner)
+
+
+def test_interrupted_goal_uses_fresh_request_and_local_recovery(csv_env, tmp_path):
+    from backend.database import connect_database
+    from test_model_planning import stream, end
+    app, _, caller = csv_env
+    owner = caller.session_id
+    base = app.state.agent_tools.experiment_dialogue
+    table = publish(csv_env, tmp_path)
+    actions(app, owner, ui_action=dict(kind='csv_start_training', table_id=table))
+
+    def snapshot():
+        with connect_database(base.database) as db:
+            return (base._read(owner,db), base.confirmations(owner,db),
+                    db.execute("SELECT count(*) FROM preprocess_adoption WHERE session_id=?", (owner,)).fetchone(),
+                    base.tasks.latest(owner), base.study.latest(owner))
+
+    before = snapshot()
+    for text in ('接着做', '把刚才没做完的部分接下去做吧', '不继续，告诉我到哪了'):
+        history, failed = failed_request(app, owner, '把测试集留出数量改成每类两个')
+        model = ScriptedModel(end())
+        rid = str(uuid4())
+        events = list(stream(app, owner, dict(content=text), model, rid))
+        assert len(model.requests) == 1 and events[-1][0] == 'done'
+        messages = model.requests[0][0]
+        assert text == messages[-1]['content'] and 'prior_request_status' in str(messages)
+        assert '每类两个' in str(messages) and str(tmp_path) not in str(messages)
+        with connect_database(base.database) as db:
+            assert db.execute('SELECT root FROM agent_request_progress WHERE request_id=?',(rid,)).fetchone() == (rid,)
+        assert snapshot() == before
+        local = ScriptedModel()
+        assert recover(app,history,owner,failed,local)[-1][0] == 'done'
+        assert not local.requests and snapshot() == before
+    failed_request(app,owner,'把测试集留出数量改成每类两个')
+    rid = str(uuid4())
+    body = dict(content='照刚才说的划分吧，保留其他设置')
+    model = ScriptedModel(tool('experiments.csv_split', {'test_tail_per_class': 2}))
+    events = list(stream(app,owner,body,model,rid))
+    assert sum(k=='step' and v['tool']=='experiments.csv_split' and v['status']=='ok' for k,v in events)==1
+    saved = snapshot()
+    assert saved[0]['revision']==before[0]['revision']+1 and not any(saved[-2:])
+    assert saved[0]['document']['csv_selection']['split_counts']=={'train':44,'test':4}
+    list(stream(app,owner,body,ScriptedModel(),rid))
+    assert snapshot()==saved

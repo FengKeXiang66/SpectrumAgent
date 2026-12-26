@@ -7,7 +7,9 @@ from spectrumagent.experiments import inference_dialogue as legacy
 from .band_eligibility import previous
 from .foreground_trials import TOOL
 from .context import ordinal
-from .preprocess_adoption import SHORT, STATUS, adjacent
+from .preprocess_adoption import adjacent
+STATUS = re.compile(r'生效了|写入了吗|写进去了吗|写好了吗|采用了吗|断[线流]|读回|当前设置|现在的设置|刚才写[了的]|采用结果|写入结果|现在什么设置')
+SHORT = {'好','好的','确认','可以','同意','行','就这样','是','是的','继续','确定','可以了'}
 from .sam_snapshot import reading
 
 ITEM = r'(?:这套|这组|这个|刚才的?|该|当前的?)?(?:前景)?(?:参数|设置|配置|方案|改动|它|[ABC](?:方案|的参数)?|第[一二三123]个(?:方案)?)?'
@@ -62,6 +64,25 @@ def pending_review(tools):
         return False
     entry = cache.latest(tools)
     return bool(entry and entry.get('selection') and entry['row']==tools.experiment_dialogue.inference.read(tools.session_id))
+
+
+def bound_control(machine, original):
+    """Online only a published, adjacent confirmation can grant a write."""
+    from time import monotonic
+    tools = machine.tools
+    tools.foreground_control = tools.foreground_choice = None
+    if not getattr(tools, 'request_id', None) or tools.work or not pending_review(tools):
+        return False
+    choice = tools.service.foreground_trials.latest(tools)['selection']
+    with reading(tools) as db:
+        if choice['request'] != adjacent(db, tools) or monotonic() >= choice['expires']:
+            return False
+    tools.foreground_choice = choice
+    if CANCEL_PICK.fullmatch(original.strip()):
+        tools.foreground_control = 'cancel'
+    elif consent(original) and not references(original, tools.service.foreground_trials.latest(tools)) - {choice['plan']}:
+        tools.foreground_control = 'confirm' if consent(original, choice['zero']) else 'repeat'
+    return bool(tools.foreground_control)
 
 
 def admit(machine,original):

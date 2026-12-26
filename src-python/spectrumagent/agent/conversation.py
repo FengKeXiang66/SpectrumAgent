@@ -320,8 +320,8 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 groups.append(exchange)
                 group = []
             if identity != key and status in {'failed', 'interrupted'}:
-                note = {'role': 'system', 'content': _json({'prior_request_status': status,
-                    'execution_policy': '该请求未完整结束；已完成操作保留，未知结果须先查询，不得自动重复写操作。'})}
+                from .request_recovery import interrupted_facts
+                note = {'role':'system', 'content':_json(interrupted_facts(db, session_id, request, status))}
                 group.append(note)
                 size += len(_json(note))
             key = identity

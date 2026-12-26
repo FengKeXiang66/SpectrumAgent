@@ -1,7 +1,6 @@
 """Resume from the original lease and immutable receipts, never from a replayed instruction."""
 from contextlib import nullcontext
 import json
-import re
 
 from backend.database import connect_database
 from spectrumagent import projects
@@ -9,12 +8,6 @@ from spectrumagent.data import DataError
 from . import observations, route_trace, step_plan
 from .task_index import reading
 from .state import _failure, _rows
-
-
-def continuation(body):
-    return 'recover_request_id' in body or ('operator_prompt' not in body and bool(re.fullmatch(
-        r'(?:刚才|刚刚|上次)?(?:断了|断线了?|断流了?|中断了?)?[，, ]*(?:请)?(?:接着做|继续未完成的部分|核对并继续未完成|继续刚才的请求|继续做)',
-        body.get('content','').strip(' 。！!'))))
 
 
 def scope_hash(db,sid,service):
@@ -27,32 +20,31 @@ def scope_hash(db,sid,service):
 
 def admit(db,sid,rid,body,service):
     root = rid
-    if continuation(body):
-        target = body.get('recover_request_id')
-        if target:
-            prior = db.execute("""SELECT COALESCE(p.root,r.request_id) FROM agent_session_request r
-                LEFT JOIN agent_request_progress p USING(session_id,request_id)
-                WHERE r.session_id=? AND r.request_id=? AND r.request_id<>? AND r.status<>'running'""",
-                (sid,target,rid)).fetchone()
-            if not prior:
-                raise _failure('REQUEST_NOT_FOUND','请在原会话核对请求。',404)
-            root = prior[0]
-        else:
-            candidates = db.execute("""SELECT DISTINCT COALESCE(p.root,r.request_id)
-                FROM agent_session_request r LEFT JOIN agent_request_progress p USING(session_id,request_id)
-                WHERE r.session_id=? AND r.status IN ('failed','interrupted')
-                AND NOT EXISTS(SELECT 1 FROM agent_request_progress z JOIN agent_session_request a USING(session_id,request_id)
-                    WHERE z.session_id=r.session_id AND z.root=COALESCE(p.root,r.request_id)
-                    AND z.request_id<>z.root AND a.status='completed') LIMIT 2""",(sid,)).fetchall()
-            # Do not resume an unrelated failure over a newer dialogue.
-            last = db.execute("""SELECT COALESCE(p.root,r.request_id),r.status
-                FROM agent_session_request r LEFT JOIN agent_request_progress p USING(session_id,request_id)
-                WHERE r.session_id=? AND r.request_id<>? ORDER BY r.rowid DESC LIMIT 1""",
-                (sid,rid)).fetchone()
-            if len(candidates)==1 and last and last[0]==candidates[0][0] and last[1] in ('failed','interrupted'):
-                root = candidates[0][0]
+    if 'recover_request_id' in body:
+        prior = db.execute("""SELECT COALESCE(p.root,r.request_id) FROM agent_session_request r
+            LEFT JOIN agent_request_progress p USING(session_id,request_id)
+            WHERE r.session_id=? AND r.request_id=? AND r.request_id<>? AND r.status<>'running'""",
+            (sid,body['recover_request_id'],rid)).fetchone()
+        if not prior:
+            raise _failure('REQUEST_NOT_FOUND','请在原会话核对请求。',404)
+        root = prior[0]
     db.execute('INSERT INTO agent_request_progress(session_id,request_id,root,scope_hash) VALUES(?,?,?,?)',
                (sid,rid,root,scope_hash(db,sid,service)))
+
+
+def interrupted_facts(db, sid, request, status):
+    row = db.execute('''SELECT p.phase,p.stopped,p.revision,a.source,a.revision
+        FROM agent_request_progress p LEFT JOIN preprocess_adoption a USING(session_id,request_id)
+        WHERE p.session_id=? AND p.request_id=?''', (sid,request)).fetchone()
+    facts = dict(prior_request_status=status, execution_policy='已完成操作保留，未知结果先查回执，停止后不续办。历史请求不授予执行权限。')
+    if row:
+        phase, stopped, revision, source, adopted = row
+        facts.update(phase=phase, stopped=bool(stopped))
+        if adopted is not None or revision is not None:
+            facts['verified_draft'] = dict(source=source or 'training', revision=adopted or revision)
+        elif phase in ('acting','dispatch','sampling'):
+            facts['write_status'] = 'unknown'
+    return facts
 
 
 def checkpoint(machine,phase,*,stamp=None,row=None,bindings=None,facts=None):
@@ -199,7 +191,6 @@ def restore(machine,history):
     from .session_facts import machine_facts
     from .task_query import read
     from .workflow import generate
-    from .router import inquiry
     sid,tools = machine.session_id,machine.tools
     with reading(tools) as (db,project):
         root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
@@ -272,19 +263,9 @@ def restore(machine,history):
             tools.annotation_original = content
             with reading(tools) as (db,_):
                 request = step_plan.StepRequest(sid,plan,control=tools.control,project=project,desktop=desktop(db),scope=scope(db,sid))
-            release = original['phase']=='checked' and mode=='prepare' and not plan
-            yield from bound_stream(project,handoff(machine,content,mode,recovery=not release),request)
+            yield from bound_stream(project,handoff(machine,content,mode,recovery=True),request)
             return
         if original['phase'] in ('reading','admitted','planning') and not plan:
-            primary = inquiry(content,machine)
-            if isinstance(primary,observations.Inquiry) and not (primary.previous or primary.ordinal or primary.basis=='request'):
-                tools.annotation_original = content
-                machine.store.preflight(sid)
-                yield from generate(machine,content=content,inquiry=primary,read_only=True)
-                return
-            # No tool call was dispatched (acting is checkpointed before any call),
-            # but a read-only replay cannot carry out an edit or a follow-up answer.
-            # Report the failure instead of replacing the request with a summary.
             yield done('原请求未执行：模型请求失败或中断，草稿、任务和确认均未改变。请重新发送刚才的要求。',ask=True)
             return
     # Old leases may have durable task/adoption receipts without a linked step.

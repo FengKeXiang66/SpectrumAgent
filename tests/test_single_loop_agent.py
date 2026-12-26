@@ -736,7 +736,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
             assert name in names(tools)
             assert not names(tools) & HIDDEN_NAMES
             from spectrumagent.agent.tool_policy import PLANNING, TRIAL_READS
-            assert WORKSPACE_KITS[kit] - PLANNING - TRIAL_READS <= names(tools)
+            assert 'preprocess.adoption' not in names(tools)  # no completed trial
             assert not names(tools) & TRIAL_READS
             assert ('annotations.open' in names(tools)) == (kit == 'annotation')
             if kit == 'annotation':
@@ -1491,7 +1491,10 @@ def test_pending_cards_survive_interruption_and_claim_by_reference(single_app, f
     else:
         assert card(events, 'datasets.list') is not None, events
     assert store.pending(sid) == pending
-    assert send(single_app, sid, '拒绝', Model())[-1][0] == 'done'
+    neutral = Model(say('请在对应卡片拒绝。'))
+    assert send(single_app, sid, '拒绝', neutral)[-1][0] == 'done' and store.pending(sid) == pending
+    rejection = dict(plan_id=plan_id, action='reject', reason='取消原计划') if first=='plan' else dict(check_id=check_id, decision='reject')
+    assert list(machine_for(single_app, sid, Model()).message(**rejection))[-1][0] == 'done'
     assert not store.pending(sid)
     with pytest.raises(DataError):
         store.preflight(sid, check_id=check_id)

@@ -191,7 +191,7 @@ def training_edit(db, tools, meta, entry, letter):
         final = training_steps([s.model_dump(mode='json') for s in config.preprocessing])
         require(final[:len(effective)] == effective and len(final)==len(chain))
         if getattr(config.model,'kind','') in ('plsda','plsr'):
-            width = entry['stages'][letter][-1][0].shape[1]
+            width = entry.get('width') or entry['stages'][letter][-1][0].shape[1]
             require(config.model.n_components <= width,'原模型潜变量超过处理后维数，请核对全链。')
     except preview.Invalid:
         raise

@@ -7,6 +7,31 @@ from . import ToolInput
 from ..tool_context import band_request, owner_session
 
 TOOL = 'preprocess.preview'
+ADOPT = 'preprocess.adoption'
+
+
+class Adopt(ToolInput):
+    source: Literal['training', 'image', 'table']
+    group: str = Field(min_length=36, max_length=36, description='preprocess_candidates 中对应来源的 group')
+    plan: Literal['A', 'B', 'C']
+    revision: int = Field(ge=0, description='试算目标修订，0 表示新草稿')
+    scope: Literal['all', 'fields']
+    step: int | None = Field(None, ge=1, le=12, description='局部采纳的原步骤，从 1 起')
+    fields: list[Literal['window','polyorder','derivative','order','mode','delta_nm','ddof','epsilon',
+                         'n_components','method','zero_std','clip']] | None = Field(None, min_length=1)
+    output_name: str | None = Field(None, min_length=1, max_length=100)
+
+    @model_validator(mode='after')
+    def validate_scope(self):
+        if self.scope == 'fields':
+            if not self.revision or not self.step or not self.fields or len(set(self.fields)) != len(self.fields):
+                raise ValueError('局部采纳请明确已有步骤和参数名')
+        elif self.step is not None or self.fields is not None:
+            raise ValueError('整体采纳不能夹带局部字段')
+        name = self.output_name
+        if name is not None and (self.source != 'table' or not name.strip() or any(c in name for c in '/\\:\r\n')):
+            raise ValueError('仅独立表可指定有效输出名')
+        return self
 
 
 class Change(ToolInput):
@@ -130,7 +155,10 @@ class SpectralTrial(ToolInput):
         return self
 
 
-TOOLS = {TOOL: (ImageTrial | SpectralTrial, '只读配对试算。单图沿用原参数，实验训练草稿用 source=training，独立开发 CSV 用 table，原生建模冻结计划用 native 核对限制。prepare 只核对选项和草稿差异，不写入、不执行。')}
+TOOLS = {
+    ADOPT: (Adopt, '仅明确采纳已展示的预处理候选时直接保存草稿。全部差异用 all，仅取部分参数用 fields、step 和字段名列表。'
+            '新建独立表配置需用户指定输出名。询问、转述、否定、含糊短答不采纳。不会启动任务。'),
+    TOOL: (ImageTrial | SpectralTrial, '只读配对试算。单图沿用原参数，实验训练草稿用 source=training，独立开发 CSV 用 table，原生建模冻结计划用 native 核对限制。prepare 只核对选项和草稿差异，不写入、不执行。')}
 
 
 def run(args):
@@ -138,4 +166,7 @@ def run(args):
     tools = band_request.get()
     if not tools or tools.session_id != owner_session.get():
         raise DataError('SESSION_SCOPE_MISMATCH', '请在原会话核对来源。')
+    if isinstance(args, Adopt):
+        from ..preprocess_adoption import adopt
+        return adopt(tools, args)
     return execute(tools, args)

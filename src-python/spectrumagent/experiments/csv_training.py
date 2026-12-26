@@ -147,10 +147,10 @@ def _selection(dialogue, data, kind, labels, groups):
                 total_rows=len(labels), class_counts=dict(Counter(labels)), groups=rows)
 
 
-def _archive_spec(ref, kind):
+def _archive_spec(ref, kind, spectrum=None):
     return dict(kind='npz', source_refs=[ref], spectra_key='X', labels_key='y', wavelengths_key='wavelengths_nm',
                 groups_key='groups' if kind != 'row' else None, csv_group_kind=kind, input_stage='spectra',
-                neighborhood=1, evaluation_unit='spectrum')
+                neighborhood=1, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
 
 
 def _freeze(dialogue, document, axis, splits, manifest):
@@ -161,10 +161,9 @@ def _freeze(dialogue, document, axis, splits, manifest):
         path = root/(role+'.npz')
         save_arrays(path, X=X, y=y, wavelengths_nm=axis, **({'groups': groups} if groups is not None else {}))
         ref = 'S'+str(len(sources)+1)
-        document[role] = _archive_spec(ref, document['csv_selection']['group_kind'] if groups is not None else 'row')
         source = manifest.get('test_source', manifest) if role == 'test' else manifest
-        if source.get('spectrum'):
-            document[role]['spectrum'] = source['spectrum']
+        kind = document['csv_selection']['group_kind'] if groups is not None else 'row'
+        document[role] = _archive_spec(ref, kind, source.get('spectrum'))
         sources[ref] = str(path.resolve())
         fingerprints[role] = dict(ref=ref, sha256=sha256(path), snapshot=file_snapshot(path))
     document['axis'] = dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm')
