@@ -27,6 +27,8 @@ class StepRequest:
     desktop: str | None = None
     scope: tuple | None = None
     inference_review: tuple | None = field(default=None, repr=False)
+    released_input: str | None = field(default=None, repr=False)
+    draft_revision: int | None = None
 
     @contextmanager
     def bind(self):
@@ -71,7 +73,7 @@ def read_in(db, sid):
     return dict(document=json.loads(row[0]), step=row[1], waiting=bool(row[2]), revision=row[3]) if row else None
 
 
-def prepare(database, sid, content, busy=False):
+def prepare(database, sid, content, busy=False, *, request_id=None):
     if content is None:
         return content, read(database, sid)
     markers = list(MARKER.finditer(content))
@@ -81,7 +83,7 @@ def prepare(database, sid, content, busy=False):
         if [number(m[1]) for m in markers] != list(range(1,len(markers)+1)):
             raise DataError('INVALID_STEP_PLAN', '步骤编号须从第1步开始连续且唯一；未执行')
         # A cancelled plan can be recreated verbatim at revision one.
-        document = dict(plan_id=uuid4().hex, preamble=content[:markers[0].start()], steps=[
+        document = dict(plan_id=uuid4().hex, source_request=request_id, preamble=content[:markers[0].start()], steps=[
             content[m.end():markers[i+1].start() if i+1 < len(markers) else len(content)].strip()
             for i,m in enumerate(markers)], no_defaults=bool(re.search(r'不要.*默认|不用默认|不使用默认', content)))
         with connect_database(database) as db:

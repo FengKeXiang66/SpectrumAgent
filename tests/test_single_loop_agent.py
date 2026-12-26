@@ -646,7 +646,9 @@ def test_training_catalog_stays_default_alongside_workbench_recipes(single_app):
         prompt = system_messages(messages)
         assert '优先使用 modeling.regression_plan_get' not in prompt
         assert '按配方预处理并训练' not in prompt
-        assert '分类和回归共用训练方案' in prompt and 'preprocess.image_run' in prompt
+        discovery = next(t['function'] for t in tools if t['function']['name'] == 'preprocess.operators')
+        assert all(word in discovery['description'] for word in
+                   ('分类', '回归', 'experiments.pipeline', 'preprocess.image_run'))
         return tool('preprocess.operators', {})
 
     def check_default(messages, tools):
@@ -867,8 +869,16 @@ def test_label_management_never_opens_annotation_selection(single_app, prefix):
     assert last[0] == 'done' and 'annotation_target_cube_ids' not in last[1]
     assert not machine.store.context(sid).get('annotation_pending_target')
     [last] = list(machine.message(content='除了 D3 全部标注'))[-1:]
-    assert last[0] == 'error' and last[1]['code'] == 'TASK_TARGET_REQUIRED'
-    assert last[1]['annotation_target_cube_ids'] == []
+    assert last[0] == 'done' and last[1]['content'] == '请核对排除范围。'
+    assert not machine.store.context(sid).get('annotation_pending_target')
+    # Scope is validated when the planner actually attempts a canvas operation.
+    from spectrumagent.data import DataError
+    with pytest.raises(DataError) as rejected:
+        machine.tools.capture_intent('除了 D3 全部标注', None, machine.store.context(sid),
+                                     batch=[dict(name='annotations.prepare', arguments={})])
+    assert rejected.value.code == 'TASK_TARGET_REQUIRED'
+    assert rejected.value.payload.context['annotation_target_required']
+    assert not machine.tools.annotation_grant
 
 
 @pytest.mark.parametrize('flow', ['experiment', 'inference'])
@@ -1536,8 +1546,8 @@ def test_unfinished_intake_only_consumes_expected_choice(single_app, tmp_path):
             assert intake.route(machine_for(single_app, sid, Model()), '已有标注') is None
             assert local(f'"{images}"')['stage'] == 'choose_mode'
     assert local('未标注')['stage'] == 'imported'
-    local('导入原图')
-    send(single_app, sid, '取消数据导入', Model())
+    batch = intake.read(sid)
+    journaled(single_app, sid, dict(ui_action=dict(kind='intake_cancel', intake_id=batch['id'])), Model())
     assert intake.read(sid)['stage'] == 'cancelled'
 
 
@@ -1557,10 +1567,12 @@ def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_pa
         patch.setattr(base.tasks, 'active', lambda _: True)
         with pytest.raises(DataError, match='后台训练正在运行'):
             base.cancel(sid)
-        denied = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
-        assert '任务卡' in str(denied) and card(denied, 'experiments.draft_cancelled') is None
+        denied = journaled(single_app, sid, dict(ui_action=dict(kind='experiment_cancel')), Model())
+        assert '后台训练正在运行' in str(denied) and card(denied, 'experiments.draft_cancelled') is None, denied
         assert base._read(sid) == before
-    events = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
+    proposal = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
+    assert proposal[-1][0] == 'clarify' and base._read(sid) == before
+    events = send(single_app, sid, '确认关闭训练草稿', Model())
     assert card(events, 'experiments.draft_cancelled') == {}, events
     assert base._read(sid) == {**before, 'active': 0, 'reviewed_revision': None, 'review_turn': None,
                                'review_sources_json': None}

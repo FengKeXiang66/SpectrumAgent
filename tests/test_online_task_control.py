@@ -138,3 +138,59 @@ def test_multiple_tasks(application, owner, monkeypatch):
     monkeypatch.setattr(task_control, 'inventory', lambda *args: ('scope', list(rows)))
     assert propose(application, owner, 'training', ordinal=2)['control_offer']
     assert not controls(application, owner)
+
+
+from test_operator_actions import actions, image, accepted, Crash
+
+
+def test_reconcile_interrupted_operator_once(actions, monkeypatch):
+    from spectrumagent.actions import service as execution
+    service, sid, _, _, _, app, *_ = actions
+    app.state.agent_sessions.activate(sid)
+    _, receipt = accepted(actions)
+
+    def interrupt(stage):
+        if stage == 'after_member_record':
+            raise Crash()
+
+    service.fault = interrupt
+    with pytest.raises(Crash):
+        service.dispatch(receipt['receipt_id'])
+    monkeypatch.setattr(service, 'dispatch', lambda *a: pytest.fail('must not dispatch'))
+    original = execution.process_alive
+    monkeypatch.setattr(execution, 'process_alive',
+                        lambda stamp: stamp != service.executor and original(stamp))
+    model = ScriptedModel(tool('tasks.observe', dict(domain='operator', detail='reconcile', basis='latest')))
+    events = run(app, sid, '核对这次中断的算子执行', model)
+    result = next(v['result_summary'] for k, v in events if k == 'step')
+    assert 'control_offer' in result and not controls(app, sid), events
+    body = dict(ui_action=dict(kind='task_reconcile_confirm', offer_id=result['control_offer']))
+    request = str(uuid4())
+    for _ in range(2):
+        events = list(stream(app, sid, body, ScriptedModel(), request))
+        assert controls(app, sid) == [('reconcile', 'accepted'), ('reconcile', 'checked')], events
+    final = service.query(sid, receipt['receipt_id'])
+    assert final['status'] == 'succeeded' and final['task_id'] == receipt['task_id']
+    with connect_database(service.database) as db:
+        assert db.execute('SELECT count(*) FROM preprocess_run').fetchone() == (1,)
+
+
+@pytest.mark.parametrize('change', ['expired', 'project'])
+def test_stale_task_offer(application, owner, tmp_path, monkeypatch, change):
+    from spectrumagent import projects
+    from spectrumagent.agent import observations, task_index, task_query, task_control
+    rows = [task_index.record('training', str(uuid4()), 'running', 100, [1], revision=1)]
+    for module in (task_index, task_query, task_control):
+        monkeypatch.setattr(module, 'inventory', lambda *args: ('scope', list(rows)))
+    offer = propose(application, owner, 'training')
+    body = dict(ui_action=dict(kind='task_stop_confirm', offer_id=offer['control_offer']))
+    model = ScriptedModel()
+    if change == 'expired':
+        monkeypatch.setattr(observations, 'TTL', 0)
+    else:
+        manager = projects.Projects(application.state.experiments.paths.database)
+        project = manager.create('另一个项目', output_root=str(tmp_path/'other'))['id']
+        manager.select(project)
+    events = list(stream(application, owner, body, model, str(uuid4())))
+    assert any(k == 'step' and v['result_summary'].get('conclusion') == 'changed' for k, v in events), events
+    assert not model.requests and not controls(application, owner)

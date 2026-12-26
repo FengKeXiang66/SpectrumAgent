@@ -1,5 +1,29 @@
 # SpectrumAgent 对话重构进度
 
+## 第六轮交付 · 6.0–6.4
+
+**用户可见变化**　在线聊天不再先用任务控制正则解释自然语言。四组原先每对模型请求 0/1，改后八句均带完整脱敏用户消息进入主循环。真实网关能解释早停和转述，查进度会核对空任务。后台控制由模型建议，独立用户动作批准。合成寻优在否定、转述及查进度后仍运行，确认后即使断流、重放也只收到一次停止信号，最终 cancelled。中断算子只核对原记录。导入讨论不再取消、重启批次或进入改名。保留离线命令、输入源解析、带编号的 UI 协议、配对分组与波长确认、既有直接停止按钮和归档。
+
+**代码入口**（相对 src-python/spectrumagent）
+
+- 聊天沿 agent/session_history.py 的 SessionHistory.execute → state.py 的 message → workflow.generate。主模型按会话事实和 tools.enable_kit 发现工具、解释和续做。进度与停止提议沿 tasks.observe → task_query → task_control，前端 AssistantBar 只显示当前操作。task_control_service 复核实时请求、归属、证据和幂等。
+- 保存从 experiment_authorization.Edit 到 experiments/conversation.py 的 persist_edit，再到 experiment_receipts。试算采纳走 preprocess_adoption.commit → preprocess_targets.persist。服务根据原试算、来源和修订写入训练草稿、影像配方或独立表配置。普通自由编辑不记采纳。
+- 正式执行沿 ui_actions → router.confirmation_route → experiments 下 tasks/study 的 submit_action 或 inference_dialogue.confirm_action。模型参数不能代替授权。分步编辑不发训练、寻优或推理确认。
+
+**验收**　日志在 .runtime/round6-dev。最终 570 个完整节点与收集清单逐项比对，零遗漏、零多出。主回归 521/521。模型规划及任务控制 62、编辑 32、单循环 92、UI 动作和请求恢复 47、采纳与恢复 21、CSV 30、ENVI 5、历史三模块 111、含 ROI 的当前契约 11、导入 48、配对分组与实验任务 29、跨项目及工具策略 33。额外 A01 审批两模块 20/49，合计 541 通过、29 失败。用 git archive 导出 c7cd4c3 到隔离目录复跑 A01，49 项状态和 29 处失败行完全一致，见 a01-delta.json。旧卡片措辞、已移除的 claim 接口、旧审批与步骤预期等仍待单独梳理，未修改这两套测试。
+
+TypeScript、Node 249、Rust 143、OpenAPI、1128 条 SQL 清单及 git diff --check 通过。Rust 首轮内存不足，单作业重跑成功。真实 Chrome 页面配模拟 IPC 验证任务确认与对账、切页返回、停止回复、停止推理和恢复导入。未运行原生 Tauri 窗口。脚本估算输入减少 9.54%，最终 cost6 与 costFinal JSON 完全一致，末次并行耗时 156.80 秒。真实 26 次计量见 6.3。网关样本小，仍可能多查或重做试算，未在真实网关上停止运行任务。
+
+**Git**　从 master 的 c7cd4c3 继续，6.1、6.2、6.3 为 02c4625、bdcb9ce、1336861。本节随 6.4 本地提交，合计领先本地 origin/master 九个提交。保留未跟踪的 docs/end-to-end-ux-review.md，未推送。
+
+## 第六轮 6.4 · 分步计划和验收记录
+
+6.3 提交 1336861。四个目录的配对回归补上主模型真实选择 input_inspect 后，发现检查结果中的扩展名触发出站保护，第二个来源无法绑定。删去回执中的文件扩展名和重复指令，保留原出站检查和 S/I 引用。pair3 的配对、分组和实验任务 29 项通过。首批高并发时出现内存不足、试算候选缺失及 12 张自动标注只有 11 张就绪，单独重跑 adopt2 20 项、envi2 5 项均通过，未认定三者有相同根因。
+
+项目隔离复测还发现完整计划与已放行子句不能逐字相等，旧夹具提前建稿且绕过请求日志。改成从四张已标注图片开始，先建空配置、再划分，按原请求 ID 投影第一步，后续参数不回放进当前步骤。新计划的建稿、划分、普通草稿更新分别绑定原输入与已放行步骤，写前复核计划，保留“不填默认值”。去掉按测试集或保存措辞判断完成的正则及每轮开始的额外草稿读取，以同请求保存后读回的修订和原步骤规则为准。plan4 的分步、普通改参两项通过。正式提交和高影响取消不继承分步编辑授权。已有未记录来源请求 ID 的旧计划没有回填。
+
+单循环测试改查实际工具描述、真实批次动作、关闭提议与确认、尝试画布操作时的排除范围拒绝。loop3 全 92 项通过。band3 进程在修改期间混载新旧 StepRequest，8 项报 AttributeError，另起进程全量复验。control4 全 14 项通过，含过期、换项目、执行者退出模拟、真实合成算子中断后只对账且运行表仍为一条。Chrome 模拟 IPC 的 browser2–4 通过停止回复、直接停止推理、只对账和恢复导入，双击停止各请求一次。以上均未增加真实网关请求。
+
 ## 第六轮 6.3 · 工具和上下文成本
 
 6.2 提交 bdcb9ce。沿 request_cost → ToolOffer.snapshot → experiment_prompts → preprocess_intent 查实际发出的定义。第五轮 cost0 → cost6 的 794 增量来自 draft.edit 744 和 schema 50。本轮按用例、请求序号、工具去重，详见 .runtime/round6-dev/cost{0,1}-scenes.json。六种同轮配置和五种故障续办里，draft_update 第 3–5 次请求各出现 10/10/4 次，参数估算 72648 → 67224。preprocess.operators 第 2–5 次各 11/11/10/3 次，34650 → 21700。enable_kit 和 tasks.observe 各 28 次，分别 13440 → 12068 和 11592 → 10556。

@@ -44,7 +44,12 @@ def test_partial(csv_env, tmp_path):
     request = str(uuid4())
     events = list(stream(app, owner, body, model, request))
     assert 'preprocess.adoption' in offered(model), events
-    assert 'preprocess.adoption' in steps(events), events
+    schema = next(t['function']['parameters'] for t in model.requests[0][1]
+                  if t['function']['name'] == 'preprocess.adoption')
+    assert schema['properties']['group']['enum'] == [group]
+    assert schema['properties']['plan']['enum'] == ['A', 'B']
+    assert 'output_name' not in schema['properties']
+    assert steps(events) == ['preprocess.adoption'], events
     saved = base._read(owner)
     assert saved['revision'] == 3 and not saved['review_turn']
     record['document']['preprocessing'][0]['window'] = 7
@@ -56,7 +61,10 @@ def test_partial(csv_env, tmp_path):
     assert not replay.requests
     assert base._read(owner) == saved
     with connect_database(base.database) as db:
-        assert db.execute('SELECT count(*) FROM preprocess_adoption').fetchone() == (1,)
+        trial, = (entry for entry in app.state.agent_sessions.preprocess_trials.entries.values()
+                  if entry['group'] == group)
+        assert db.execute('SELECT request_id,trial_request,source,target,revision,plan FROM preprocess_adoption'
+                          ).fetchall() == [(request,trial['trial_request'],'training',owner,3,'B')]
     events = run(app,owner,'恢复上一版',ScriptedModel(tool('experiments.draft_update', dict(expected_revision=3,undo=True))))
     assert 'experiments.draft_update' in steps(events), events
     record['document']['preprocessing'][0]['window'] = 5
@@ -86,6 +94,21 @@ def test_adopt_after_questions(csv_env, tmp_path, text):
     doc['preprocessing'][0].update(window=7, polyorder=3)
     assert base._read(owner)['document'] == doc
     assert not base.tasks.latest(owner) and not base.study.latest(owner)
+
+
+def test_direct_edit_with_candidates_does_not_record_adoption(csv_env, tmp_path):
+    app, owner, base, record, _ = training(csv_env, tmp_path)
+    change = dict(action='update', index=1, step=dict(op='savgol', window=7))
+    args = dict(expected_revision=2, preprocessing_edits=[change])
+    model = ScriptedModel(tool('experiments.draft_update', args))
+    events = run(app, owner, '直接把窗口改成七点，阶数不动', model)
+    assert steps(events).count('experiments.draft_update') == 1 and 'preprocess.adoption' not in steps(events), events
+    assert {'experiments.draft_update', 'preprocess.adoption'} <= offered(model)
+    saved = base._read(owner)
+    record['document']['preprocessing'][0]['window'] = 7
+    assert saved['revision'] == 3 and saved['document'] == record['document']
+    with connect_database(base.database) as db:
+        assert not db.execute('SELECT 1 FROM preprocess_adoption').fetchone()
 
 
 def test_invalid_and_no_change(csv_env, tmp_path):
@@ -147,8 +170,15 @@ def test_independent_draft(csv_env, tmp_path, source):
     events = run(app, owner, '照第一种设置，输出名开发光谱', ScriptedModel(tool('preprocess.adoption', args)))
     assert steps(events) == ['preprocess.adoption'], events
     with connect_database(base.database) as db:
-        assert db.execute('SELECT source,revision FROM preprocess_adoption WHERE session_id=?',
-                          (owner,)).fetchall() == [(source,1)]
+        from spectrumagent.agent.preprocess_targets import current
+        (project, target), = db.execute('SELECT project_id,target FROM preprocess_adoption '
+                                        'WHERE session_id=? AND source=? AND revision=1', (owner, source))
+        actual, revision, chain = current(db, owner, project, source)
+        assert (actual, revision) == (target, 1)
+        step, = chain
+        assert step['op'] == op and step['params']['window'] == 5 and step['params']['polyorder'] == 2
+        other = 'table' if source == 'image' else 'image'
+        assert current(db, owner, project, other) is None
     assert not base._read(owner) and not base.tasks.latest(owner)
 
 

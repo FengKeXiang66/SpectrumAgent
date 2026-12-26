@@ -876,7 +876,7 @@ class ExperimentDialogue:
                     if has_hdr:
                         return {
                             'source_ref': source_ref, 'available': False, 'kind': 'envi_directory',
-                            'detail': '该目录包含 ENVI 头文件（.hdr），不是 NPZ/MAT 文件；若用于模型推理，请先调用 tools.enable_kit(kit="inference") 展开推理套件并改用 experiments.inference_inspect 核对 I 引用；若用于外部原图配对训练，请展开 experiment/sampling 套件。',
+                            'detail': '目录含 ENVI 头文件。推理用 inference 的 experiments.inference_inspect 核对 I 引用，配对训练用 experiment 的 sampling 组。',
                         }
                 files = self._archives(path)
                 result.update(file_count=len(files), inspected_files=min(3, len(files)), truncated=len(files) > 3)

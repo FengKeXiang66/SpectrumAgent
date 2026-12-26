@@ -18,6 +18,7 @@ RESUME = 'experiments.draft_resume'
 ADOPT = 'experiments.study_adopt'
 UPDATE = 'experiments.draft_update'
 SPLIT = 'experiments.workspace_split'
+DRAFT_STEPS = frozenset({UPDATE, SPLIT, 'experiments.workspace_training_prepare'})
 STUDY = 'experiments.study_prepare'
 INFERENCE_CANCEL = 'experiments.inference_cancel'
 REVIEW = 'experiment.edit_review'
@@ -329,6 +330,12 @@ class Edit:
         request = step_plan.current_request(self.owner)
         require(request and request.control is getattr(self.tools, 'control', None), DENIED)
         self.plan = request.record
+        # A released draft step and its live journal entry are distinct.
+        # Pin both, without turning stored instructions into confirmation.
+        if (request.released_input and self.plan and not (review or ui)
+                and self.name in DRAFT_STEPS):
+            require(content == self.plan['document']['steps'][self.plan['step']], DENIED)
+            self.content = request.released_input
         require(args.get('expected_revision', self.revision) == self.revision)
         if self.name == IMAGE_PREVIEW:
             require(args.get('based_on') and args['based_on'] == state['reference'] and state['expires'] > time())
@@ -530,4 +537,7 @@ class Edit:
             with connect_database(self.dialogue.database) as db:
                 require(result.get('discarded') and not image_preview.latest(db, self.owner)
                         and after == self.revision, '预览状态已有变化，请重新查看当前候选。')
+        if (self.plan and after > self.revision and self.name in DRAFT_STEPS
+                and (request := step_plan.current_request(self.owner)) and request.record == self.plan):
+            request.draft_revision = after
         route_trace.experiment('readback', self.name, self.revision, after)

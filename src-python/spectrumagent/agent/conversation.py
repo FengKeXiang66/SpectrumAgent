@@ -295,6 +295,9 @@ def _sampling_progress(db, sid, machine):
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
+    from .step_plan import current_request as active_step
+    step = active_step(session_id)
+    plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
     local_adoptions = set()
     local_queries = set()
@@ -340,6 +343,10 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 continue
             if kind=='step' and request and payload.get('tool')=='foreground.adoption':
                 local_adoptions.add(request)
+            if kind == 'user' and request and request == plan.get('source_request'):
+                # The journal retains the entire numbered plan for audit. The
+                # first turn only saw step one, even when replayed as history.
+                payload = {'content': plan['steps'][0]}
             if kind=='user' and request in local_adoptions:
                 # The journal keeps exact consent for audit. It cannot prime a later model call.
                 continue

@@ -231,8 +231,10 @@ def test_collect_directories_across_turns_and_cancel(tmp_path, application):
     roots = inputs(tmp_path)
     for index, (name, paths) in enumerate(roots.items(), 1):
         ask = ChatResult(content='已记录目录用途。', finish_reason='stop')
-        model = ScriptedModel(enable_kit('experiment'), ask)
-        list(machine_for(application, owner, model).message(content=f'{name}：“{paths[0]}”'))
+        model = ScriptedModel(enable_kit('experiment'),
+                              tool('experiments.input_inspect', {'source_ref': f'S{index}'}), ask)
+        events = list(machine_for(application, owner, model).message(content=f'{name}：“{paths[0]}”'))
+        assert events[-1][0] == 'done', events
         assert dialogue._read(owner)['sources'][f'S{index}'] == str(paths[0])
         assert str(paths[0]) not in str(model.requests)
     assert not dialogue.pairing_preview_id(owner)

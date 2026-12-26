@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from test_experiment_conversation import application, workspace, machine_for, ScriptedModel, tool
+from test_experiment_conversation import application, workspace, machine_for, session_for, ScriptedModel, tool
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.agent.scope import ScopedToolRegistry
@@ -135,17 +135,19 @@ def test_foreign_registered_model_and_training_ids_are_rejected(divided):
 
 
 def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(application, tmp_path):
-    owner, dialogue, _ = imported(application, tmp_path, 4)
+    owner, dialogue, _ = imported(application, tmp_path, 4, prepare_training=False)
     database = application.state.experiments.paths.database
-    model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [2,4]}))
+    model = ScriptedModel(tool('experiments.workspace_training_prepare', dict(expected_count=4)),
+                          tool('experiments.workspace_split', {'test_numbers': [2,4]}))
     plan = '''请按顺序执行，每完成一步先报告实际状态，然后停下等我确认。不要跳步，不要使用默认值。
 【第1步】用当前已导入数据新建分类方案。报告数据数量、标签和当前是否有训练/测试划分。
 【第2步】将第2、4张设为测试，其余用于训练。
 【第3步】只写入草稿，预处理为原谱，无。不训练。
 【第4步】发起寻优，实物评分，一图一物，折数3，潜变量1-2。'''
-    events = list(machine_for(application, owner, model).message(content=plan))
+    events = list(session_for(application, owner, model).message(content=plan))
     assert events[-1][0] == 'done', events
-    assert not model.requests
+    assert len(model.requests) == 1
+    assert '将第2、4张设为测试' not in str(model.requests[0])
     document = dialogue._read(owner)['document']
     assert len(document['workspace_selection']) == 4 and 'test' not in document
     assert not document['model'] and 'preprocessing' not in document
@@ -155,11 +157,11 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     from spectrumagent.agent.data_intake import workspace_training_requested
     assert not workspace_training_requested('不要用当前已导入数据新建分类方案')
     assert not workspace_training_requested('如何用已导入数据新建分类方案？')
-    events = list(machine_for(application, owner, model).message(content='确认，继续'))
-    assert len(model.requests) == 1
+    events = list(session_for(application, owner, model).message(content='确认，继续'))
+    assert len(model.requests) == 2
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok'
                for kind,data in events),events
-    prompt = json.dumps(model.requests[0][0], ensure_ascii=False)
+    prompt = json.dumps(model.requests[1][0], ensure_ascii=False)
     assert '将第2、4张设为测试' in prompt and '实物评分，一图一物，折数3' not in prompt
     assert step_plan.read(database,owner)['step'] == 1
     assert len(dialogue._read(owner)['document']['test']['members']) == 2

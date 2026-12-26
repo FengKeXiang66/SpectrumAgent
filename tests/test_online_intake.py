@@ -57,6 +57,8 @@ def test_actions_are_batch_bound(application, owner, tmp_path):
     assert '没有需要重试' in act('intake_retry_failed')
     assert '已停止' in act('intake_cancel')
     assert intake.read(owner)['stage'] == 'cancelled'
+    card = application.state.agent_sessions.detail(owner, include_live=True)['current_intake']
+    assert card['stage'] == 'cancelled' and card['image_names'] and card['id'] == before['id']
     assert '已有 2' in act('intake_resume')
     current = intake.read(owner)
     assert current['imported_ids'] == before['imported_ids'] and current['id'] != before['id']

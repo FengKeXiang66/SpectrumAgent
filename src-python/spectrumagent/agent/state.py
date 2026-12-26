@@ -622,7 +622,6 @@ class StateMachine:
                         kwargs.update(check_id=check, decision=action)
                     else:
                         kwargs.update(plan_id=rid, action=action, reason=None if approve else original)
-            before = dialogue._read(self.session_id) if dialogue and not task_read else None
             from .annotation_dialogue import route as annotation_route
             from .clarification_flow import active as active_configuration, bound_reply
             # Even a replaced or cancelled draft owns its revision-bound reply.
@@ -651,7 +650,8 @@ class StateMachine:
             direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
             content, record = ((kwargs.get('content'), None) if direct_turn else
-                               step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy))
+                               step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy,
+                                                 request_id=getattr(self.tools, 'request_id', None)))
             if record and content and content != original:
                 from .router import confirmation_command
                 from .regression_plan import PREFIX
@@ -665,6 +665,7 @@ class StateMachine:
                 self.session_id, admitted, control=getattr(self, 'control', None),
                 project=project, desktop=selected, scope=binding,
                 inference_review=inference_review,
+                released_input=original if record and content != original else None,
                 check_id=kwargs.get('check_id') if kwargs.get('decision') == 'approve' else None)
             rejected = kwargs.get('decision') == 'reject' or kwargs.get('action') == 'reject'
             # Only original, independent composer turns may create annotation previews.
@@ -734,12 +735,9 @@ class StateMachine:
                     if (item[1].get('tool') == 'modeling.regress' or result.get('regression_plan')) and result.get('run_id'):
                         # Replaying a previous run cannot complete a newly released step.
                         receipt_only = receipt_only or result['run_id'] != request.completed_run
-                if record and item[0] == 'clarify' and dialogue and 'guard' not in kwargs:
-                    text = record['document']['steps'][record['step']]
+                if record and request.draft_revision and step_answer and item[0] == 'clarify' and 'guard' not in kwargs:
                     after = dialogue._read(self.session_id)
-                    if (after and after['revision'] > (before or {}).get('revision',0)
-                            and re.search(r'设为.*测试|只.*草稿|预处理设为|保存参数',text)):
-                        step_answer = True
+                    if after and after['revision'] == request.draft_revision:
                         item = ('done', {**item[1], 'content':item[1].get('question',item[1].get('content','')),
                                          'request_status':'finished','reply_status':'replied'})
                 if (item[0] == 'done' and step_plan.reply_can_finish(record, completed_run=request.completed_run,
