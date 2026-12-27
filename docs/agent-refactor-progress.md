@@ -23,7 +23,7 @@
 - 流式与隐私定向组：`test_reasoning_egress_and_formula.py` + `test_reply_preview.py` + `test_reply_stream.py` + `test_agent_reasoning.py`（原断言未动）+ `test_streaming_plans.py` 共 **152 项通过**。
 - 外发/规划/单循环扩展组（`test_a01_egress.py`、`test_model_planning.py`、`test_single_loop_agent.py`、`test_csv_chat_destination.py`）：修改后 163 通过、10 失败。使用 `try/finally` 临时换回未修改基线 `b5488c0` 的上述 4 个源文件重跑相同用例，**同样 10 项全部失败（10 failed）**（如旧断言要求固定口令“确认修改训练草稿”、本地路由抛 `DataError` 等历史残留断言），证明本次改动 0 新增失败；日志见 `.runtime/round26-fix/orig10.log`。未顺手改写这批无关旧断言。
 - 追加修复（`egress.py` 第二轮）：真实复测 F 场景发现模型工具轮的 `assistant.content` 附言若含公式反斜杠，旧 `_redact_assistant_paths` 整段替换 `[路径已隐藏]` 取消后会进入普通路径扫描再报 `EGRESS_BLOCKED`。现统一为：仅当消息 `role == 'assistant'` 且字段为 `content` 或 `reasoning_content` 时使用 `reasoning` 模式（豁免裸反斜杠路径正则），**`user` 消息与 `tool` 回执仍走原有严格 `DENY_TEXT` 路径扫描不变**。新增对应用例验证 assistant 公式文本通过且 user/tool 盘符路径仍被拦截；上述流式与隐私回归组共 **153 项通过**。
-- 真实网关验证（总账本累计未超 36 次/50 万 Token）：含 LaTeX 反斜杠思考链 `\frac`/`\bar`/`\sigma` 回传已通过门禁到达真实网关（HTTP 200）；修复后 B1 自由公式问答定稿完整保留公式与专业解释（不再出现“已隐藏”兜底句），A 分类建稿与 C 另建回归均通过且 `match=True`。
+- 真实网关验证（总账本累计未超 36 次/50 万 Token）：含 LaTeX 反斜杠思考链 `\frac`/`\bar`/`\sigma` 回传已通过门禁到达真实网关（HTTP 200）；修复后 B1 自由公式问答定稿完整保留公式与专业解释（不再出现“已隐藏”兜底句），A 分类建稿与 C 另建回归均通过且 `match=True`；最终提交 `e36f8c2` 后，用剩余预算中最后 1 次请求做确定性验证：同一消息内 assistant `content` 与 `reasoning_content` 同时含 `\frac`/`\bar`/`\sigma` 并携带合法 `tool_calls` 与工具回执，真实网关返回 HTTP 200、`finish=stop`（耗时约 3.14s），未再触发 `EGRESS_BLOCKED` 或协议错误。专项真实预算账本最终为 **36/36 次、466,156/50 万 Token**，额度已用完未超支。
 - 证据（隔离合成库、方式 A 账本与本专项测试日志）在本机 `.runtime/` 下，不入库；未 push。
 
 ## 第二十五轮 · 流式工具调用、连续建模与隔离数据验证
