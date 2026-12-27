@@ -74,7 +74,7 @@
 
 快进后的第一遍 809/810，剩一项过期标注提示断言。更新后下一遍 809/810，仅并发确认用例在 `SessionHistory.append` 提交显示记录时触发 SQLite 锁超时。失败库有一条 running 计划，尚无 training_run，没有重复训练。保留并发测试，新增一次有界重试，只对带来源键的显示记录事务遇到 `SQLITE_BUSY` 后释放连接重试一次，沿用会话与来源键去重，不重放模型或业务操作。新增真实锁测试验证一次写入、重放去重和持续锁报错，连同原用例 2/2 通过。未对训练事务做自动重试，持续锁冲突仍需核对账本。
 
-最终清单 `nodes-final.txt` 包含第十二轮 806 个原名与 4 个新增测试，因上游参数化实际为 811 项。源码和测试提交 `23d0e86`。文档更新时 Python 单次运行已通过 805/811，无已知失败，剩余 6 项尚待进程完成，最终结果以日志末行为准。本机用 `.venv/Scripts/python.exe -m pytest -p no:cacheprovider -vv --tb=short --show-capture=no --basetemp .tmp-r13all5 "@.runtime/round13-dev/nodes-final.txt"`，见 `all5.log`。Node 251/251，TypeScript、OpenAPI 快照、git diff 检查通过。额外 13 项兼容检查单独通过，不计入整轮。离线检查未调用真实模型。
+最终清单 `nodes-final.txt` 包含第十二轮 806 个原名与 4 个新增测试，因上游参数化实际为 811 项。源码和测试提交 `23d0e86`。Python 单次完整运行最终 811/811 全部通过（0 失败，1 条 Starlette `TestClient` 弃用警告），耗时 4042.21 s（1:07:22），以 `all5.log` 末行为准（文档首次提交时进程尚余 6 项未完成，快照为 805/811）。本机用 `.venv/Scripts/python.exe -m pytest -p no:cacheprovider -vv --tb=short --show-capture=no --basetemp .tmp-r13all5 "@.runtime/round13-dev/nodes-final.txt"`，见 `all5.log`。Node 251/251，TypeScript、OpenAPI 快照、git diff 检查通过。额外 13 项兼容检查单独通过，不计入整轮。离线检查未调用真实模型。
 
 旧断言逐项调整与原因如下。
 
