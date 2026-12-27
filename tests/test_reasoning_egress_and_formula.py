@@ -90,5 +90,33 @@ def test_main_loop_latex_formula_final_answer_kept_intact(application, owner):
     assert done['content'].strip() == answer_text.strip()
 
 
+def test_assistant_formula_note_in_multiturn_does_not_block_but_tool_path_does(application, monkeypatch):
+    db = application.state.experiments.paths.database
+    llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
+    key = 'sk-multiturn-secret-abcdef12345'
+    monkeypatch.setattr(llm, '_credentials', llm._Credentials(key=key))
+    bodies = []
+
+    def handler(request):
+        bodies.append(request.content.decode())
+        return _sse_response('收到，下一步已完成。')
+
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(handler))
+    msgs = [
+        {'role': 'user', 'content': '先查一下方案摘要'},
+        {'role': 'assistant', 'content': r'方案里涉及 z=\frac{x-\bar{x}}{\sigma}，先核对摘要。',
+         'reasoning_content': r'先想公式 \sigma 与 \alpha',
+         'tool_calls': [{'id': 'c9', 'type': 'function', 'function': {'name': 'sa_experiments__session_summary', 'arguments': '{}'}}]},
+        {'role': 'tool', 'tool_call_id': 'c9', 'content': '{"pending_count":1}'},
+    ]
+    result = client.chat(msgs, [], stream=True)
+    assert result.content == '收到，下一步已完成。' and len(bodies) == 1
+
+    # User and tool messages keep strict path scanning unchanged.
+    for role, extra in (('user', {}), ('tool', {'tool_call_id': 'c1'})):
+        leak = {'role': role, 'content': r'本机路径在 D:\SecretFolder\data.csv', **extra}
+        assert llm.blocked({'messages': [leak], 'tools': []}, key, request=True), f'{role} path must stay blocked'
+
+
 def test_core_prompt_forbids_unreceipted_modification_claims():
     assert '回执' in CORE_PROMPT and '修订' in CORE_PROMPT

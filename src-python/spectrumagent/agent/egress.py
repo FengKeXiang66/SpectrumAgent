@@ -181,7 +181,10 @@ class _Inspection:
                 # A saved tool argument string must decode unambiguously.
                 if len(value) > self.chars or not isinstance(_DECODER.decode(value), dict):
                     return True
-            elif name == "reasoning_content" and isinstance(value, str):
+            elif (kind == "message" and data.get("role") == "assistant"
+                  and name in ("content", "reasoning_content") and isinstance(value, str)):
+                # Assistant-authored natural language (may contain LaTeX formulas)
+                # is replayed to the model; keys, matrices and drive paths stay checked.
                 child = "reasoning"
             elif kind == "tool" and name == "function":
                 child = "function"
