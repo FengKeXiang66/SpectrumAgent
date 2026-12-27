@@ -231,13 +231,27 @@ def _hide_user_paths(messages):
     ]
 
 
+_DRIVE_ABS = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/][^\s，。；、\"'“”‘’）)]+")
+
+
+def _mask_drive_paths(text):
+    """Mask explicit drive-letter absolute paths without erasing LaTeX formulas."""
+    return _DRIVE_ABS.sub("本地输入源", text)
+
+
 def _redact_assistant_paths(messages):
-    return [
-        {**message, "content": "[路径已隐藏]"}
-        if (message.get("role") == "assistant" and isinstance(message.get("content"), str)
-            and _DENY_TEXT.search(message["content"])) else message
-        for message in messages
-    ]
+    result = []
+    for message in messages:
+        if message.get("role") != "assistant":
+            result.append(message)
+            continue
+        updated = dict(message)
+        if isinstance(updated.get("content"), str):
+            updated["content"] = _mask_drive_paths(updated["content"])
+        if isinstance(updated.get("reasoning_content"), str):
+            updated["reasoning_content"] = _mask_drive_paths(updated["reasoning_content"])
+        result.append(updated)
+    return result
 
 
 def redact_reasoning(text: str) -> str:

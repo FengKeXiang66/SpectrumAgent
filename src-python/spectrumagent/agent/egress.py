@@ -100,13 +100,13 @@ class _Inspection:
     def __init__(self, key, paths, arrays):
         self.key, self.paths, self.arrays = key, paths, arrays
 
-    def text(self, text, depth, *, pattern=False):
+    def text(self, text, depth, *, pattern=False, reasoning=False):
         self.chars -= len(text)
         if self.chars < 0 or depth > 48 or self.key and self.key in text:
             return True
         if self.arrays and _MATRIX.search(text):
             return True
-        if self.paths and _DRIVE.search(text):
+        if self.paths and not reasoning and _DRIVE.search(text):
             # In quoted user prose a Windows separator can look like a JSON
             # control escape (for example a tab). Check before decoding too.
             return True
@@ -135,6 +135,11 @@ class _Inspection:
             else:
                 if self.visit(decoded, depth + 1):
                     return True
+        if reasoning:
+            # Reasoning often contains LaTeX backslashes and division slashes.
+            # Drive paths were already masked upstream; keys and secret
+            # assignments were checked above, so keep them without rejecting prose.
+            return False
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
             # credentials, examples and path literals.
@@ -152,7 +157,7 @@ class _Inspection:
         if self.nodes < 0 or depth > 48:
             return True
         if isinstance(data, str):
-            return self.text(data, depth, pattern=kind == "pattern")
+            return self.text(data, depth, pattern=kind == "pattern", reasoning=kind == "reasoning")
         if isinstance(data, (list, tuple)):
             child = {"tools": "tool", "branches": "schema", "messages": "message",
                      "calls": "call_item"}.get(kind, "")
@@ -176,6 +181,8 @@ class _Inspection:
                 # A saved tool argument string must decode unambiguously.
                 if len(value) > self.chars or not isinstance(_DECODER.decode(value), dict):
                     return True
+            elif name == "reasoning_content" and isinstance(value, str):
+                child = "reasoning"
             elif kind == "tool" and name == "function":
                 child = "function"
             elif kind == "function" and name == "parameters":

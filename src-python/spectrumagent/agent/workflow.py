@@ -8,7 +8,7 @@ from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
 from . import context as memory, observations, route_trace, step_plan
 from .egress import DENY_TEXT
-from .llm import ABSOLUTE_FRAGMENT, validate_tool_response
+from .llm import ABSOLUTE_FRAGMENT, _mask_drive_paths, validate_tool_response
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only
@@ -1148,8 +1148,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     continue
                 model_text = (single.context.redact(reply.content or "") if single
                               else ABSOLUTE_FRAGMENT.sub('本地输入源', reply.content or ""))
-                if DENY_TEXT.search(model_text):
-                    model_text = '[路径已隐藏]'
+                # Keep formula backslashes and slashes in user-facing prose. Explicit
+                # drive paths are masked locally instead of erasing the entire answer.
+                model_text = _mask_drive_paths(model_text)
                 model_note = model_text.strip()
                 if not reply.tool_calls:
                     yield from settle_round('answer')
