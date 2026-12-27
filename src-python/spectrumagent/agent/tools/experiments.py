@@ -56,6 +56,8 @@ GRID_HELP = '分类候选为 preprocessing × models，单配置各传一项。s
 
 
 class CsvTrainingPrepare(AdviceOnly):
+    destination: Literal['new', 'replace'] = Field(default='new',
+        description='new 保留已有方案另建，首次在当前会话建立。仅明确原地重建用 replace。改参用 draft_update。')
     continue_planning: bool = Field(default=False, strict=True,
         description='兼容旧调用，保存后均可继续改参。')
     comparison: Comparison | None = Field(default=None, description=GRID_HELP + ' 非等距轴含SG时全范围等点数线性重采样。',
@@ -680,7 +682,7 @@ def csv_split(dialogue, args):
 
     edit = _edit()
     return split_csv(dialogue, dialogue.service.paths, owner_session.get(), **args.model_dump(),
-                     verify=edit.verify, request_id=edit.tools.request_id)
+                     verify=edit.verify_csv, request_id=None if edit.target else edit.tools.request_id)
 
 
 def archive_split(dialogue, args):
@@ -851,8 +853,13 @@ def register_experiments(registry, dialogue):
         revision = prepare_from_csv(dialogue, dialogue.service.paths, owner_session.get(), args.table_id,
                                     comparison=args.comparison,
                                     test_table_id=args.test_table_id, test_fraction=args.test_fraction,
-                                    seed=args.seed if args.seed is not None else 42, verify=edit.verify,
-                                    request_id=edit.tools.request_id)
+                                    seed=args.seed if args.seed is not None else 42, verify=edit.verify_csv,
+                                    new_owner=edit.create_csv_session if edit.branch else None,
+                                    request_id=None if edit.branch else edit.tools.request_id)
+        if edit.branch:
+            edit.tools.training_target = edit.owner = edit.target
+            return dict(draft_changed=True, revision=revision, destination='new',
+                        next_action='新会话已保存，本轮继续读取和编辑此方案。')
         return {'draft_changed': True, 'draft_advice': args.advice, 'revision': revision}
 
     def draft_resume(args):

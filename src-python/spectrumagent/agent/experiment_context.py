@@ -300,7 +300,7 @@ class ExperimentContext:
         self.observation = observation
         self.dialogue = machine.tools.experiment_dialogue
         self.inference = self.dialogue.inference
-        self.owner = machine.session_id
+        self.owner = workflow.session_id
         self.names = {tool['function']['name'] for tool in tools}
         self.form, self.lookup, self.listed = None, None, False
         if 'experiments.sample_evaluation_get' in self.names or 'experiments.inference_update' in self.names:

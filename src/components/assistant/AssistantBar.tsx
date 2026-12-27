@@ -496,8 +496,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       let latestImageSplit = -1;
       let latestAudit = -1;
       const latestCsvBySource = new Map<Scalars[string], number>();
+      const latestCreated = new Map<Scalars[string], number>();
       state.entries.forEach((entry, index) => {
         if (entry.event === 'step' && entry.data.status === 'ok') {
+          if (entry.data.tool==='experiments.csv_training_created')
+            latestCreated.set(entry.data.result_summary.target_session_id, index);
           if (entry.data.tool === 'experiments.workspace_split' && entry.data.result_summary.spatial_id) latestSpatial = index;
           if (entry.data.tool === 'experiments.workspace_split_preview') {
             const result = entry.data.result_summary;
@@ -558,6 +561,14 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
               const summary = entry.data.result_summary;
+              if (entry.data.tool==='experiments.csv_training_created' && typeof summary.target_session_id==='string') {
+                const target=summary.target_session_id;
+                if(latestCreated.get(target)!==index)return null;
+                return <li key={index}>原方案已保留。表 {String(summary.table_id).slice(0,8)} 的新方案已保存到独立对话。
+                  <button type="button" disabled={state.busy || session.loading}
+                    onClick={()=>void session.switchSession(target)}>打开新方案 · {target.slice(0,8)}（第 {summary.revision} 版）</button>
+                </li>;
+              }
               if (entry.data.tool === 'experiments.csv_import_presentation') csv = {card: summary, index};
               if(entry.data.tool==='experiments.draft_presentation'){
                 draftCard=summary;inferCard=undefined;draftIndex=index;

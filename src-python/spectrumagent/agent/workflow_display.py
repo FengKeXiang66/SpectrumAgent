@@ -81,7 +81,7 @@ def _public_target(t):
 def plan_notice(owner, flow):
     """Phrase a freshly prepared card against the request's original instruction."""
     from .step_plan import current_request
-    request = current_request(owner)
+    request = current_request(owner, draft=True)
     if request:
         gate = permission(request.record, flow)
         if not gate.allowed:

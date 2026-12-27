@@ -32,6 +32,7 @@ class StepRequest:
     online: bool = False
     answered: bool = False
     draft_revision: int | None = None
+    draft_target: str | None = None
 
     @contextmanager
     def bind(self):
@@ -46,9 +47,9 @@ class StepRequest:
 _request = ContextVar('step_request', default=None)
 
 
-def current_request(sid):
+def current_request(sid, *, draft=False):
     request = _request.get()
-    if request is not None and request.session_id != sid:
+    if request is not None and request.session_id != sid and not (draft and sid == request.draft_target):
         raise DataError('PLAN_STEP_BOUNDARY', '逐步计划不属于当前会话。')
     return request
 

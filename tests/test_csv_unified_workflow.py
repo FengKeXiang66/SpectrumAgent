@@ -480,14 +480,14 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
         rows = json.loads(json.loads(messages[-1]['content'])['tables_json'])
         assert len(rows) == 1
         row = rows[0]
-        assert set(row) == {'table_id','name','n_samples','n_bands','stage','has_target','target_kind',
+        assert set(row) == {'table_id','name','spectrum_rows','n_bands','stage','has_target','target_kind',
                             'storage_kind','wavelength_range_nm','sample_grouped','group_kind','created_at',
                             'unit','quantity','processing','fit_scope','origin','class_count','target_field',
                             'source_count','missing_targets'}
         assert row['target_field'] == 'y' and row['class_count'] == 2 and row['source_count'] == 6
         assert row['group_kind'] == 'source' and row['sample_grouped'] is False
         assert row['table_id'] == table and row['target_kind'] == 'classification'
-        assert row['wavelength_range_nm'] == [1200, 1685] and row['n_samples'] == 48
+        assert row['wavelength_range_nm'] == [1200, 1685] and row['spectrum_rows'] == 48
         assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
         return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
     model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare,

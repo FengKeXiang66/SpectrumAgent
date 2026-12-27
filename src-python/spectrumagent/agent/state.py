@@ -953,10 +953,9 @@ class StateMachine:
         if pairs:
             messages.append(self._assistant_tool_message((call for call, _ in pairs), reasoning_content))
             # Only a published review for this exact revision proves readiness.
-            reviews = {card['draft_revision']: card['draft_ready'] for step in remaining
-                       if step['tool'] == 'experiments.draft_presentation' and step['status'] == 'ok'
-                       and (card := json.loads(step['result_summary'])).get('draft_revision') is not None
-                       and 'draft_ready' in card}
+            reviews = {card.get('draft_revision', card.get('revision')): card['draft_ready'] for step in remaining
+                       if step['tool'] in {'experiments.draft_presentation', 'experiments.csv_training_created'}
+                       and step['status'] == 'ok' and 'draft_ready' in (card := json.loads(step['result_summary']))}
             for call, step in pairs:
                 content = model_tool_content(call["name"], step["result_summary"])
                 if reviews and step['status'] == 'ok':
@@ -1065,12 +1064,12 @@ class StateMachine:
                 summary = self.tools.invoke(call["name"], call["arguments"])
                 if draft_context and 'revision' in summary and not summary.get('spatial_id'):
                     from .experiment_receipts import saved_configuration
-                    record = draft_context.dialogue._read(draft_context.owner)
+                    record = draft_context.dialogue._read(draft_context.edit.owner)
                     if record and record['revision'] == summary['revision']:
                         summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
                         if summary.get('can_review'):
                             summary.pop('question', None)
-                        previous = draft_context.initial_training['record'].get('document') or {}
+                        previous = {} if draft_context.edit.branch else draft_context.initial_training['record'].get('document') or {}
                         summary.update(saved_configuration(record, previous))
                         summary.setdefault('draft_changed', True)
             finally:

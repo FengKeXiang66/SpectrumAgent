@@ -489,7 +489,7 @@ def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     return test.X, _encode(test, classes), test_groups
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None):
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
@@ -541,6 +541,9 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
             step = float((axis[-1] - axis[0]) / (len(axis) - 1))
             sources = apply_resample(dialogue, document, sources, float(axis[0]), float(axis[-1]), step)
         dialogue._fill_sg_delta(document, dict(document=document, sources=sources))
+    if new_owner:
+        # Resolve a fresh destination only after the table and split pass validation.
+        owner, previous = new_owner(), None
     _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
     return (previous or {}).get('revision', 0) + 1
 

@@ -92,6 +92,27 @@ def observation_reply(name, result):
     return text, outcome, conclusion
 
 
+def publish_csv_card(tools, card):
+    """Only the owning session gets an actionable card. The source records a navigation receipt."""
+    from backend.database import connect_database
+    from .experiment_authorization import require, verify_csv_target
+    from .session_history import SessionHistory
+    target, revision = tools.training_target, card['draft_revision']
+    with connect_database(tools.service.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        verify_csv_target(db, tools, target, revision)
+        row = db.execute("""SELECT json_extract(document_json,'$.csv_selection.table_id')
+            FROM experiment_dialogue WHERE session_id=? AND revision=?""", (target, revision)).fetchone()
+        require(row and row[0])
+        key = f'csv:{tools.request_id}:{revision}'
+        SessionHistory._append(db, target, 'step', dict(seq=revision, tool='experiments.draft_presentation',
+            status='ok', result_summary=card), origin='business_receipt', source_key=key)
+        SessionHistory._append(db, target, 'done', dict(content='已在新对话保存训练方案，原方案已保留。',
+            step_count=1, task_result='succeeded'), origin='business_receipt', source_key=key+':done')
+    return DisplayStep('experiments.csv_training_created', dict(target_session_id=target,
+                       revision=revision, table_id=row[0], draft_ready=card['draft_ready']))
+
+
 class ExperimentReceipts:
     def __init__(self, context):
         self.context = context

@@ -377,6 +377,8 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                     imported_csv.add(ref)
                 elif ref in imported_csv:
                     continue
+            if kind == 'step' and payload.get('tool') == 'experiments.csv_training_created':
+                continue  # Local navigation only. The native call already records the new destination.
             if kind == 'step' and payload.get('tool') == 'experiments.draft_presentation':
                 # The accompanying review text can contain original CSV labels.
                 # Keep the native receipt and leave the complete card in the local journal.

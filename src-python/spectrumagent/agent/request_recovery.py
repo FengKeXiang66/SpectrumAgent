@@ -40,7 +40,9 @@ def interrupted_facts(db, sid, request, status):
     if row:
         phase, stopped, revision, source, adopted = row
         facts.update(phase=phase, stopped=bool(stopped))
-        if adopted is not None or revision is not None:
+        if phase == 'csv_branch':
+            facts['separate_draft'] = dict(saved_revision=revision)
+        elif adopted is not None or revision is not None:
             facts['verified_draft'] = dict(source=source or 'training', revision=adopted or revision)
         elif phase in ('acting','dispatch','sampling'):
             facts['write_status'] = 'unknown'
@@ -62,7 +64,7 @@ def checkpoint(machine,phase,*,stamp=None,row=None,bindings=None,facts=None):
     with connect_database(machine.store.database) as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute("""UPDATE agent_request_progress SET phase=?,stamp=COALESCE(?,stamp)
-            WHERE session_id=? AND request_id=? AND phase NOT IN ('draft','sampling') AND (phase<>'acting' OR ?='acting')""",
+            WHERE session_id=? AND request_id=? AND phase NOT IN ('draft','sampling','csv_branch') AND (phase<>'acting' OR ?='acting')""",
             (phase,stamp,machine.session_id,request,phase))
         if row:
             db.execute('INSERT INTO agent_request_read VALUES(?,?,?,?)',(machine.session_id,request,row['id'],json.dumps(saved)))
@@ -169,10 +171,37 @@ def training_receipt(db, sid, request, service):
         return [event, done(f'原请求已提交第 {revision} 版训练，{state}。未重复提交。')]
 
 
+def csv_receipt(db, sid, request, service):
+    """A creation key proves identity only. Only the save transaction can attest a revision."""
+    row = db.execute("""SELECT p.scope_hash,p.revision,s.id,d.revision,d.document_json
+        FROM agent_request_progress p JOIN agent_session origin ON origin.id=p.session_id
+        LEFT JOIN agent_session_scope t ON t.creation_key=p.stamp AND t.scope_kind='global'
+        LEFT JOIN agent_session s ON s.id=t.session_id AND s.project_id=origin.project_id AND s.id<>origin.id
+          AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)
+        LEFT JOIN experiment_dialogue d ON d.session_id=s.id
+        WHERE p.session_id=? AND p.request_id=? AND p.phase='csv_branch'""", (sid, request)).fetchone()
+    if not row:
+        return
+    scope, saved, target, current, raw = row
+    if scope != scope_hash(db, sid, service) or not target:
+        return done('未能核实新会话，未重新建案。请核对项目和会话列表。', ask=True)
+    if not saved:
+        return done(f'已创建会话 {target[:8]}，本请求未保存方案。请打开该会话核对后继续。', ask=True)
+    if not current or current < saved:
+        return done('新方案现状无法核实，请查看会话列表。未重新建案。', ask=True)
+    from .training_handoff import configuration
+    doc = json.loads(raw) if raw else {}
+    note = (configuration(dict(document=doc, revision=current)) if current == saved else
+            f'当前第 {current} 版，保留后续修改。')
+    return done(f'新会话 {target[:8]} 已保存第 {saved} 版。{note}请在新会话继续。未重复建案或启动训练。')
+
+
 def interrupted_receipt(db, sid, request, service):
     """A committed checkpoint can precede the first visible step."""
     row = db.execute("""SELECT phase,stamp,revision,scope_hash FROM agent_request_progress
-        WHERE session_id=? AND request_id=? AND phase IN ('sampling','draft','plan_edit')""", (sid,request)).fetchone()
+        WHERE session_id=? AND request_id=? AND phase IN ('sampling','draft','plan_edit','csv_branch')""", (sid,request)).fetchone()
+    if row and row[0] == 'csv_branch':
+        return csv_receipt(db, sid, request, service)
     if not row or row[3] != scope_hash(db,sid,service):
         return
     if row[0] == 'plan_edit':
@@ -202,6 +231,7 @@ def restore(machine,history):
         events = [(kind,json.loads(raw)) for kind,raw in db.execute("""SELECT kind,payload_json FROM agent_session_event
             WHERE session_id=? AND request_id=? AND origin='live' ORDER BY seq""",(sid,root))]
         changed = original['scope_hash'] and original['scope_hash']!=scope_hash(db,sid,tools.service)
+        branch = csv_receipt(db, sid, root, tools.service) if original['phase'] == 'csv_branch' else None
         sampling = sampling_status(db, sid, original['stamp']) if original['phase']=='sampling' else None
         draft = db.execute("""SELECT revision FROM agent_request_progress WHERE session_id=? AND root=?
             AND phase='draft' ORDER BY rowid LIMIT 1""",(sid,root)).fetchone()
@@ -212,6 +242,9 @@ def restore(machine,history):
             (sid, root)).fetchone()
     if root==tools.request_id or changed:
         yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
+        return
+    if branch:
+        yield branch
         return
     if original['phase'] == 'plan_edit':
         yield done('原请求回执　' + step_plan.edit_note(json.loads(original['stamp'])))

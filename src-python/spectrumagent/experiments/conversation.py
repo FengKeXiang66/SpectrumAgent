@@ -1509,7 +1509,7 @@ class ExperimentDialogue:
     @staticmethod
     def _check_training_change(db, session_id):
         from .admission import Submission
-        Submission.capture(db, session_id, 'experiment').check_session(db)
+        Submission.capture(db, session_id, 'experiment', draft=True).check_session(db)
         if db.execute("""SELECT 1 FROM experiment_task WHERE session_id=? AND status IN ('queued','running')
                          UNION ALL SELECT 1 FROM study_task WHERE session_id=? AND status IN ('queued','running')""",
                       (session_id, session_id)).fetchone():

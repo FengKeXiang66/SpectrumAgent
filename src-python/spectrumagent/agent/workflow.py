@@ -333,7 +333,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def refresh_training(call, result, note=''):
         """Publish the current card, then bind the next edit to the reviewed revision."""
-        nonlocal prepared, training_saved
+        nonlocal prepared, training_saved, single
+        if single.context.owner != getattr(machine.tools, 'training_target', single.context.owner):
+            # Keep the source journal and lease. Rebuild aliases, review state and facts for the new draft.
+            target = machine_facts(machine, include_document=True)
+            single = SingleLoop(machine, tools, '', target.workflow)
+            training_saved = True
         single.context.edit = None
         yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
                                             note=note, check=check_request, display_only=True))
@@ -360,6 +365,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             events = single.receipts.restart(turn_id, check_request)
         for item in events:
             if isinstance(item, DisplayStep):
+                if single.context.owner != session_id and item.tool == 'experiments.draft_presentation':
+                    from .experiment_receipts import publish_csv_card
+                    item = publish_csv_card(machine.tools, item.summary)
                 yield machine._step_event(store.add_step(row, item.tool, {}, 'ok', item.summary, 0))
                 continue
             store.save_answer(row['id'], item.text)
@@ -1258,6 +1266,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                 raise DataError('OPERATION_NOT_AUTHORIZED', '覆盖现有方案需要独立确认。')
                             effect = decide_group(machine.tools, [item], experiment=True).effects[0]
                             check_repeat(machine, turn_id, item, effect)
+                            # Never carry the source revision into a dependent edit in this same batch.
+                            if (name == edits.UPDATE and edits.CSV_PREPARE in names[:index-1]
+                                    and 'expected_revision' not in json.loads(reply.tool_calls[index-1].arguments_json)):
+                                args['expected_revision'] = single.context.initial_training['record'].get('revision', 0)
                             single.prepare(name, args, content, offer)
                             single.context.edit = edits.Edit(machine, single.context, item, content)
                         except DataError as error:
@@ -1271,6 +1283,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             yield machine._step_event(store.add_step(row, name, args, 'rejected', summary, 0,
                                                                      tool_call_id=item['id']))
                             failures.append(f'{index} {name} 未执行，{summary["detail"]}')
+                            if name == edits.CSV_PREPARE:
+                                break
                             continue
                         if control:
                             yield 'progress', tool_progress(item)
@@ -1282,6 +1296,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         if error:
                             record_rejection(reply.tool_calls[index-1], error)
                             failures.append(f'{index} {name} 失败，{result.get("detail", error.code)}')
+                            if name == edits.CSV_PREPARE:
+                                break
                             continue
                         edit.readback(result)
                         write_attempted = True

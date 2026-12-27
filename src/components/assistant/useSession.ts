@@ -354,7 +354,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     historyRows.current=[]; localEntries.current=[]; setHistoryBefore(null);
     return ticket;
   }
-  const openSession = async (id: string, ticket = clearSession()): Promise<boolean> => {
+  const openSession = async (id: string, ticket = clearSession(), fromReceipt = false): Promise<boolean> => {
     setLoading(true);
     try {
       await activate(id);
@@ -367,6 +367,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const page = await agent.getHistory(id);
       if (!currentTicket(ticket)) return false;
       if (page.session_id !== id) throw new Error('会话返回范围不一致');
+      if (fromReceipt) ticket=clearSession();
       const pending=submitted.current.get(id);
       if(pending && detail.request?.status!=='running') {
         detail.request={request_id:pending.requestId,status:'running',events_complete:0,boot_id:detail.boot_id};
@@ -380,6 +381,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       return true;
     } catch (error) {
       if (currentTicket(ticket)) {
+        if (fromReceipt) {
+          setSyncError('新方案已保存，打开失败。请从本条回执或会话列表打开。');
+          return false;
+        }
         if (error && typeof error === 'object' && 'error' in error && ['SESSION_NOT_FOUND','SESSION_ARCHIVED'].includes(String(error.error))) {
           if(pendingCreation.current?.id===id)pendingCreation.current=null;
           rememberSession(null);
@@ -1000,6 +1005,31 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           }
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
           hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
+          // Only a live, completed chat can move focus. Hydration and recovery never replay navigation.
+          if ('content' in body && detail.request?.request_id===requestId && detail.request.status==='completed'
+              && !detail.pending && !pending.stopped && !stopRequested.current) {
+            const link=result.events.filter(event=>event.event==='step' && event.data.status==='ok'
+              && event.data.tool==='experiments.csv_training_created').at(-1);
+            const receipt=link?.event==='step' ? link.data.result_summary : undefined;
+            const target=receipt?.target_session_id;
+            if(typeof target==='string' && target && target!==id) {
+              const next=await agent.getSession(target);
+              if(!currentTicket(requestEpoch) || sessionId.current!==id || projectRef.current!==requestProject ||
+                  callbacks.current.generation!==requestGeneration || latestRequest.current!==requestId)return;
+              if(next.id!==target || next.project_id!==requestProject || next.boot_id!==detail.boot_id ||
+                 next.scope.kind!=='global' || next.pending || next.request || !next.workflow_state?.training_draft?.active ||
+                 next.workflow_state.training_draft.revision!==receipt?.revision) {
+                setSyncError('新方案状态已变化，请在会话列表中核对。');
+                return;
+              }
+              updateSessionRow(target,summarize(next));
+              const operation=beginSessionChange(true);
+              if (!operation)return;
+              submitted.current.delete(id);
+              try { await openSession(target,requestEpoch,true); }
+              finally { endSessionChange(operation); }
+            }
+          }
         }
       } catch(error) {
         if(currentTicket(requestEpoch)&&sessionId.current===id){

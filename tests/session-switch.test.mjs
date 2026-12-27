@@ -61,6 +61,57 @@ test('running chats detach from the view without stopping or unlocking another r
         assert.equal(created,stage&&stage!=='empty'?1:0,stage);
       }
     });
+    await t.test('live CSV receipts move the next message only for the current request',async()=>{
+      for(const mode of ['normal','late','other-project','stale','activate','history']){
+        let session,rid,release;
+        const activations=[],sent=[];
+        const link={event:'step',data:{seq:3,status:'ok',tool:'experiments.csv_training_created',
+          result_summary:{target_session_id:'B',revision:2,table_id:'table'}}};
+        agent.selectProject=async()=>({});
+        agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+        agent.activateSession=async id=>{
+          activations.push(id);
+          if(mode==='activate' && id==='B')throw Error('offline');
+          return {session_id:id};
+        };
+        agent.getHistory=async id=>({session_id:id,events:id==='A'?[{kind:'step',payload:link.data,
+          request_id:rid??'earlier',seq:3}]:[],next_before:null});
+        agent.getSession=async id=>({...detail(id),project_id:mode==='other-project'&&id==='B'?'other':'p',
+          request:rid && id==='A'?{request_id:mode==='stale'?'old':rid,status:'completed'}:null,
+          workflow_state:{training_draft:{active:true,revision:2}}});
+        agent.sendMessage=async(id,body)=>{
+          sent.push(id);
+          if(sent.length!==1)return {events:[]};
+          rid=body.request_id;
+          if(mode==='late')await new Promise(resolve=>{release=resolve;});
+          return {events:[link,{event:'done',data:{content:'已核对'}}]};
+        };
+        function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+        renderToStaticMarkup(createElement(Probe));
+        await session.changeProject('p');
+        assert.deepEqual(activations,['A']);
+        if(mode==='history')continue;
+        const pending=session.request({content:'普通消息'});
+        if(mode==='late'){
+          await new Promise(setImmediate);
+          await session.switchSession('C');
+          release();
+        }
+        await pending;
+        assert.deepEqual(sent,['A']);
+        if(mode==='normal'){
+          await session.request({content:'继续改参'});
+          assert.deepEqual(sent,['A','B']);
+          await session.switchSession('A');
+          assert.deepEqual(activations,['A','B','A']);
+        }else if(mode==='activate'){
+          assert.deepEqual(activations,['A','B']);
+          await session.switchSession('A');
+          assert.deepEqual(activations,['A','B']);
+        }
+        else assert.deepEqual(activations,mode==='late'?['A','C']:['A']);
+      }
+    });
     await t.test('CSV creation follows the selected project and protects the original draft', async()=>{
       const action={kind:'csv_start_training',table_id:'same-table'};
       const replacement={...action,revision:2,test_table_id:'external'};

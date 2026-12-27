@@ -29,6 +29,13 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const session={...base,projectId:'project',canSend:true,projects:[{id:'project',name:'测试'}]};
     const render=(patch={})=>renderToStaticMarkup(h(AssistantBar,{session:{...session,...patch},
       onHistory(){},onViewer(){},onOpenExtraction(){}}));
+    const created=revision=>({event:'step',data:{status:'ok',tool:'experiments.csv_training_created',
+      result_summary:{target_session_id:'other-chat',revision,table_id:'abc12345-xyz'}}});
+    const linked=render({state:{...base.state,entries:[{event:'user',data:{content:'另建'}},created(1),created(2),
+      {event:'done',data:{content:'已核对'}}]}});
+    assert.equal(linked.match(/打开新方案/g)?.length,1);
+    assert.match(linked,/表 abc12345.*打开新方案.*第 2 版/);
+    assert.doesNotMatch(linked,/开始训练|确认训练|编辑预处理参数/);
     const welcome=render();
     assert.match(welcome,/今天想分析什么数据？.*项目 · 测试/s);
     assert.match(welcome,/<button[^>]*>选择目录导入数据<\/button>/);

@@ -891,8 +891,21 @@ class ScopedToolRegistry:
         review = None
         if name == 'workspace.preprocess' and (self.call_round or {}).get('status') in {'plan_check', 'human_check'}:
             review = (self.session_id, self.call_identity)
+        from .experiment_authorization import CSV_EDITS, protected
+        owner = self.session_id
+        target = getattr(self, 'training_target', None)
+        if target and (name in CSV_EDITS or name in {'experiments.draft_get', 'experiments.inspect',
+                                                                   'experiments.session_summary'}
+                       or name == 'experiments.request_run' and args.get('flow') == 'training'):
+            from .step_plan import current_request
+            self.service.require_active(self.session_id, self.annotation_epoch)
+            request = current_request(self.session_id)
+            if not request or request.draft_target != target or request.control is not self.control:
+                raise DataError('OPERATION_NOT_AUTHORIZED', '无法核实新方案的来源请求。')
+            self.service.scope(target)
+            owner = target
         review_token = preprocess_review.set(review)
-        token = owner_session.set(self.session_id)
+        token = owner_session.set(owner)
         turn = (self.call_round.get('turn_id') or self.call_round['id']) if self.call_round else None
         turn_token = owner_turn.set(turn)
         control_token = request_control.set(getattr(self, 'control', None))
@@ -922,12 +935,11 @@ class ScopedToolRegistry:
                 submission = submissions.Submission(reference, str(slot), self.session_id, source)
             with submissions.execution_context(submission):
                 inputs = experiment_inputs.get()
-                from .experiment_authorization import protected
                 if protected(name, args):
-                    if inputs is None or inputs.owner != self.session_id or not inputs.edit:
+                    if inputs is None or inputs.owner != owner or not inputs.edit:
                         raise DataError('OPERATION_NOT_AUTHORIZED', '缺少本次实验编辑的独立授权。')
                     inputs.edit.consume(self, name, args)
-                if inputs is not None and inputs.owner == self.session_id and self.base.resolve(name).policy.experiment:
+                if inputs is not None and inputs.owner == owner and self.base.resolve(name).policy.experiment:
                     if restart := inputs.bind(name, args):
                         return restart
                 from .tool_context import observation_request

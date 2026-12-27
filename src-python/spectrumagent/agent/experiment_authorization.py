@@ -298,6 +298,24 @@ def grid_alternative(context, args):
     return feedback, replacement
 
 
+CSV_PREPARE = 'experiments.csv_training_prepare'
+CSV_EDITS = frozenset({UPDATE, 'experiments.csv_split'})
+
+
+def verify_csv_target(db, tools, target, revision):
+    """The live source lease owns a single fresh, still unoccupied global destination."""
+    tools.service.require_active(tools.session_id, tools.annotation_epoch)
+    require(target != tools.session_id and db.execute("""SELECT 1 FROM agent_request_progress p
+        JOIN agent_session_scope t ON t.creation_key=p.stamp AND t.scope_kind='global'
+        JOIN agent_session s ON s.id=t.session_id
+        WHERE p.session_id=? AND p.request_id=? AND p.phase='csv_branch' AND p.stopped=0
+          AND s.id=? AND s.project_id=? AND COALESCE(p.revision,0)=?
+          AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)
+          AND NOT EXISTS (SELECT 1 FROM agent_session_request WHERE session_id=s.id)""",
+        (tools.session_id, tools.request_id, target, projects.current(db), revision)).fetchone(),
+        '新会话不可用或已被占用，请核对会话列表。')
+
+
 class Edit:
     """Created after group preflight. Consumed once by the scoped registry, checked again in SQL."""
 
@@ -325,7 +343,14 @@ class Edit:
         self.revision = state['record'].get('revision', 0)
         self.baseline = digest(state)
         self.selection = self.resume = self.csv_grid = None
-        request = step_plan.current_request(self.owner)
+        self.target = getattr(self.tools, 'training_target', None)
+        self.branch = (self.name == CSV_PREPARE and args.get('destination', 'new') == 'new'
+                       and bool(state['record']))
+        if self.target:
+            require(self.owner == self.target and self.name in CSV_EDITS)
+        elif getattr(self.tools, 'creating_csv', False):
+            require(self.branch, '新方案尚未保存，未改动原方案。')
+        request = step_plan.current_request(self.tools.session_id)
         require(request and request.control is getattr(self.tools, 'control', None), DENIED)
         self.plan = request.record
         # A released draft step and its live journal entry are distinct.
@@ -441,6 +466,35 @@ class Edit:
             return
         route_trace.experiment('authorized', self.name, self.revision)
 
+    def create_csv_session(self):
+        # Persist the creation key before create() so a disconnect in either gap is recoverable.
+        require(self.used and self.branch and not self.target)
+        with connect_database(self.dialogue.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.verify(db)
+            source = self.tools.session_id, self.tools.request_id
+            db.execute("""UPDATE agent_request_progress SET phase='csv_branch', stamp=?, revision=NULL
+                WHERE session_id=? AND request_id=? AND phase='acting' AND stopped=0""",
+                (str(uuid4()), *source))
+            row = db.execute("""SELECT stamp FROM agent_request_progress WHERE session_id=? AND request_id=?
+                AND phase='csv_branch' AND revision IS NULL AND stopped=0""", source).fetchone()
+            require(row)
+            project = projects.current(db)
+        self.target = self.tools.service.create(request_id=row[0], project_id=project)['id']
+        step_plan.current_request(self.owner).draft_target = self.target
+        return self.target
+
+    def verify_csv(self, db):
+        # _save calls us inside its single revision transaction.
+        self.verify(db)
+        if self.branch:
+            verify_csv_target(db, self.tools, self.target, 0)
+        if self.target:
+            self.checkpoint_draft(db, 1 if self.branch else self.revision + 1)
+            if self.branch:
+                db.execute("UPDATE agent_session SET title=? WHERE id=? AND title=''",
+                           ('训练方案 · ' + self.target[:8], self.target))
+
     def verify(self, db):
         from .task_control_service import check_input
         require(self.expires > time() and self.tools.request_id and getattr(self.tools, 'control', None), DENIED)
@@ -454,7 +508,12 @@ class Edit:
                 check_input(db, self.tools, self.content)
             except ValueError:
                 require(False, DENIED)
-        require(self.plan == step_plan.read_in(db, self.owner))
+        require(self.plan == step_plan.read_in(db, self.tools.session_id))
+        if self.branch:
+            require(not self.tools.service.store._pending_rows(db, self.owner, single=True),
+                    '当前对话还有待确认的操作，请先核对待办。')
+        if self.owner != self.tools.session_id:
+            verify_csv_target(db, self.tools, self.owner, self.revision)
         if self.inference_scoped:
             current = inference_snapshot(db, self.dialogue, self.owner)
             require(not current['running'], '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
@@ -485,6 +544,11 @@ class Edit:
                     '还会改变其他设置，请先预检完整差异。')
 
     def checkpoint_draft(self, db, revision):
+        if self.target:
+            require(db.execute("""UPDATE agent_request_progress SET revision=?
+                WHERE session_id=? AND request_id=? AND phase='csv_branch' AND stopped=0""",
+                (revision, self.tools.session_id, self.tools.request_id)).rowcount == 1)
+            return
         request = step_plan.current_request(self.owner)
         released = (request and request.released_input and self.name in DRAFT_STEPS
                     and step_plan.kind(self.plan) == 'draft' and revision > self.revision)
@@ -509,6 +573,8 @@ class Edit:
         require(self.authorized and not self.used and self.tools is tools and name == self.name
                 and self.arguments == digest(args), DENIED)
         self.used = True
+        if self.branch:
+            self.tools.creating_csv = True
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN')
             self.verify(db)
@@ -544,6 +610,6 @@ class Edit:
                 require(result.get('discarded') and not image_preview.latest(db, self.owner)
                         and after == self.revision, '预览状态已有变化，请重新查看当前候选。')
         if (self.plan and after > self.revision and self.name in DRAFT_STEPS
-                and (request := step_plan.current_request(self.owner)) and request.record == self.plan):
+                and (request := step_plan.current_request(self.tools.session_id)) and request.record == self.plan):
             request.draft_revision = after
         route_trace.experiment('readback', self.name, self.revision, after)
