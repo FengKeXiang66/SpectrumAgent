@@ -160,7 +160,7 @@ def rules(request, context, facts):
     if 'experiment' in kits and 'preprocess.operators' in names:
         add('draft.operators', '训练算子用 preprocess.operators(adapter="experiments.pipeline")。')
     if 'experiments.draft_update' in names:
-        add('isolation', '仅明确不设测试集时用 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
+        add('isolation', '划分未定不阻塞建稿，不擅自留出。仅明确不设测试集时用 test_usage=none。已用数据不能冒充新独立测试。')
     if 'inputs' in groups and names & {'experiments.csv_probe', 'experiments.csv_training_prepare',
             'experiments.workspace_training_prepare', 'experiments.csv_split', 'experiments.archive_split',
             'experiments.csv_import_draft', 'experiments.data_profile', 'experiments.input_inspect'}:

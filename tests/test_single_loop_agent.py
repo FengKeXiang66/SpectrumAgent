@@ -1497,9 +1497,15 @@ def test_parallel_confirmations(single_app, tmp_path, action):
         assert state['active_confirmation']['kind'] == 'study'
         assert state['training_draft']['review_token'] is None
         assert state['inference']['review_token'] == infer_token[2]
-    kind, reply = send(single_app, sid, '确认', Model())[-1]
-    assert kind == 'clarify' and '推理方案' in reply['question']
-    assert ('寻优方案' if action == '寻优' else '训练方案') in reply['question']
+    # Plain text is a model turn. Check both choices in the real receipt,
+    # not in a locally synthesized question triggered by a particular word.
+    pending = base.confirmations(sid)
+    model_turn = Model(tool('experiments.session_summary', {}), say('请在对应的方案卡上确认。'))
+    messages = send(single_app, sid, '确认', model_turn)
+    assert messages[-1][0] == 'done' and len(model_turn.requests) == 2
+    choices = card(messages, 'experiments.session_summary')['pending_json']
+    assert '推理' in choices and ('寻优' if action == '寻优' else '训练') in choices
+    assert base.confirmations(sid) == pending and not base.study.latest(sid)
     assert not base.tasks.latest(sid) and not base.inference.read(sid)['run_id']
     ambiguous = send(single_app, sid, '确认执行', Model(tool('experiments.session_summary', {}), say('请核对目标。')))
     # The open training configuration remains alongside Study and inference.

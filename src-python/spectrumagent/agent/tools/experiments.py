@@ -940,7 +940,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.tables_list', TableQuery,
                       '查项目光谱表、目标、分组与波长。传归档 model_id 可逐表核对预测输入兼容性。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
-                      '一次建立并预检项目表训练方案。用 comparison 保存分类预处理和模型，可同时划分。省略候选将使用默认配置。', csv_training_prepare)
+                      '建立并预检项目表方案。分类候选用 comparison，连续目标默认 PLSR。未指定划分也可先建稿，留待后补。保存后可继续改参。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
                       '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。停止后台训练须由用户单独提出，不能调用本工具。',
                       lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get(), verify=_edit().verify)})

@@ -225,8 +225,9 @@ def blocked(value, key, *, paths=True, arrays=True, request=False):
 # validation. Never resume inside the value of a suspected private field.
 _DEFER = re.compile(
     r"[\\{]|(?<![a-z0-9_])(?:bearer|sk-|https?:)|[0-9a-f]{8}-"
-    r"|<\s*[^\s\d.=+-]|\[(?![\s\d.,+e-]*(?:\]|\Z))", re.I)
-# Wait for a delimiter, a closing numeric bracket or the next path component.
+    r"|<\s*[^\s\d.=+\-\u4e00-\u9fff]|\[(?![\s\w.,，、+-]*(?:\]|\Z))", re.I)
+# Hold plain bracketed labels until closed. Quotes, nested structures and
+# path delimiters still defer the entire value to full response validation.
 # Use the same left context as DENY_TEXT, even when it was already displayed.
 _OPEN = re.compile(
     rf"(?:{_LOCATION}{_PART}|{_HAN_PART}/?|/|<\s*|\[[^\]]*|(?<![a-z0-9_])[a-z]:"

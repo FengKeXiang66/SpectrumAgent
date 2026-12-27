@@ -1170,13 +1170,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                      and (released_scope != 'query' or reads.answers))
                     count = turn_step_count()
                     machine.state = State.DONE
-                    # Discovery is part of the transcript, not evidence of a
-                    # running task. Keep the displayed step count independent.
+                    # A successful table/archive lookup is a read receipt.
+                    # Kit discovery alone still has no business outcome.
                     has_work = business_started or write_attempted or bool(reads.answers or reads.issues)
-                    outcome = (reads.final()[1] if not business_started and (reads.answers or reads.issues)
-                               else task_result() if has_work else None)
+                    if not business_started and (reads.answers or reads.issues):
+                        outcome = reads.final()[1]
+                    else:
+                        outcome = task_result() if has_work else 'observed'
                     yield "done", {"content": answer, "step_count": count, 'request_status':'finished',
-                                   **observed.reply_status(machine.tools, state, count if has_work else 0, outcome)}
+                                   **observed.reply_status(machine.tools, state, count if has_work or catalogues else 0, outcome)}
                     return
                 batches = store.turn_rounds(session_id, turn_id) if turn_id else []
                 step_count = sum(len(store.steps(session_id, batch["id"])) for batch in batches)

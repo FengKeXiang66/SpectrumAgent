@@ -10,6 +10,10 @@ EXAMPLES = (
     '训练集和测试集已划分。', '训练/测试已划分。', '准确率为 136/161。', '浓度单位为 mg/kg。',
     'SNV: 对每条光谱标准化。', '当 R² < 0.9 时。', '波段在 [1000, 1600] nm。',
     '准确率 84.47%，F1 为 0.86。',
+    '目前有 [LDA, SVM] 两种分类模型。',
+    '[训练集] 72 行，36 个编号。',
+    '本次模型的 R² < 上次，原因待核对。',
+    '组别 [甲、乙] 和 [A_1, B-2] 的均值 < 对照组。',
     '训练/验证/测试集 322/161，5/2/0。', 'mg/kg、g/L、nm/s，1000–1600 nm。',
     'SNV: 先标准化。PLS-DA: 分类。SVM: 比较 RMSE > 0.1。',
     '- 波段 [1000, 1100, 1200]\n- 拟合 (A+B)\n\n| x | y |\n|---|---|\n| 1 | 2 |\n',
@@ -52,6 +56,9 @@ def test_continuous_preview(example, size):
     ('sk-private123456', 'private'), ('Bearer private123456', 'private'),
     ('API key: private', 'private'), ('[{"path":"private/file"}]', 'private'),
     ('[[12345, 678]]', '12345'), ('[1, {"token":"private"}]', 'private'),
+    ('[甲, ["private"]]', 'private'), ('["private"]', 'private'),
+    ('[注释] < tool_call>private', 'private'), ('[名字] <|DSML|>private', 'private'),
+    ('[字段] API key: private', 'private'), ('[路径] E:/private/file.csv', 'private'),
     ('【样本甲.数据.csv】', '样本'), ('Mixed/Case/key', 'Mixed'),
 ])
 def test_private_fragments(value, marker):

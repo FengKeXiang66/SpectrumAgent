@@ -286,7 +286,8 @@ class ExperimentReceipts:
             card = {'inference_card_json': _json(presentation)}
             if view.get('probe'):
                 card['foreground_probe'] = True
-            answer = '\n\n'.join(filter(None, (presentation.get('advice'), presentation.get('notes'), view['plan'], view['question'])))
+            # The tool round's progress note already belongs to the card.
+            answer = '\n\n'.join(filter(None, (presentation.get('advice'), view['plan'], view['question'])))
             return 'experiments.inference_presentation', card, answer, True
         if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
             from .sample_evaluation import report_reply

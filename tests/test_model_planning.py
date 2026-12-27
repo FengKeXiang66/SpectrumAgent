@@ -53,7 +53,10 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
                                       sam_intent, task_intent, training_handoff)
     def unexpected(*args, **kwargs):
         pytest.fail('ordinary online input must reach the model before intent selection')
-    for module, method in ((router, 'inquiry'), (task_intent, 'hint'), (training_handoff, 'intent'),
+    # The retired entry is absent on current builds. Trap any use of it
+    # while still requiring all existing guards to resolve.
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
+    for module, method in ((task_intent, 'hint'), (training_handoff, 'intent'),
                            (band_trials, 'restricted'), (sam_intent, 'relevant'),
                            (preprocess_intent, 'relevant'), (foreground_intent, 'relevant')):
         monkeypatch.setattr(module, method, unexpected)
@@ -276,7 +279,7 @@ def test_interrupted_model_read_restores_the_recorded_call(application, owner, m
     def unexpected(*args):
         pytest.fail('a recorded read must not be reclassified from the original message')
 
-    monkeypatch.setattr(router, 'inquiry', unexpected)
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
     original = str(uuid4())
     model = ScriptedModel(tool('tasks.observe', {'domain': 'training', 'basis': 'history'}))
     pending = stream(application, owner, {'content': '把前面折腾过的那些活儿列一下'}, model, original)

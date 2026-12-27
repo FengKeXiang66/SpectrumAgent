@@ -159,18 +159,22 @@ def test_multiple_tables_and_continuity(csv_env, tmp_path):
     page = query('再列出刚才提到的归档和项目表。', tool('experiments.history_list', {}),
                  tool('experiments.tables_list', {}))
     catalogue = step(page, 'experiments.history_list')
+    assert page[-1][1]['task_result'] == 'observed'
     index = next(i for i in (1, 2) if catalogue[f'item_{i}_model_id'] == models['train'])
     assert catalogue[f'item_{index}_train_source_table_id'] == tables['train']
     assert catalogue[f'item_{index}_independent_test_source_table_id'] == tables['train']
     assert catalogue[f'item_{index}_external_test'] is False
     assert catalogue[f'item_{index}_train_quantity'] == 'reflectance'
     assert not base.focus(sid)
-    predict = Model(tool('experiments.inference_update', dict(model_id=models['train'],
-                    input=dict(kind='csv', table_ids=[tables['new']]))), say('请核对。'))
+    prepare = tool('experiments.inference_update', dict(model_id=models['train'],
+                   input=dict(kind='csv', table_ids=[tables['new']])))
+    prepare.content = '正在检查新数据。'
+    predict = Model(prepare, say('请核对。'))
     review = run(app, sid, PREDICT, predict)
     assert 'experiments.inference_update' in {t['function']['name'] for t in predict.requests[0][1]}
     assert models['train'] in str(predict.requests[0][0]) and tables['new'] in str(predict.requests[0][0])
     card = verify_inference_review(review, sid, base, models['train'], tables['new'])
+    assert card['notes'] == prepare.content and prepare.content not in review[-1][1]['question']
     assert '无匹配真值' in str(card)
     pending = base.inference.read(sid)
     query(TRUTH)

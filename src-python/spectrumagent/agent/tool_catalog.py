@@ -89,11 +89,11 @@ def compact_schema(node):
         return result
     if len(options) == 2 and options[1] == {'type': 'null'}:
         first = options[0]
-        if (set(first) == {'enum'}
-                and all(isinstance(v, str) for v in first['enum'])
-                and not result.keys() & {'enum', 'type'}):
+        if (set(first) in ({'enum'}, {'const'})
+                and not result.keys() & {'enum', 'const', 'type'}):
             result.pop('anyOf')
-            result['enum'] = [*first['enum'], None]
+            values = first['enum'] if 'enum' in first else [first['const']]
+            result['enum'] = list(values) if None in values else [*values, None]
             return result
         if (isinstance(first.get('type'), str) and not (first.keys() & result.keys())
                 and first.keys() <= {'type','description','minimum','maximum','exclusiveMinimum',

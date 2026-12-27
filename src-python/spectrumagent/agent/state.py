@@ -1106,6 +1106,14 @@ class StateMachine:
             if error.code == "DRAFT_BINDING_CHANGED":
                 error = DataError(error.code, "当前草稿或来源已变化，请重新核对方案")
             status, summary = "error", safe_error(error)
+            if (draft_context and call['name'] == 'experiments.draft_update'
+                    and error.code == 'EXPERIMENT_CONFIG_INVALID'):
+                # A failed validation can follow an earlier successful write in
+                # this turn. Only attest to the draft we can still verify.
+                from .experiment_authorization import pin
+                current = pin(draft_context)
+                if current == draft_context.initial_training:
+                    summary.update(latest_revision=current['record'].get('revision', 0), draft_changed=False)
             if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000
