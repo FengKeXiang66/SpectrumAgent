@@ -236,7 +236,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
             {(!annotate || createFirst) && preview}
             {(createFirst && folderLabels || !annotate && !manualFirst) && manual}
             {!trainFirst && train}
-            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
+            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>从项目已保存标注采样建表</button>}
             {card.ready_count > 0 && <button type="button" disabled={!canAct}
               onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
             {!hideMapping && !card.annotation_retry &&

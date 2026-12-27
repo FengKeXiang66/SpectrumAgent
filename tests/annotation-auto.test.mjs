@@ -72,7 +72,7 @@ test('sidebar and number keys can only request a confirmed whole-image change',(
 });
 
 
-test('batch summary revokes stale scope, ignores keyboard clicks, retries only failures',async()=>{
+test('batch summary rejects untrusted clicks, supports focused keys and retries only failures',async()=>{
   const revoked=[],submitted=[],completed=[],previews=[];
   const api={
     summary:async(id,ids)=>{
@@ -101,7 +101,14 @@ test('batch summary revokes stale scope, ignores keyboard clicks, retries only f
     assert.match(ui.text,/新建 1 张 · 覆盖 1 张/);
     const click=ui.button('确认保存所选 2 张').props.onClick;
     click({detail:0});await ui.flush();assert.deepEqual(submitted,[]);
-    click({detail:1});click({detail:2});await ui.flush();
+    const button={ownerDocument:{activeElement:null}};
+    click({detail:0,isTrusted:true,currentTarget:button});
+    click({detail:2});await ui.flush();assert.deepEqual(submitted,[]);
+    let prevented=0;
+    for(const key of ['Enter',' '])ui.button('确认保存所选 2 张').props.onKeyDown({key,repeat:true,preventDefault:()=>prevented++});
+    assert.equal(prevented,2);
+    button.ownerDocument.activeElement=button;
+    click({detail:0,isTrusted:true,currentTarget:button});click({detail:1});click({detail:2});await ui.flush();
     assert.deepEqual(submitted,['A,B']);assert.deepEqual(completed,[false]);
     assert.deepEqual(previews,[['A'],['A','B'],['B']]);
     assert.match(ui.text,/磁盘满/);

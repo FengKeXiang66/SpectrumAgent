@@ -39,7 +39,7 @@ function workbench(options={}){
   return new Function('React','options','pendingImages','recordsInOrder',`
     const useMemo=compute=>compute();
     let intent=null;
-    const setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
+    const loadTicket={current:1},setResume=value=>{options.resume=value},setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
     const onSaved=options.onSaved;
     const records=[{id:'first',display_name:'第一张',workflow_status:options.firstStatus},{id:'last',display_name:'最后一张'}];
     const id=options.id??'last',record=records.find(r=>r.id===id),batch=options.batch;
@@ -49,7 +49,7 @@ function workbench(options={}){
     const inReview=!!options.auto,autoState={cube:id,jobRef:'job',revision:0,pending:2,...options.auto};
     const batchRef=undefined,setBusy=value=>{busy=value},describeAnnotationError=String;
     const autoApi={decide:async(_,body)=>events.push(body.action)};
-    const publication={summary:async()=>({items:[{}],operation:'ticket'}),
+    const publication={summary:async()=>({items:[{cube_id:id}],operation:'ticket'}),
       submit:async()=>({results:[{cube_id:id,saved:await api.save()}]})};
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
     const selectingBand=!!options.selectingBand,inlineReady=!!options.inline;
@@ -166,6 +166,15 @@ test('quick save needs no prior acceptance and advances only after readback when
   const failed=workbench({id:'first',auto:{},hasLabels:false,projectionFailure:true});
   failed.saveAndNavigate();await settle();
   assert.deepEqual(failed.events,['finalize','save']);
+});
+
+test('an unacknowledged quick save keeps its exact operation and does not advance',async()=>{
+  const options={id:'first',auto:{},fail:true};
+  const ui=workbench(options);
+  ui.saveAndNavigate();await settle();
+  assert.equal(options.resume.operation,'ticket');
+  assert.deepEqual(ui.events,['finalize','save']);
+  assert.match(ui.errors.at(-1),/重查本次提交/);
 });
 
 test('inline save advances after successful readback only and stops at the last image',async()=>{

@@ -120,7 +120,16 @@ export const publication = {
       ...(narrow && batchRef ? {narrow_to_ready:true} : {}) } } }),
   cancel: (id: string, cancel_operation: string) => invoke('annotations_forward',
     { request: { op: 'auto_summary', id, body: { cancel_operation } } }),
-  submit: (id: string, summary: SaveSummary) => invoke<{results: SaveReceipt[]}>('annotations_forward',
+  submit: async (id: string, summary: SaveSummary) => {
+    const receipt = await invoke<{operation:string;results: SaveReceipt[]}>('annotations_forward',
     { request: { op: 'auto_submit', id, body: { operation: summary.operation,
-      revisions: Object.fromEntries(summary.items.map(item => [item.cube_id, item.revision])) } } }),
+      revisions: Object.fromEntries(summary.items.map(item => [item.cube_id, item.revision])) } } });
+    const ids=new Set(receipt.results.map(row=>row.cube_id));
+    if (receipt.operation!==summary.operation || receipt.results.length!==summary.items.length ||
+        summary.items.some(item=>!ids.has(item.cube_id)) ||
+        receipt.results.some(row=>
+          (row.saved && (row.saved.cube_id!==row.cube_id || !row.saved.id))))
+      throw new Error('保存回执与本次操作不一致');
+    return receipt;
+  },
 };

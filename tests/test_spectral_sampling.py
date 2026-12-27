@@ -74,8 +74,9 @@ def test_blank_session_does_not_load_sampling(application):
     model = ScriptedModel(say('你好。'))
     list(machine_for(application, owner(application), model).message(content='你好'))
     names = {t['function']['name'] for t in model.requests[0][1]}
-    from spectrumagent.agent import observations
-    assert names == CORE_TOOLS | observations.READS | {'experiments.data_profile'}
+    from spectrumagent.agent import observations, tool_catalog
+    unavailable = {'preprocess.preview', 'experiments.input_inspect', 'experiments.workspace_training_prepare'}
+    assert names == CORE_TOOLS | observations.READS | (tool_catalog.ORCHESTRATION - unavailable) | {'steps.change'}
     discovery = next(t['function'] for t in model.requests[0][1] if t['function']['name'] == 'tools.enable_kit')
     assert 'sampling' in discovery['parameters']['properties']['group']['enum']
     assert 'experiments.sampling_draft' not in names

@@ -112,8 +112,11 @@ export function useSampling(session:AssistantSession){
         const result=await extractions.call<{card:Card|null}>('current',{session_id:id,sampling:true});
         if(ticket!==version.current||!session.isCurrentEpoch(session.selectionEpoch))return;
         const next=result.card;
-        const anchor=samplingStorage(id,'anchor')?.split(':');
-        let buttonAfter=anchor?.[0]===next?.review_token?anchor?.[1]:undefined;
+        const anchor=samplingStorage(id,'anchor');
+        const prefix=next?.review_token+':';
+        let buttonAfter=anchor?.startsWith(prefix)?anchor.slice(prefix.length):undefined;
+        if(next?.status==='succeeded' && card?.status==='running' && next.review_token===card.review_token &&
+          buttonAfter && !session.state.entries.some(row=>row.requestId===buttonAfter))buttonAfter='latest';
         if(next?.status==='succeeded'&&buttonAfter===undefined&&
           !session.state.entries.some(row=>row.event==='step'&&row.data.tool==='experiments.sampling_presentation')){
           buttonAfter=session.state.entries.at(-1)?.requestId??'';
@@ -172,7 +175,7 @@ export function validSpec(s:Spec){
     int(s.n_clusters,2)&&int(s.radius)&&int(s.minimum_retained_pixels)&&int(s.seed,0)&&s.seed<=4294967295&&
     [s.max_per_class,s.max_per_region].every(n=>n===null||int(n));
 }
-const modes=['像元级','样品级','聚类采样'];
+const modes=['像元级','区域代表谱','聚类采样'];
 export function samplingMode(method:Spec['method']){
   return method==='region_cluster'?2:method.startsWith('region_')||method==='eroded_mean'?1:0;
 }
@@ -229,10 +232,11 @@ export default function SamplingCard({card,owner='',disabled,act,send,onHide,act
   }
   return <section className="draft-review sampling-card" aria-label="光谱采样方案">
     <header><strong>光谱采样 · {{review:'待确认',running:'执行中',succeeded:'已完成',failed:'失败'}[card.status]}</strong>
-      <span>{card.external?'外部 ENVI + JSON':'工作台已保存标注'} · {card.images} {card.external?'对':'幅'}</span>
+      <span>{card.external?'外部 ENVI + JSON':card.spec.cube_ids?'指定图片的已保存标注':'项目全部已保存标注'} · {card.images} {card.external?'对':'张'}</span>
       {card.status!=='running'&&<button type="button" onClick={onHide}
         title="隐藏后仍可在「项目光谱表」页签查看、下载或建模">隐藏</button>}</header>
-    <p>{card.regions} 个标注区域 · {card.classes.join('、')}</p>
+    <p>{card.regions} 个有效区域 · {card.classes.join('、')}</p>
+    {card.status==='review' && !card.external && !card.spec.cube_ids && <small>按项目取谱，不受当前批次或训练勾选限制。确认后生成项目光谱表。</small>}
     {card.status==='review'?<fieldset disabled={disabled}>
       <div className="sample-modes">{modes.map((label,i)=><button type="button" key={label} aria-pressed={mode===i}
         onClick={()=>{if(mode!==i)update({method:(['stride','region_mean','region_cluster'] as const)[i]});}}>
@@ -289,6 +293,7 @@ export default function SamplingCard({card,owner='',disabled,act,send,onHide,act
     {card.error&&<p role="alert">{card.error}</p>}
     {table_id&&card.shape&&<>
       <strong>{card.shape[0]} 条光谱 × {card.shape[1]} 波段</strong>
+      <p>光谱行数不代表独立实物数。项目表编号 {table_id}</p>
       <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {regression?'连续目标回归'+(card.target_unit??''):Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       <div className="work-actions">

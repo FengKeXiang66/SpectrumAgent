@@ -520,7 +520,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       if(samplingItem){
         const after=sampling?.buttonAfter;
         if(after!==undefined){
-          samplingAnchor=state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
+          samplingAnchor=after==='latest'?state.entries.length-1:state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
         }else{
           let awaitingReply=false;
           state.entries.forEach((row,i)=>{

@@ -6631,7 +6631,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PrepareRead"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PrepareOne"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PrepareRead"
+                  }
+                ],
+                "title": "Request"
               }
             }
           }
@@ -28668,6 +28676,33 @@
           "seed"
         ],
         "title": "PreflightRequest"
+      },
+      "PrepareOne": {
+        "properties": {
+          "job_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^p-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ref"
+          },
+          "target_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+            "title": "Target Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id"
+        ],
+        "title": "PrepareOne"
       },
       "PrepareRead": {
         "properties": {

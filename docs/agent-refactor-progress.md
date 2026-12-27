@@ -1,5 +1,44 @@
 # SpectrumAgent 对话重构进度
 
+## 第十九轮 · 从逐图核对到正式保存、取谱与训练选图
+
+起点为 `master` 的 `10a756c9318cc3689e1173fc2997d93af114ffa8`。改动前检查状态、HEAD、最近 9 条历史和两份 diff，跟踪文件无差异，`origin/master...HEAD` 为 0 / 8。唯一未跟踪文件 `docs/end-to-end-ux-review.md` 保持原样，SHA-256 为 `895d9a896387d2d818b2795d965dd766a12d5b26f53a1fe49bad31a030f42d8a`。读过第十八轮记录、验收笔记并检查脚本的目录、端口和进程范围，先跑完基线再修改源码。
+
+### 操作和实际写入
+
+- 工作台“最近结果”从 `preparation_read` 读取原批生成快照。进度按图片计，逐图列候选数，未检出、失败、未尝试分开。当前待核查和已保存数看总览。“核对”只打开图片。长原因按需展开，筛选时隐藏整批重试，范围缩小时不能借整批重试处理范围外图片。整批操作仍会复核原批成功项。
+- “重试本图 / 继续本图”走 `annotations_forward → preparation_retry → POST /api/v1/datasets/{identifier}/annotations/preparation/retry`。原 `job_ref` 和真实 `target_id` 一起传，路径 ID 必须与目标相同。验证最新已结束工作台任务、原成员、来源、状态及草稿等指纹，执行前再查。仅目标进入执行器，`annotation_preparation.retry_of` 在新任务的 payload 内指向原批，保留全部行。旧请求只带任务号时保留原批语义。空值、错 ID、旧任务或无凭据均不能作为单图请求扩大执行。对话任务沿用原会话的预览、成员凭据和确认。未改超像素 batchRef、自然语言工具选择或模型调用。
+- “仅调本图参数”回到设置并只选该图，需用户开始才生成新任务。“手工补标”打开画布。原光谱缓存缺失仅在原来源、类别、方案仍匹配且无人工修改时按现有单图重算流程恢复。SAM 仍用原有独立分割入口。旧回执没有可靠凭据时提供核对路径，不能承诺可原样重试。保留六张单波段旧回执测试。
+- 未确认的选区可直接撤销，已确认区域调用原撤销并读回。正式保存沿用 `auto_summary → auto_submit`，快捷路径按需先 finalize。核对 operation、图片集合与修订，`annotation_save_item` 对应正式版本、确认状态与导出文件。按当前图片、版本和草稿状态读回后才能前进。覆盖可取消，未知结果重查同一操作。已保存但导出失败、未保存和刷新失败分别提示。部分失败后只勾失败图。原先的焦点按钮也拒绝键盘点击，改为接受聚焦按钮的可信键盘激活，拦截无焦点、非可信零次点击、长按重复和双击。输入框回车不触发确认。
+- 训练选择器沿用已有可用集及排除原因，直接用已保存 ROI 配方案，不要求 CSV。画布查看光谱不写表，正式保存产生单图聚合光谱。项目表入口经 `S01.openSampling → sampling_open` 打开独立采样核对，展示项目全部已保存图片、指定图片或外部来源。执行后通过 `sampling_review` 和 `spectral_table` 对应表号、区域和谱行。修复含冒号的请求编号被截断、完成时锚点失效导致卡片消失，沿用原查看、下载及建模入口。
+
+### 19.0 与复测
+
+本机证据在 `.runtime/round19-dev/{baseline,after}/` 的 PNG、同名 UIA 文本、actions.txt、focus.txt、metrics.json 和 notes.md。基线实际数据在 `base2/`，复测数据在 `after/`。隔离标识 r19、WebView2、数据根和 Vite 14193，原生 Tauri 调试窗口接真实 Python sidecar、SQLite 和业务工具，禁用真实网关。相同脚本与参数生成不同 UUID，按种子顺序和业务内容对照。控件激活含画笔和实际尝试，键盘为其中子集。必要确认计开始、正式保存或采样声明及执行，画区确认计普通操作。等待、聚焦、滚动和系统框另计。所有已完成段额外手输消息、重复确认、误处理、重复写入均为 0。
+
+| 同起止点 | 激活前→后 | 键盘前→后 | 必要确认前→后 | 实际处理图片前→后 |
+|---|---:|---:|---:|---:|
+| A 总览至核对 01 后返回 | 7→7 | 0→0 | 1→1 | 5→5 |
+| B 混合批次至单图恢复并返回原范围 | 3 步受阻→3 | 0→0 | 0→0 | 不可达→1 |
+| C 03 手绘、撤销重画、快捷保存并下一张、返回 | 9→9 | 1→1 | 1→1 | 1→1 |
+| C 另测纯手工图经保存弹窗并返回 | 9→8 | 3→3 | 1→1 | 1→1 |
+| C 覆盖提示后取消 | 2→2 | 0→0 | 0→0 | 0→0 |
+| D 选图、取谱、查看导出至未保存图 | 17→16 | 0→0 | 2→2 | 10→10 |
+
+- **A**　5 张 48×64×8，按 pe/pet 文件夹赋类，波段索引 0、Otsu、去边 1、最小 16。两次各 5 次真实分割，4 张各 1 个候选、1 张未检出。Aopen 的 01 从 `56429a47…` 对应到 `a2d39470…`，Aback 均待核查 5、正式保存 0。初次探针读取不存在的 ENVI.id 造成全失败，保留 AprobeFail，修正记录方式后用全新 base2 重跑。基线首次按字母切项目未成功，改用下拉框核对项目。
+- **B**　仅 seed.py 初始化时在 auto.start 对两个目录的同名 02 各注入一次失败，其余按波段 0、阈值 0.5 实算。原有 2 张有候选、2 张失败、03 未检出。基线筛选后仍只有重试全部 3 张未就绪项，未执行。复测 B1→B2 由 `p-a9851bb3e27b45d09e3dc9036b9e795a` 到 `p-a75e94dd83b04f29908c4c57301cedf4`，仅 `fc9bb09d-3365-4c4f-b24a-036faa106274` 新增一次分割，原范围 5 张中 3 张有候选、1 张失败、1 张未检出。beforeRetry / afterRetry 中非目标自动任务、轮廓缓存、草稿、版本和确认记录逐项相同。HTTP 定向测试另在同批放入正式保存和人工拒绝记录。未把未执行的批量路径计为节省张数。另测 Badjust 打开调参再返回共 2 次，范围仅 03，未提交改参重算。打开 03 手工补标前后各 1 次。
+- **C**　Cundo、Cback、Cdialog、Ckey、Coverwrite 和两份 final.json 对应。两图分别为 pe 151、pet 114 个有效像素，核对草稿几何、类别、正式版本、导出 JSON 与 spectra.npz。操作号和图片 ID 全值在 metrics.operations。基线弹窗 Enter、空格均失败，鼠标才成功，首次空格脚本格式错误另记。复测首次 Enter 没打开弹窗，重新聚焦后打开，确认按钮 Enter 一次提交并切图。覆盖取消没有新版本。部分失败、旧修订、回执丢失和重放用组件与后端测试补证，未在桌面强制断流。
+- **D**　D2 已选 10 张、2 类，排除 plastic10 和 plastic11，取消后从项目表选每区域 1 条。UI 代发一次，系统另存框两轮均 Alt+N、路径、Enter。基线完成后卡片消失，两次找不到查看按钮，另开项目表。复测 Ddone、Dstable 保留结果，直接导出再查看，少开一次项目表。Dend 返回未完成图。项目表 `1420b172-6637-4a35-8d1c-6c66bf240dce` → `059dee1e-fde8-49dd-832b-80539fb1c84f`。region_mean 两轮来源集合都与种子可用集相等，10 个图片 ID 各 2 个区域，20 条光谱 × 6 波段，1000 至 1050 nm 间隔 10 nm，pe/pet 各 10 条，独立实物数未知。核对 metadata、data.csv 与通用 CSV 的区域、标签及逐行光谱，两个导出文件 SHA-256 均为 `4b8af40a83b0094c5f54378b06207beb312cb5fefc65c26efc29d42a4c5f43f8`。原生路径未启动训练、Study 或推理。
+- **附测**　D 后另存 extra.json，E0–E2 在对话画布多边形补标，Enter 打开、空格提交，新增 1 条正式保存、16 像素，计数 10/12→11/12。未混入 D。1920×1080 和 1366×768 均 144 DPI（150%）。长文件名、弹窗与切图可用。小窗口原适合窗口按钮纵坐标 721–770 与对话条 670–758 重叠，复测 588–637。可见图像框由 797×330 变为 820×197，换取工具可操作，长列表仍需滚动。未复现需重写缩放或拖动的故障。
+
+### 去重与短回归
+
+- `PreparationResults.tsx` 合并批量入口条件和逐图动作，`BatchPreparation.perform` 统一范围与重复调用检查，`preparation.py` 沿用原执行器、指纹和冻结参数。对话自动标注和超像素各走原协议。
+- `SaveDialog.activation` 合并三种确认按钮的键盘与点击防护，`api.ts publication.submit` 统一回执核验，`AnnotationWorkbench.quickSave` 未知结果复用弹窗重查。`AutoChatResults.review` 固定提交期间的选择范围，`AnnotationOverview` 复用部分失败处理。`SamplingCard.useSampling` 与 `AssistantBar` 复用原结果卡，`TrainingSelection` 沿用原选择器。源码及测试统计 30 个文件，+515 / −126，不含本节。
+- Node 的 annotation-preparation、annotation-auto、annotation-clicks、annotation-polygon、chat-annotation、annotation-completion、annotation-export-ui、sampling、training-selection 共 79 项通过。并行运行有 Vite 24678 端口提示，串行复核通过。新增同名测试首次漏 total，补齐模拟回执字段。旧 detail=0 一律拒绝断言改为有焦点可信键盘可提交，同时保留误操作负例。回归采样覆盖同窗口按测量引用保留单位、零值和负值，来源、区域或单位变化不串值。
+- Python 的 annotation_preparation、annotation_index_retry、annotation_actions、annotation_publication、annotation_batch_save、annotation_handoff、spectral_sampling 和单图目录缓存恢复共 108 项通过，仅 TestClient 依赖弃用提示。初次缺 PYTHONPATH，之后修正新增夹具的尺寸与路径。空会话断言对齐已有工具目录，仍精确比较全集并验证采样草稿未加载，未改变工具注册。去掉重复断言后单测复跑通过。Rust 固定路由测试 1 项、OpenAPI 隔离应用全量快照对比、tsc --noEmit、Vite 构建和 git diff --check 通过。
+- 桌面复测后补强了预览回退范围、工作台长按和过期回调保护，补充普通目录 SAM 的单图调参入口。这些尾改通过短回归与构建，未另跑一遍原生 A–D。真实 SAM 模型、真实大模型、小时级全量回归及跨重启实测值恢复未做。专用窗口、sidecar 及 Vite 已退出，隔离证据均不入库。
+
 ## 第十八轮 · 返回项目、核对训练方案与追溯预测
 
 开工于 `master` 的 `a68fe77c3e343b6a7adf4dad57e890e9c6d62651`，领先本地 origin/master 7 个提交。已先查状态、最近 8 条历史、未暂存及已暂存差异，两个差异均为空。未跟踪审查稿 `docs/end-to-end-ux-review.md` 的 SHA-256 为 `895d9a896387d2d818b2795d965dd766a12d5b26f53a1fe49bad31a030f42d8a`，原样保留。先按第十三轮隔离方式和第十七轮数据库对照实跑 A–E，保存基线后才动产品。代码、测试与本节同一提交。证据在本机 `.runtime/round18-dev/{baseline,after}/` 的 notes.md、metrics.json、PNG 和 UIA 文本，运行库、模型和证据均不入库。

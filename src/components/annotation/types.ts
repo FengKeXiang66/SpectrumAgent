@@ -141,7 +141,7 @@ export type Statistics = {
 };
 export type Working = {
   image_class?: {label_id:string|null; read_only:boolean; conflict:boolean; reason:string; region_count:number};
-  draft_revision?: number;
+  draft_revision?: number; dirty?:boolean;
   project_id: string; queue: Candidate[]; superpixel_count: number; params: Parameters | null;
   statistics: Statistics | Record<string, never>; overlay: Png | null; blocks: Blocks;
 };

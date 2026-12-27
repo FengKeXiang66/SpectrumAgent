@@ -48,6 +48,10 @@ class PrepareRead(Input):
     job_ref: Annotated[str, Field(pattern=r'^p-[a-f0-9]{32}$')] | None = None
 
 
+class PrepareOne(PrepareRead):
+    target_id: UUIDText
+
+
 class Preparation:
     def __init__(self, batch, automatic, *, recover=True):
         self.batch, self.automatic = batch, automatic
@@ -143,8 +147,16 @@ class Preparation:
         if job['request'].get('inner_dark'):
             result['inner_dark'] = True
         private = ('source_hash', 'source_stamp', 'attempt_ref', 'ready_binding', 'scheme_input', 'binding_input',
-                   'admission','attempt_guard','attempt_job_ref','attempt_state','view','retry_empty','resegment_from')
+                   'workbench_proof','workbench_retry','admission','attempt_guard','attempt_job_ref','attempt_state','view','retry_empty','resegment_from')
         result['items'] = [{k: v for k, v in row.items() if k not in private} for row in result['items']]
+        if job.get('execute_ids') and job.get('retry_of'):
+            result['attempt_count'] = len(job['execute_ids'])
+        if job['request'].get('folder_batch'):
+            result['by_folder'] = True
+        result['dialogue_owned'] = any(r.get('admission') for r in job['items'])
+        for public, row in zip(result['items'], job['items']):
+            if row.get('workbench_proof') and not Preparation._has_result(row):
+                public['retry_single'] = True
         result['ready_count'] = sum(r['status'] == 'ready' for r in job['items'])
         result['failed_count'] = sum(r['status'] == 'failed' for r in job['items'])
         result['empty_count'] = sum(r['status'] == 'no_candidates' for r in job['items'])
@@ -182,7 +194,7 @@ class Preparation:
             raise DataError('INVALID_REQUEST', '仅 SAM 自动标注支持自动伪彩')
         if request.inner_dark and not request.single_object:
             raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
-        if request.scheme is not None and (request.inner_dark or not request.sam or request.sam.resegment):
+        if request.scheme is not None and (request.inner_dark or not request.sam or (request.sam.resegment and not request.resegment_from)):
             raise DataError('SCHEME_INVALID', '请在自动标注中选用一种方案，不能与旧选区开关或重新分割同时使用')
         mapped = request.mode == 'expected'
         transfer = bool(admission and all('isolation' in m and m['mode']==request.mode
@@ -252,8 +264,11 @@ class Preparation:
             retry_targets = set()
             if request.resegment_from:
                 from .references import require_rescan
-                require_rescan(self.automatic, db, ids[0], request.resegment_from,
-                               request.folder_batch, request.sam.image_label_id)
+                rescan = require_rescan(self.automatic, db, ids[0], request.resegment_from,
+                                         request.folder_batch, request.sam.image_label_id)
+                if request.scheme is not None or rescan.get('index_scheme'):
+                    if not schemes.uses_index(plan) or rescan.get('index_scheme') != plan:
+                        raise DataError('AUTO_RISK', '请使用原光谱方案恢复本图')
             if request.sam and request.sam.reference_id:
                 from .references import check_band_versions, load
                 library = load(db, request.sam.reference_id)
@@ -356,6 +371,11 @@ class Preparation:
                         raise DataError('AUTO_RISK','标注、映射或参考信息已更改，请重新预览')
                     row.update(admission=snapshot,source_hash=snapshot['hash'],view=snapshot['view'])
                 guard(db)
+            elif request.sam and not request.resegment_from:
+                from .automatic_preflight import fingerprint
+                checked = {}
+                for row in items:
+                    row['workbench_proof'] = fingerprint(db, row['cube_id'], checked)
             self._insert(db,job,(admission or {}).get('owner'),(admission or {}).get('source_request'))
         self._submit(project, job['job_ref'])
         return self._public(job)
@@ -550,9 +570,21 @@ class Preparation:
                         covered_count=child.get('covered_count', 0), statistics=child.get('statistics'))
 
     def retry(self, cube, reference, *, member_ids=None, request_id=None, owner=None, guard=None,
-              declaration=None, source_request=None):
+              declaration=None, source_request=None, target_id=None):
         with self.lock, connect_database(self.paths.database) as db:
             project = self._project(cube); job = self._load(project, reference)
+            if target_id is not None:
+                if (owner or member_ids is not None or target_id != str(cube) or job['method'] != 'sam'
+                        or job['job_ref'] != reference or self._load(project)['job_ref'] != reference
+                        or job.get('status') not in ('completed','failed','canceled','interrupted')
+                        or any(r.get('admission') for r in job['items'])
+                        or db.execute('SELECT owner_session FROM annotation_preparation WHERE ref=?',
+                                      (reference,)).fetchone()[0] is not None):
+                    raise DataError('REFERENCE_INVALID', '请从最新工作台批次选择本图。对话任务请回原会话重试。')
+                if [r['cube_id'] for r in job['items']] != job['request']['cube_ids']:
+                    raise DataError('REFERENCE_INVALID', '原批范围已变化，请重新核对')
+                member_ids = [target_id]
+                db.execute('BEGIN')
             if owner:
                 if not request_id or not guard or not member_ids or not self._owned(db,owner,reference):
                     raise DataError('INVALID_REQUEST','没有有效的重试预览')
@@ -616,7 +648,7 @@ class Preparation:
             targets = [r for r in job['items'] if r['status'] != 'ready'
                        and (wanted is None or r['cube_id'] in wanted)]
             actual = [r['cube_id'] for r in targets]
-            if wanted is not None and (not actual or actual!=member_ids or not owner):
+            if wanted is not None and (not actual or actual!=member_ids or not (owner or target_id)):
                 raise DataError('INVALID_REQUEST','重试成员为空或已变化')
             if not targets:
                 return self._public(job)
@@ -625,6 +657,16 @@ class Preparation:
                 job['declaration'] = declaration
             checked = {}
             for row in targets:
+                if target_id:
+                    if (row['status'] not in ('failed','not_attempted','no_candidates')
+                            or self._has_result(row) or not row.get('workbench_proof')):
+                        raise DataError('AUTO_RISK', '本图缺少可重试的状态记录，请打开核对或重新选择范围')
+                    if [list(s) for s in source_baseline(self.registry, target_id)] != row['source_stamp']:
+                        raise DataError('SOURCE_CHANGED', '本图来源有变，请重新核对')
+                    self._check_workbench(db, row, token)
+                    row['workbench_retry'] = True
+                else:
+                    row.pop('workbench_retry', None)
                 if token and row['status']=='no_candidates':
                     current = db.execute('SELECT ref FROM annotation_auto_job WHERE cube_id=? '
                                          'ORDER BY rowid DESC LIMIT 1', (row['cube_id'],)).fetchone()
@@ -638,9 +680,8 @@ class Preparation:
                 # A stop before this image runs must not consume its pending search.
                 row.update(retry_empty=row['status']=='no_candidates' or row.get('retry_empty', False),
                            status='pending', error=None)
-            # The workbench's full retry revalidates retained successes on
-            # the original worker. Only dialogue retries have a strict subset.
-            if owner:
+            # Legacy full retries still revalidate retained successes.
+            if member_ids is not None:
                 job['execute_ids'] = actual
             else:
                 job.pop('execute_ids',None)
@@ -650,6 +691,13 @@ class Preparation:
             self._insert(db,job,owner,source_request)
         self._submit(project, job['job_ref'])
         return self._public(job)
+
+    def _check_workbench(self, db, row, token):
+        from .automatic_preflight import fingerprint, eligible
+        cube = row['cube_id']
+        if fingerprint(db, cube) != row['workbench_proof']:
+            raise DataError('AUTO_RISK', '图片、草稿或核查记录已变化，请打开本图核对')
+        eligible(self.automatic, db, cube, retry=True, token=token, attempt=row.get('attempt_ref'))
 
     def _sam(self, row, configuration, project, reference, retry_of=None,
              folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None, auto_bands=False):
@@ -673,6 +721,17 @@ class Preparation:
             retry_empty = row.get('retry_empty', False)
             rescan = row.get('resegment_from')
             admission = row.get('admission')
+            if rescan and schemes.uses_index(scheme):
+                previous = auto._load(cube)
+                if (not previous or previous.get('scheme') != scheme
+                        or previous.get('scheme_input') != row.get('scheme_input')):
+                    raise DataError('SCHEME_CHANGED', '原光谱方案或测量信息已变化，请核对本图')
+                request = StoredAutoStart.model_validate(dict(previous['request'], resegment=True))
+                single_object = previous.get('single_object', False)
+            if row.get('workbench_retry'):
+                with connect_database(self.paths.database) as db:
+                    db.execute('BEGIN')
+                    self._check_workbench(db, row, request.reference_id)
             if admission:
                 from .automatic_preflight import check_worker
                 with connect_database(self.paths.database) as db:
@@ -746,7 +805,7 @@ class Preparation:
             item = next(r for r in job['items'] if r['cube_id']==cube)
             if request.reference_id or mode or schemes.purification(scheme) or row.get('admission'):
                 item['attempt_ref'] = reference
-            if row.get('admission'):
+            if row.get('admission') or row.get('workbench_proof'):
                 item['attempt_job_ref'] = child
                 item.pop('attempt_state',None)
             item.pop('retry_empty', None)
@@ -835,7 +894,10 @@ class Preparation:
                     with self.lock:
                         job = self._load(project, reference)
                         attempt = job['items'][index]
-                        if attempt.get('admission') and attempt.get('attempt_ref')==reference and update['status']!='ready':
+                        if (update['status']!='ready' and (
+                                attempt.get('admission') and attempt.get('attempt_ref')==reference
+                                or attempt.get('workbench_proof') and attempt.get('attempt_job_ref')
+                                and attempt.get('attempt_job_ref') != row.get('attempt_job_ref'))):
                             from .automatic_preflight import fingerprint
                             from . import review
                             with connect_database(self.paths.database) as db:
@@ -843,7 +905,7 @@ class Preparation:
                                 latest = review.latest(db,attempt['cube_id'])
                                 if latest and latest['job_ref']==attempt.get('attempt_job_ref'):
                                     try:
-                                        update['attempt_state'] = fingerprint(db,attempt['cube_id'])
+                                        update['attempt_state' if attempt.get('admission') else 'workbench_proof'] = fingerprint(db,attempt['cube_id'])
                                     except DataError:
                                         # A stale mapping can never provide a new retry credential.
                                         pass

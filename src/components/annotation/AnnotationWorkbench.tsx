@@ -1,5 +1,5 @@
 import SaveDialog, { type Intent } from './SaveDialog.tsx';
-import type { SaveReceipt } from './api.ts';
+import type { SaveReceipt, SaveSummary } from './api.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { DatasetRecord, DatasetReference, DatasetTransport, MeanSpectrum, Preview, SpectrumRegion } from '../datasets/types.ts';
@@ -168,6 +168,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const currentSamView = useRef(samView);
   currentSamView.current = samView;
   const [note, setNote] = useState('');
+  const [resume, setResume] = useState<SaveSummary>();
   const [intent, setIntent] = useState<Exclude<Intent, 'batch'> | null>(null);
   const [reviewEpoch, setReviewEpoch] = useState(0);
   const reviewChanged = useRef(onReviewChange);
@@ -274,7 +275,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     && Number.isFinite(queueMinimum) && queueMinimum >= -1 && queueMinimum <= 1;
 
   useEffect(() => {
-    setHasSaved(false);
+    setHasSaved(false); setResume(undefined); setIntent(null); setDraft(null);
     setProjectionStatus(undefined); // never show the previous cube's badge
     setDraftRevision(null); setLastGestureRef(null);
     pointView.current = null;
@@ -315,10 +316,12 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     if (loaded.status === 'ready') applySegmentation(loaded.report);
     else { setSegments(null); setSegmentation(null); }
   };
-  const readCurrent = async (isLive: () => boolean) => {
+  const readCurrent = async (isLive: () => boolean, expected?:string) => {
     // The listing already includes the full working projection. Use that
     // single snapshot for both the canvas and the saved-version badge.
     const [listing, projects] = await Promise.all([api.current(id), api.projects()]);
+    if (expected && (listing.current?.id!==expected || listing.current.cube_id!==id || listing.working.dirty))
+      throw new Error('正式标注版本已变化，请刷新本图');
     const next = workingView(listing.working);
     if (!isLive()) return next;
     const tree = await api.labels(next.project_id);
@@ -441,7 +444,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       if (isLive()) { applyWorking(recovered); setSynchronized(true); }
     } catch { /* Leave editing disabled until a successful explicit refresh. */ }
   };
-  const execute = async (operation: () => Promise<unknown>, success: string, metadata = false, afterRead?: (next: Working) => void): Promise<boolean> => {
+  const execute = async (operation: () => Promise<unknown>, success: string, metadata = false, afterRead?: (next: Working) => void, expected?:string): Promise<boolean> => {
     if (busyRef.current) return false;
     const ticket = loadTicket.current;
     const isLive = () => alive.current && ticket === loadTicket.current;
@@ -451,7 +454,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       if (metadata) {
         await operation();
         if (!isLive()) return false;
-        next = await readCurrent(isLive);
+        next = await readCurrent(isLive,expected);
       } else {
         next = await editThenRead(api, id, operation);
       }
@@ -680,12 +683,16 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     const finalized = autoState.checked || await execute(
       () => autoApi.decide(id, { job_ref: autoState.jobRef!, revision: autoState.revision!, action: 'finalize' }),
       '正在保存整图标注…');
-    if (!finalized) return false;
+    if (!finalized || !alive.current) return false;
+    const ticket=loadTicket.current;
+    const live=()=>alive.current && ticket===loadTicket.current;
+    let issued:SaveSummary|undefined;
     busyRef.current = true; setBusy(true); setError('');
     try {
       const summary = await publication.summary(id, [id], note);
       const row = summary.items?.[0];
-      if (!row || row.issues?.length || !summary.operation) {
+      if (!live()) return false;
+      if (summary.items.length!==1 || row?.cube_id!==id || row.issues?.length || !summary.operation) {
         setError(row?.issues?.[0] ?? '当前标注无法保存，请核对后重试。');
         return false;
       }
@@ -694,7 +701,10 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         setMessage('已取消保存，草稿已保留。');
         return false;
       }
+      issued=summary;
       const { results } = await publication.submit(id, summary);
+      if (!live()) return false;
+      issued=undefined;
       const receipt = results.find(item => item.cube_id === id);
       const ok = !!receipt?.saved?.export.ok;
       if (!ok) setError(receipt?.error ?? receipt?.saved?.export.error ?? '标注保存未完成，请重试。');
@@ -703,9 +713,15 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       await completeSave(results, ok, mode);
       return ok;
     } catch (failure) {
-      if (alive.current) setError(describeAnnotationError(failure));
+      if (!live()) return false;
+      if (issued) {
+        setResume(issued); setIntent(mode);
+        setError('提交结果待核实，请重查本次提交。');
+        return true;
+      }
+      setError(describeAnnotationError(failure));
       return false;
-    } finally { busyRef.current = false; if (alive.current) setBusy(false); }
+    } finally { if (live()) { busyRef.current = false; setBusy(false); } }
   };
   const save = async (mode: Exclude<Intent, 'batch'> = 'single'): Promise<boolean> => {
     if (intent || busyRef.current) return false;
@@ -722,15 +738,20 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     setIntent(mode);
     return true;
   };
-  const cancelSave = () => { postSave.current = null; setIntent(null); };
+  const cancelSave = () => { setResume(undefined); postSave.current = null; setIntent(null); };
   const completeSave = async (results: SaveReceipt[], done: boolean, mode = intent) => {
-    const saved = results.filter(row => row.saved?.export.ok);
+    const ticket=loadTicket.current;
+    if (!alive.current) return;
+    const saved = results.filter(row => row.saved);
     const current = saved.find(row => row.cube_id === id)?.saved;
     let refreshed = true;
     if (current) {
       refreshed = await execute(async () => {
         setQuality(current.quality); setExportResult(current.export); setExportStale(false);
-      }, '正式标注与聚合光谱已保存。', true);
+      }, current.export.ok?'正式标注与聚合光谱已保存。':'正式标注已保存，导出失败。', true, undefined, current.id);
+      if (!alive.current || loadTicket.current!==ticket) return;
+      if (!refreshed) setError('已收到保存回执，刷新本图失败。请刷新工作态核对版本。');
+      else if (!current.export.ok) setError('正式标注已保存，导出失败。'+(current.export.error??''));
       setHasSaved(true); setReviewEpoch(n => n+1);
     }
     if (!alive.current) return;
@@ -862,12 +883,19 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     }
     setSelectedId(labelId);
   };
-  const undo = async () => { setQuality(null); setExportStale(true); if (await execute(() => api.undo(id), '已撤销一步。')) { setDraft(null); setReviewEpoch(n => n+1); } };
+  const undo = async () => {
+    if (draft) { setDraft(null); setMessage('已取消未确认选区。'); return; }
+    setQuality(null); setExportStale(true);
+    if (await execute(() => api.undo(id), '已撤销一步。')) setReviewEpoch(n => n+1);
+  };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target;
       if (assistantHidden || bandApplying || bandDrawing || live || intent || sheet || (target instanceof HTMLElement && target.closest('dialog'))) return;
-      if (target instanceof HTMLElement && target.closest('button,summary') && ['Enter', ' '].includes(event.key)) return;
+      if (target instanceof HTMLElement && target.closest('button,summary') && ['Enter', ' '].includes(event.key)) {
+        if (event.repeat && target.closest('.aw-save, .aw-final')) event.preventDefault();
+        return;
+      }
       const editing = target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]');
       const action = resolveShortcut(event, labels, preferences, editing);
       if (!action || (busyRef.current && !clickingRef.current)) return;
@@ -908,9 +936,9 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     !autoState.saved && !!autoState.jobRef && autoState.revision !== undefined;
   const saveBlocked = busy || !ready || (!hasLabels && !canAutoFinalize) || pendingSelection || awaitingReview;
   const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '正在载入整图标注' : canAutoFinalize ? '保存当前整图标注' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
-  const stateText = pendingSelection ? '选区待确认' : inReview && autoState.saved ? '已保存' :
+  const stateText = pendingSelection ? '选区待确认' : hasLabels && !working?.dirty && hasSaved && !canAutoFinalize ? '已保存' : inReview && autoState.saved ? '已保存' :
     awaitingReview ? '载入中' : canAutoFinalize ? '待保存' :
-      badge.tone === 'present' ? '已有标注' : hasLabels && badge.label === '未标注' ? '草稿' : badge.label;
+      working?.dirty ? '草稿已修改' : badge.tone === 'present' ? '已有标注' : hasLabels && badge.label === '未标注' ? '草稿' : badge.label;
   const createLabels = async (create: (project: string) => Promise<string | undefined>) => {
     if (!working || busyRef.current) throw new Error('请等待当前操作完成');
     busyRef.current = true; setBusy(true);
@@ -967,7 +995,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
           '下一张待核查 · '+reviewIds.length:reviewIds.includes(id)?'仅本图待核查':'当前范围已核查完毕'}</button>}
       {batch && <button disabled={busy} onClick={()=>leaveWorkbench(onReturnToAssistant)}>返回助手</button>}
       <div className="aw-save">
-        <button className={saveBlocked ? '' : 'annotation-primary'} title={saveHint} disabled={saveBlocked} onClick={()=>void save()}><Icon name="save"/>保存标注</button>
+        <button className={saveBlocked ? '' : 'annotation-primary'} title={saveHint} disabled={saveBlocked} onClick={e=>{if(e.detail<2)void save();}}><Icon name="save"/>保存标注</button>
         <Popup title="更多保存选项" icon="down" label={false}>
           <nav aria-label="切换数据集与保存">
             {pending.length > 0 && <button disabled={busy || !canNavigate(pending[0] - position)}
@@ -988,7 +1016,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       </Popup>
       </>}
     </header>
-    {intent && <SaveDialog id={id} note={note} intent={intent}
+    {intent && <SaveDialog key={id} resume={resume} id={id} note={note} intent={intent}
       impactScope={{project:working?.project_id,session:impactSession,epoch:impactEpoch,revision:draftRevision}}
       cancel={cancelSave} complete={completeSave} images={saveImages} />}
     {sheet === 'keys' && <Sheet title="快捷键设置" close={()=>setSheet(null)}>
@@ -1057,7 +1085,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
             if (live.index + 1 < live.order.length) {
               setPlayback({...playback, index: live.index + 1});
             } else {
-              finishFollowing(mainImage.status === 'ready' ? mainImage.cube_id : latestResult(preparationJob)?.cube_id);
+              finishFollowing(mainImage.status === 'ready' ? mainImage.cube_id : latestResult(preparationJob,live.order)?.cube_id);
             }
           }}/>
       </section>}
@@ -1097,6 +1125,8 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
             <button onClick={() => changeMode('single')}>查看单波段</button>}</p>}
           {batch && <small>本次范围 · 就绪 {batch.readyCubeIds.length} / {batch.memberCount}</small>}
           {message && <span role="status">{message}</span>}
+          {draft && <span>选区类别 · {labels.find(l=>l.id===selectedId)?.name ?? '未选择'}</span>}
+          {inspection !== 'edit' && <span>仅查看光谱，不生成项目表</span>}
           {inspection !== 'edit' && <button onClick={()=>setInspection('edit')}>退出只读取谱</button>}
           {pendingClicks.length > 0 && <p role="status">正在同步 {pendingClicks.length} 次点击，可继续点选或切换标签。斜纹是待同步预览，统计以后台读回为准；同步完成后再保存、撤销、切图或退出。</p>}
           {spectrumBusy && <p role="status">正在读取光谱…</p>}{spectrumError && <p role="alert">{spectrumError}</p>}
@@ -1224,7 +1254,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         </div>
         {!intent && !live && !readOnly && (hasLabels || canAutoFinalize) && (!inReview || !autoState.saved) && !selectingBand && <div className="aw-final">
             <button className="annotation-primary" disabled={saveBlocked || (!isLastImage && !canNavigate(1))}
-              onClick={isLastImage ? ()=>void save() : saveAndNavigate}>{isLastImage ? '保存本图' : '保存并下一张'}</button>
+              onClick={e=>{if(e.detail<2) isLastImage ? void save() : saveAndNavigate();}}>{isLastImage ? '保存本图' : '保存并下一张'}</button>
           </div>}
         <div className="aw-prepare-slot" hidden={!automatic && (!assisted || tab==='sam') && !preparationActive}>
           {!readOnly && metadataCube === id && <BatchPreparation id={id} imageLabel={selectedId} records={reviewRecords}

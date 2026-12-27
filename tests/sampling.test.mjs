@@ -96,6 +96,8 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.match(chat({buttonAfter:'B'}),/继续训练.*data-event="sampling"/s);
   const completed={...card,status:'succeeded',table_id:'table',shape:[185,200]};
   assert.match(chat({card:completed}),/核对采样.*光谱采样 · 已完成.*继续训练/s);
+  assert.match(chat({card:completed,buttonAfter:'latest'}),/继续训练.*光谱采样 · 已完成.*项目全部已保存标注.*光谱行数不代表独立实物数/s);
+  assert.match(view('region_mean',{spec:{...spec,cube_ids:['one'],method:'region_mean'}}),/指定图片的已保存标注/);
   assert.doesNotMatch(chat({card:completed,buttonAfter:'expired'}),/data-event="sampling"/);
   assert.match(chat({card:{...card,status:'running'},buttonAfter:'expired'}),/光谱采样 · 执行中/);
   assert.equal(shouldReadSampling('succeeded'),false); // Restored session, no live task.
