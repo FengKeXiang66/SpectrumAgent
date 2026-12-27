@@ -343,14 +343,10 @@ class AgentStore:
             actions = db.execute("SELECT session_id,action,seq_ref FROM agent_plan_action WHERE round_id=?",
                                  (row['id'],)).fetchall()
             if pending:
-                from .authorization import plan_required
-                from .open_access import OPEN_ACCESS
                 if len(actions) > 1 or actions and (
                         actions[0][0] != session_id or actions[0][1] not in {'approve', 'skip', 'rollback'}
                         or actions[0][1] != 'approve' and not 1 <= (actions[0][2] or 0) <= len(original)):
                     raise _failure('INVALID_REQUEST', '原计划的处理记录异常，请拒绝后重新审阅。')
-                if not actions and plan_required(group, open_access=OPEN_ACCESS):
-                    raise _failure('PROJECT_RECONFIRM_REQUIRED', '缺少原计划批准记录，请拒绝旧卡并重新审阅。', 409)
             elif actions or row['status'] != 'plan_check':
                 raise _failure('INVALID_REQUEST', '该计划无法继续，请拒绝后重新审阅。')
             calls, info = self.effective_calls_in(db, row['id'], original, plan=plan)
@@ -506,6 +502,9 @@ class StateMachine:
         project = session_project(self.store.database, self.session_id)
         from . import step_plan
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
+        from .annotation_planner import enabled
+        self.tools.online = bool(dialogue and enabled(self.llm))
+        online = self.tools.online and bool(kwargs.get('content'))
         selected = binding = None
         inference_review = inference_plan = None
         if dialogue:
@@ -516,7 +515,7 @@ class StateMachine:
                 selected = admission.desktop(db)
                 binding = admission.scope(db, self.session_id)
                 if ((kwargs.get('ui_action') or {}).get('kind') == 'inference_confirm'
-                        or infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
+                        or not online and infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
                     inference_review = dialogue.inference.review_snapshot(db, self.session_id)
                     inference_plan = step_plan.read_in(db, self.session_id)
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
@@ -532,11 +531,11 @@ class StateMachine:
             text = (original or '').strip().strip("。！! ")
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
-            from .experiment_authorization import confirmation as edit_confirmation
-            edit_reply = bool(dialogue and original and edit_confirmation(original))
             from .training_handoff import intent as handoff_intent
-            from .annotation_planner import enabled
-            online = bool(dialogue and original and enabled(self.llm))
+            edit_reply = None
+            if dialogue and original and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')):
+                from .experiment_authorization import bound_proposal
+                edit_reply = bound_proposal(self, original)
             handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake and not edit_reply else None
             if handoff:
                 from .training_handoff import respond
@@ -548,7 +547,7 @@ class StateMachine:
             # Explicit local ENVI imports must not be consumed by an incidental
             # query signal in a filename or in the word “已有标注”.
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(original and PATHS.search(original) and
+            local_import = bool(not online and original and PATHS.search(original) and
                                 IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
             task_read = (command(original, self) if not online and original and not local_import and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
@@ -578,7 +577,7 @@ class StateMachine:
             if not online and pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
                 return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
                     task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
-            approve = _APPROVE.fullmatch(text)
+            approve = not online and _APPROVE.fullmatch(text)
             from .band_trials import restricted
             if not online and not foreground and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
                 from .band_eligibility import previous
@@ -634,7 +633,7 @@ class StateMachine:
             # Only a bound trial control or offline fallback can preselect a tool.
             local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
             image = foreground or local_trial and image_read(original, self.tools)
-            transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
+            transfer = not online and not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
             eligibility = local_trial and not sam and not transfer and relevant(original, self)
             query = task_read
@@ -680,10 +679,10 @@ class StateMachine:
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
-            if online and not direct_turn and step_plan.numbered(content):
+            if edit_reply:
                 from .workflow import generate
                 self.store.preflight(self.session_id)
-                events = generate(self, content=content, workspace=kwargs.get('workspace'))
+                events = generate(self, content=content, workspace=kwargs.get('workspace'), proposal=edit_reply)
             elif annotation is not None:
                 route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
@@ -808,11 +807,6 @@ class StateMachine:
                 raise _failure(code, describe(gate), 409)
 
         if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
-            from .experiment_authorization import confirmation
-            if confirmation(content):
-                self.store.preflight(self.session_id)
-                from .workflow import generate
-                return generate(self, content=content, workspace=workspace)
             from .clarification_flow import bound_reply
             if query := admitted_query:
                 self.store.preflight(self.session_id)
@@ -822,7 +816,7 @@ class StateMachine:
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
+            local_import = bool(trial_topic and PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
             plain = content.removeprefix('切换到普通对话：')
             if trial_topic and not local_import and not bound_reply(content) and plain == self.tools.annotation_original:
                 self.store.preflight(self.session_id)
@@ -869,7 +863,7 @@ class StateMachine:
             ordinary = content.startswith('切换到普通对话：')
             if ordinary:
                 content = content.removeprefix('切换到普通对话：')
-            else:
+            elif not self.tools.online or bound_reply(content):
                 routed = route(self, content)
                 if routed is not None:
                     route_trace.mark("clarification")
@@ -990,10 +984,7 @@ class StateMachine:
             if turn_id == exclude_turn_id:
                 continue
             if turn_id not in seen_turns:
-                from .step_plan import numbered
-                source = prior_round["user_message"]
-                messages.append({"role": "user", "content": '此前提供过编号段落。' if numbered(source)
-                                 else reference_message(source)})
+                messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
             if prior_round.get("assistant_content") and not any(

@@ -5,30 +5,6 @@ import re
 from backend.database import connect_database
 
 
-def unsupported_reply(answer):
-    """Output-only guard for unbacked receipts. Never choose or authorize a tool."""
-    from .annotation_dialogue import CONFIRM
-    from .automatic_dialogue import COMMANDS
-
-    visible = ''.join(c for c in (answer or '') if c.isalnum())
-    if any(key in visible for key in (*CONFIRM, *COMMANDS) if key.startswith('确认')):
-        return True
-    # A promise to act on a bare confirmation is not a server review.
-    # Clarifying an ambiguous object or asking for a missing value is fine.
-    if '请确认后我' in visible or '是否按此执行' in visible:
-        return True
-    # Preserve legacy authorization boundaries for labels, plans and formal
-    # operations. Never infer draft/review state from the assistant's prose.
-    action = visible.removeprefix('我').removeprefix('本轮')
-    if not action.startswith('已'):
-        return False
-    action = action[1:].removeprefix('经').removeprefix('为你').removeprefix('帮你').removeprefix('成功')
-    if action.startswith(('创建标签', '删除标签', '创建计划')):
-        return True
-    return any(action.startswith(verb + domain) for verb in ('提交', '启动', '完成')
-               for domain in ('训练', '推理', '寻优'))
-
-
 def artifacts(database, session_id, turn_id, state, *, last_status, batch_status):
     result = dict(run_status=None, preprocess_batch=None, last_status=last_status,
                   batch_prepare_status=batch_status)

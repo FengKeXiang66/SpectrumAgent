@@ -967,7 +967,7 @@ def natural_decision(text, state, *, online=False):
 
 
 def decision(text,state,*,online=False):
-    if state and text.strip(' 。！!') in ('取消','放弃','取消本次方案','放弃自动标注'):
+    if not online and state and text.strip(' 。！!') in ('取消','放弃','取消本次方案','放弃自动标注'):
         review = state.current()
         if review and review.kind=='automatic' and (review.card.get('chat_method') or review.card.get('guide')):
             return 'automatic','cancel',review.ref,False
@@ -975,8 +975,10 @@ def decision(text,state,*,online=False):
     if stop and (not online or stop[1]):
         return ('automatic','stop',stop[1] or (state.control[1] if state and state.control else 'missing'),False)
     match = ACTION.fullmatch(text)
+    if online and (not match or not match[3]):
+        return None
     if not match or not (match[1] or match[2]):
-        return natural_decision(text,state,online=online)
+        return natural_decision(text,state)
     review = state.current() if state else None
     if match[2] in ('确认开始','确认重试') and not match[3] and not (
             review and review.kind=='automatic' or not review and state and state.receipt and state.receipt[1]=='automatic'):

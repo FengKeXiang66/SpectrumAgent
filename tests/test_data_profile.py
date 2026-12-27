@@ -682,11 +682,13 @@ def test_profile_after_workspace_summary(csv_env, tmp_path):
     owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
     app.state.agent_sessions.activate(owner)
     model = ScriptedModel(tool('experiments.session_summary', {}), tool('workspace.current', {}),
-                          tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}))
+                          tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}),
+                          ChatResult(content='已核对分布差异。', finish_reason='stop'))
     events = send(app, owner, model, content='核实已保存标注并分析类间差异')
     assert receipt(events)['source_kind'] == 'workspace_annotations'
     assert events[-1][0] == 'done', events[-1]
-    assert '数据体检已完成' in events[-1][1]['content']
+    assert len(model.requests) == 4 and events[-1][1]['task_result'] == 'observed'
+    assert events[-1][1]['content'] == '已核对分布差异。'
     assert '当前会话没有待办' not in events[-1][1]['content']
     assert data_service(app).summary(owner, receipt(events)['profile_id'])['cap_per_class'] == 100000
 

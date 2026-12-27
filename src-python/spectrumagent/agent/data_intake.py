@@ -104,14 +104,17 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
-        csv_request = plain_csv_request(text, paths)
+        csv_request = bool(paths and plain_csv_request(text, paths))
         # Give explicit workbench actions priority over generic CSV intake.
 
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
-        from .annotation_planner import enabled
-        local = not enabled(getattr(machine, 'llm', None))
+        local = not machine.tools.online
+        # No local import parser for ordinary chat. Preserve the versioned
+        # intake commands and replies to an actual open collection.
+        if not local and not paths and not (command or LABEL_COMMAND.fullmatch(content.strip()) or state):
+            return None
         current = dialogue._read(machine.session_id) if local and dialogue else None
         if local and (text == OPEN or workspace_training_requested(text, explicit_only=True)):
             return self.generate(machine, content, '统一训练', state)
@@ -200,6 +203,10 @@ class DatasetIntake:
             return self.generate(machine,content,'open_labels',state)
         if local and VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
+        if command:
+            return self.generate(machine, content, command[1], state, command=command)
+        if not local and (csv_request or not paths and state and state['stage'] in ('imported', 'cancelled', 'labels')):
+            return None
         explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
@@ -214,8 +221,6 @@ class DatasetIntake:
         if active and not new_request and (state['stage'] != 'choose_mode'
                 or not (UNLABELED.fullmatch(text) or LABELED.fullmatch(text))):
             choice = None
-        if command:
-            return self.generate(machine, content, command[1], state, command=command)
         if state and state['imported_ids'] and (text in {
                 '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
                 or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):

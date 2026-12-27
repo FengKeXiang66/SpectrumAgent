@@ -119,8 +119,7 @@ def direct(machine, dialogue, content):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
-    from .annotation_planner import enabled
-    local = not enabled(getattr(machine, 'llm', None))
+    local = not machine.tools.online
     if local and re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
         from backend.database import connect_database
         from .rebuild import link
@@ -154,7 +153,7 @@ def direct(machine, dialogue, content):
         return experiment(machine,content,paired_training='load')
     train_confirmation = local and CONFIRM.fullmatch(text)
     infer_confirmation = local and infer.CONFIRM.fullmatch(text)
-    if (train_confirmation and infer_confirmation) or bare == '确认':
+    if local and (train_confirmation and infer_confirmation or bare == '确认'):
         if bare == '确认':
             from .workflow_display import choice_note
             from .workflow_rules import decide

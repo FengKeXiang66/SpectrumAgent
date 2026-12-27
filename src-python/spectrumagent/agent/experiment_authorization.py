@@ -105,13 +105,20 @@ def history_for_model(messages):
                     # Legacy text-only requests had no local proposal. The
                     # original user turns remain available for a new proposal.
                     message = dict(message, content='此前的文字提示不能授权修改，请按用户要求和当前草稿核对。')
-        elif isinstance(text, str) and message['role'] == 'user' and confirmation(text):
-            message = dict(message, content='用户已回应上次本地提案，是否生效以回执为准。')
         yield message
 
 
 def invitation(label):
     return f'如同意，请回复“确认{label}”。'
+
+
+def bound_proposal(machine, content):
+    # Legacy destructive reviews must have an adjacent, published, unexpired
+    # server receipt. A normal edit or an unbound phrase belongs to the model.
+    name = confirmation(content)
+    if name not in HIGH_IMPACT_CANCELS | {IMAGE_PREVIEW, UPDATE}:
+        return None
+    return previous(machine, name)
 
 
 def previous(machine, name):
@@ -130,9 +137,14 @@ def previous(machine, name):
             AND json_extract(s.arguments_json,'$.request')=q.request_id
             ORDER BY s.seq DESC LIMIT 1""",
             (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id)).fetchone()
-    require(row, '没有待确认的修改。请查看当前草稿，修改参数无需另行回复确认。')
+    if not row:
+        return None
     data = json.loads(row[0])
-    require(data['name'] == name and data['expires'] > time() and data['request'] == row[3]
+    if data['name'] != name or (name == UPDATE and not data['arguments'].get('reset')):
+        return None
+    if name == IMAGE_PREVIEW and data['arguments'].get('mode') != 'discard':
+        return None
+    require(data['expires'] > time() and data['request'] == row[3]
             and row[1] == json.loads(row[2]).get('question') and data['shown'] == digest(row[1]))
     return data, json.loads(row[4])['content']
 

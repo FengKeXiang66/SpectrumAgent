@@ -45,6 +45,7 @@ class ScopedToolRegistry:
         self.engine, self.annotations, self.batch = engine, annotations, batch
         self.request_id = request_id
         self.tasks = tasks
+        self.online = False
         self.user_content = None
         self.annotation_original = None
         self.annotation_workspace = None
@@ -76,6 +77,20 @@ class ScopedToolRegistry:
     def capture_intent(self, content, workspace, state, *, batch=None):
         self.user_content = content
         from .authorization import AnnotationAuthorization, annotation_text
+        if self.online:
+            self.annotation_grant = None
+            state.pop('preprocess_selection', None)
+            # Never turn model arguments into evidence of a user selection.
+            # Canvas operations must match the actual UI attachment.
+            if batch and workspace and workspace.get('cube_id') and content == self.annotation_original:
+                from .authorization import tool_operation
+                ops = {tool_operation(c['name'], c['arguments']) for c in batch} - {None}
+                if ops:
+                    AnnotationAuthorization(self.service).capture(
+                        self.session_id, content, workspace, self.request_id, state,
+                        selected_cube_ids=(workspace['cube_id'],), canvas_operations=ops)
+                    self.annotation_grant = (state.get('operation_authorization') or {}).get('authorization_id')
+            return
         from spectrumagent.experiments.language import PATHS
         csv_import = getattr(self.experiment_dialogue, 'csv_import', None)
         paths = [match['quoted'] or match['bare'] for match in PATHS.finditer(content)]
@@ -152,6 +167,8 @@ class ScopedToolRegistry:
             if not grant_id or grant_id != self.annotation_grant:
                 raise DataError('OPERATION_NOT_AUTHORIZED','请在本轮明确指定标注动作和图片范围')
             return AnnotationAuthorization(self.service).require(self.session_id,state,name,args,self.batch)
+        if self.online:
+            return None
         from .authorization import unquoted
         text = unquoted(self.user_content or (self.call_round or {}).get('user_message',''))
         action = ('保存|另存' if name == 'preprocess.draft_save'
@@ -357,7 +374,22 @@ class ScopedToolRegistry:
                 raise _failure('SESSION_SCOPE_MISMATCH','只可汇总当前绑定版本',409)
             for cube in args.get('cube_ids') or args.get('member_ids') or ():
                 self.member(cube)
-        if name=='annotations.status_batch' and (args.get('all_same_name') or args.get('select')):
+        selecting = name == 'annotations.status_batch' and (args.get('all_same_name') or args.get('select'))
+        if selecting and self.online:
+            # Only resolve selections against the current attachment, shown
+            # catalog or exact page. Selection is not a grant to modify it.
+            memory = self.service.store.context(self.session_id)
+            if args.get('select') == 'current':
+                current = (self.annotation_workspace or {}).get('cube_id')
+                valid = current and current == memory.get('selected_cube_id')
+            elif args.get('select') == 'members':
+                valid = set(args['member_ids']) <= {r['id'] for r in memory.get('dataset_catalog', [])}
+            else:
+                ref = args.get('selection_ref')
+                valid = ref and ref == (memory.get('annotation_selection') or {}).get('selection_ref')
+            if not valid or args.get('all_same_name'):
+                raise DataError('SESSION_REFERENCE_INVALID', '请先核对当前画布或清单范围。')
+        elif selecting:
             from .authorization import annotation_text, current_image, dataset_references, CURRENT, PAGE, MATCHES, DENY, QUESTION
             text = annotation_text(self.user_content).strip(' ，。！!')
             memory = self.service.store.context(self.session_id)
@@ -557,8 +589,9 @@ class ScopedToolRegistry:
             raise DataError('TOOL_NOT_IMPLEMENTED', '后台任务服务未就绪')
         task = args['task_id']
         if args['action'] != 'get':
-            from .authorization import annotation_text, explicit_scope, QUESTION
             self.service.require_active(self.session_id,self.annotation_epoch)
+        if args['action'] != 'get' and not self.online:
+            from .authorization import annotation_text, explicit_scope, QUESTION
             text = annotation_text(self.user_content)
             pattern = {'retry_failed':r'重试|重新准备|重新生成', 'continue_remaining':r'继续|恢复',
                        'cancel':r'取消|停止|终止'}[args['action']]
@@ -684,6 +717,8 @@ class ScopedToolRegistry:
 
     def defer_context(self, content):
         """Discovery can still end in a pure read. Preserve explicit grants and refusals."""
+        if self.online:
+            return True
         from .authorization import annotation_intent
         from .preprocess_authorization import requested
         return bool(content and self.workflow_bound and (

@@ -71,7 +71,8 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
 
 @pytest.mark.parametrize('text', ['现在我能做什么？', '查看当前训练方案', '查询推理进度',
                                   '对比一下 SAM 内缩和波段阈值这两种方法的原理，不计算',
-                                  '列出已导入的数据', '帮我建立训练方案'])
+                                  '列出已导入的数据', '帮我建立训练方案', '确认修改训练草稿',
+                                  '确认开始自动标注', '确认创建标签', '导入数据'])
 def test_free_text_reaches_model_without_a_forced_tool(application, owner, text):
     answer = '你希望了解哪一部分？'
     model = ScriptedModel(ChatResult(content=answer, finish_reason='stop'))
@@ -308,8 +309,12 @@ def test_model_prose_is_not_a_receipt(application, owner, claim, read_first):
     sequence = [tool('workspace.current', {})] if read_first else []
     model = ScriptedModel(*sequence, ChatResult(content=claim, finish_reason='stop'))
     events = run(application, owner, '看看当前项目', model)
-    assert claim not in str(events)
-    assert events[-1][1]['task_result'] == 'needs_input'
+    assert len(model.requests) == 1 + read_first
+    assert events[-1][1]['content'] == claim
+    assert events[-1][1].get('task_result') == ('observed' if read_first else None)
+    base = application.state.agent_tools.experiment_dialogue
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)
+    assert not base._read(owner) and not base.inference.read(owner)
     assert steps(events) == (['workspace.current'] if read_first else [])
     assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 

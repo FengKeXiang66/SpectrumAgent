@@ -60,10 +60,6 @@ def live_model(csv_env, monkeypatch, call_budget, request):
                         if call.name.startswith('preprocess.'):
                             print('trial_params', {k:v for k,v in values.items() if k in
                                   ('mode','source','plan','show','scope','step','fields','revision')},flush=True)
-                if reply and request.node.name == 'test_live_step_dialogue':
-                    from spectrumagent.agent.task_evidence import unsupported_reply
-                    if unsupported_reply(reply.content):
-                        print('unverified_reply', repr(reply.content), flush=True)
                 if reply:
                     for call in reply.tool_calls:
                         if call.name == 'steps.change':

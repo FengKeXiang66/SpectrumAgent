@@ -128,6 +128,14 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool == 'experiments.inference_inspect' and 'csv_columns_json' in raw:
+        result = json.loads(raw)
+        columns = json.loads(result.get('csv_columns_json') or '[]')
+        # Internal numbered project-table features are recoverable from the
+        # table id. Keep real external headers for explicit column mapping.
+        if len(columns) > 16 and all(name == f'f{i:06d}' for i, name in enumerate(columns, 1)):
+            result.pop('csv_columns_json')
+            return _json(dict(result, csv_column_count=len(columns), first_column=columns[0], last_column=columns[-1]))
     if tool.startswith('experiments.') and 'draft_changed' in raw:
         result = json.loads(raw)
         if 'draft_changed' in result and 'split_counts' in result:
@@ -244,9 +252,6 @@ def _pending_configuration(db, sid, current_request, machine):
         return None
     if scope_hash(db, sid, tools.service) != row[0]:
         return None
-    from .step_plan import numbered
-    if numbered(json.loads(row[2]).get('content')):
-        return None
     goal = _message('user', json.loads(row[2]))
     if not goal:
         return None
@@ -307,7 +312,7 @@ def _sampling_progress(db, sid, machine):
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
-    from .step_plan import TOOL, current_request as active_step, numbered
+    from .step_plan import TOOL, current_request as active_step
     step = active_step(session_id)
     plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
@@ -381,12 +386,6 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             if kind == 'user' and request and request == plan.get('source_request'):
                 # Keep the source in the audit journal. Replay only the first release.
                 payload = {'content': plan['steps'][0]}
-            elif kind == 'user' and numbered(payload.get('content')):
-                # Do not replay an answer about a different list as this plan's
-                # instructions. Keep receipts, and leave the audit journal intact.
-                if request and plan:
-                    group[:] = [m for m in group if m['role'] != 'assistant' or m.get('tool_calls')]
-                payload = {'content': '此前提供过其他编号材料。'}
             if kind=='user' and request in local_adoptions:
                 # The journal keeps exact consent for audit. It cannot prime a later model call.
                 continue
