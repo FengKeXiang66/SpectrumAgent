@@ -225,12 +225,15 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         def counts(values):
             return {labels.get(name, '观测'): count for name, count in values.items()}
         # Holdout membership and provenance stay local, including compressed masks.
-        csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256','test_table_id')}
+        csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256')}
         if csv.get('group_kind') == 'row' and (csv.get('split_counts') or {}).get('test'):
             summary['evaluation_scope'] = ROW_HOLDOUT
         summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
             'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
         if compact:
+            # Internal frozen train/test files are not editable source references.
+            summary.pop('train', None)
+            summary.pop('test', None)
             selection = summary['csv_selection']
             if selection.get('split_counts') and not requested:
                 selection['group_count'] = len(selection.pop('groups'))

@@ -7,7 +7,7 @@ from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
 
-def saved_configuration(record):
+def saved_configuration(record, previous=None):
     """Project saved parameters without source paths, review tickets or member lists."""
     doc = record.get('document') or {}
     split = (doc.get('csv_selection') or {}).get('split_counts')
@@ -16,9 +16,22 @@ def saved_configuration(record):
         for side in ('train', 'test'):
             spec = doc.get(side) or {}
             split[side] = len(spec['members']) if spec.get('members') else bool(spec)
-    return dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
-                model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
-                split_counts=_json(split), test_usage=doc.get('test_usage'))
+    result = dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
+                  model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
+                  split_counts=_json(split), test_usage=doc.get('test_usage'))
+    if selection := doc.get('csv_selection'):
+        from spectrumagent.experiments.csv_training import GROUP_NAMES
+        if split.get('test') and selection.get('group_kind') in GROUP_NAMES:
+            result['split_basis'] = ('独立测试表' if selection.get('test_table_id')
+                                     else GROUP_NAMES[selection['group_kind']])
+        for key in ('table_id', 'test_table_id'):
+            if selection.get(key):
+                result[key] = selection[key]
+    if previous is not None:
+        fields = ('name', 'csv_selection', 'train', 'test', 'axis', 'preprocessing', 'model',
+                  'comparison', 'additional_metrics', 'test_usage', 'sample_evaluation')
+        result['changed_fields'] = _json([k for k in fields if previous.get(k) != doc.get(k)])
+    return result
 
 
 @dataclass(frozen=True)

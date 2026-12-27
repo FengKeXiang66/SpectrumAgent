@@ -384,7 +384,6 @@ def test_only_the_model_projection_removes_legacy_invitations():
     projected = list(edits.history_for_model(original))
     assert projected[0] == original[0] and CONFIRM not in projected[1]['content']
     assert original[1]['content'] == FAKE
-    assert edits.confirmation('确认') is None
 
 
 def test_csv_crop_widen_grid_and_undo_restore_verified_spectra(training):
@@ -447,7 +446,10 @@ def test_wire_schema_and_legacy_input_share_one_edit_list(training):
     assert steps(events).count(edits.UPDATE) == 1
     messages, tools = model.requests[0]
     schema = next(t['function']['parameters'] for t in tools if t['function']['name'] == edits.UPDATE)
-    assert schema['required'] == ['expected_revision']
+    assert not schema.get('required') and 'expected_revision' in schema['properties']
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        DraftUpdate(preprocessing=['snv'])
     properties = schema['properties']
     assert {'preprocessing', 'preprocessing_edits', 'replace_preprocessing', 'undo'} <= properties.keys()
     assert not {'preprocessing_edit', 'test_numbers', 'inference_numbers', 'train', 'test'} & properties.keys()

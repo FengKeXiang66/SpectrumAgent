@@ -18019,6 +18019,9 @@
                 "$ref": "#/components/schemas/TaskConfirmation"
               },
               {
+                "$ref": "#/components/schemas/EditConfirmation"
+              },
+              {
                 "$ref": "#/components/schemas/ExperimentCancel"
               },
               {
@@ -18152,6 +18155,7 @@
                 "data_profile_run": "#/components/schemas/DataProfileRunAction",
                 "experiment_cancel": "#/components/schemas/ExperimentCancel",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
+                "experiment_edit_confirm": "#/components/schemas/EditConfirmation",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
                 "experiment_resume": "#/components/schemas/ExperimentResume",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
@@ -24124,6 +24128,34 @@
           "expected_revision"
         ],
         "title": "DraftUpdate"
+      },
+      "EditConfirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "experiment_edit_confirm",
+            "title": "Kind"
+          },
+          "offer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Offer Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "offer_id",
+          "revision"
+        ],
+        "title": "EditConfirmation"
       },
       "EmptyTrainingAction": {
         "properties": {},

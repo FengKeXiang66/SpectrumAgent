@@ -198,6 +198,73 @@ def test_feedback_resume_and_repair(csv_env, tmp_path):
     assert final['document']['comparison']['models']==['lda'] and not base.tasks.latest(sid)
 
 
+def test_saved_review_and_partial_edit_bind_to_current_revision(csv_env, tmp_path):
+    app, sid, base, table = astragalus(csv_env, tmp_path)
+    # The first model is active. Start on SVM so the edit really changes it.
+    grid = dict(preprocessing=['sg1', 'snv', 'raw'], models=['svm', 'lda'])
+    create = Model(tool('experiments.csv_training_prepare',
+                        dict(table_id=table, test_fraction=1/3, comparison=grid)), say('已预检。'))
+    first = send(app, sid, A, create)
+    before = base._read(sid)
+    receipt = json.loads(create.requests[-1][0][-1]['content'])
+    assert receipt['table_id'] == table and receipt['can_run'] and not receipt['submitted']
+    assert '样品编号' in receipt['split_basis']
+    assert latest_card(first, before)['draft_ready'] and before['reviewed_revision'] == receipt['revision']
+    assert set(json.loads(receipt['comparison'])['preprocessing']) == set(grid['preprocessing'])
+    assert before['document']['model']['kind'] == 'svm'
+    assert 'review_token' not in str(create.requests[-1][0])
+    assert send(app, sid, WHY, Model(say('独立测试只做最终评价。')))[-1][0] == 'done'
+    edit = Model(tool('experiments.draft_update', dict(preprocessing=['snv'], model=dict(kind='lda'))),
+                 say('已缩减。'))
+    result = send(app, sid, B, edit)
+    receipt = json.loads(edit.requests[-1][0][-1]['content'])
+    assert receipt['revision'] == 2 and receipt['can_run'] and not receipt['submitted']
+    assert set(json.loads(receipt['changed_fields'])) == {'name', 'preprocessing', 'model', 'comparison'}
+    current = base._read(sid)
+    assert current['document']['name'] != before['document']['name']
+    assert current['document']['csv_selection'] == before['document']['csv_selection']
+    assert current['document']['model'] == dict(kind='lda', solver='lsqr', shrinkage='auto')
+    assert latest_card(result, current)['draft_ready'] and not base.tasks.latest(sid)
+
+
+def test_edit_offer_is_one_time_and_bound_to_the_displayed_request(csv_env, tmp_path, monkeypatch):
+    from test_single_loop_agent import edit_action
+    from spectrumagent.agent import experiment_authorization as auth
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+
+    app, sid, base, table = astragalus(csv_env, tmp_path)
+    send(app, sid, A, Model(tool('experiments.csv_training_prepare', dict(table_id=table)), say('已保存。')))
+    def propose():
+        events = list(stream(app, sid, dict(content='关闭当前训练方案'),
+                             Model(tool('experiments.draft_cancel', {})), str(uuid4())))
+        return edit_action(events)
+
+    model = Model()
+    def click(action, request=None):
+        return list(stream(app, sid, dict(ui_action=action), model, request or str(uuid4())))
+
+    action = propose()
+    text = Model(say('请在卡片中操作。'))
+    list(stream(app, sid, dict(content='确认关闭训练草稿'), text, str(uuid4())))
+    assert len(text.requests) == 1 and action['offer_id'] not in str(text.requests)
+    assert 'experiments.draft_cancel' not in steps(click(action))
+    assert 'experiments.draft_cancel' not in steps(click(dict(propose(), offer_id=str(uuid4()))))
+    assert 'experiments.draft_cancel' not in steps(click(dict(propose(), revision=999)))
+    action = propose()
+    with monkeypatch.context() as patch:
+        patch.setattr(auth, 'time', lambda: 10**11)
+        assert 'experiments.draft_cancel' not in steps(click(action))
+    action = propose()
+    base.update(sid, DraftUpdate(expected_revision=action['revision'], name='手动修改'))
+    assert 'experiments.draft_cancel' not in steps(click(action)) and base._read(sid)['active']
+    action, request = propose(), str(uuid4())
+    events = click(action, request)
+    assert 'experiments.draft_cancelled' in steps(events) and not base._read(sid)['active']
+    assert click(action, request)[-1] == events[-1]
+    assert 'experiments.draft_cancel' not in steps(click(action))
+    assert not model.requests and not base.tasks.latest(sid)
+
+
 def test_busy_journal_retries_one_entry_without_repeating_the_tool(csv_env, tmp_path, monkeypatch):
     from contextlib import contextmanager
     import sqlite3
@@ -376,6 +443,9 @@ def test_sequential_writes(csv_env, tmp_path, failure):
     if failure!='none':
         errors = [d['result_summary'] for kind,d in result if kind=='step' and d['status']=='rejected']
         assert len(errors)==1 and errors[0]['latest_revision']==1 and errors[0]['detail']
+        if failure == 'invalid':
+            assert errors[0]['field_1_location'] == 'comparison.window'
+            assert errors[0]['field_1_actual'] == 6 and 'odd' in errors[0]['field_1_expected']
     assert base._read(sid)['revision']==2 and not base.tasks.latest(sid)
     assert list(stream(app,sid,dict(content=A),Model(),request))[-1]==result[-1]
     assert base._read(sid)['revision']==2

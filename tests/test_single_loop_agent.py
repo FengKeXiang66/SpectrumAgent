@@ -77,6 +77,19 @@ def card(events, name):
                  if event == 'step' and payload['tool'] == name and payload['status'] == 'ok'), None)
 
 
+def edit_action(events):
+    assert events[-1][0] == 'clarify' and '请回复' not in events[-1][1]['question']
+    offer = card(events, 'experiment.edit_review')
+    return dict(kind='experiment_edit_confirm', offer_id=offer['offer_id'], revision=offer['revision'])
+
+
+def confirm_edit(app, sid, events):
+    model = Model()
+    response = journaled(app, sid, dict(ui_action=edit_action(events)), model)
+    assert not model.requests
+    return response
+
+
 def names(tools):
     return {tool['function']['name'] for tool in tools}
 
@@ -1188,9 +1201,8 @@ def test_native_study_cancel_only_closes_preview(single_app, tmp_path, monkeypat
     _, preview = base.study.prepare_structured(sid, str(uuid4()), options, structured=True)
     proposal = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
         tool('experiments.study_cancel', {'advice':'可以继续修改训练设置。'})))
-    assert proposal[-1][0] == 'clarify' and '确认取消寻优预览' in proposal[-1][1]['question']
     assert base.study.draft_summary(sid) is not None
-    events = send(single_app, sid, '确认取消寻优预览', Model())
+    events = confirm_edit(single_app, sid, proposal)
     assert card(events, 'experiments.study_preview_cancelled') == {}
     assert card(events, 'experiments.draft_presentation')['draft_ready']
     assert '已取消待确认的寻优方案' in events[-1][1]['question']
@@ -1231,7 +1243,7 @@ def test_study_candidate_selectors_use_verified_result(single_app, monkeypatch):
     monkeypatch.setattr(base.study, 'result', lambda owner, identifier: result)
     def resolve(text, **fields):
         args = dict(study_id=study_id, **fields)
-        assert candidate(base, sid, args, {}) == digest([status, result])
+        assert candidate(base, sid, args) == digest([status, result])
         return args['candidate_id']
     assert resolve('按原排行采用第1名', rank=1) == 29
     assert resolve('采用排名第1的候选', candidate_id=29, rank=1) == 29
@@ -1322,9 +1334,8 @@ def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_pat
     path, _, _ = input_file(tmp_path)
     prepare(inference, sid, identifier, path)
     proposal = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
-    assert proposal[-1][0] == 'clarify' and '确认关闭推理草稿' in proposal[-1][1]['question']
     assert inference.read(sid)['active']
-    events = send(single_app, sid, '确认关闭推理草稿', Model())
+    events = confirm_edit(single_app, sid, proposal)
     assert card(events, 'experiments.inference_draft_cancelled') == {}
     assert not inference.read(sid)['active'] and inference.base.confirmation(sid) is None
 
@@ -1650,7 +1661,7 @@ def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_pa
         assert base._read(sid) == before
     proposal = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
     assert proposal[-1][0] == 'clarify' and base._read(sid) == before
-    events = send(single_app, sid, '确认关闭训练草稿', Model())
+    events = confirm_edit(single_app, sid, proposal)
     assert card(events, 'experiments.draft_cancelled') == {}, events
     assert base._read(sid) == {**before, 'active': 0, 'reviewed_revision': None, 'review_turn': None,
                                'review_sources_json': None}
@@ -2290,7 +2301,7 @@ def test_p02_preview_cannot_silently_cancel_inference_draft_and_explicit_confirm
     # 1. Erroneous inference_cancel during a foreground preview turn must NOT close the draft.
     wrong_cancel = Model(tool('experiments.inference_cancel', {}))
     events = send(single_app, sid, '给我看看前景预览图，先别改草稿。', wrong_cancel)
-    assert events[-1][0] == 'clarify' and '确认关闭推理草稿' in events[-1][1]['question'], events
+    assert edit_action(events)['revision'] == before['revision']
     assert inference.read(sid)['active'] == 1 and inference.read(sid)['revision'] == before['revision']
 
     # 2. Post-read inference_cancel is blocked from the offered tools altogether.
@@ -2301,9 +2312,8 @@ def test_p02_preview_cannot_silently_cancel_inference_draft_and_explicit_confirm
 
     # 3. Normal free-form cancel request succeeds cleanly once confirmed.
     ask_cancel = send(single_app, sid, '把这份推理方案退掉吧', Model(tool('experiments.inference_cancel', {})))
-    assert ask_cancel[-1][0] == 'clarify' and '确认关闭推理草稿' in ask_cancel[-1][1]['question']
     assert inference.read(sid)['active'] == 1
-    confirmed = send(single_app, sid, '确认关闭推理草稿', Model())
+    confirmed = confirm_edit(single_app, sid, ask_cancel)
     assert card(confirmed, 'experiments.inference_draft_cancelled') == {}, confirmed
     assert inference.read(sid)['active'] == 0
 
@@ -2397,6 +2407,13 @@ def test_p11_parameter_consultation_cannot_discard_pending_workspace_preview(sin
     with connect_database(base.database) as db:
         still_active = image_preview.latest(db, sid)
     assert still_active.get('plan_ref') == plan_ref, still_active
+    original = base._read(sid)
+    offer = send(single_app, sid, '放弃这个划分预览', Model(discard))
+    result = confirm_edit(single_app, sid, offer)
+    assert card(result, 'experiments.workspace_split_preview')['discarded']
+    with connect_database(base.database) as db:
+        assert not image_preview.latest(db, sid)
+    assert base._read(sid) == original
 
 
 def test_batch2_workspace_combined_edit_atomic_and_preserves_spatial_split(single_app, tmp_path):

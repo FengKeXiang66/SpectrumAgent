@@ -69,7 +69,7 @@ def test_online_inference_uses_scoped_model_and_project_table(csv_env, tmp_path,
         tables = json.loads(json.loads(messages[-1]['content'])['tables_json'])
         selected, = [item['table_id'] for item in tables if not item['has_target']]
         assert selected == table
-        return tool('experiments.inference_update', dict(expected_revision=0, model_id=model_id,
+        return tool('experiments.inference_update', dict(model_id=model_id,
                     input=dict(kind='csv', table_ids=[selected])))
 
     before = base._read(owner)
@@ -572,3 +572,13 @@ def test_archived_result_then_lookup_without_prediction(csv_env, tmp_path):
     with connect_database(base.database) as db:
         assert not db.execute('SELECT 1 FROM experiment_inference_task WHERE session_id=?', (owner,)).fetchone()
         assert db.execute('SELECT count(*) FROM experiment_task WHERE session_id=?', (owner,)).fetchone()[0] == 1
+
+    def use_archive(messages):
+        archive = json.loads(messages[-1]['content'])['item_1_experiment_id']
+        assert archive == model_id
+        return tool('experiments.inference_update', dict(model_id=archive, input=dict(kind='csv', table_ids=[table])))
+
+    followup = ScriptedModel(tool('experiments.history_list', {}), use_archive)
+    events = run(app, owner, '核对归档后就用这个模型和刚才那张表配好预测，先不要跑。', followup)
+    verify_inference_review(events, owner, base, model_id, table)
+    assert base._read(owner) == before

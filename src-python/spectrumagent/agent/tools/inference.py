@@ -179,19 +179,18 @@ def register_inference(registry, dialogue):
         owner = owner_session.get()
         if dialogue.service.has_active(owner):
             raise DataError('INFERENCE_RUNNING', '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
-        _edit()
-        cancelled = dialogue.cancel_draft(owner)
+        edit = _edit()
+        cancelled = dialogue.cancel_draft(owner, expected=edit.inference_record)
         return {'cancelled_draft': cancelled, 'inference_advice': args.advice}
 
     registry.register('experiments.inference_cancel', AdviceOnly,
                       '只关闭当前尚未提交的推理草稿，不影响历史归档；停止后台推理须由用户单独提出，隐藏卡片仅作界面折叠，均不得调用本工具。', cancel)
     registry.register('experiments.inference_get', InferenceGet,
-                      '空参读取推理草稿。查进度、是否结束或结果摘要时，query=current 核对本次，'
-                      'latest 核对上次提交。要求导出时加 export_card=true，仅展示已核实结果卡，由用户选择保存位置。只读，不打开报告、不切换焦点或执行预测。',
+                      '空参读推理草稿。进度和结果用 query=current 本次或 latest 上次。export_card 展示导出卡。',
                       lambda args: (dialogue.tool_view(owner_session.get()) if args.query == 'draft'
                                     else dialogue.observe_run(owner_session.get(), args.query)))
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,
-                      '只保存用户给出的推理输入定义，不启动计算；复用归档模型的已拟合预处理。未提及的可选字段省略，null不删除既有值（saturation除外）；评价单位和邻域自动继承。已结束方案另建副本用 clone_closed=true，新数据重置用 reset=true。SG 等模型参数不能修改。',
+                      '增量保存推理草稿，省略未改项和当前修订号。沿用已拟合模型，另建副本用 clone_closed，新输入重置用 reset。',
                       lambda args:dialogue.update(owner_session.get(),args))

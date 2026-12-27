@@ -445,6 +445,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
         return [{offer_id:control_offer, stop:detail==='propose_stop'}];
       });
       const taskOffer = taskOffers.length===1 ? taskOffers[0] : undefined;
+      const editStep = logs.find(row=>row.event==='step' && row.data.status==='ok' && row.data.tool==='experiment.edit_review');
+      const editOffer = editStep?.event==='step' ? editStep.data.result_summary : undefined;
       const showNext=!canvas && lastReply>=requestStart && nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
         !intake.annotation_retry && !['queued','running','canceling'].includes(facts?.task?.status??'');
       const manualOnly=nextAnnotation?.event==='step' && nextAnnotation.data.result_summary.kind==='manual';
@@ -674,6 +676,15 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 entry.data.data_intake.id===intake?.id && review?.kind!=='mapping' ? liveIntake :
                 entry.data.data_intake.imported_count>0 && entry.data.data_intake.id!==intake?.id &&
                   <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
+              {current && entry.event==='clarify' && editOffer && typeof editOffer.offer_id==='string'
+                && typeof editOffer.revision==='number' && typeof editOffer.expires==='number' &&
+                <div className="work-actions">
+                  <button type="button" disabled={nextDisabled || editOffer.expires*1000<=Date.now()}
+                    onClick={()=>void sendAction({kind:'experiment_edit_confirm',
+                      offer_id:String(editOffer.offer_id),revision:Number(editOffer.revision)})}>
+                    确认{String(editOffer.label)}
+                  </button>
+                </div>}
               {current && index===lastReply && entry.event==='done' && entry.data.topic==='task_query' && taskOffer &&
                 <div className="work-actions">
                   <button type="button" disabled={nextDisabled} onClick={()=>void sendAction({

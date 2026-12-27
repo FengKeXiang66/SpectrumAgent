@@ -1,7 +1,7 @@
 """Each training change consumes a distinct scoped authorization. No intent routing or model-issued grants."""
 import json
-import re
 from time import time
+from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
@@ -42,7 +42,8 @@ HIGH_IMPACT_CANCELS = frozenset({'experiments.draft_cancel', 'experiments.study_
 STALE = '原对象、版本或确认依据已变化，请重新核对具体修改。'
 DENIED = '本轮没有可核验的实验编辑授权，请单独说明要修改的对象和内容。'
 NO_PROPOSAL = '本轮没有收到有效的修改操作，无需回复确认。请让助手沿用上文参数提交修改。'
-COMMANDS = {verb + label: name for name, label in LABELS.items() for verb in ('确认', '同意')}
+# Only for filtering legacy assistant history and advice. Never an input protocol.
+LEGACY_INVITATIONS = tuple(verb + label for label in LABELS.values() for verb in ('确认', '同意'))
 
 
 def protected(name, args):
@@ -71,23 +72,10 @@ def require(condition, detail=STALE):
         raise EditDenied(detail)
 
 
-def plain(text):
-    return (text or '').strip().replace(' ', '').rstrip('。！!').replace(',', '，')
-
-
-def confirmation(text):
-    return COMMANDS.get(plain(text))
-
-
 def reserved_commands(answer):
-    """Check the model's output for local controls, never parse user intent or extract arguments."""
     visible = ''.join(c for c in (answer or '') if c.isalnum())
-    names = {name for command, name in COMMANDS.items() if command in visible}
-    # Some providers abbreviate the reply instruction. This output-only check
-    # does not make a bare "确认" a valid user authorization.
-    if not names and '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible):
-        names.add(UPDATE)
-    return names
+    return any(command in visible for command in LEGACY_INVITATIONS) or (
+        '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible))
 
 
 def history_for_model(messages):
@@ -96,7 +84,7 @@ def history_for_model(messages):
         text = message.get('content')
         if isinstance(text, str) and message['role'] == 'assistant':
             for label in LABELS.values():
-                suffix = invitation(label)
+                suffix = f'如同意，请回复“确认{label}”。'
                 if text.endswith(suffix):
                     message = dict(message, content=text[:-len(suffix)])
                     break
@@ -108,21 +96,8 @@ def history_for_model(messages):
         yield message
 
 
-def invitation(label):
-    return f'如同意，请回复“确认{label}”。'
-
-
-def bound_proposal(machine, content):
-    # Legacy destructive reviews must have an adjacent, published, unexpired
-    # server receipt. A normal edit or an unbound phrase belongs to the model.
-    name = confirmation(content)
-    if name not in HIGH_IMPACT_CANCELS | {IMAGE_PREVIEW, UPDATE}:
-        return None
-    return previous(machine, name)
-
-
-def previous(machine, name):
-    """Only the immediately preceding completed, actually displayed local question."""
+def reviewed_edit(machine, action):
+    """A published offer belongs only to the next journaled UI request."""
     tools = machine.tools
     with connect_database(machine.store.database) as db:
         row = db.execute("""SELECT s.arguments_json,r.assistant_content,e.payload_json,q.request_id,u.payload_json
@@ -135,15 +110,19 @@ def previous(machine, name):
             AND u.kind='user' AND u.origin='live' AND e.kind='clarify' AND e.origin='live'
             AND q.status='completed' AND q.events_complete=1 AND q.boot_id=?
             AND json_extract(s.arguments_json,'$.request')=q.request_id
+            AND EXISTS (SELECT 1 FROM agent_session_event p WHERE p.session_id=u.session_id
+              AND p.request_id=q.request_id AND p.origin='live' AND p.kind='step'
+              AND json_extract(p.payload_json,'$.tool')=s.tool
+              AND json_extract(p.payload_json,'$.result_summary.offer_id')=?)
             ORDER BY s.seq DESC LIMIT 1""",
-            (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id)).fetchone()
-    if not row:
-        return None
+            (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id,
+             action['offer_id'])).fetchone()
+    require(row)
     data = json.loads(row[0])
-    if data['name'] != name or (name == UPDATE and not data['arguments'].get('reset')):
-        return None
-    if name == IMAGE_PREVIEW and data['arguments'].get('mode') != 'discard':
-        return None
+    require(data.get('offer_id') == action['offer_id'] and data.get('revision') == action['revision'])
+    name, args = data['name'], data['arguments']
+    require(name in HIGH_IMPACT_CANCELS or name == UPDATE and args.get('reset')
+            or name == IMAGE_PREVIEW and args.get('mode') == 'discard')
     require(data['expires'] > time() and data['request'] == row[3]
             and row[1] == json.loads(row[2]).get('question') and data['shown'] == digest(row[1]))
     return data, json.loads(row[4])['content']
@@ -192,9 +171,6 @@ def _describe(name, args, state):
         if study:
             detail += '。待确认的寻优预览也会随之关闭'
         return f'{target}拟{detail}'
-    if name == 'experiments.workspace_training_prepare':
-        defaults = '不填默认参数' if args.get('no_defaults') else '默认单像元、无附加预处理'
-        return f"使用已核对的 {len(args['cube_ids'])} 张图片建立分类训练草稿，{defaults}，不启动训练或寻优"
     if name == IMAGE_PREVIEW:
         scope = f"测试图片 {state['test']}" if state['test'] else '保持划分'
         if state['changes']:
@@ -203,40 +179,16 @@ def _describe(name, args, state):
     if name == 'experiments.study_cancel':
         require(study, '当前没有待取消的寻优预览。')
         return f'仅取消{target}的待确认寻优预览'
-    if name == RESUME:
-        detail = '恢复编辑并重新审阅'
-        if state.get('archive'):
-            detail += f"，归档 {state['archive'][:8]}，已完成的方案须先修改才能训练"
-    elif name == ADOPT:
-        detail = (f"用寻优 {args['study_id'][:8]} 的候选 {args['candidate_id']}（{state['ranking']}）和原寻优输入、划分、"
-                  '取谱及预处理替换训练方案')
-    elif name == SPLIT:
-        if args.get('test_numbers'):
-            numbers = '、'.join(map(str, args['test_numbers']))
-            detail = f'图片 {numbers} 作测试，保留仅推理图片，其余训练，隔离目标按' + {
-                None: '原设置', 'object': '实物', 'batch': '批次'}[args.get('goal')]
-        else:
-            detail = f"按图内完整区域随机留出 {args['region_test_fraction']:.6%}，种子 {args.get('seed', 42)}，仅供开发验证"
-    else:
-        patch = {k: v for k, v in args.items() if k not in ('advice', 'expected_revision', 'unapplied_requests')}
-        detail = LABELS[name]
-        if name == UPDATE and patch.get('reset'):
-            detail += '，重置原方案'
-        if name == UPDATE and patch.get('undo'):
-            detail += '，撤销上一步修改'
-        if name == UPDATE and patch.get('test_usage') == 'none':
-            detail += '，移除留出测试集，仅训练'
-        if name == STUDY and not args.get('edit'):
-            detail += '，按所选来源新建，必要时恢复训练方案'
-        if patch:
-            detail += '，' + describe_fields(patch)
+    require(name == UPDATE and args.get('reset'))
+    detail = '重置原方案'
+    patch = {k: v for k, v in args.items() if k not in ('advice', 'expected_revision', 'unapplied_requests', 'reset')}
+    if patch:
+        detail += '，' + describe_fields(patch)
     if state['review']:
         detail += '。原训练确认需重新核对'
     if study:
-        detail += '。将替换待确认的寻优预览' if name == STUDY else '。原寻优确认将失效'
-    if state['preview'] and name == STUDY:
-        detail += '。工作台候选可继续调整，应用前需重新预检'
-    if state['preview'] and name != STUDY:
+        detail += '。原寻优确认将失效'
+    if state['preview']:
         detail += '。修订变化会使工作台预览失效'
     return f'{target}拟{detail}，不启动训练或寻优'
 
@@ -303,7 +255,7 @@ def _study_choice(result, args, best):
     return rows[0]['id']
 
 
-def candidate(dialogue, owner, args, state, *, ui=False):
+def candidate(dialogue, owner, args, *, ui=False):
     """Pin exact ids. A numbered request never resolves against a different Study."""
     identifier, choice = args.get('study_id'), args.get('candidate_id')
     require(identifier, '请先核对该次寻优的任务和候选编号。')
@@ -318,8 +270,6 @@ def candidate(dialogue, owner, args, state, *, ui=False):
             '请核对归档最佳方案和指定候选。')
     choice = _study_choice(result, args, best)
     args.update(study_id=identifier, candidate_id=choice)
-    rank = [label for key, label in (('best', '最佳'), ('recommended', '推荐')) if result.get(key) == choice]
-    state['ranking'] = '、'.join(rank) or '指定编号'
     return digest([status, result])
 
 
@@ -367,6 +317,7 @@ class Edit:
                 state = inference_snapshot(db, self.dialogue, self.owner)
             require(not state['running'], '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
             row = state['record']
+            self.inference_record = row
             require(row and row.get('active') and not row.get('run_id'), '当前没有可关闭的未提交推理草稿。')
         else:
             require(context.initial_training)
@@ -389,7 +340,7 @@ class Edit:
             require(args.get('based_on') and args['based_on'] == state['reference'] and state['expires'] > time())
             self.expires = min(self.expires, state['expires'])
         elif self.name == ADOPT:
-            self.selection = candidate(self.dialogue, self.owner, args, state, ui=ui)
+            self.selection = candidate(self.dialogue, self.owner, args, ui=ui)
         elif self.name == RESUME:
             original = state['record']
             try:
@@ -481,10 +432,10 @@ class Edit:
         self.expected_document = None
         if preview_only:
             # Destructive actions still require the bound local proposal.
-            require(self.name in LABELS and not (review or ui), DENIED)
-            shown = dict(args, cube_ids=self.handoff_ids) if self.handoff else args
-            self.question = _describe(self.name, shown, state) + '。' + invitation(LABELS[self.name])
+            require(is_high_impact(self.name, args, context) and not (review or ui), DENIED)
+            self.question = _describe(self.name, args, state) + '。确认后生效。'
             self.proposal = dict(name=self.name, arguments=args, request=self.tools.request_id,
+                                 offer_id=str(uuid4()), revision=self.revision,
                                  binding=self.binding, expires=self.expires, shown=digest(self.question))
             route_trace.experiment('proposed', self.name, self.revision)
             return

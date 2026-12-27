@@ -21,20 +21,20 @@ GROUP_MEMBERS = MappingProxyType({
 
 KIT_HELP = {
     'steps': '保存分次讲解或操作计划',
-    'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
-    'results': '历史实验对比、归档模型、指标与推理结果解释、实物评价',
-    'inference': '归档模型验输入、编辑推理草稿、进度与结果、ENVI 前景阈值和整图试算差异',
-    'annotation': '标注、SAM 内缩及面积试算、波段试算与冻结验证、自动标注预览和重试、标签映射、任务和参考方案',
-    'preprocess_recipe': '影像、草稿与项目表预处理试算、算子目录、光谱曲线、调参、配方和记录',
+    'experiment': '分类、回归与体检，指定 group',
+    'results': '历史比较、归档模型与实物评价',
+    'inference': '推理建稿、验输入、前景试算与结果',
+    'annotation': '标注、SAM、波段验证、自动标注与参考方案',
+    'preprocess_recipe': '预处理试算、算子校验、曲线、配方和记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',
 }
 GROUP_HELP = {
-    'inputs': '数据体检、CSV 导入划分、NPZ/MAT 切分、表或标注建稿',
-    'workspace': '工作台图片划分、映射审计、参数查询、组合预检和候选续改',
-    'draft': '方案读改恢复、算子、模型参数、波段复用',
-    'sampling': '提取轻数据、外部原图与标注配对、按实物分组划分、从配对建方案',
-    'study': '查寻优结果和排名、调整搜索范围、复用方案或采用指定候选',
+    'inputs': '导入、划分、建稿、体检',
+    'workspace': '图片划分、映射审计、参数与预览',
+    'draft': '编辑恢复、波段复用',
+    'sampling': '取谱、配对、实物分组',
+    'study': '寻优、排名、采纳',
 }
 
 # Common work is directly callable. Discovery adds the larger specialist schemas.
@@ -155,7 +155,7 @@ class ToolOffer:
 
     @classmethod
     def for_turn(cls, tools, kits, enabled_groups, context, workflow, reads, *,
-                 catalogue_seen, adoption, **options):
+                 catalogues, adoption, **options):
         """Project the same scoped capabilities for discovery, retries and model requests."""
         from . import observations
         from .experiment_arguments import IMAGE_READS
@@ -174,12 +174,15 @@ class ToolOffer:
                 only = IMAGE_READS
             if reads.answers or reads.issues:
                 blocked.update({'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'})
-            inventory = catalogue_seen or any(k[0]=='experiments.tables_list' for k in reads.answers)
-            if inventory:
+            available = catalogues | {name for name, *_ in reads.answers}
+            if 'experiments.tables_list' in available:
                 active.add('experiment')
                 groups.add('inputs')
-                if workflow.focus or (workflow.training and workflow.training.experiment_id):
-                    active.add('inference')
+            # Either catalogue can supply a verified reference. Expose input
+            # binding without selecting a model or a table on the user's behalf.
+            if 'experiments.history_list' in available or ('experiments.tables_list' in available
+                    and (workflow.focus or (workflow.training and workflow.training.experiment_id))):
+                active.add('inference')
         offer = cls(tools, active, groups, blocked=blocked, only=only, **options)
         extra = set()
         if not context or not context.image_read_only:
@@ -254,21 +257,39 @@ class ToolOffer:
             fn = tool['function']
             schema = compact_schema(fn['parameters'])
             if name.startswith('experiments.'):
+                props = schema.get('properties', {})
+                if 'advice' in props:
+                    props['advice']['description'] = '可选补充答复，不含路径。'
+                if name in ('experiments.draft_update', 'experiments.inference_update'):
+                    # The loop injects the bound revision before strict validation.
+                    required = [key for key in schema.pop('required', ()) if key != 'expected_revision']
+                    if required:
+                        schema['required'] = required
+                if name == 'experiments.csv_training_prepare':
+                    props.pop('continue_planning', None)
                 if name == 'experiments.study_adopt':
                     schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
                     if 'preprocess.adoption' in self.names:
                         fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
-                    props = schema['properties']
                     if empty_training and 'draft' not in self.groups:
-                        # No existing draft, archive, workspace or attached source to edit.
-                        # Full editing parameters appear with a source or the draft kit.
-                        props = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage')}
-                        props.update(preprocessing=dict(type='array', items=dict(enum=['snv'])),
-                                     model=dict(type='object', properties={'kind': dict(enum=['lda'])},
-                                                required=['kind'], additionalProperties=False))
-                        schema['properties'] = props
-                        fn = dict(fn, description='项目表先用 csv_training_prepare。建稿或展开 draft 后提供完整编辑字段。')
+                        # A batch can create the source and then edit it. Retain
+                        # single and grid edits even before a source is bound.
+                        basic = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage')}
+                        basic['comparison'].pop('description', None)
+                        basic['test_usage'].pop('description', None)
+                        basic['preprocessing'] = dict(type='array', items=dict(enum=['snv']))
+                        basic['model'] = dict(type='object', properties={'kind': props['model']['properties']['kind']},
+                                              required=['kind'], additionalProperties=False)
+                        schema['properties'] = basic
+                        fn = dict(fn, description='修改训练草稿。项目表建稿及配置用 csv_training_prepare，展开 draft 可查完整编辑字段。')
+                    else:
+                        # Full replacement and edits share the same operator objects.
+                        steps = props['preprocessing']['items']['anyOf'][0]['oneOf']
+                        operators = [step['properties']['op']['const'] for step in steps]
+                        props['preprocessing_edits']['items']['properties']['step'] = {
+                            'type': 'object', 'required': ['op'], 'properties': {'op': {'enum': operators}}}
+                        props['preprocessing_edits']['description'] += ' step 的字段同 preprocessing 中对应 op。'
                     if table_task:
                         # The table owns its target and partitions. Operator schemas
                         # remain identical for empty and populated pipelines.
@@ -298,7 +319,7 @@ class ToolOffer:
                 concise(schema)
                 if name == 'preprocess.operators':
                     description = '分类与回归用 experiments.pipeline，工作台用 preprocess.image_run。查询算子和参数约束。'
-                    if 'preprocess_recipe' not in self.kits and 'draft' not in self.groups:
+                    if 'preprocess_recipe' not in self.kits:
                         # The catalogue needs only adapter/op/version. Advanced
                         # validation inputs remain available through discovery.
                         schema['properties'].pop('params', None)

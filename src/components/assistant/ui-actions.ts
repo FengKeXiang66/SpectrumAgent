@@ -54,6 +54,7 @@ export type UiAction =
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
   | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
+  | { kind: 'experiment_edit_confirm'; offer_id:string; revision:number }
   | { kind: 'experiment_cancel' | 'experiment_resume' | 'inference_cancel'; revision?:number }
   | { kind: 'study_cancel'; study_preview_id?:string }
   | { kind: 'experiment_confirm' | 'inference_confirm'; revision?: number; review_token?: string }
@@ -137,6 +138,7 @@ export function actionLabel(action: UiAction): string {
       intake_cancel:'取消数据导入',intake_resume:'继续上次导入',intake_retry_failed:'重试登记失败项',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
       attach_annotations:'接入已有标注',annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
+      experiment_edit_confirm:'确认卡片中的方案操作',
       experiment_cancel:'关闭训练方案',experiment_resume:'回到训练方案编辑',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',

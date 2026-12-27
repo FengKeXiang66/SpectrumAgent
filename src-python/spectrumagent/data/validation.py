@@ -137,7 +137,16 @@ def field_errors(error, allowed_fields=(), *, schema=None):
         expected, message = _RULES.get(rule, ('declared constraint', '请按字段声明修正参数'))
         raw = item['msg'].removeprefix('Value error, ')
         extra = {}
-        if raw in _MESSAGES:
+        if raw == 'SG要求奇数窗口，derivative <= polyorder < window' and isinstance(item.get('input'), dict):
+            params = item['input']
+            window = params.get('window', 5)
+            field = 'window' if type(window) is int and window % 2 == 0 else 'polyorder'
+            path = (*path, field)
+            rule, expected = 'sg_window', 'odd window, derivative <= polyorder < window'
+            message = 'SG 窗口须为奇数，导数阶数不能超过多项式阶数，且多项式阶数须小于窗口。'
+            if type(params.get(field)) is int:
+                extra['actual'] = params[field]
+        elif raw in _MESSAGES:
             rule, expected, message = _MESSAGES[raw]
         elif rule == 'extra_forbidden':
             names = _declared(schema, path[:-1]) or (allowed_fields if len(path) == 1 else ())
@@ -321,6 +330,8 @@ def safe_error(error):
                 result[f'field_{i}_actual'] = field['actual']
         result.update({f'field_{i}_location': location(field.get('field', 'arguments')),
                        f'field_{i}_rule': rule, f'field_{i}_expected': expected, f'field_{i}_message': message})
+    if 'field_1_message' in result:
+        result['detail'] = f"{result['field_1_location']}：{result['field_1_message']}"
     return result
 
 

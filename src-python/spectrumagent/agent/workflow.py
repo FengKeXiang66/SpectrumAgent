@@ -19,7 +19,7 @@ from .tool_context import experiment_inputs
 from .argument_debug import record_rejection
 from .experiment_receipts import saved_configuration
 from .effects import check_repeat, decide_group, prior_effect, review_calls
-from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, preview_call
+from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, bind_revision, preview_call
 from .task_evidence import artifacts, draft_parameter_stall
 from .workflow_messages import RequestMessages, instructions, readable, request_hints
 
@@ -41,11 +41,9 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
                     '列表第几项传 ordinal。标注目录翻页用 follow_up=true。过期、指代有歧义时先澄清。')
     if observations.READS & request.names and not offer.observation and not choosing_step:
-        request.add('queries', '标注完成须核对保存状态和已有草稿。仅声明完成时只建议下一步。建稿前核对范围，保留已有方案。训练摘要用 experiments.draft_get 空参，推理用 inference，归档用 results。')
+        request.add('queries', '标注完成须核对保存状态、范围和已有草稿。仅声明完成时只建议下一步。')
     if 'datasets.describe' in request.names and 'experiments.data_profile' in request.names:
-        request.add('catalog', f'本轮工具调用最多 {MAX_TOOL_CALLS} 次。workspace.current 可与 datasets.list 同查。'
-                    'datasets.describe 只查图形状。光谱分布或类间差异单用 experiments.data_profile，'
-                    '调整 cap_per_class 沿用已核实来源。')
+        request.add('catalog', f'每批最多 {MAX_TOOL_CALLS} 次调用。独立查询可并行，光谱体检单独调用。')
     if not offer.observation:
         from .workflow_messages import trial_context
         trial_context(request, machine.tools)
@@ -159,7 +157,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     recovered = set()
     from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP
     reads = ReadPlan(machine)
-    catalogue_seen = False
+    catalogues = set()
     observing = inquiry is not None or trial_only or read_only
     requested_read = None  # Only isolated trials have a single admissible mode.
     trial_correction = None
@@ -226,7 +224,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             edits.require(edits.pin(single.context) == single.context.initial_training)
         return ToolOffer.for_turn(
             tools, active, enabled_groups, single.context if single else None, facts.workflow, reads,
-            catalogue_seen=catalogue_seen, adoption=bool(preprocess_adoption.available(machine.tools)), **options)
+            catalogues=catalogues, adoption=bool(preprocess_adoption.available(machine.tools)), **options)
 
     def expand(target):
         kit, group = target
@@ -378,7 +376,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         nonlocal row, turn_id
         row = store.new_round(session_id, content, [], 'running', turn_id=turn_id)
         turn_id = row['turn_id']
-        store.add_step(row, edits.REVIEW, edit.proposal, 'ok', {'proposed': True}, 0)
+        summary = dict(offer_id=edit.proposal['offer_id'], revision=edit.revision, expires=edit.expires,
+                       label='重置训练方案' if edit.name == edits.UPDATE else edits.LABELS[edit.name])
+        yield machine._step_event(store.add_step(row, edits.REVIEW, edit.proposal, 'ok', summary, 0))
         from .experiment_receipts import Reply
         yield from present([Reply(edit.question, True)])
 
@@ -432,9 +432,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def observe_step(call, effect, step, error):
         """Consume exactly one newly executed native step, including a claimed pending slot."""
-        nonlocal state, followup_kit, catalogue_seen, write_completed
-        if call['name'] == 'experiments.tables_list' and not error:
-            catalogue_seen = True
+        nonlocal state, followup_kit, write_completed
+        if not error and call['name'] in ('experiments.tables_list', 'experiments.history_list'):
+            catalogues.add(call['name'])
         if call['name'] == 'experiments.csv_probe' and single and not error:
             ref = call['arguments']['source_ref']
             if path := single.context.sources['experiment'].get(ref):
@@ -589,10 +589,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             calls, offset = [call], 0
             group = decide_group(machine.tools, calls, experiment=True)
             edit = edits.Edit(machine, single.context, call, content, review=review,
-                              ui=bool(edit_action and machine.tools.annotation_original is None))
-            if not edit.authorized:
-                yield from propose(edit)
-                return
+                              ui=bool(review or edit_action and machine.tools.annotation_original is None))
             single.context.edit = edit
             row = store.new_round(session_id, content, calls, 'running')
             turn_id = row['turn_id']
@@ -1100,7 +1097,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if (single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS)
                         and not selected <= edits.REVERSIBLE):
                     route_trace.discovery('mixed_experiment_edit')
-                    if selected & {'experiments.draft_cancel','experiments.study_cancel','experiments.inference_cancel'}:
+                    if selected & edits.HIGH_IMPACT_CANCELS:
                         raise DataError('EXPERIMENT_TOOL_PROTOCOL', '取消操作须单独发起，本组未执行。')
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
                 preview_locked_this_batch = bool(single and not single.context.image_read_only
@@ -1189,7 +1186,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raw_plan = planning.validate(call)
                         if call.name == sam_intent.TOOL:
                             sam_intent.precheck(call)
-                        arguments = validated_arguments(machine.tools, call.name, call.arguments_json)
+                        raw_args = bind_revision(single.context, call) if single else call.arguments_json
+                        arguments = validated_arguments(machine.tools, call.name, raw_args)
                         if edits.reserved_commands(arguments.get('advice')):
                             # Model advice can also reach a later presentation card.
                             # It cannot issue local controls, even alongside a valid call.
@@ -1379,6 +1377,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
                     summary = safe_error(error)
+                    if name == edits.UPDATE and single and single.context.initial_training:
+                        summary.update(latest_revision=single.context.initial_training['record'].get('revision', 0),
+                                       draft_changed=False)
                     if name in missing:
                         route_trace.decision('not_offered', [name])
                     route_trace.experiment('not_offered' if name in missing else 'invalid_arguments', name)

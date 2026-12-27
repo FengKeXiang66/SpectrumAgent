@@ -59,6 +59,12 @@ class IntakeLabels(ToolInput):
     names: Annotated[list[LabelName], Field(min_length=1, max_length=100)]
 
 
+class EditConfirmation(ToolInput):
+    kind: Literal['experiment_edit_confirm']
+    offer_id: Uuid
+    revision: Revision
+
+
 class ExperimentCancel(ToolInput):
     kind: Literal['experiment_cancel']
     revision: Revision | None = None
@@ -349,7 +355,7 @@ class DataProfileRunAction(DataProfileQuery):
 UiAction = Annotated[
     BandTrialSelect | BandTrialApply | BandValidationStart |
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
-    TaskConfirmation | ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
+    TaskConfirmation | EditConfirmation | ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AttachAnnotations | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
@@ -367,6 +373,7 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'experiment_edit_confirm': '确认卡片中的方案操作',
     'inference_from_files': '用所选文件建推理方案', 'inference_from_holdout': '用模型的空间留出区域建推理方案',
     'workspace_image_roles': '更新训练、测试与仅推理图片', 'inference_from_reserve': '用本模型的仅推理图片建方案',
     'workspace_repreview': '重新预览工作台分组', 'workspace_split_apply': '确认应用工作台预览', 'workspace_split_discard': '放弃工作台预览',
@@ -495,6 +502,15 @@ def dispatch(machine, action):
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
+    if kind == 'experiment_edit_confirm':
+        from .experiment_authorization import reviewed_edit, EditDenied
+        from .router import _answer
+        from .workflow import generate
+        try:
+            proposal = reviewed_edit(machine, action)
+        except EditDenied as error:
+            return _answer(machine, label(action), error.payload.detail)
+        return generate(machine, content=label(action), proposal=proposal)
     if kind in ('task_stop_confirm', 'task_reconcile_confirm'):
         from .task_control import confirm
         return confirm(machine, label(action), action)

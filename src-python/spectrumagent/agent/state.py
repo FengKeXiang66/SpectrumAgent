@@ -532,11 +532,7 @@ class StateMachine:
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
             from .training_handoff import intent as handoff_intent
-            edit_reply = None
-            if dialogue and original and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')):
-                from .experiment_authorization import bound_proposal
-                edit_reply = bound_proposal(self, original)
-            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake and not edit_reply else None
+            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake else None
             if handoff:
                 from .training_handoff import respond
                 from .request_recovery import bound_stream
@@ -549,14 +545,14 @@ class StateMachine:
             from .data_intake import IMPORT_REQUEST, PATHS
             local_import = bool(not online and original and PATHS.search(original) and
                                 IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
-            task_read = (command(original, self) if not online and original and not local_import and not edit_reply and not bound_reply(original)
+            task_read = (command(original, self) if not online and original and not local_import and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
                 route_trace.decision('stop_command' if task_read.action == 'stop' else 'reconcile_command')
                 task_read = pin(self,original,task_read)
             from . import foreground_intent
-            foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
+            foreground = not task_read and not kwargs.get('ui_action') and (
                 foreground_intent.bound_control(self, original) if online else
                 foreground_intent.admit(self, original) or foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
@@ -644,7 +640,7 @@ class StateMachine:
                 annotation = control_events(self,original.strip(),auto_control)
                 trial,query = False,None
             else:
-                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(
+                annotation = None if bound or query or eligibility or sam or image else annotation_route(
                     self, kwargs.get('content'), online=online)
             configuration = None if query else active_configuration(self)[1]
             # A CSV import can leave a configuration open. Only a reply bound
@@ -679,11 +675,7 @@ class StateMachine:
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
-            if edit_reply:
-                from .workflow import generate
-                self.store.preflight(self.session_id)
-                events = generate(self, content=content, workspace=kwargs.get('workspace'), proposal=edit_reply)
-            elif annotation is not None:
+            if annotation is not None:
                 route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
                 events = annotation
@@ -960,9 +952,18 @@ class StateMachine:
         messages = []
         if pairs:
             messages.append(self._assistant_tool_message((call for call, _ in pairs), reasoning_content))
-            messages.extend({"role": "tool", "tool_call_id": call["id"],
-                             "content": model_tool_content(call["name"], step["result_summary"])}
-                            for call, step in pairs)
+            # Only a published review for this exact revision proves readiness.
+            reviews = {card['draft_revision']: card['draft_ready'] for step in remaining
+                       if step['tool'] == 'experiments.draft_presentation' and step['status'] == 'ok'
+                       and (card := json.loads(step['result_summary'])).get('draft_revision') is not None
+                       and 'draft_ready' in card}
+            for call, step in pairs:
+                content = model_tool_content(call["name"], step["result_summary"])
+                if reviews and step['status'] == 'ok':
+                    result = json.loads(content)
+                    if ('draft_changed' in result or call['name'] == 'experiments.inspect') and result.get('revision') in reviews:
+                        content = _json(dict(result, can_run=reviews[result['revision']], submitted=False))
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
         rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
         if rejected:
             messages.append({"role": "system", "content": _json({"rejected": rejected})})
@@ -1069,7 +1070,8 @@ class StateMachine:
                         summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
                         if summary.get('can_review'):
                             summary.pop('question', None)
-                        summary.update(saved_configuration(record))
+                        previous = draft_context.initial_training['record'].get('document') or {}
+                        summary.update(saved_configuration(record, previous))
                         summary.setdefault('draft_changed', True)
             finally:
                 draft_binding.reset(token)

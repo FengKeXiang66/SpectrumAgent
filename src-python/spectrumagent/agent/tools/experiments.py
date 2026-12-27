@@ -44,10 +44,7 @@ class DraftResume(AdviceOnly):
     )
 
 
-SINGLE = dict(expected_revision=1, preprocessing=['snv'], model=dict(kind='lda'))
-GRID_HELP = '并列组合用 comparison，sg1 为 SG 一阶导（默认 5/2），lda 为收缩 LDA。'
-SINGLE_HELP = ('缩减为 SNV 和收缩 LDA 用 {"expected_revision":1,"preprocessing":["snv"],"model":{"kind":"lda"}}，'
-               '替换修订号，省略 comparison 和 SG 的 window、polyorder。')
+GRID_HELP = '分类候选为 preprocessing × models，单配置各传一项。sg1/sg2 为 SG 一/二阶导，lda 为收缩 LDA。'
 
 
 class CsvTrainingPrepare(AdviceOnly):
@@ -305,7 +302,6 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
-    model_config = dict(json_schema_extra={'description': SINGLE_HELP, 'examples': [SINGLE]})
     comparison: Comparison | None = Field(default=None, description=GRID_HELP + '与单配置或局部编辑互斥。')
     task_type: Literal['classification','regression'] | None = None
     target_name: str | None = None
@@ -314,17 +310,17 @@ class DraftUpdate(ToolInput):
     reset: bool = False
     undo: bool = Field(
         default=False,
-        description='仅当用户明确要求撤销上一步训练方案修改时设为 true，恢复上一版已保存方案；不可与其他修改字段或 reset 同传。',
+        description='单独撤销上次保存。',
     )
     name: str | None = None
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     classes: list[ClassName] | None = None
     preprocessing: list[PreprocessingStep] | None = Field(default=None,
-        description='完整处理链，SNV 可简写为 "snv"。清空传 []。SG 用 polyorder（局部拟合多项式阶数）和 derivative（求导次数）。')
+        description='完整有序链，清空传 []。SG 用 polyorder 和 derivative。')
     replace_preprocessing: bool = Field(default=False, description='替换已有非候选链时传 true。')
     preprocessing_edits: list[PreprocessingEdit] | None = Field(default=None, min_length=1,
-        description='按序增删改或移动，单步也传列表。与完整处理链互斥。')
+        description='局部编辑，从 1 编号，同算子合并参数。与完整链互斥。')
     model: ModelDraft | None = None
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
@@ -332,7 +328,7 @@ class DraftUpdate(ToolInput):
     additional_metrics: list[Metric] | None = None
     test_usage: Literal['independent_test', 'development_regression', 'none'] | None = Field(
         default=None,
-        description='仅当用户明确要求设为“严格独立测试(independent_test)”、“开发验证(development_regression)”或“不设测试集(none)”时填写；普通整图划分或常规改参须省略，工作台草稿会按独立性审计自动确定用途。',
+        description='仅明确指定测试用途时填写。工作台默认按审计确定。',
     )
     sample_evaluation: SampleDefinition | None = None
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=1000)] | None = Field(
@@ -674,7 +670,9 @@ class CsvSplit(ToolInput):
 def csv_split(dialogue, args):
     from spectrumagent.experiments.csv_training import split_csv
 
-    return split_csv(dialogue, dialogue.service.paths, owner_session.get(), **args.model_dump())
+    edit = _edit()
+    return split_csv(dialogue, dialogue.service.paths, owner_session.get(), **args.model_dump(),
+                     verify=edit.verify, request_id=edit.tools.request_id)
 
 
 def archive_split(dialogue, args):
@@ -877,12 +875,11 @@ def register_experiments(registry, dialogue):
                       '只读查询本会话待办、审批、运行和阻断。已关闭草稿不计待办。查询不会推进计划。',
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', ProfileSamplingQuery,
-                      '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
-                      '用户指定项目 CSV 时传 table_id。仅调上限时沿用上次体检来源，否则未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
+                      '仅明确要求时体检项目表、已保存标注或当前草稿训练侧的分布、质量和差异。', data_profile)
     registry.register('experiments.tables_list', NoArguments,
-                      '只读列出本项目光谱表及采样表的编号、目标和波长范围，不包含路径或光谱数据。', tables_list)
+                      '查项目光谱表与采样表的 ID、目标、分组和波长。只读，不建稿。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
-                      '从项目光谱表建立分类或回归草稿，可同时按比例划分或另指定测试表，不启动训练。', csv_training_prepare)
+                      '一次建立并预检项目表训练方案。用 comparison 保存分类预处理和模型，可同时划分。省略候选将使用默认配置。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
                       '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。停止后台训练须由用户单独提出，不能调用本工具。',
                       lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get(), verify=_edit().verify)})
@@ -891,7 +888,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。停止后台寻优须单独提出，不能调用本工具。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
-                      '只读查询寻优、候选排名和本会话采纳记录，区分采纳、训练与成功推理。省略 study_id 查本会话最新任务。仅明确要求打开排行榜时传 show_card=true。', study_result)
+                      '查询寻优排名及采纳。默认本会话最新任务，明确打开排行榜才传 show_card=true。', study_result)
     registry.register('experiments.reuse_bands', ReuseBands,
                       '用已保存波段更新训练草稿，不训练。key_bands、frozen_bands 用 experiment_id 派生方案；'
                       'diff_bands 用本会话 profile_id 的原始差异排名更新活跃方案。除冻结整组外须指定 top_n，容差默认 1 nm。', reuse_bands)
@@ -928,7 +925,9 @@ def register_experiments(registry, dialogue):
         flow = getattr(args, 'flow', 'training')
         row = dialogue.inference.read(owner) if flow == 'inference' else dialogue._read(owner)
         if not row or not row['active'] or not row['document']:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '请先建立可核对的方案。')
+            detail = ('当前没有活动训练方案。项目表用 csv_training_prepare 建稿，已关闭方案可用 draft_resume 恢复。'
+                      if flow == 'training' else '当前没有活动推理方案。请用 inference_update 配置模型和输入。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', detail)
         revision = row['revision']
         if getattr(args, 'expected_revision', revision) != revision:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision)
@@ -942,7 +941,7 @@ def register_experiments(registry, dialogue):
                 result['detail'] = dialogue.redact(owner, view['question'])[:500]
         return result
 
-    registry.register('experiments.inspect', NoArguments, '预检当前训练方案、候选配置和数据划分，显示核对卡，不运行。', review)
+    registry.register('experiments.inspect', NoArguments, '重新预检已保存的训练方案。无草稿不能检查，同版已有 can_run 无需重复。', review)
     registry.register('experiments.request_run', RunRequest,
                       '申请正式训练或推理，执行前需用户在对应卡片确认。工具仅打开核对卡。', review)
     registry.register('experiments.draft_get', DraftGet,
@@ -955,15 +954,13 @@ def register_experiments(registry, dialogue):
                       '单独保存整图划分用 test_numbers，其余训练。先看效果用 workspace_split_preview，不用此工具应用旧预览。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
-                      '仅对当前项目 CSV 草稿划分测试集。只支持指定原分组编号、0 到 1 之间的比例、另一张已知项目表 ID，'
-                      '或每类末尾 N 行（test_tail_per_class，仅无分组字段的分类表）；表无分组编号时可用比例、第二张表或每类末尾行数。'
-                      '其他规则不支持，须说明可用方式。不会训练。',
+                      '重划当前 CSV 草稿。四选一，原组号、比例、测试表或每类末尾 N 行（仅无分组分类表）。',
                       lambda args: csv_split(dialogue, args))
     registry.register('experiments.archive_split', ArchiveSplit,
                       '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',
                       lambda args: archive_split(dialogue, args))
     registry.register('experiments.study_prepare', StudySpec,
-                      '申请正式寻优，执行前需用户确认。仅准备训练侧预览，调整已有预览用 edit=true。',
+                      '在训练侧准备寻优预览。续改用 edit=true，仅传变化项。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
     registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
@@ -986,5 +983,5 @@ def register_experiments(registry, dialogue):
                                checkpoint=edit.checkpoint_draft)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '按当前 expected_revision 一次保存训练方案，省略未改字段，不启动训练。',
+                      '一次保存训练改动并预检，省略未改字段和当前修订号。缩减候选可直接传 preprocessing 和 model。',
                       update_draft)

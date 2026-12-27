@@ -592,7 +592,7 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
 
 
 def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
-              test_tail_per_class=None, expected_source=None):
+              test_tail_per_class=None, expected_source=None, verify=None, request_id=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
@@ -641,7 +641,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
     document.pop('resume_pending_revision', None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
-    invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'])
+    invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'],
+                        verify=verify, request_id=request_id)
     return dict(revision=record['revision'] + 1,
                 training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
                 study_preview_invalidated=invalidated)

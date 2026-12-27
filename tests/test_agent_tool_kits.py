@@ -50,7 +50,8 @@ def test_core_and_hidden_compatibility_handlers(application):
     _, offered = model.requests[0]
     visible = names(offered)
     assert CORE_TOOLS | {'experiments.draft_update', 'experiments.inspect', 'experiments.request_run'} <= visible
-    assert visible <= CORE_TOOLS | observations.READS | tool_catalog.ORCHESTRATION
+    # The per-request plan control is offered to ordinary and numbered turns alike.
+    assert visible - (CORE_TOOLS | observations.READS | tool_catalog.ORCHESTRATION) == {'steps.change'}
     assert visible.isdisjoint(HIDDEN_CLASSIFICATION_TOOLS | NUMERICAL_RUNS | {
         'preprocess.adoption', 'settings.llm_get', 'experiments.draft_cancel'})
     assert not CATALOG['experiments.request_run'].effect({}).writes

@@ -176,6 +176,12 @@ def _scalar_summary(value):
 
 def _historical_result(tool, result):
     """A previous tool call is evidence of a lookup, not of today's saved masks."""
+    if tool == 'experiment.edit_review':
+        return {'historical': True, 'proposed': True, 'revision': result.get('revision')}
+    if tool.startswith('experiments.') and 'draft_changed' in result and 'split_counts' in result:
+        # Live draft parameters come from the database. Preserve the history of edits.
+        return _scalar_summary({k: result[k] for k in ('revision', 'draft_changed', 'changed_fields',
+                                'table_id', 'test_table_id', 'unapplied_notes') if k in result})
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}

@@ -15,6 +15,7 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         radius: Option<u8>,
     },
+    ExperimentEditConfirm { offer_id: String, revision: u64 },
     TaskStopConfirm { offer_id: String },
     TaskReconcileConfirm { offer_id: String },
     AnnotationTask { operation: AnnotationTaskOperation, control_ref: String },
@@ -556,6 +557,10 @@ impl UiAction {
                 let trim = matches!(operation, AnnotationCardOperation::Trim);
                 boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false))
                     && trim == radius.is_some() && radius.unwrap_or_default() <= 10)
+            }
+            Self::ExperimentEditConfirm { offer_id, revision } => {
+                canonical_id(offer_id)?;
+                rev(*revision)
             }
             Self::TaskStopConfirm { offer_id } | Self::TaskReconcileConfirm { offer_id } => canonical_id(offer_id),
             Self::AnnotationTask { control_ref, .. } => boundary(lower_hex(control_ref, 32)),

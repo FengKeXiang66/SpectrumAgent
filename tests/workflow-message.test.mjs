@@ -19,6 +19,28 @@ test('configuration stays beside its own reply when later messages or older hist
   assert.equal(workflowMessageAnchor(entries,'other'),3);
 });
 
+test('only the latest published edit review has a confirmation button', async()=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try {
+    const {default:AssistantBar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+    const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
+    let base;
+    function Probe(){base=useSession({enabled:true,generation:1});return null;}
+    renderToStaticMarkup(createElement(Probe));
+    const render=entries=>renderToStaticMarkup(createElement(AssistantBar,{
+      session:{...base,projectId:'project',canSend:true,content:'',projects:[{id:'project',name:'测试'}],
+        state:{...base.state,entries}},onHistory(){},onViewer(){}}));
+    const offer={offer_id:'11111111-1111-4111-8111-111111111111',revision:2,expires:Date.now()/1000+600,label:'关闭训练草稿'};
+    const question={event:'clarify',data:{question:'拟关闭当前未提交的训练草稿。'}};
+    const entries=[user('关闭方案'),{event:'step',data:{seq:1,tool:'experiment.edit_review',status:'ok',result_summary:offer}},question];
+    assert.match(render(entries),/<button[^>]*>确认关闭训练草稿<\/button>/);
+    assert.doesNotMatch(render([user('解释一下'),question]),/确认关闭训练草稿/);
+    assert.doesNotMatch(render([...entries,user('稍后再说'),reply('好的')]),/确认关闭训练草稿/);
+    offer.expires=1;
+    assert.match(render(entries),/<button[^>]*disabled[^>]*>确认关闭训练草稿<\/button>/);
+  } finally { await server.close(); }
+});
+
 test('old CSV receipts remain readable in the unified chat without resurrecting the approval UI',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
