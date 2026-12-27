@@ -9,7 +9,7 @@ export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction
   {onSampling&&<button type="button" disabled={disabled} onClick={onSampling}>{samplingLabel}</button>}
  </div>;
 }
-type GuideProps={onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?():void;samplingHidden?:boolean};
+type GuideProps={onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?(mode?:'resume'):void;samplingHidden?:boolean};
 
 export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSampling,samplingHidden}:GuideProps){
  const [lastFill,setLastFill]=useState<GuideFill|null>(null);
@@ -34,7 +34,9 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
    :inIntake && review?.kind==='automatic' && review.blocked
    ? '自动标注暂时无法启动。请查看方案中的原因，补充条件后重新预览。'
    : manual ? '直接在对话里编辑区域，核对类别后保存。' : note;
+ const resume=onSampling&&{text:'打开采样卡',click:()=>onSampling('resume')};
  const sampling=(!view||showInteraction(objectFor(view,'sampling','entry',undefined,'workspace'),'prepare')) &&
+   workflow?.sampling!=='review'&&
    workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
  const previous=guideUndo(session.content,lastFill);
@@ -74,7 +76,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
      if(row.kind==='draft'&&row.domain==='inference'&&infer&&row.revision===infer.revision){
        if(showInteraction(row,'close'))buttons.push(...closeInference);
      }
-     if(row.domain==='sampling'&&onSampling&&!session.state.pending&&showInteraction(row,'edit'))buttons.push({text:'打开采样卡',click:onSampling});
+     if(row.domain==='sampling'&&resume&&!session.state.pending&&showInteraction(row,'edit'))buttons.push(resume);
      if(row.status==='closed'&&!buttons.length)continue;
      pending.push({label:row.label+' · '+row.note,buttons});
    }
@@ -87,7 +89,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
   ...closeTraining]});
  if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:closeStudy});
  if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,buttons:closeInference});
- if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',buttons:onSampling?[{text:'打开采样卡',click:onSampling}]:[]});
+ if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',buttons:resume?[resume]:[]});
  if(csv?.pending)pending.push({label:`CSV 导入 · ${status(csv.ready)}`});
  }
  const regression=train?.task_type==='regression';
@@ -103,7 +105,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
      <button type="button" key={label} disabled={disabled} onClick={()=>onNavigate?.(destination)}>
        <span>{destination==='training'?'查看训练方案':destination==='inference'?'查看推理方案':destination==='study'?'查看寻优方案':label}</span>
      </button>)}
-     {sampling&&!session.state.pending&&<button type="button" disabled={disabled} onClick={sampling}>{samplingLabel}</button>}
+     {sampling&&!session.state.pending&&<button type="button" disabled={disabled} onClick={()=>sampling()}>{samplingLabel}</button>}
    </div>
    {!!examples.length&&<details><summary>填入示例</summary><GuideActions items={examples} disabled={disabled} fill={fill}/></details>}
  </>;

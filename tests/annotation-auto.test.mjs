@@ -145,6 +145,31 @@ test('the inspector previews and submits only this image, even with a preparatio
   }
 });
 
+test('batch fallback rechecks only eligible members and rejects a callback from a previous scope',async()=>{
+  const previews=[],submitted=[];
+  const images=['A','B'].map(id=>({id,name:id}));
+  const ui=panel({id:'A',intent:'batch',images,initialIds:['A','B'],batchRef:'batch',includeContours:true,
+    note:'',cancel(){},complete:async()=>{}},0,{
+    summary:async(id,ids,note,include,ref,defaults)=>{
+      previews.push([ids,defaults]);
+      return {operation:defaults?null:'narrow',items:ids.map(cube_id=>({
+        cube_id,filename:cube_id,regions:1,issues:cube_id==='B'?['未就绪']:[]
+      }))};
+    },
+    cancel:async()=>{},submit:async(id,summary)=>submitted.push(summary)
+  });
+  try{
+    await ui.flush();
+    assert.deepEqual(previews,[[['A','B'],true],[['A'],false]]);
+    const old=ui.button('确认保存所选 1 张').props;
+    assert.equal(old.disabled,false);
+    ui.update({images:images.slice(1)});await ui.flush();
+    old.onClick({detail:1});await ui.flush();
+    assert.deepEqual(submitted,[]);
+    assert.match(ui.text,/范围已变化/);
+  }finally{ui.close();}
+});
+
 test('an uncertain IPC receipt reuses the same operation',async()=>{
   const submitted=[];
   const ui=panel({id:'A',intent:'single',images:[{id:'A',name:'A'}],cancel:()=>{},complete:async()=>{}},0,{

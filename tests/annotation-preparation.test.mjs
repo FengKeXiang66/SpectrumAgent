@@ -591,6 +591,26 @@ test('expected mapping keeps the spectral scheme selectable outside purification
 });
 
 
+test('folder SAM adjustment only selects the empty image and does not start segmentation',async()=>{
+  const job={...active,method:'sam',by_folder:true,status:'completed',processed_count:2,empty_count:1,
+    items:[active.items[0],{cube_id:'two',display_name:'2',status:'no_candidates'}]};
+  const starts=[];
+  const ui=harness({read:async()=>job,start:async(...args)=>starts.push(args)},'L2');
+  try{
+    await ui.flush();
+    ui.button('最近结果 · 2 张 · 1 张需注意').props.onClick();await ui.flush();
+    const adjust=ui.button('仅调本图参数');
+    assert.equal(adjust.props.disabled,false);
+    adjust.props.onClick();await ui.flush();
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='处理范围').props.value,'custom');
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='类别来源').props.value,'folder');
+    const files=ui.nodes.find(n=>n.props?.className==='aq-list ap-file-list');
+    assert.deepEqual(files.props.children.map(row=>[row.key,row.props.children[0].props.checked]),
+      [['one',false],['two',true]]);
+    assert.deepEqual(starts,[]);
+  }finally{ui.close();}
+});
+
 test('same names use stable ids and a late retry cannot follow into another scope',async()=>{
   const calls=[],received=[];
   const items=['one','two'].map(cube_id=>({cube_id,display_name:'dup',status:'failed',retry_single:true}));

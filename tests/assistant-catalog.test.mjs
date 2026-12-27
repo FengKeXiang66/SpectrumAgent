@@ -198,7 +198,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.doesNotMatch(html, /下一步：选择标注方式|请选择标注方式/);
       assert.match(html, />进入人工标注</);
       assert.doesNotMatch(html, /采样提取为轻数据|配置预处理与训练/);
-      assert.match(render({...card,ready_count:1}), /采样提取为轻数据（CSV \/ NPZ）/);
+      assert.match(render({...card,ready_count:1}), />打开采样卡</);
       assert.doesNotMatch(html, /<button[^>]*>进入预处理<\/button>/);
       assert.doesNotMatch(html, /aria-label="批量创建标签"/);
       assert.match(html, /<details><summary>已有区域标注文件？/);

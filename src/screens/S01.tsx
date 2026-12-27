@@ -37,9 +37,9 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
   const tasks = taskStatuses.owner === sessionId ? taskStatuses.tasks : undefined;
   const sampling=useSampling(session);
-  function openSampling(){
+  function openSampling(mode:'open'|'resume'|'new'='open'){
     openTab('guide');
-    void sampling.act({kind:'sampling_open'});
+    void sampling.act(mode==='new'?{kind:'sampling_open'}:mode);
   }
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
     if(owner!==sessionId||!session.isCurrentEpoch(session.selectionEpoch))return;
@@ -167,7 +167,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
           <RegressionPlanCard key={sessionId+':'+session.selectionEpoch} session={session} onClose={()=>openTab('guide')}/>)}
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
           session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
-          onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
+          samplingStatus={sampling.status} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(historySession?<ExperimentHistory key={historySession} sessionId={historySession} enabled={enabled}
           bandsDisabled={!session.canSend||!!state.pending}
           onAction={sendFromTab}

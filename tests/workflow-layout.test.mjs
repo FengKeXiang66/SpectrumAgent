@@ -57,7 +57,7 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const html=render({state:{...base.state,entries:cards},activeSessionId:'chat',
       active:{id:'chat',project_id:'project',current_intake:intake,workflow_state}});
     assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
-    assert.match(html,/采样提取为轻数据（CSV \/ NPZ）/);
+    assert.match(html,/<button(?![^>]*disabled)[^>]*>打开采样卡<\/button>/);
     assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);
     assert.match(html,/改为实物评分（需已声明定义）/);
     assert.match(html,/改为观测评分/);

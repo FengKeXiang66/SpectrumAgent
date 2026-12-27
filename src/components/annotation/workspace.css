@@ -268,6 +268,18 @@
   .aw-inspector .aw-intro { margin-bottom: 9px; }
 }
 
+/* Keep the tools at their full hit size. The inspector already explains drawing. */
+@media (max-height: 580px) {
+  [data-current-screen="s05"] .p-body { padding-block: 6px; }
+  .app .ui-page.aw-workspace { gap: 5px; }
+  .aw-header { padding-block: 4px; }
+  .aw-tools { padding: 3px 5px; gap: 2px; }
+  .aw-notices { padding-block: 1px; }
+  .aw-workspace .annotation-canvas-foot { padding-block: 2px; gap: 4px; min-height: 24px; }
+  .aw-workspace .annotation-canvas-foot .aw-brush-help { display: none; }
+  .aw-workspace .annotation-layers { padding-block: 2px; }
+}
+
 /* Retain the assistant and keyboard focus without taking three rows from the image. */
 [data-current-screen="s05"] .composer form { flex-wrap: nowrap; }
 [data-current-screen="s05"] .composer .composer-context { flex-basis: min(23%, 285px); }

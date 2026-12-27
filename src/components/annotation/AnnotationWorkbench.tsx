@@ -1212,7 +1212,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
               <SamEdgeTrim value={edgeTrimValue} candidate={samSelected} disabled={busy || !ready}
                 onChange={next => { void changeEdgeTrim(next); }} />
             </div>}
-            {tab==='manual' && <p className="aw-intro">{erasing ? '按住左键沿轮廓擦除，松开完成一笔。撤销可恢复上一笔。' : (tool==='polygon' ? '逐点单击勾出轮廓，点回起点闭合。' : '拖动描绘闭合轮廓。')+'选择标签后确认选区。'}</p>}
+            {tab==='manual' && <p className="aw-intro">{erasing ? '按住左键沿轮廓擦除，松开完成一笔。撤销可恢复上一笔。' : (tool==='polygon' ? '逐点单击勾出轮廓，点回起点闭合。' : '拖动描绘闭合轮廓，单击选一个像素。')+'选择标签后确认选区。'}</p>}
             {erasing && inReview && <p className="annotation-hint">擦除只修改草稿，保存后生效。</p>}
             {level === 'L1' && tab !== 'sam' && <><p className="annotation-hint">{tab === 'superpixels' ? '先生成超像素；参数变化后重新生成，已有像素标注保留。' : tab === 'diffuse' ? '单击种子区域，按当前阈值扩散；候选由人工确认标签。' : '选择单击、半开框选或涂鸦提示，生成一个候选。'}</p>
               <details open={!segments || dirty}><summary>超像素与扩散设置</summary>

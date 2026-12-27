@@ -61,7 +61,8 @@ export function csvImportBody(preview:CsvPreview,path:string,encoding:string,nam
       unit:null,scale:null,offset:null,declaration_source:'user',warnings:[]},missing_tokens:['']}};
 }
 
-export default function SpectralTablesPanel({session,onSampling,onConversation,onViewTable}:{session:AssistantSession;onViewTable?:(id:string,name:string)=>void;onSampling?():void;onConversation?():void}) {
+export default function SpectralTablesPanel({session,samplingStatus,onSampling,onConversation,onViewTable}:{session:AssistantSession;onViewTable?:(id:string,name:string)=>void;
+  samplingStatus?:import('./SamplingCard').SamplingState['status'];onSampling?(mode?:'new'|'resume'):void;onConversation?():void}) {
   const [tables,setTables]=useState<SpectralTable[]>([]);
   const [path,setPath]=useState(''),[encoding,setEncoding]=useState('utf-8-sig'),[preview,setPreview]=useState<CsvPreview|null>(null);
   const [name,setName]=useState(''),[columns,setColumns]=useState<string[]>([]),[target,setTarget]=useState(''),[sample,setSample]=useState('');
@@ -141,10 +142,14 @@ export default function SpectralTablesPanel({session,onSampling,onConversation,o
     try{await action();}catch(e){if(mounted.current&&session.isCurrentEpoch(ticket))setError(requestError(e));}
     finally{if(mounted.current)setBusy(false);}
   }
-  return <><button type="button" className="draft-primary" disabled={disabled||!onSampling} onClick={onSampling}>从已标注 ENVI 采样提取新表</button>
+  return <><button type="button" className="draft-primary" disabled={disabled||!onSampling}
+    onClick={()=>onSampling?.(samplingStatus?'resume':undefined)}>{samplingStatus?
+      {review:'继续核对采样方案',running:'查看采样进度',failed:'查看采样失败原因',succeeded:'查看本对话采样结果'}[samplingStatus]:'从已标注 ENVI 采样提取新表'}</button>
+  {samplingStatus&&samplingStatus!=='running'&&<button type="button" disabled={disabled||!onSampling}
+    onClick={()=>onSampling?.('new')}>{samplingStatus==='review'?'从项目全部已保存标注新建并替换当前方案':'从项目全部已保存标注新建采样方案'}</button>}
   <section className="spectral-tables"><h3>项目光谱表（{tables.length}）</h3>
     <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类或回归目标与物理波长轴。</p>
-    {!tables.length&&!busy&&<p>当前项目暂无光谱表，可直接拖入 CSV 到对话区导入，或点击上方按钮从已标注 ENVI 采样提取。</p>}
+    {!tables.length&&!busy&&<p>当前项目暂无光谱表，可直接拖入 CSV 到对话区导入。</p>}
     {!!tables.length&&<fieldset disabled={disabled}><legend>本项目光谱表（只读）</legend>
       <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{tableLabel(item)}</option>)}</select></label>
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}

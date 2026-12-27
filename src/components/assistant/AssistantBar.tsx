@@ -266,6 +266,16 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     for(const child of Array.from(root.children))observer.observe(child);
     return ()=>observer.disconnect();
   },[active,editorOwner,state.entries,state.busy,welcome,canvas]);
+  const located=useRef(0);
+  useLayoutEffect(()=>{
+    const request=sampling?.location;
+    if(!request){located.current=0;return;}
+    if(!active||!samplingTarget||located.current===request)return;
+    located.current=request;
+    pinned.current=false;
+    samplingTarget.focus({preventScroll:true});
+    samplingTarget.scrollIntoView({block:'start'});
+  },[active,samplingTarget,sampling?.location]);
   async function submit(){
     if(!session.canSend||state.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
@@ -342,7 +352,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   };
   const view=session.active?.workflow_actions;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
-    <div ref={setSamplingTarget}>
+    <div ref={setSamplingTarget} tabIndex={-1}>
       <SamplingCard owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),'confirm')} send={sendAction}/>
@@ -840,7 +850,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             </div>
           </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
-          {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
+          {samplingAnchor<0&&sampling?.buttonAfter!==''&&samplingItem}
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
           {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.batch??canvas.items[0].id)}>
