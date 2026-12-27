@@ -31,6 +31,16 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('observed replies do not mint cards or business success badges', async () => {
+    const {entryBusiness} = await server.ssrLoadModule('/src/components/assistant/presentation.ts');
+    for (const reply_status of ['replied',undefined]) {
+      const entries = [{event:'done',data:{content:'已保存并出卡。',step_count:0,task_result:'observed',reply_status}}];
+      assert.deepEqual(entryBusiness(entries,0),{batch:null,label:'已回复'});
+      const html = render(Bar,{session:{...session,state:{entries}}});
+      assert.ok(html.includes('已保存并出卡。'));
+      assert.doesNotMatch(html,/确认训练|任务已完成|已执行成功|查看结果/);
+    }
+  });
   await t.test('persisted progress precedes the model reply in live and restored chat', async () => {
     const {parseSse,reduceChat,initialChat} = await server.ssrLoadModule('/src/components/assistant/sse.ts');
     const note = '第2步已完成 · 第3步未执行 · 本轮未改方案';

@@ -17,12 +17,16 @@ def unsupported_reply(answer):
     # Clarifying an ambiguous object or asking for a missing value is fine.
     if '请确认后我' in visible or '是否按此执行' in visible:
         return True
-    # The provider can also invent a completed mutation without a call.
-    # Keep status questions, proposed actions and prior results out of this check.
-    return bool(re.search(
-        r'(?:^|[。！!，,\n])(?:我|本轮|系统)?(?:已(?:经)?(?:为你|帮你)?)'
-        r'(?:成功)?(?:修改|更新|写入|保存|创建|添加|启动|提交|删除|撤销|应用|完成了?|确认)'
-        r'(?!过|的|了的)(?=[^？?。！!\n]*(?:[。！!\n]|$))', (answer or '').strip()))
+    # Preserve legacy authorization boundaries for labels, plans and formal
+    # operations. Never infer draft/review state from the assistant's prose.
+    action = visible.removeprefix('我').removeprefix('本轮')
+    if not action.startswith('已'):
+        return False
+    action = action[1:].removeprefix('经').removeprefix('为你').removeprefix('帮你').removeprefix('成功')
+    if action.startswith(('创建标签', '删除标签', '创建计划')):
+        return True
+    return any(action.startswith(verb + domain) for verb in ('提交', '启动', '完成')
+               for domain in ('训练', '推理', '寻优'))
 
 
 def artifacts(database, session_id, turn_id, state, *, last_status, batch_status):

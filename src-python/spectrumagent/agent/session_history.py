@@ -1,5 +1,6 @@
 """Display journal and finite request leases, separate from execution ledgers."""
 import json
+import sqlite3
 from threading import RLock
 from uuid import uuid4
 
@@ -59,9 +60,17 @@ class SessionHistory:
                    (sid,seq,request,kind,text,_now(),origin,source_key))
 
     def append(self, sid, kind, payload, request, source_key):
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            self._append(db,sid,kind,payload,request,source_key=source_key)
+        # A concurrent reader can block COMMIT. Release the failed transaction
+        # before retrying only the keyed journal entry, never the tool call.
+        for attempt in range(2):
+            try:
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._append(db,sid,kind,payload,request,source_key=source_key)
+                return
+            except sqlite3.OperationalError as error:
+                if attempt or not source_key or getattr(error, 'sqlite_errorcode', None) != sqlite3.SQLITE_BUSY:
+                    raise
 
     def startup(self):
         """Old running requests are unknown, not rolled back or re-executed."""

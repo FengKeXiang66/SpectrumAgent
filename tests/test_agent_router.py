@@ -84,20 +84,20 @@ def test_history_selection_and_comparison_use_results_kit(application, tmp_path)
     earlier = service.run(ExperimentConfig.model_validate(config))['experiment_id']
     config['name'] = '最近实验'
     latest = service.run(ExperimentConfig.model_validate(config))['experiment_id']
-    model = ScriptedModel(tool('experiments.history_list', {}), tool('experiments.history_select', {'experiment_id': latest}),
+    model = ScriptedModel(enable_kit('results'), tool('experiments.history_list', {}), tool('experiments.history_select', {'experiment_id': latest}),
                           enable_kit('results'), tool('experiments.history_compare', {'first_id': latest, 'second_id': earlier}))
     machine = machine_for(application, owner, model)
 
     events = list(machine.message(content='打开最近一次实验报告'))
-    assert events[-1][1]['task_result'] == 'succeeded'
+    assert events[-1][1]['task_result'] == 'observed'
     assert any(kind=='step' and data['tool']=='experiments.history_select'
                and data['result_summary']['archived_experiment_id']==latest for kind,data in events)
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
 
     events = list(machine.message(content='对比上次和上上次实验'))
     assert any(kind=='step' and data['tool']=='experiments.history_compare' and data['status']=='ok' for kind,data in events)
-    assert events[-1][1]['task_result']=='succeeded' and '测试准确率' in events[-1][1]['content']
-    assert len(model.requests) == 4
+    assert events[-1][1]['task_result']=='observed' and '测试准确率' in events[-1][1]['content']
+    assert len(model.requests) == 5
 
 
 @pytest.mark.parametrize(('command', 'text'), [

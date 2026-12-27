@@ -34,6 +34,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if context and not offer.observation and offer.names:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
+    from .session_summary import business_line
+    request.add('business', business_line(facts), 'business')
     if prior_query and observations.READS & request.names:
         request.fact('query.prior', {'previous_query': prior_query})
         request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
@@ -181,6 +183,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         elif band_eligibility.relevant(content, tools=machine.tools):
             requested_read = band_eligibility.TOOL
     business_started = False
+    training_saved = False
+    write_completed = False
     context_pending = False
 
     def commit_context(batch=()):
@@ -333,13 +337,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def refresh_training(call, result, note=''):
         """Publish the current card, then bind the next edit to the reviewed revision."""
-        nonlocal prepared, pending_configuration
+        nonlocal prepared, pending_configuration, training_saved
         pending_configuration = bool(call['arguments'].get('continue_planning'))
         single.context.edit = None
         yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
                                             note=note, check=check_request, display_only=True))
         pinned = edits.pin(single.context)
         edits.require(pinned['record'].get('revision') == result['revision'])
+        before = (single.context.initial_training or {}).get('record') or {}
+        training_saved |= (call['name'] in edits.TRAINING_WRITES
+                           and result['revision'] > before.get('revision', 0))
         single.context.initial_training = pinned
         prepared = True
 
@@ -360,7 +367,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             store.round_status(row['id'], 'done')
             yield ('clarify' if item.clarify else 'done'), {
                 'question' if item.clarify else 'content': item.text, 'step_count': turn_step_count(),
-                'task_result': 'needs_input' if item.clarify else 'succeeded',
+                'task_result': 'needs_input' if item.clarify else (
+                    'succeeded' if write_completed or training_saved else 'observed'),
             }
             return True
         return False
@@ -391,7 +399,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     def task_result():
         evidence = artifacts(store.database, session_id, turn_id, state,
                              last_status=observed.last_status, batch_status=observed.batch_status)
-        return evaluate_task(state, evidence)
+        outcome = evaluate_task(state, evidence)
+        if outcome in ('working', 'succeeded', 'modeling_succeeded') and not evidence['batch_prepare_status']:
+            if training_saved:
+                return 'succeeded'
+            if not write_completed and not state.get('last_error'):
+                return 'observed'
+        return outcome
 
     def reference_answer(reply):
         answer, clarify = reply.text, reply.clarify
@@ -417,7 +431,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def observe_step(call, effect, step, error):
         """Consume exactly one newly executed native step, including a claimed pending slot."""
-        nonlocal state, followup_kit, catalogue_seen
+        nonlocal state, followup_kit, catalogue_seen, write_completed
         if call['name'] == 'experiments.tables_list' and not error:
             catalogue_seen = True
         if call['name'] == 'experiments.csv_probe' and single and not error:
@@ -434,6 +448,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return None, False
 
         result = json.loads(step['result_summary'])
+        if not error and effect.writes and call['name'] not in edits.TRAINING_WRITES:
+            write_completed |= result.get('draft_changed') is not False
         state = observed.observe(state, call, result, effect, not error, row['id'])
         # A preview must still verify the original session snapshot. Publishing
         # a transient catalogue page here invalidates that snapshot ourselves.
@@ -767,6 +783,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         retried_revisions.add(step['tool'])
                     previous = prior_effect(batch, step, steps)
                     write_attempted |= previous.writes
+                    write_completed |= previous.writes and step['status'] == 'ok' and result.get('draft_changed') is not False
                     business_started |= step['tool'] != ENABLE_KIT
                     observed.batch(step['tool'], result, previous, step['status']=='ok')
             calls = group.calls
@@ -813,7 +830,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     workspace_parameters=bool(single and single.context.workspace_revision is not None),
                     table_task=facts.workflow.training.task_type if table else None,
                     empty_training=bool(single and not (facts.workflow.training_document or single.context.paths
-                        or single.context.sources['experiment'] or facts.workflow.has_saved_annotations
+                        or any(not path.lower().endswith('.csv') for path in single.context.sources['experiment'].values())
+                        or facts.workflow.has_saved_annotations
                         or facts.workflow.focus or (single.context.initial_training or {}).get('selected'))))
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
@@ -1619,7 +1637,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if ((reads.answers or reads.issues) and call['name'] == 'experiments.data_profile'
                         and not error and result.get('status') == 'succeeded'):
-                    yield from finish_query('数据体检已完成，分布与差异见体检卡。', 'succeeded', 'observed')
+                    yield from finish_query('数据体检已完成，分布与差异见体检卡。', 'observed', 'observed')
                     return
                 if error and error.code in INPUT_ERRORS:
                     yield from parameter_reply(error)

@@ -17059,6 +17059,7 @@
                     "type": "null"
                   }
                 ],
+                "description": "普通分类表按行分层随机，已确认分组的表按组防泄漏。",
                 "title": "Test Fraction"
               },
               "seed": {

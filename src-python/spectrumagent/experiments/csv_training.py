@@ -509,6 +509,12 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
     if comparison:
+        from .schema import grid_hint
+        if any(op in ('sg1', 'sg2') for op in comparison.preprocessing) and grid_hint(axis):
+            # Keep the original table and native snapshot. All candidates use
+            # the same physical grid, without learning from either partition.
+            step = float((axis[-1] - axis[0]) / (len(axis) - 1))
+            sources = apply_resample(dialogue, document, sources, float(axis[0]), float(axis[-1]), step)
         dialogue._fill_sg_delta(document, dict(document=document, sources=sources))
     _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
     return (previous or {}).get('revision', 0) + 1

@@ -165,7 +165,7 @@ def rules(request, context, facts):
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:
         add('unique.table', '项目内仅有唯一匹配的数据表且用户已给定划分、预处理或模型要求时，直接执行并预检，不反问用户已明确的信息；仅当目标对象不唯一或关键要求缺失时才提问。')
-        add('tables', 'tables_list 核对项目光谱表，datasets.list 只列原图。csv_training_prepare 可同时按 test_fraction 小数比例分组留出并保存 comparison 候选。'
+        add('tables', 'tables_list 核对项目光谱表，datasets.list 只列原图。csv_training_prepare 可同时按 test_fraction 小数比例留出并保存 comparison 候选。'
             '明确建方案时直接保存，正式运行另行确认。group_kind 为 confirmed_sample 样品、source 来源、batch 批次、row 行。')
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')

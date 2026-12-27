@@ -65,6 +65,9 @@ def _workbench_summary(tool, result):
             'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
             'target','status','error','outcome','topic','current_model','field','issue_code',
             'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
+        if tool == 'experiments.draft_get' and summary.get('state') == 'absent':
+            from .experiment_context import EMPTY_PLAN
+            summary['plan_summary'] = EMPTY_PLAN
         if (tool == 'experiments.inference_get' and summary.get('fields_complete')
                 and summary.get('can_run') is False and summary.get('ready') is False):
             summary['verification'] = '字段齐全，但尚未通过可执行性核验。请先核对模型与输入，不可请求确认执行。'
@@ -308,6 +311,7 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
     step = active_step(session_id)
     plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
+    imported_csv = set()
     local_adoptions = set()
     local_queries = set()
     egress_blocked = set()
@@ -346,6 +350,15 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 continue
             if request in egress_blocked:
                 continue
+            if kind == 'step' and payload.get('tool') == 'experiments.csv_import_presentation':
+                # Reverse journal scan. Older previews for the same published
+                # source must not reintroduce unresolved mapping questions.
+                card = payload.get('result_summary') or {}
+                ref = card.get('source_ref')
+                if ref and card.get('stage') == 'imported' and card.get('table_id'):
+                    imported_csv.add(ref)
+                elif ref in imported_csv:
+                    continue
             if kind == 'step' and payload.get('tool') == 'experiments.draft_presentation':
                 # The accompanying review text can contain original CSV labels.
                 # Keep the native receipt and leave the complete card in the local journal.
@@ -397,7 +410,11 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                     for message in projected:
                         if message['role'] == 'tool':
                             name = names.get(message['tool_call_id'])
-                            message['content'] = _json(_historical_result(name, json.loads(message['content'])))
+                            result = json.loads(message['content'])
+                            if name in ('experiments.csv_probe', 'experiments.csv_import_draft') and (
+                                    result.get('source_ref') in imported_csv and not result.get('error')):
+                                result = {'source_ref': result['source_ref'], 'historical': True}
+                            message['content'] = _json(_historical_result(name, result))
             message = _message(kind, payload) if projected is None else None
             if message and message['role'] == 'user':
                 from .llm import _hide_user_paths

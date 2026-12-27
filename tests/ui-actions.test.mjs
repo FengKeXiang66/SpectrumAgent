@@ -70,6 +70,8 @@ test('card handlers issue actions and keep separate draft composer affordances',
   assert.match(sessionHook,/!options\.fromComposer \|\| typedInput\.current !== body\.content \|\| body\.operator_prompt/);
   assert.ok(sessionHook.includes('if(outgoing&&!accepted)'));
   assert.match(assistant,/experiments\.csv_import_presentation/);
-  assert.match(assistant,/active&&typeof card\.input_kind==='string'.*?disabled=\{!canAct\}.*?send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\).*?card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布与类间差异'/s);
+  assert.ok(assistant.includes('const pendingRoles = active && Object.keys(roles).length>0;'));
+  assert.ok(assistant.includes('const useDraft = canAct && !pendingRoles;'));
+  assert.match(assistant,/active&&typeof card\.input_kind==='string'&&<button disabled=\{!useDraft\}\s+onClick=\{\(\)=>send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\)\}>\s*\{card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布与类间差异'/);
   assert.doesNotMatch(assistant,/CsvWorkflow|pipelineCardActionAllowed|ExtractionPanelView/);
 });

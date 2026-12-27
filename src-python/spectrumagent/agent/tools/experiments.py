@@ -53,12 +53,12 @@ SINGLE_HELP = ('缩减为 SNV 和收缩 LDA 用 {"expected_revision":1,"preproce
 class CsvTrainingPrepare(AdviceOnly):
     continue_planning: bool = Field(default=False, strict=True,
         description='兼容旧调用，保存后均可继续改参。')
-    comparison: Comparison | None = Field(default=None, description=GRID_HELP,
+    comparison: Comparison | None = Field(default=None, description=GRID_HELP + ' 非等距轴含SG时全范围等点数线性重采样。',
         examples=[dict(preprocessing=['sg1', 'snv'], models=['lda', 'svm'])])
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
-        default=None, description='明确要求按比例划分时填写测试占比小数，沿用项目表分组。与测试表互斥。')
+        default=None, description='测试占比小数，与测试表互斥。分类普通表按行分层随机；仅明确映射的样品、来源或批次按组留出，每类须覆盖多组。')
     seed: Annotated[int, Field(strict=True, ge=0, le=2**32-1)] | None = None
 
     @model_validator(mode='after')
@@ -656,7 +656,8 @@ class ArchiveSplit(AdviceOnly):
 
 class CsvSplit(ToolInput):
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
-    test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
+    test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = Field(
+        default=None, description='普通分类表按行分层随机，已确认分组的表按组防泄漏。')
     seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
     test_table_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
     test_tail_per_class: Annotated[int, Field(ge=1, le=100000)] | None = Field(

@@ -330,4 +330,5 @@ class ReadPlan:
         if not lines:
             lines.append('还没有取得可核实的结果，请说明要查看的对象。')
         needs = note or self.issues or not self.answers or any(o=='needs_input' for _,o in self.answers.values())
-        return '\n'.join(lines), 'needs_input' if needs else 'succeeded', 'needs_input' if needs else 'observed'
+        status = 'needs_input' if needs else 'observed'
+        return '\n'.join(lines), status, status

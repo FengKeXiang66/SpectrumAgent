@@ -110,7 +110,7 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
         assert selected.json()['archived_experiment_id'] == identifier
     model = ScriptedModel(tool('experiments.history_select', {'experiment_id': identifier}))
     events = list(machine_for(fresh, owner, model).message(content='查询实验结果'))
-    assert events[-1][1]['task_result'] == 'succeeded' and len(model.requests) == 1
+    assert events[-1][1]['task_result'] == 'observed' and len(model.requests) == 1
     reply = events[-1][1]['content']
     assert '持久归档' in reply and '准确率' in reply and '宏平均 F1' in reply
     assert '训练集拟合' not in reply and 'precision' not in reply and 'independent_test' not in reply
@@ -125,7 +125,7 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
     def select_latest(messages):
         latest = json.loads(messages[-1]['content'])['item_1_experiment_id']
         return tool('experiments.history_select', {'experiment_id': latest})
-    query = ScriptedModel(tool('experiments.history_list', {}), select_latest)
+    query = ScriptedModel(enable_kit('results'), tool('experiments.history_list', {}), select_latest)
     events = list(machine_for(fresh, another, query).message(content='查看上次实验'))
     assert any(event == 'step' and data['result_summary'].get('archived_experiment_id') == identifier for event, data in events)
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()} == hashes
@@ -214,14 +214,14 @@ def test_history_ambiguity_and_comparison_keep_evaluation_boundaries(archived_ap
     model = ScriptedModel(enable_kit('results'), tool('experiments.history_compare',
                           {'first_id': second['experiment_id'], 'second_id': third['experiment_id']}))
     events = list(machine_for(app, owner, model).message(content='比较这两次实验的测试指标'))
-    assert events[-1][1]['task_result'] == 'succeeded', events
+    assert events[-1][1]['task_result'] == 'observed', events
     assert '仅并列展示' in events[-1][1]['content']
     assert len(model.requests) == 2
     chosen = second['experiment_id']
     model = ScriptedModel(enable_kit('results'), tool('experiments.history_list', {}),
                           tool('experiments.history_select', {'experiment_id': chosen}))
     events = list(machine_for(app, owner, model).message(content='查找第二个历史实验并打开'))
-    assert events[-1][1]['task_result'] == 'succeeded', events
+    assert events[-1][1]['task_result'] == 'observed', events
     assert app.state.agent_tools.experiment_dialogue.selected(owner) == chosen
     assert len(model.requests) == 3
     # Historical records from both old format (no model_id) and new format stay readable.

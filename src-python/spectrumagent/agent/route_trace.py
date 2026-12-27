@@ -118,7 +118,7 @@ def context(request, tools):
     if not (trace := _current.get()):
         return
     from .llm import _json
-    counts = dict.fromkeys(('core', 'rules', 'examples', 'facts', 'history', 'input',
+    counts = dict.fromkeys(('core', 'rules', 'examples', 'facts', 'business', 'history', 'input',
                             'feedback', 'tool_calls', 'tool_results'), 0)
     try:
         for part, message in zip(request.categories, request.messages):

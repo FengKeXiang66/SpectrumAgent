@@ -520,6 +520,10 @@ def describe(document, *, wavelengths_nm=None):
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
     model = document.get('model', {})
     kind = model.get('kind', 'plsda')
+    for operation in (document.get('csv_selection') or {}).get('axis_operations', []):
+        if operation['kind'] == 'resample':
+            method = '线性' if operation['method'] == 'linear' else '样条'
+            lines.append(f"CSV {method}重采样：{operation['start_nm']:g}–{operation['stop_nm']:g} nm，步长 {operation['step_nm']:.8g} nm")
     if grid := document.get('comparison'):
         from .classifiers import MODEL_NAMES
         labels = {'sg1': 'SG 一阶导', 'sg2': 'SG 二阶导', 'snv': 'SNV', 'msc': 'MSC', 'raw': '原谱'}
@@ -1838,7 +1842,7 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
                                                 for text in details))
-        summary.extend(line for line in plan_lines if line.startswith(('预处理候选 ', '收缩 LDA ·')))
+        summary.extend(line for line in plan_lines if line.startswith(('预处理候选 ', '收缩 LDA ·', 'CSV 线性重采样：', 'CSV 样条重采样：')))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])

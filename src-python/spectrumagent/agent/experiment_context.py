@@ -155,8 +155,16 @@ def _draft_header(facts):
                 **({'experiment_id': train.experiment_id} if train and train.experiment_id else {}))
 
 
+EMPTY_PLAN = '当前会话尚无已保存的训练草稿。如需建立方案，请调用建稿工具保存。'
+
+
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
     facts = facts or workflow_facts(dialogue, owner, include_document=True)
+    if not facts.training:
+        header = _draft_header(facts)
+        if not compact:
+            header['plan_summary'] = EMPTY_PLAN
+        return header
     state = workflow_state(dialogue, owner, facts=facts)
     document = facts.training_document or {}
     if document.get('workspace_selection'):
@@ -170,10 +178,12 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
     train = state['training_draft']
-    if compact and draft_status(train) in ('closed', 'absent'):
+    if draft_status(train) == 'closed':
         header = _draft_header(facts)
         if train:
             header.update(input_kind=train['input_kind'], task_type=train['task_type'])
+        if not compact:
+            header['next_step'] = dialogue.resume_hint
         return header
     summary = {'revision': facts.training_revision, 'run_status': train['run_status'] if train else 'idle',
                'active': bool(train and train['active']), 'ready': bool(train and train['ready']),
@@ -182,9 +192,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
                **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'comparison', 'classes', 'test_usage') if key in document}}
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
-    if summary['state'] == 'closed':
-        summary['next_step'] = dialogue.resume_hint
-    elif document.get('workspace_selection'):
+    if document.get('workspace_selection'):
         summary['image_split'] = image_summary(document, with_selection=compact)
         if not compact:
             summary['plan'] = '\n'.join(line for line in summary['plan'].splitlines() if '：HDR ' not in line)
