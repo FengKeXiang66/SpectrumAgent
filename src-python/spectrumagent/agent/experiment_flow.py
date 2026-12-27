@@ -387,7 +387,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             scanned = answer.startswith('ENVI 原图与标注配对预览')
             if ready or scanned:
                 operation = 'pairing_preview' if scanned else 'pairing_review'
-                summary = {'pairing_ready':ready, 'paired_training_available':scanned and TRAIN_COMMAND in answer}
+                summary = {'pairing_ready':ready, 'paired_training_available':scanned and dialogue.has_paired_inputs(session)}
                 if scanned:
                     summary['pairing_preview_id'] = dialogue.pairing_preview_id(session)
                 if scanned and '可发送“核验中心取谱”' in answer:
@@ -519,10 +519,9 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             elif answer.startswith('中心取谱核验通过') and PREPARE_REPLAY in answer:
                 action = 'prepare_training'
             scanned = answer.startswith('ENVI 原图与标注配对预览')
-            if scanned or action or TRAIN_COMMAND in answer:
-                summary = {'paired_training_available':TRAIN_COMMAND in answer}
-                if scanned or action:
-                    summary['pairing_preview_id'] = dialogue.pairing_preview_id(session)
+            if scanned or action:
+                summary = {'paired_training_available':scanned and dialogue.has_paired_inputs(session),
+                           'pairing_preview_id': dialogue.pairing_preview_id(session)}
                 if action:
                     summary['center_action'] = action
                 step = store.add_step(row, 'experiments.' + operation, {}, 'ok', summary,

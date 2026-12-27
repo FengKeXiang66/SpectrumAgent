@@ -88,13 +88,24 @@ class ExperimentArchive:
             except (OSError, ValueError, KeyError):
                 continue
 
-    def item(self, identifier):
+    def item(self, identifier, *, include_input=False):
         record = self.service.get(identifier)
         config = record.get('config')
         if config is None:
             config = read_json(self.service.folder(identifier) / 'config.json')
         scores = record.get('metrics', {})
-        return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'],
+        details = {}
+        if include_input and record['status'] == 'succeeded':
+            train = config['train']
+            spectrum = train.get('spectrum') or {}
+            waves = config.get('wavelengths_nm') or []
+            details = dict(model_kind=config['model'].get('kind', 'plsda'),
+                           train_quantity=spectrum.get('quantity'), train_stage=spectrum.get('stage'),
+                           grouping=train.get('csv_group_kind'), train_rows=scores.get('train', {}).get('n'),
+                           test_rows=scores.get('test', {}).get('n'))
+            if waves:
+                details['axis_nm'] = f'{min(waves):g}–{max(waves):g} ({len(waves)})'
+        return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'], **details,
                 'created_at': record.get('started_at', record.get('created_at', '')),
                 'model_id': record.get('model_id', identifier) if record['status'] == 'succeeded' else None,
                 'task_type':config.get('task_type','classification'),
@@ -106,11 +117,11 @@ class ExperimentArchive:
                 'phase': record.get('phase'), 'error': record.get('error', {}).get('error'),
                 **holdout_summary(config)}
 
-    def list(self, *, offset=0, limit=20):
+    def list(self, *, offset=0, limit=20, include_input=False):
         rows = []
         for folder in self.folders():
             try:
-                rows.append(self.item(folder.name))
+                rows.append(self.item(folder.name, include_input=include_input))
             except (OSError, ValueError, KeyError, DataError):
                 rows.append({'experiment_id': folder.name, 'name': '归档记录不可读', 'status': 'unreadable',
                              'created_at': '', 'model_id': None, 'error': 'EXPERIMENT_ARCHIVE_INVALID'})

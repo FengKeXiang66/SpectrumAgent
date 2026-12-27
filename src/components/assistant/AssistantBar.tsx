@@ -438,6 +438,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
           row.data.result_summary.stage==='completed' &&
           ['labels','mapping','freeze','reuse'].includes(String(row.data.result_summary.kind))));
       const lastReply=state.entries.reduce((last,entry,index)=>entry.event==='done'?index:last,-1);
+      const lastResponse=state.entries.reduce((last,entry,index)=>entry.event==='done'||entry.event==='clarify'?index:last,-1);
       const taskOffers = logs.flatMap(entry => {
         if (entry.event !== 'step' || entry.data.tool !== 'tasks.observe' || entry.data.status !== 'ok') return [];
         const {control_offer, detail} = entry.data.result_summary;
@@ -539,7 +540,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       let inferCard: InferenceDraft|undefined;
       let studyPreview: Scalars|undefined;
       let draftIndex = -1, studyIndex = -1;
-      let pairedPreview: string|undefined;
+      let pairedPreview: {id:string;canTrain:boolean}|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
@@ -555,7 +556,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 inferCard=inferenceDraft(summary);draftCard=undefined;draftIndex=index;
               }
               if(entry.data.tool==='experiments.study_preview'){studyPreview=summary;studyIndex=index;}
-              if(typeof summary.pairing_preview_id==='string')pairedPreview=summary.pairing_preview_id;
+              if(typeof summary.pairing_preview_id==='string')pairedPreview={
+                id:summary.pairing_preview_id,canTrain:summary.paired_training_available===true};
             }
             const reply = entry.event==='clarify'||entry.event==='done';
             const csvView = reply ? csv : undefined;
@@ -694,7 +696,10 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               {index===lastReply && <BandEligibilityChoices session={session}/>}
               {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
-                <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
+                <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview.id,section:key as keyof typeof pairingSections})}>{title}</button>)}
+                {current && index===lastResponse && preview.canTrain && <button disabled={nextDisabled}
+                  onClick={()=>void sendAction({kind:'pairing_action',action:'train',preview_id:preview.id})}>用配对结果建立训练草稿</button>}
+              </div>}
             </div>
           </li>,entry.event==='step'&&entry.data.status==='ok'&&
             ((entry.data.tool==='workspace.save_annotation' && entry.data.result_summary.status==='review_required') ||

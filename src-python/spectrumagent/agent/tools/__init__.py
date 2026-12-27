@@ -227,6 +227,7 @@ class RegisteredTool:
 class ToolRegistry:
     def __init__(self):
         self._tools = {}
+        self._schemas = {}
         self._assembling = False
         # Hidden v2 handlers remain addressable only through their scoped callers.
         self.hidden_names = set()
@@ -280,8 +281,14 @@ class ToolRegistry:
     def snapshot(self):
         if self._assembling:
             raise RuntimeError("tool catalogue is still being assembled")
+        # Cache only the adapter's static schema. Callers narrow their private copy.
+        def schema(adapter):
+            if adapter not in self._schemas:
+                self._schemas[adapter] = json.dumps(_parameters(adapter), ensure_ascii=False)
+            return json.loads(self._schemas[adapter])
+
         return [{"type": "function", "function": {"name": tool.name, "description": tool.description,
-                 "parameters": _parameters(tool.adapter)}} for tool in self._tools.values()
+                 "parameters": schema(tool.adapter)}} for tool in self._tools.values()
                 if tool.name not in self.hidden_names]
 
     def validate(self, name, arguments):

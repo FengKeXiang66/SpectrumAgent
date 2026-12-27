@@ -63,6 +63,7 @@ def _workbench_summary(tool, result):
         # Local plan text can include sample names, sources and review references.
         summary = {k:v for k,v in result.items() if k in {
             'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
+            'partition', 'test_usage', 'evaluation_scope',
             'target','status','error','outcome','topic','current_model','field','issue_code',
             'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
         if tool == 'experiments.draft_get' and summary.get('state') == 'absent':
@@ -185,6 +186,11 @@ def _historical_result(tool, result):
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}
+    if tool == 'experiments.history_list' and 'count' in result:
+        # Page order and identity only. Scores and availability need a fresh archive read.
+        keep = ('_experiment_id', '_name', '_task_type')
+        return _scalar_summary(dict(historical=True, refresh=tool, **{
+            k: v for k, v in result.items() if k in ('offset', 'total', 'count') or k.endswith(keep)}))
     if tool == 'experiments.tables_list' and 'tables_json' in result:
         # Membership changes independently of the conversation. Keep identity
         # and order for follow-up references, never replay full metadata.
@@ -195,10 +201,11 @@ def _historical_result(tool, result):
         if not isinstance(items,list) or not all(isinstance(t,dict) for t in items):
             return {'historical': True, 'refresh': tool}
         result = {'historical': True, 'refresh':tool, 'count':len(items),
+                  'checked_model_id':result.get('checked_model_id'),
                   'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind') if k in t}
                                        for t in items[:32]]), 'truncated':len(items)>32}
-    if tool == 'experiments.explain_result' and 'answer' in result:
-        result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error')}
+    if tool == 'experiments.explain_result':
+        result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error','experiment_id')}
         result.update(historical=True, refresh=tool)
     if tool == 'datasets.list':
         result = {k:v for k,v in result.items() if not k.endswith('_workflow_status')}
@@ -285,7 +292,7 @@ def _older_exchange(messages):
             item = {k:v for k,v in value.items() if k in {
                 'revision','state','run_status','error','topic','status','historical','refresh',
                 'archived_experiment_id','adopted_candidate_id','adopted_study_id','training_revision',
-                'table_id','draft_changed','task_type','method','images','regions','target_kind'}}
+                'table_id','test_table_id','checked_model_id','experiment_id','draft_changed','task_type','method','images','regions','target_kind'}}
             summary.append(dict(tool=calls[msg['tool_call_id']], **item))
         elif msg['role'] == 'assistant' and calls:
             continue

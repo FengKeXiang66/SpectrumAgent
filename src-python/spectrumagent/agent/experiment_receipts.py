@@ -7,6 +7,27 @@ from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
 
+def partition_facts(document):
+    """The grouping key and the origin of the test rows are independent facts."""
+    from spectrumagent.experiments.csv_training import GROUP_NAMES
+    csv = document['csv_selection']
+    kind = csv.get('group_kind')
+    rows = csv.get('split_counts') or {}
+    external = bool(csv.get('test_table_id'))
+    method = 'external_table' if external else 'same_table' if rows.get('test') else 'train_only'
+    facts = dict(external_test=external, group_kind=kind, split_basis=GROUP_NAMES.get(kind),
+                 train_rows=rows.get('train'), test_rows=rows.get('test'),
+                 split_method=csv.get('split_method', method))
+    for side, count in csv.get('split_group_counts', {}).items():
+        facts[side + '_groups'] = count
+    if external:
+        facts['evaluation_scope'] = '另一张表，未重划训练行。分组编号或表不同本身不能证明实物独立。'
+    elif rows.get('test') and kind == 'row':
+        from .experiment_context import ROW_HOLDOUT
+        facts['evaluation_scope'] = ROW_HOLDOUT
+    return facts
+
+
 def saved_configuration(record, previous=None):
     """Project saved parameters without source paths, review tickets or member lists."""
     doc = record.get('document') or {}
@@ -20,10 +41,7 @@ def saved_configuration(record, previous=None):
                   model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
                   split_counts=_json(split), test_usage=doc.get('test_usage'))
     if selection := doc.get('csv_selection'):
-        from spectrumagent.experiments.csv_training import GROUP_NAMES
-        if split.get('test') and selection.get('group_kind') in GROUP_NAMES:
-            result['split_basis'] = ('独立测试表' if selection.get('test_table_id')
-                                     else GROUP_NAMES[selection['group_kind']])
+        result.update(partition_facts(doc))
         for key in ('table_id', 'test_table_id'):
             if selection.get(key):
                 result[key] = selection[key]

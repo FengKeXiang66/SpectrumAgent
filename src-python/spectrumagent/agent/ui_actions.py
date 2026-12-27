@@ -526,6 +526,13 @@ def dispatch(machine, action):
     if (inference_entry or kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'}) and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
+    if kind == 'pairing_action' and action['action'] == 'train':
+        from .workflow import generate
+        from .experiment_authorization import PAIRED
+        if not action.get('preview_id'):
+            from .router import _answer
+            return _answer(machine, content, '请从已核对的配对预览卡建立训练草稿。')
+        return generate(machine, content=content, edit_action=(PAIRED, {'preview_id': action['preview_id']}))
     if kind in annotation_actions.KINDS:
         from .annotation_dialogue import generate
         return generate(machine, content, ui_action=action)

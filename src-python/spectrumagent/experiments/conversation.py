@@ -735,7 +735,7 @@ class ExperimentDialogue:
                         (row[0], json.loads(row[1]), json.loads(row[2]), *row[3:])))
 
     def pairing_answer(self, session_id, content, check=lambda: None, *, fields=None, verify_centers=False, preview_id=None):
-        from .pairing import PAGE, PREPARE_REPLAY, REPLAY, details, directories, inventory, overview
+        from .pairing import PAGE, PREPARE_REPLAY, REPLAY, details, directories, overview
         page = PAGE.fullmatch(content.strip()) if not verify_centers and fields is None else None
         if page or verify_centers or fields is None and REPLAY.match(content):
             with connect_database(self.database) as db:
@@ -775,15 +775,23 @@ class ExperimentDialogue:
                 self.service.lock.release()
         try:
             from .pairing import validate_directories
-            report = inventory(validate_directories(fields) if fields is not None else directories(content, PATHS))
+            report = self.preview_pairs(session_id, validate_directories(fields) if fields is not None
+                                        else directories(content, PATHS))
         except (OSError, ValueError) as error:
             return '未生成新的配对预览。' + str(error)
+        return overview(report, legacy=True)
+
+    def preview_pairs(self, session_id, fields):
         from uuid import uuid4
+        from .pairing import inventory
+        report = inventory(fields)
         report['preview_id'] = str(uuid4())
         with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            report['draft_revision'] = (self._read(session_id, db) or {}).get('revision', 0)
             db.execute('INSERT INTO experiment_pairing(session_id,report_json) VALUES (?,?) ON CONFLICT(session_id) DO UPDATE '
                        'SET report_json=excluded.report_json,replay_id=NULL', (session_id, json.dumps(report, ensure_ascii=False)))
-        return overview(report)
+        return report
 
     @staticmethod
     def _pairing_id(report):
@@ -1213,7 +1221,7 @@ class ExperimentDialogue:
             row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
         return bool(row and can_train(json.loads(row[0])))
 
-    def prepare_paired_baseline(self, session_id, check=None, *, edit=None):
+    def prepare_paired_baseline(self, session_id, check=None, *, edit=None, preview_id=None):
         from uuid import uuid4
         from spectrumagent.storage import guard
         from .group_split import manifest_path
@@ -1225,6 +1233,9 @@ class ExperimentDialogue:
         if not saved:
             raise DraftIssue('请先核对训练、测试原图与外部标注目录。')
         report = json.loads(saved[0])
+        if preview_id and (self._pairing_id(report) != preview_id or not edit
+                           or report.get('draft_revision') != edit.revision):
+            raise DataError('PAIRING_PREVIEW_STALE', '配对预览或训练草稿已更新，请重新核对。')
         if not can_train(report):
             raise DraftIssue('需要训练和测试均有成功配对且无异常的预览，请先核对配对异常。')
         identifier = report.get('training_split_id')
@@ -2596,12 +2607,31 @@ class ExperimentDialogue:
             self.set_focus(db, session_id, 'experiment', identifier)
         return {'archived_experiment_id': identifier, **{key: value for key, value in item.items() if key != 'experiment_id'}}
 
+    @staticmethod
+    def archive_tables(db, experiment_id):
+        """Only report roles traced through this experiment's input snapshots."""
+        from spectrumagent.provenance import Sources, ref
+        book = Sources(db)
+        return {use.role: parent.source.object_id
+                for use in book.upstream(ref('experiment', experiment_id)).items
+                if use.source.kind == 'csv_snapshot'
+                for parent in book.upstream(use.source).items if parent.source.kind == 'csv_table'}
+
     def history_list(self, offset=0, limit=10):
-        page = self.service.archive.list(offset=offset, limit=limit)
+        page = self.service.archive.list(offset=offset, limit=limit, include_input=True)
         summary = {'total': page['total'], 'offset': offset, 'count': len(page['items'])}
-        for index, row in enumerate(page['items'], 1):
-            for key, value in row.items():
-                summary[f'item_{index}_{key}'] = value
+        with connect_database(self.database) as db:
+            for index, row in enumerate(page['items'], 1):
+                if row.get('grouping'):
+                    sources = self.archive_tables(db, row['experiment_id'])
+                    row.update({role + '_source_table_id': table for role, table in sources.items()})
+                    if 'train' in sources and 'independent_test' in sources:
+                        row['external_test'] = sources['train'] != sources['independent_test']
+                for key, value in row.items():
+                    if value is not None:
+                        summary[f'item_{index}_{key}'] = value
+        if page['items']:
+            summary['scope'] = '归档来源与当前草稿分别记录，缺少来源不代表未使用。波段范围相同不证明兼容，逐表核对用 tables_list(model_id)。'
         return summary
 
     def compare(self, first, second):

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from test_experiment_conversation import application, enable_kit, machine_for, patch_for, ScriptedModel, tool, workspace
+from test_model_planning import run
 
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
@@ -51,7 +52,8 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
     model = ScriptedModel(enable_kit('experiment', 'study'), tool('experiments.study_prepare', MULTIMODEL))
     text = ('发起寻优，折数 3，预处理候选原谱、吸光度、MSC，模型候选 PLS-DA、SVM、RF，'
             'SVM 核函数用 linear，C 取 10 和 100，步长保持不变')
-    first = preview(list(machine_for(application, owner, model).message(content=text)))
+    application.state.agent_sessions.activate(owner)
+    first = preview(run(application, owner, text, model))
     initial = draft(dialogue.study, owner)
     assert initial['spec'] == MULTIMODEL and 'text' not in initial
     assert initial['turn'] == AgentStore(dialogue.database).rounds(owner)[-1]['turn_id']
@@ -62,8 +64,11 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
     assert dialogue.confirmation(owner) == ('study', initial['revision'], first['study_preview_id'])
     assert not dialogue.study.has_active(owner) and dialogue.study.latest(owner) is None
 
-    model = ScriptedModel(tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
-    second = preview(list(machine_for(application, owner, model).message(content='折数改成四折，其他保持不变')))
+    model = ScriptedModel(tool('experiments.study_prepare', {'edit_study': True, 'folds': 4}))
+    second = preview(run(application, owner, '折数改成四折，其他保持不变', model))
+    fields = {t['function']['name']: t['function']['parameters']['properties'] for t in model.requests[0][1]}
+    assert 'edit_study' in fields['experiments.study_prepare'] and 'edit' not in fields['experiments.study_prepare']
+    assert 'edit_study' not in fields['experiments.draft_update']
     context = next(json.loads(m['content']) for m in model.requests[0][0]
                    if m['role'] == 'system' and m['content'].startswith('{"experiment_draft"'))
     assert context['study_draft']['spec'] == MULTIMODEL and 'experiment_draft' in context
@@ -72,7 +77,7 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
 
     prior = dialogue.confirmation(owner)
     invalid = ScriptedModel(tool('experiments.study_prepare', {'edit': True, 'sg_windows': [4]}))
-    events = list(machine_for(application, owner, invalid).message(content='调整寻优，把 SG 窗口改成 4'))
+    events = run(application, owner, '调整寻优，把 SG 窗口改成 4', invalid)
     assert events[-1][0] == 'clarify' and '奇数' in events[-1][1]['question']
     assert any(kind == 'step' and p['tool'] == 'experiments.study_preview_retained' for kind, p in events)
     assert dialogue.confirmation(owner) == prior and draft(dialogue.study, owner)['id'] == second['study_preview_id']

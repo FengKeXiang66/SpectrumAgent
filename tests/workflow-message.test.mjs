@@ -38,6 +38,13 @@ test('only the latest published edit review has a confirmation button', async()=
     assert.doesNotMatch(render([...entries,user('稍后再说'),reply('好的')]),/确认关闭训练草稿/);
     offer.expires=1;
     assert.match(render(entries),/<button[^>]*disabled[^>]*>确认关闭训练草稿<\/button>/);
+    const pair={pairing_preview_id:offer.offer_id,paired_training_available:true};
+    const preview=[user('配对'),{event:'step',data:{seq:2,tool:'experiments.pairing_preview',status:'ok',result_summary:pair}},question];
+    assert.match(render(preview),/用配对结果建立训练草稿/);
+    assert.match(render([...preview.slice(0,-1),reply('已配对')]),/用配对结果建立训练草稿/);
+    assert.doesNotMatch(render([...preview,user('稍后再说'),reply('好的')]),/用配对结果建立训练草稿/);
+    pair.paired_training_available=false;
+    assert.doesNotMatch(render(preview),/用配对结果建立训练草稿/);
   } finally { await server.close(); }
 });
 

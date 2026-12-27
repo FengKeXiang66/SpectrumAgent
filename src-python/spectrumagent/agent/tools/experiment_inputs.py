@@ -44,6 +44,7 @@ class ExplainResult(ToolInput):
 
 
 class PairedTrainingPrepare(ToolInput):
+    preview_id: ExperimentId | None = None
     continue_planning: bool = Field(default=False, strict=True,
         description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
 
@@ -88,9 +89,11 @@ def archived_result_facts(result):
     if 'test' in metrics and (group := (config.get('train') or {}).get('csv_group_kind')):
         metrics['test']['csv_group_kind'] = group
         if group == 'row':
-            from ..experiment_context import ROW_HOLDOUT
-            metrics['test']['evaluation_scope'] = ROW_HOLDOUT
-    return {'experiment_id': result['experiment_id'], 'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': config['classes'],
+            metrics['test']['evaluation_scope'] = '训练侧未分组，不能据此认定测试来源或实物独立。'
+    classes = config['classes']
+    if (config.get('train') or {}).get('csv_group_kind'):
+        classes = {key: f'类别{key}' for key in classes}
+    return {'experiment_id': result['experiment_id'], 'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': classes,
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
             'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
 
@@ -114,19 +117,20 @@ def register_tools(registry, dialogue):
         fields = sources(owner, {'训练原图': args.train_images, '训练标注': args.train_annotations,
                                  '测试原图': args.test_images, '测试标注': args.test_annotations,
                                  '清单': [args.manifest] if args.manifest else []})
-        answer = dialogue.pairing_answer(owner, '', fields=fields)
-        if not answer.startswith('ENVI 原图与标注配对预览'):
-            return {'answer': dialogue.redact(owner, answer), 'paired_training_available': False}
-        return {'answer': dialogue.redact(owner, answer), 'pairing_preview_id': dialogue.pairing_preview_id(owner),
-                'paired_training_available': pairing.TRAIN_COMMAND in answer,
-                **({'center_action': 'verify_centers'} if '可发送“核验中心取谱”' in answer else {})}
+        try:
+            report = dialogue.preview_pairs(owner, pairing.validate_directories(fields))
+        except (OSError, ValueError) as error:
+            raise DataError('PAIRING_PREVIEW_INVALID', dialogue.redact(owner, str(error))) from None
+        return {'answer': dialogue.redact(owner, pairing.overview(report)), 'pairing_preview_id': report['preview_id'],
+                'paired_training_available': pairing.can_train(report),
+                **({'center_action': 'verify_centers'} if pairing.center_available(report) else {})}
 
-    def paired_training(_):
+    def paired_training(args):
         from ..tool_context import request_control, experiment_inputs
         control = request_control.get()
         edit = experiment_inputs.get().edit
         revision = dialogue.prepare_paired_baseline(owner_session.get(), control.check if control else None,
-                                                    edit=edit)
+                                                    edit=edit, preview_id=args.preview_id)
         return {'status': 'draft', 'revision': revision}
 
     def workspace_training(args):
@@ -238,7 +242,7 @@ def register_tools(registry, dialogue):
             return {'topic': 'result', 'answer': '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'}
         facts = redact_values(archived_result_facts(result),
                               lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', dialogue.redact(owner, value)))
-        return {'topic': 'result', 'facts_json': _json(facts)}
+        return {'topic': 'result', 'experiment_id': facts['experiment_id'], 'facts_json': _json(facts)}
 
     registry.register('experiments.pairing_preview', PairingPreview,
                       '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)

@@ -1,7 +1,7 @@
 """Typed conversational patches; spectra and local paths stay in the service."""
 from typing import Annotated, Literal, Union
 
-from pydantic import Field, FiniteFloat, ValidationError, field_validator, model_validator
+from pydantic import AliasChoices, Field, FiniteFloat, ValidationError, field_validator, model_validator
 
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
@@ -11,6 +11,14 @@ from spectrumagent.experiments.schema import Absorbance, Comparison, CNNChannels
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+
+
+class TableQuery(ToolInput):
+    model_id: ExperimentId | None = None
+
+
+class StudyPreview(StudySpec):
+    edit: bool = Field(default=False, validation_alias=AliasChoices('edit_study', 'edit'))
 
 
 class DataProfileQuery(ToolInput):
@@ -55,7 +63,7 @@ class CsvTrainingPrepare(AdviceOnly):
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
-        default=None, description='测试占比小数，与测试表互斥。分类普通表按行分层随机；仅明确映射的样品、来源或批次按组留出，每类须覆盖多组。')
+        default=None, description='同表留出比例，与测试表互斥。按 group_kind 划分，分类兼顾各类覆盖。')
     seed: Annotated[int, Field(strict=True, ge=0, le=2**32-1)] | None = None
 
     @model_validator(mode='after')
@@ -302,7 +310,7 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
-    comparison: Comparison | None = Field(default=None, description=GRID_HELP + '与单配置或局部编辑互斥。')
+    comparison: Comparison | None = Field(default=None, description=GRID_HELP + '替换候选，保留未改维度。与单配置互斥。')
     task_type: Literal['classification','regression'] | None = None
     target_name: str | None = None
     target_unit: str | None = None
@@ -752,24 +760,40 @@ def register_experiments(registry, dialogue):
     from ..llm import _json
     from ..session_summary import session_summary
 
-    def tables_list(_):
+    def tables_list(args):
         import json
         from backend.database import connect_database
         from spectrumagent import projects
         from spectrumagent.api.registry import safe_name
-        from spectrumagent.csv_store.store import safe_path, sha
+        from spectrumagent.csv_store.store import safe_path, sha, bounded
         from spectrumagent.contracts.schema_v3 import DataModelV3
-        from spectrumagent.experiments.csv_training import _group_kind
+        from spectrumagent.experiments.csv_training import _group_kind, wavelengths
+        from spectrumagent.experiments.csv_inference import metadata_match
+
+        model = None
+        control = request_control.get()
+        if args.model_id:
+            if not dialogue.inference.archived_model(owner_session.get(), args.model_id):
+                from ..experiment_arguments import MODEL_HINT
+                raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)
+            model = dialogue.service.archive.model_metadata(args.model_id, check=control.check if control else None)
 
         with connect_database(dialogue.database) as db:
             projects.require(db, 'session', owner_session.get())
             project = projects.require_project(db, projects.current(db))
             rows = db.execute('SELECT id,document,created_at FROM spectral_table WHERE project_id=? ORDER BY created_at,id',
                               (project,)).fetchall()
+            sources = dialogue.archive_tables(db, args.model_id) if model else {}
         tables = []
         root = None
         for identifier, document, created in rows:
+            if control:
+                control.check()
             record = json.loads(document)
+            item = {key: record.get(key) for key in ('n_samples', 'n_bands', 'stage', 'has_target', 'sample_grouped')}
+            if model:
+                item['input_check'] = '元数据不可核实'
+                item['archived_roles'] = [role for role, table in sources.items() if table == identifier]
             waves = record.get('wavelengths_nm')
             storage = record.get('storage_kind', 'legacy_readonly')
             target = record.get('target_kind')
@@ -779,18 +803,47 @@ def register_experiments(registry, dialogue):
             if storage == 'csv_v3' and record.get('metadata_sha256'):
                 try:
                     root = root or dialogue.data_profiles.csv_store.root()
-                    raw = safe_path(root, f'spectra/{identifier}/metadata.json').read_bytes()
+                    raw = bounded(safe_path(root, f'spectra/{identifier}/metadata.json'))
                     if sha(raw) == record['metadata_sha256']:
                         metadata = DataModelV3.model_validate_json(raw)
                         target = metadata.targets.kind
                         group_kind = _group_kind(metadata.rows)
+                        item.update(quantity=metadata.values.quantity, unit=metadata.values.unit,
+                                    processing=metadata.processing.state, fit_scope=metadata.fitting.scope,
+                                    origin='extraction' if metadata.extraction else 'project_csv',
+                                    source_count=len(set(filter(None, metadata.rows.source_ids))),
+                                    missing_targets=metadata.targets.missing_count)
+                        if group_kind == 'confirmed_sample':
+                            item['sample_groups'] = len(set(metadata.rows.sample_ids))
+                        if target == 'classification':
+                            item['class_count'] = len(metadata.targets.classes)
+                        if target == 'regression':
+                            item['target_unit'] = metadata.targets.unit
+                        try:
+                            axis = wavelengths(metadata.axis)
+                            waves = [float(axis[0]), float(axis[-1])]
+                            if model:
+                                match, issue = metadata_match(model, metadata, axis)
+                                item['input_check'] = issue or match
+                        except DataError:
+                            if model:
+                                item['input_check'] = '波长缺失或不匹配'
+                        if target != 'none' and record.get('evidence_sha256'):
+                            evidence = bounded(safe_path(root, f'spectra/{identifier}/evidence.json'))
+                            if sha(evidence) == record['evidence_sha256']:
+                                mapping = (json.loads(evidence).get('provenance') or {}).get('mapping') or {}
+                                if mapping.get('target_column'):
+                                    item['target_field'] = safe_name(mapping['target_column'])
                 except (DataError, OSError, ValueError, KeyError, TypeError):
                     pass
-            item = {key: record.get(key) for key in ('n_samples', 'n_bands', 'stage', 'has_target', 'sample_grouped')}
             tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
                                storage_kind=storage, target_kind=target, group_kind=group_kind,
                                wavelength_range_nm=[min(waves), max(waves)] if waves else None))
-        return {'tables_json': _json(tables), 'group_kind_note': 'group_kind 是源表分组标签类型，不表示已有测试表。'}
+        result = {'tables_json': _json(tables), 'group_kind_note': 'n_samples 为行数，group_kind 为划分依据。'}
+        if model:
+            result.update(checked_model_id=model['model_id'], expected_spectrum=model['spectrum_label'],
+                          check_scope='仅核对波长与已声明的物理量、处理阶段。未知项未验证，未核对矩阵与真值。archived_roles 是该模型可追溯的表用途，空表示无记录。')
+        return result
 
     def csv_training_prepare(args):
         from spectrumagent.experiments.csv_training import prepare_from_csv
@@ -876,8 +929,8 @@ def register_experiments(registry, dialogue):
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', ProfileSamplingQuery,
                       '仅明确要求时体检项目表、已保存标注或当前草稿训练侧的分布、质量和差异。', data_profile)
-    registry.register('experiments.tables_list', NoArguments,
-                      '查项目光谱表与采样表的 ID、目标、分组和波长。只读，不建稿。', tables_list)
+    registry.register('experiments.tables_list', TableQuery,
+                      '查项目光谱表、目标、分组与波长。传归档 model_id 可逐表核对预测输入兼容性。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
                       '一次建立并预检项目表训练方案。用 comparison 保存分类预处理和模型，可同时划分。省略候选将使用默认配置。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
@@ -959,8 +1012,8 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.archive_split', ArchiveSplit,
                       '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',
                       lambda args: archive_split(dialogue, args))
-    registry.register('experiments.study_prepare', StudySpec,
-                      '在训练侧准备寻优预览。续改用 edit=true，仅传变化项。正式执行另需确认。',
+    registry.register('experiments.study_prepare', StudyPreview,
+                      '在训练侧准备寻优预览。仅续改寻优预览用 edit_study。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
     registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
@@ -983,5 +1036,5 @@ def register_experiments(registry, dialogue):
                                checkpoint=edit.checkpoint_draft)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '一次保存训练改动并预检，省略未改字段和当前修订号。缩减候选可直接传 preprocessing 和 model。',
+                      '一次保存训练改动并预检，省略未改字段和当前修订号。候选用 comparison，单配置用 preprocessing 和 model。',
                       update_draft)

@@ -225,21 +225,29 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         def counts(values):
             return {labels.get(name, '观测'): count for name, count in values.items()}
         # Holdout membership and provenance stay local, including compressed masks.
-        csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256')}
-        if csv.get('group_kind') == 'row' and (csv.get('split_counts') or {}).get('test'):
-            summary['evaluation_scope'] = ROW_HOLDOUT
-        summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
-            'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
+        csv = {k:v for k,v in csv.items() if k not in (
+            'test_mask_hex','test_partition_sha256','split_group_counts','split_method')}
+        from .experiment_receipts import partition_facts
+        partition = partition_facts(document)
+        if 'evaluation_scope' in partition:
+            summary['evaluation_scope'] = partition['evaluation_scope']
+        if compact:
+            # The compact view already carries group_kind and both row counts.
+            partition = _pick(partition, 'split_method', 'split_basis', 'train_groups', 'test_groups')
+        summary['partition'] = partition
+        selection = summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts'])}
+        groups = selection.pop('groups')
+        if compact and selection.get('split_counts') and not requested:
+            selection['group_count'] = len(groups)
+        else:
+            if compact:
+                groups, selection['group_page'] = _numbered(
+                    groups, requested, '查看项目表划分清单或指定原组号核对。', limit=12)
+            selection['groups'] = [dict(number=g['number'], counts=counts(g['counts'])) for g in groups]
         if compact:
             # Internal frozen train/test files are not editable source references.
             summary.pop('train', None)
             summary.pop('test', None)
-            selection = summary['csv_selection']
-            if selection.get('split_counts') and not requested:
-                selection['group_count'] = len(selection.pop('groups'))
-            else:
-                selection['groups'], selection['group_page'] = _numbered(
-                    selection['groups'], requested, '查看项目表划分清单或指定原组号核对。', limit=12)
     from spectrumagent.experiments.conversation import draft_wavelengths
     waves = draft_wavelengths(document)
     if waves is not None and len(waves):
@@ -265,19 +273,34 @@ def redact_values(value, redact):
     return redact(value) if isinstance(value, str) else value
 
 
+def recent_results(store, owner):
+    """Read the preceding completed turn in one snapshot. A list never selects a model."""
+    form = lookup = None
+    listed = False
+    with connect_database(store.database) as db:
+        rows = db.execute("""SELECT s.tool,s.result_summary FROM agent_step s
+            JOIN agent_round r ON r.id=s.round_id AND r.session_id=s.session_id
+            WHERE s.session_id=? AND r.status='done' AND s.status='ok'
+            AND COALESCE(r.turn_id,r.id)=(SELECT COALESCE(turn_id,id) FROM agent_round
+                WHERE session_id=? AND status='done' ORDER BY seq DESC LIMIT 1)
+            AND s.tool IN ('experiments.sample_evaluation_get','experiments.sample_evaluation_update',
+                           'experiments.sample_evaluation_form','experiments.history_list',
+                           'experiments.explain_result','experiments.tables_list')
+            ORDER BY s.seq DESC""", (owner, owner))
+        for name, raw in rows:
+            result = json.loads(raw)
+            if name == 'experiments.history_list':
+                listed |= bool(result.get('count'))
+            elif name in ('experiments.explain_result', 'experiments.tables_list'):
+                lookup = lookup or result.get('checked_model_id') or result.get('experiment_id')
+            elif not form and result.get('experiment_id') and 'revision' in result:
+                form = _pick(result, 'experiment_id', 'revision', 'applicable')
+    return form, lookup, listed
+
+
 def recent_form(store, owner):
-    """Recover the latest verified report target from the preceding turn."""
-    for batch in reversed(store.rounds(owner, limit=1)):
-        for step in reversed(store.steps(owner, batch['id'])):
-            if step['status'] != 'ok' or step['tool'] not in {
-                'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update',
-                'experiments.sample_evaluation_form',
-            }:
-                continue
-            result = json.loads(step['result_summary'])
-            if result.get('experiment_id') and 'revision' in result:
-                return {key: result[key] for key in ('experiment_id', 'revision', 'applicable') if key in result}
-    return None
+    return recent_results(store, owner)[0]
+
 
 class ExperimentContext:
     def __init__(self, machine, tools, content, workflow, *, observation=False):
@@ -286,7 +309,9 @@ class ExperimentContext:
         self.inference = self.dialogue.inference
         self.owner = machine.session_id
         self.names = {tool['function']['name'] for tool in tools}
-        self.form = recent_form(machine.store, self.owner) if 'experiments.sample_evaluation_get' in self.names else None
+        self.form, self.lookup, self.listed = None, None, False
+        if 'experiments.sample_evaluation_get' in self.names or 'experiments.inference_update' in self.names:
+            self.form, self.lookup, self.listed = recent_results(machine.store, self.owner)
         self.study = None
         self.archive_info = {}
         self.paths = [m['quoted'] or m['bare'] for m in PATHS.finditer(content or '')]
@@ -441,7 +466,7 @@ class ExperimentContext:
         if self.form or facts.focus or train and train.experiment_id and not train.active:
             self.kits.add('results')
             self.reasons.add('result')
-        if self.infer and not self.closed_inference:
+        if self.listed or self.lookup or self.infer and not self.closed_inference:
             self.kits.add('inference')
             self.reasons.add('inference')
         # The same local attachment can supply training or inference. Offer
@@ -665,6 +690,7 @@ class ExperimentContext:
             self.archive_info[identifier] = dict(
                 experiment_id=result['experiment_id'], kind=config['model'].get('kind', 'plsda'),
                 task_type=config.get('task_type', 'classification'),
+                preprocessing=_pipeline(config.get('preprocessing', [])),
                 spatial_holdout_regions=holdout_regions,
                 reserved_image_count=reserved_images,
                 train=_pick(train, 'neighborhood', 'evaluation_unit', 'input_stage',
@@ -698,11 +724,17 @@ class ExperimentContext:
         if facts.inference and facts.inference.revision == view['revision']:
             view.update(ready=facts.inference.ready, run_status=facts.inference.run_status,
                         missing=list(facts.inference_missing))
+            if facts.inference.ready and row.get('review') and row['reviewed_revision'] == view['revision']:
+                inputs = json.loads(row['review']).get('csv_inputs', [])
+                if inputs:
+                    view.update(reviewed_tables=len(inputs), tables_with_matching_truth=sum(
+                        item['has_truth'] for item in inputs))
         model = self._archive(view['model_id'])
         if model:
             train = model['train']
             view.update(task_type=model['task_type'], model_neighborhood=train.get('neighborhood'),
                         model_evaluation_unit=train.get('evaluation_unit'))
+            view['archived_preprocessing'] = model['preprocessing']
         elif view['model_id']:
             view['model_issue'] = '归档模型当前无法核验，先核对原模型，不自动替换。'
         if spec := doc.get('input'):
@@ -741,6 +773,8 @@ class ExperimentContext:
         # Report each source separately. A selected report and the last
         # training run need not identify the same model.
         choices = {}
+        if self.lookup:
+            choices['last_queried'] = self.lookup
         if facts.focus:
             choices['focused'] = facts.focus[1]
         if facts.training and facts.training.experiment_id:

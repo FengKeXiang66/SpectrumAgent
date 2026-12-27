@@ -274,7 +274,8 @@ class SessionHistory:
                     db.execute('BEGIN')
                     if receipt := training_receipt(db, sid, request, self.service):
                         return iter(receipt)
-                    if old['input_kind'] == 'content' and (receipt := interrupted_receipt(db,sid,request,self.service)):
+                    # UI edits commit the same scoped draft checkpoint as model edits.
+                    if receipt := interrupted_receipt(db, sid, request, self.service):
                         return iter([receipt])
             recovered = self.project_receipts(sid, request)
             if recovered:

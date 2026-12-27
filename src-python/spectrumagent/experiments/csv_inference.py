@@ -97,6 +97,21 @@ def model_conflict(model, current):
     return ''
 
 
+def metadata_match(model, metadata, axis):
+    """Screen declarations only. Full matrix and truth checks stay in values()."""
+    if metadata.fitting.scope != 'none' or metadata.processing.state != 'known':
+        return None, '该表已拟合或处理历史未知'
+    if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
+        return None, '输入组织方式或邻域不符'
+    current = spectrum(metadata)
+    if duplicate := model_conflict(model, current):
+        return None, duplicate
+    if mismatch := spectrum_conflict(model['spectrum'], current):
+        return None, mismatch + '不一致（模型 ' + spectrum_label(model['spectrum']) + '）'
+    columns = alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
+    return model['resample_method'] if columns is None else 'exact_bands', ''
+
+
 def candidates(archive, data, axis, check):
     current = spectrum(data.metadata)
     options, reasons = [], set()
@@ -109,10 +124,10 @@ def candidates(archive, data, axis, check):
             model = archive.model_metadata(folder.name, check=check)
             if model['model_id'] != folder.name:
                 continue
-            if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
-                reasons.add('输入组织方式或邻域不符')
+            _, issue = metadata_match(model, data.metadata, axis)
+            if issue:
+                reasons.add(issue)
                 continue
-            alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
         except DataError as error:
             if error.code == 'INFERENCE_AXIS_MISMATCH':
                 reasons.add('波长不匹配')
@@ -123,12 +138,6 @@ def candidates(archive, data, axis, check):
             continue
         except (OSError, ValueError, KeyError):
             reasons.add('归档不可读')
-            continue
-        if duplicate := model_conflict(model, current):
-            reasons.add(duplicate)
-            continue
-        if mismatch := spectrum_conflict(model['spectrum'], current):
-            reasons.add(mismatch + '不一致（模型 ' + spectrum_label(model['spectrum']) + '）')
             continue
         kind = model['parameters'].get('kind', 'plsda')
         options.append(dict(model_id=model['model_id'], goal=model['goal'], name=model['name'],

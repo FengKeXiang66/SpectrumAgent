@@ -265,7 +265,12 @@ def can_train(report):
     return not report['issues'] and set(ROLES) == {row['role'] for row in report['pairs']}
 
 
-def overview(report):
+def center_available(report):
+    return bool(report.get('manifest_path') and not report['issues']
+                and (Path(report['manifest_path']).parent / '版本清单.json').is_file())
+
+
+def overview(report, *, legacy=False):
     lines = ['ENVI 原图与标注配对预览']
     for role in ROLES:
         rows = [p for p in report['pairs'] if p['role'] == role]
@@ -281,8 +286,9 @@ def overview(report):
         lines.append(report['issues'][0])
     lines.append('本次只生成预览，可在查看器核对配对明细、未配对原图和异常。')
     if can_train(report):
-        lines.append(f'可发送“{TRAIN_COMMAND}”，沿用以上训练／测试用途和标注创建草稿。')
-    if report.get('manifest_path') and not report['issues'] and (Path(report['manifest_path']).parent / '版本清单.json').is_file():
+        lines.append(f'可发送“{TRAIN_COMMAND}”，沿用以上训练／测试用途和标注创建草稿。' if legacy
+                     else '可沿用已核对的训练和测试用途建立训练草稿。')
+    if center_available(report):
         lines.append('已有冻结中心和参考光谱时，可发送“核验中心取谱”，重新提取并逐条比较。')
     return '\n'.join(lines)
 

@@ -192,5 +192,5 @@ def register_inference(registry, dialogue):
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,
-                      '增量保存推理草稿，省略未改项和当前修订号。沿用已拟合模型，另建副本用 clone_closed，新输入重置用 reset。',
+                      '建立或修改预测方案并核验输入，直接传 model_id 和 input。复用已拟合处理链，不执行预测。',
                       lambda args:dialogue.update(owner_session.get(),args))

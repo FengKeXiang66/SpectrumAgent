@@ -169,6 +169,17 @@ def _freeze(dialogue, document, axis, splits, manifest):
     document['axis'] = dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm')
     document['wavelengths_nm'] = axis.tolist()
     document['csv_selection']['split_counts'] = {role: len(values[1]) for role, values in splits.items()}
+    selection = document['csv_selection']
+    selection['split_group_counts'] = {role: len(set(groups.tolist()))
+                                       for role, (_, _, groups) in splits.items() if groups is not None}
+    if manifest.get('test_table_id'):
+        selection['split_method'] = 'external_table'
+    elif 'test' in splits:
+        selection['split_method'] = ('specified_groups' if manifest.get('test_numbers') else
+                                     'class_tail' if manifest.get('test_tail_per_class') else
+                                     'stratified' if document['classes'] else 'random')
+    else:
+        selection['split_method'] = 'train_only'
     with connect_database(dialogue.database) as db:
         project = projects.current(db)
     write_json(root/'manifest.json', {**manifest, 'project_id': project, 'wavelengths_nm': axis.tolist(),
@@ -416,6 +427,8 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
     selection.pop('holdout_study_overlap', None)
     selection['test_partition_sha256'] = partition
     selection['test_table_id'] = test_table_id
+    if not test_table_id:
+        selection.pop('test_table_name', None)
     if test_table_id:
         selection.pop('test_mask_hex', None)
     from . import csv_usage
@@ -503,6 +516,7 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
     elif test_table_id:
         test, test_axis = _checked(store, test_table_id)
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
+        selection['test_table_name'] = safe_name(test.record['name'])
         manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
         from .split_detail import table_split
@@ -628,6 +642,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     if test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
+        selection['test_table_name'] = safe_name(test.record['name'])
         splits = dict(train=(X, y, groups), test=(_replay_spectra(test_X, operations), test_y, test_groups))
         manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)

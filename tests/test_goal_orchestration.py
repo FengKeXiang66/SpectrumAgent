@@ -209,6 +209,10 @@ def test_saved_review_and_partial_edit_bind_to_current_revision(csv_env, tmp_pat
     receipt = json.loads(create.requests[-1][0][-1]['content'])
     assert receipt['table_id'] == table and receipt['can_run'] and not receipt['submitted']
     assert '样品编号' in receipt['split_basis']
+    assert receipt['group_kind'] == 'confirmed_sample' and receipt['external_test'] is False
+    assert receipt['split_method'] == 'stratified'
+    assert receipt['train_rows'] == receipt['train_groups'] == 48
+    assert receipt['test_rows'] == receipt['test_groups'] == 24
     assert latest_card(first, before)['draft_ready'] and before['reviewed_revision'] == receipt['revision']
     assert set(json.loads(receipt['comparison'])['preprocessing']) == set(grid['preprocessing'])
     assert before['document']['model']['kind'] == 'svm'
