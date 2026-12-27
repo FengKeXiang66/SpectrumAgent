@@ -129,6 +129,34 @@ def check_goal(env, tmp_path, live=None):
         assert db.execute('SELECT count(*) FROM experiment_task WHERE session_id=?', (sid,)).fetchone()[0]==1
 
 
+def test_numbered_goal_trial_preflight_and_quoted_confirmation(csv_env, tmp_path):
+    app, sid, base, table = astragalus(csv_env, tmp_path)
+    goal = '1. 查看适合分类的数据。2. 比较 SG 一阶导、SNV 和原始光谱，收缩 LDA 和 SVM，留三分之一测试。试算后预检，先别训练。'
+    grid = dict(GRID, preprocessing=['sg1', 'snv', 'raw'])
+    model = Model(tool('experiments.tables_list', {}),
+                  tool('experiments.csv_training_prepare', dict(table_id=table, test_fraction=1/3, comparison=grid)),
+                  tool('preprocess.preview', dict(source='training', mode='compare', plans=[dict(changes=[])])),
+                  tool('experiments.inspect', {}), say('已预检。'))
+    events = list(stream(app, sid, dict(content=goal), model, str(uuid4())))
+    record = base._read(sid)
+    assert len(model.requests) == 5 and steps(events).count('experiments.csv_training_prepare') == 1, steps(events)
+    assert step(events, 'preprocess.preview')['paired'] > 0
+    assert 'preprocess_group' not in str(model.requests[3][0])
+    assert step(events, 'experiments.inspect')['revision'] == record['revision'] == 1
+    assert latest_card(events, record)['draft_ready'] and record['document']['comparison']['models'] == grid['models']
+    assert set(record['document']['comparison']['preprocessing']) == set(grid['preprocessing'])
+    assert record['document']['csv_selection']['split_counts'] == dict(train=48, test=24)
+    for text in ('刚才你说的“确认训练”是什么意思？我没有让你训练。', '确认', WHY):
+        answer = Model(say('请在核对卡上确认。'))
+        reply = list(stream(app, sid, dict(content=text), answer, str(uuid4())))
+        assert len(answer.requests) == 1 and goal in str(answer.requests[0][0])
+        assert not steps(reply) and 'task_result' not in reply[-1][1] and base._read(sid) == record
+    check = Model(tool('experiments.inspect', {}), say('已检查。'))
+    events = list(stream(app, sid, dict(content='好，继续刚才的事情，检查一下现在能不能训练。'), check, str(uuid4())))
+    assert latest_card(events, record)['draft_ready'] and base._read(sid)['revision'] == 1
+    assert not base.tasks.latest(sid) and not base.study.latest(sid)
+
+
 def test_feedback_resume_and_repair(csv_env, tmp_path):
     from spectrumagent.agent.argument_debug import rejected_calls
 
@@ -313,6 +341,8 @@ def test_chat_wide_csv_preserves_native_dn_and_stratifies_without_group_binding(
         with np.load(record['sources'][doc[role]['source_refs'][0]]) as stored:
             assert np.bincount(stored['y'].astype(int)).tolist() == [0, size, size, size]
     outbound = str(probe.requests + model.requests)
+    assert '按行留出' in outbound and '未验证跨独立样品' in outbound
+    assert 'current_grid' in outbound
     for secret in ('private-0', '40.1234567', review['review_token'], str(path)):
         assert secret not in outbound
 
@@ -332,7 +362,7 @@ def test_sequential_writes(csv_env, tmp_path, failure):
     if failure == 'stale':
         second['expected_revision'] = 0
     if failure == 'invalid':
-        second['comparison'] = dict(preprocessing=['sg1'], models=['lda'], window=4)
+        second['comparison'] = dict(preprocessing=['sg1'], models=['lda'], window=6, polyorder=2)
     prepare.tool_calls.extend(tool('experiments.draft_update', second).tool_calls)
     model = Model(prepare, *([patch] if failure != 'none' else []), say('已保存。'))
     request = str(uuid4())

@@ -210,7 +210,8 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         sg, snv = record['document']['preprocessing']
         assert (sg['window'], sg['polyorder'], sg['derivative'], snv['ddof']) == (5, 2, 0, 1)
     if next_step == 'fabricated':
-        assert '已完成训练' not in str(events) and '已配置好' not in str(events)
+        assert 'experiments.run' not in steps(events) and 'experiments.draft_update' not in steps(events)
+        assert not base.study.latest(sid) and not record.get('experiment_id')
         assert not base.confirmation(sid, 'study')
     assert not base.tasks.latest(sid)
     replay = ScriptedModel()
@@ -544,3 +545,30 @@ def test_same_goal_models_and_spectral_evidence(csv_env,tmp_path):
         ExperimentConfig.model_validate_json(json.dumps(cfg))
     assert [training_name(dict(task_type=k)) for k in ('classification','regression',None)] == [
         '分类训练任务','回归训练任务','训练任务']
+
+
+def test_archived_result_then_lookup_without_prediction(csv_env, tmp_path):
+    from test_single_loop_agent import say
+    app, owner, base, model_id, table = inference_project(csv_env, tmp_path, 'classification')
+    before = base._read(owner)
+    model = ScriptedModel(tool('experiments.explain_result', dict(experiment_id=model_id, topic='result')),
+                          tool('experiments.tables_list', {}),
+                          tool('experiments.inference_inspect', dict(source_ref=table)),
+                          say('已核对输入，未执行预测。'))
+    events = run(app, owner, '查看刚才训练的模型效果，再看看哪些数据可以用来预测，先不要执行。', model)
+    assert steps(events) == ['experiments.explain_result', 'experiments.tables_list', 'experiments.inference_inspect']
+    facts = json.loads(step(events, 'experiments.explain_result')['facts_json'])
+    assert facts['experiment_id'] == model_id and facts['task_type'] == 'classification'
+    assert {'accuracy', 'macro_f1'} <= facts['metrics']['test'].keys()
+    assert facts['metrics']['test']['csv_group_kind'] == 'source'
+    assert step(events, 'experiments.inference_inspect')['source_ref'] == table
+    wire = json.loads(model.requests[-1][0][-1]['content'])
+    assert wire['source_ref'] == table and wire['csv_column_count'] == 98
+    assert 'csv_columns_json' not in wire
+    assert table in step(events, 'experiments.tables_list')['tables_json']
+    assert base._read(owner) == before and base.inference.read(owner) is None
+    assert not base.inference.service.has_active(owner)
+    from backend.database import connect_database
+    with connect_database(base.database) as db:
+        assert not db.execute('SELECT 1 FROM experiment_inference_task WHERE session_id=?', (owner,)).fetchone()
+        assert db.execute('SELECT count(*) FROM experiment_task WHERE session_id=?', (owner,)).fetchone()[0] == 1

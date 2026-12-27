@@ -69,7 +69,15 @@ export type PendingPlan = PlanEventData;
 export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean };
 export const initialChat: ChatState = { entries: [], pending: null, busy: false, executing: false, error: null };
 const TOOL_PHASES:Record<string,string> = {
-  'experiments.inference_inspect':'正在核验推理输入',
+  'tools.enable_kit':'正在展开工具目录', 'tasks.observe':'正在查询任务状态',
+  'workspace.current':'正在核对项目数据', 'experiments.tables_list':'正在查询项目光谱表',
+  'experiments.draft_get':'正在读取训练方案', 'experiments.csv_training_prepare':'正在从光谱表建立训练方案',
+  'experiments.workspace_training_prepare':'正在从已保存标注建立训练方案',
+  'experiments.draft_update':'正在保存训练参数', 'experiments.inspect':'正在预检训练方案',
+  'experiments.request_run':'正在核对运行条件', 'experiments.study_prepare':'正在预览寻优方案',
+  'experiments.history_list':'正在查询实验记录', 'experiments.explain_result':'正在读取归档指标',
+  'experiments.inference_inspect':'正在核验推理输入', 'experiments.inference_update':'正在保存推理方案',
+  'preprocess.preview':'正在试算预处理方案', 'preprocess.operators':'正在查询算子参数',
   'datasets.list':'正在读取数据目录', 'datasets.resolve':'正在核对数据范围',
   'datasets.describe':'正在读取数据概况', 'preprocess.recipes':'正在读取预处理配方',
   'preprocess.recipe_ensure':'正在准备预处理配方', 'preprocess.run':'正在预处理数据',

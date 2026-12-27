@@ -209,6 +209,10 @@ def _semantics(adapter, op, variant):
         detail += '；run 分块使用 sum/squares 计算 sqrt(max(E[x²]-E[x]²,0)) 并对精确常数列置零；不替换为纯矩阵 std 算法'
     if adapter.startswith('spectral_tables.') and op == 'savgol':
         detail = 'scipy savgol_filter，显式 delta_nm；表格入口仅核对原表波长等间隔和 isclose(delta_nm,首间隔)，未实施实验方案的逐步轴/顺序校验；PCA 后不会自动恢复物理波长意义'
+    if op in ('sg_derivative', 'savgol'):
+        detail += '。等距轴上，一阶导消除常量偏移，线性漂移变为常量。二阶导可消除理想线性基线（阶数充分，边缘受延拓方式影响）。'
+    if op == 'snv':
+        detail += '。逐条光谱校正偏移和尺度差异，不能保证去除波长相关漂移。'
     if adapter == 'experiments.pipeline' and op == 'band_select':
         detail += '；explicit：固定选择 2–256 个物理波长，按最近通道匹配，默认容差 1 nm，禁止重复映射'
     if adapter == 'spectral_tables.modeling' and op == 'band_select':

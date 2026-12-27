@@ -30,9 +30,9 @@ KIT_HELP = {
     'admin': '数据源、导入、删除预览与设置查询',
 }
 GROUP_HELP = {
-    'inputs': '检查输入、数据分布与类间差异体检、导入或划分 CSV、切分 NPZ/MAT、从表或工作台标注建草稿',
+    'inputs': '数据体检、CSV 导入划分、NPZ/MAT 切分、表或标注建稿',
     'workspace': '工作台图片划分、映射审计、参数查询、组合预检和候选续改',
-    'draft': '已有训练方案读改恢复、算子、模型参数、波段复用，新建用 inputs',
+    'draft': '方案读改恢复、算子、模型参数、波段复用',
     'sampling': '提取轻数据、外部原图与标注配对、按实物分组划分、从配对建方案',
     'study': '查寻优结果和排名、调整搜索范围、复用方案或采用指定候选',
 }
@@ -68,7 +68,7 @@ def compact_schema(node):
         return node
     result = {}
     for key, value in node.items():
-        if key == 'title' or key == 'default' and value is None:
+        if key in ('title', 'examples') or key == 'default' and value is None:
             continue
         if key == 'properties':
             result[key] = {field: compact_schema(sub) for field, sub in value.items()}
@@ -78,13 +78,18 @@ def compact_schema(node):
             result[key] = value
     # A literal already specifies its type. Keep enum values, including
     # nullable choices, rather than repeating anyOf wrappers per field.
-    if 'const' in result and isinstance(result['const'], str) and result.get('type') == 'string':
+    if result.get('type') == 'string' and (isinstance(result.get('const'), str)
+            or result.get('enum') and all(isinstance(v, str) for v in result['enum'])):
         result.pop('type')
     # JSON Schema type arrays preserve explicit null as well as omission.
     options = result.get('anyOf', [])
+    if options and all(set(option) == {'type'} and isinstance(option['type'], str) for option in options):
+        if 'type' not in result:
+            result['type'] = [option['type'] for option in result.pop('anyOf')]
+        return result
     if len(options) == 2 and options[1] == {'type': 'null'}:
         first = options[0]
-        if (set(first) == {'enum', 'type'} and first['type'] == 'string'
+        if (set(first) == {'enum'}
                 and all(isinstance(v, str) for v in first['enum'])
                 and not result.keys() & {'enum', 'type'}):
             result.pop('anyOf')
@@ -292,7 +297,14 @@ class ToolOffer:
                             concise(value, depth + int(key == 'properties'))
                 concise(schema)
                 if name == 'preprocess.operators':
-                    fn = dict(fn, description='分类与回归用 experiments.pipeline，工作台用 preprocess.image_run。查询算子和参数约束。')
+                    description = '分类与回归用 experiments.pipeline，工作台用 preprocess.image_run。查询算子和参数约束。'
+                    if 'preprocess_recipe' not in self.kits and 'draft' not in self.groups:
+                        # The catalogue needs only adapter/op/version. Advanced
+                        # validation inputs remain available through discovery.
+                        schema['properties'].pop('params', None)
+                        schema['properties'].pop('context', None)
+                        description += '校验 params/context 展开 preprocess_recipe。'
+                    fn = dict(fn, description=description)
                 elif name == 'preprocess.preview':
                     fn = dict(fn, description='在当前数据源试算预处理效果，不写入训练方案。')
             tool = {**tool, 'function': {**fn, 'parameters': schema}}

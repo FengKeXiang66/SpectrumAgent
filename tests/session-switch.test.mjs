@@ -16,6 +16,16 @@ test('running chats detach from the view without stopping or unlocking another r
     };
     const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
       created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
+    await t.test('live tool progress follows each operation without creating result cards', async()=>{
+      const {reduceChat,initialChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
+      let state=reduceChat(initialChat,{type:'send',content:'配置后预检'});
+      for(const [tool,label] of [['experiments.tables_list','查询'],['experiments.draft_update','保存'],
+          ['preprocess.preview','试算'],['experiments.inspect','预检']]){
+        state=reduceChat(state,{type:'events',streaming:true,events:[{event:'progress',data:{phase:'tool',tool}}]});
+        assert.ok(state.executing && state.phase.includes(label));
+        assert.equal(state.entries.length,1);
+      }
+    });
     await t.test('ordinary replies leave earlier approval cards in place until session readback',async()=>{
       const {reduceChat,initialChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
       const {default:MessageInput}=await server.ssrLoadModule('/src/components/assistant/MessageInput.tsx');

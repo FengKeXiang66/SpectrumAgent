@@ -12,6 +12,9 @@ from .experiment_arguments import IMAGE_PREVIEW
 from .session_summary import draft_status, workflow_facts, workflow_state
 
 
+ROW_HOLDOUT = '按行留出，未验证跨独立样品、来源或批次的泛化。'
+
+
 def source_path_key(path):
     windows = PureWindowsPath(path)
     return windows if windows.is_absolute() else path
@@ -46,12 +49,12 @@ def _pick(data, *keys):
     return {key: data[key] for key in keys if key in data}
 
 
-def _numbered(rows, requested, more):
+def _numbered(rows, requested, more, *, limit=64):
     # Never slice and re-enumerate. Include explicit references outside the first page.
-    shown = [row for i, row in enumerate(rows) if i < 64 or row['number'] in requested]
+    shown = [row for i, row in enumerate(rows) if i < limit or row['number'] in requested]
     meta = dict(total=len(rows), shown=len(shown), truncated=len(shown) < len(rows))
     if meta['truncated']:
-        meta.update(first_items=64, additional_numbers=[r['number'] for r in shown[64:]], more=more)
+        meta.update(first_items=limit, additional_numbers=[r['number'] for r in shown[limit:]], more=more)
     return shown, meta
 
 
@@ -223,6 +226,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
             return {labels.get(name, '观测'): count for name, count in values.items()}
         # Holdout membership and provenance stay local, including compressed masks.
         csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256','test_table_id')}
+        if csv.get('group_kind') == 'row' and (csv.get('split_counts') or {}).get('test'):
+            summary['evaluation_scope'] = ROW_HOLDOUT
         summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
             'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
         if compact:
@@ -231,7 +236,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
                 selection['group_count'] = len(selection.pop('groups'))
             else:
                 selection['groups'], selection['group_page'] = _numbered(
-                    selection['groups'], requested, '查看项目表划分清单或指定原组号核对。')
+                    selection['groups'], requested, '查看项目表划分清单或指定原组号核对。', limit=12)
     from spectrumagent.experiments.conversation import draft_wavelengths
     waves = draft_wavelengths(document)
     if waves is not None and len(waves):

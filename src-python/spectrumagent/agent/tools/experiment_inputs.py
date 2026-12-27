@@ -78,12 +78,18 @@ def archived_result_facts(result):
             metrics[role] = {k:score[k] for k in ('n','r2','rmse','mae','bias','rpd','purpose') if k in score}
             continue
         labels = score['confusion_labels']
-        metrics[role] = {key: score[key] for key in ('n', 'correct', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')
+        metrics[role] = {key: score[key] for key in ('n', 'correct', 'accuracy', 'macro_f1', 'kappa', 'evaluation_unit', 'purpose')
                          if key in score}
         metrics[role]['confusion'] = {'labels': labels, 'rows': [
             {'true_label': label, 'counts': row} for label, row in zip(labels, score['confusion'])]}
     config = result['config']
     model = config['model']
+    # Do not infer independence from a high score or from filenames.
+    if 'test' in metrics and (group := (config.get('train') or {}).get('csv_group_kind')):
+        metrics['test']['csv_group_kind'] = group
+        if group == 'row':
+            from ..experiment_context import ROW_HOLDOUT
+            metrics['test']['evaluation_scope'] = ROW_HOLDOUT
     return {'experiment_id': result['experiment_id'], 'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': config['classes'],
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
             'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
