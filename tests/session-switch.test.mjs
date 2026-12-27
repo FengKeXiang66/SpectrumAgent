@@ -61,6 +61,117 @@ test('running chats detach from the view without stopping or unlocking another r
         assert.equal(created,stage&&stage!=='empty'?1:0,stage);
       }
     });
+    await t.test('CSV creation follows the selected project and protects the original draft', async()=>{
+      const action={kind:'csv_start_training',table_id:'same-table'};
+      const replacement={...action,revision:2,test_table_id:'external'};
+      const draft={training_draft:{active:true,revision:2,run_status:'idle'},study:{preview_pending:true}};
+      async function setup(workflow=draft, initial='A'){
+        let session;
+        const created=[],sent=[];
+        agent.selectProject=async()=>({});
+        agent.listSessions=async()=>({sessions:initial?[detail(initial)]:[],next_cursor:null});
+        agent.createSession=async body=>{created.push(body);return detail('B');};
+        agent.activateSession=async id=>({session_id:id});
+        agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+        agent.getSession=async id=>({...detail(id),workflow_state:id==='A'?workflow:{}});
+        agent.sendMessage=async(id,{ui_action})=>{sent.push([id,ui_action]);return {events:[]};};
+        function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+        renderToStaticMarkup(createElement(Probe));
+        await session.changeProject('p');
+        return {session,created,sent,send:(ui_action=action)=>session.request({ui_action})};
+      }
+      const {session,created,sent,send}=await setup();
+      const files=[{path:'keep.csv',directory:false}];
+      session.editComposer('unfinished');
+      session.replaceAttachments(files);
+      await Promise.all([send(),send()]);
+      assert.deepEqual(sent,[['B',action]]);
+      assert.deepEqual(created.map(c=>c.project_id),['p']);
+      assert.deepEqual(session.attachmentsRef.current,[]);
+      await session.switchSession('A');
+      assert.deepEqual(session.attachmentsRef.current,files);
+      const profile={kind:'data_profile_run',source_kind:'project_csv',table_id:'other'};
+      await send(profile);
+      await send(replacement);
+      assert.deepEqual(sent.slice(1),[['A',profile],['A',replacement]]);
+      assert.equal(created.length,1);
+      for(const initial of ['A',null]){
+        const first=await setup({},initial);
+        await first.send();
+        assert.deepEqual(first.sent,[[initial??'B',action]]);
+        assert.equal(first.created.length,initial?0:1);
+      }
+      const closed=await setup({training_draft:{active:false,run_status:'idle'}});
+      await closed.send();
+      assert.deepEqual(closed.sent,[['B',action]]);
+      const archived=await setup({stage:'experiment_archived',latest_experiment_id:'history'});
+      await archived.send();
+      assert.deepEqual(archived.sent,[['A',action]]);
+      for(const fail of ['create','activate','missing','project','busy','occupied','wrong-id','boot','history']){
+        const probe=await setup();
+        if(fail==='create')agent.createSession=async()=>{throw Error('offline');};
+        if(fail==='activate')agent.activateSession=async()=>{throw Error('offline');};
+        if(fail==='missing')agent.activateSession=async id=>{
+          if(id==='B')throw {error:'SESSION_NOT_FOUND'};
+          return {session_id:id};
+        };
+        if(fail==='wrong-id')agent.createSession=async()=>detail('A');
+        if(fail==='boot')agent.getSession=async id=>({...detail(id),boot_id:'old'});
+        if(fail==='history')agent.getHistory=async()=>({session_id:'A',events:[]});
+        if(fail==='project')agent.getSession=async id=>({...detail(id),project_id:'other'});
+        if(fail==='busy')agent.getSession=async id=>({...detail(id),request:{status:'running'}});
+        if(fail==='occupied')agent.getSession=async id=>({...detail(id),workflow_state:draft});
+        await probe.send();
+        assert.deepEqual(probe.sent,[],fail);
+      }
+      const retry=await setup();
+      const keys=[];
+      agent.createSession=async ({request_id})=>{
+        keys.push(request_id);
+        if(keys.length===1)throw Error('response lost');
+        return detail('B');
+      };
+      await retry.send();
+      await retry.send();
+      assert.ok(keys[0] && keys[0]===keys[1]);
+      assert.deepEqual(retry.sent,[['B',action]]);
+      const failed=await setup();
+      agent.activateSession=async id=>({session_id:'wrong'});
+      await failed.send();
+      assert.deepEqual(failed.sent,[]);
+      agent.activateSession=async id=>({session_id:id});
+      await failed.session.switchSession('A');
+      await failed.send();
+      assert.equal(failed.created[0].request_id,failed.created[1].request_id);
+      assert.deepEqual(failed.sent,[['B',action]]);
+      const stale=await setup({});
+      agent.getSession=async id=>({...detail(id),workflow_state:draft});
+      await stale.send();
+      assert.deepEqual(stale.sent,[]);
+      const approval=await setup();
+      agent.getSession=async id=>({...detail(id),pending:{plan_id:'approval'},workflow_state:draft});
+      await approval.session.refreshSession();
+      await approval.send();
+      assert.deepEqual([approval.created,approval.sent],[[],[]]);
+      const locked=await setup();
+      agent.getSession=async id=>({...detail(id),workflow_state:draft,workflow_actions:{objects:[
+        {domain:'training',kind:'entry',reference:'csv',actions:[{action:'prepare',phase:'blocked'}]}]}});
+      await locked.session.refreshSession();
+      await locked.send();
+      assert.deepEqual([locked.created,locked.sent],[[],[]]);
+      const late=await setup();
+      const oldClick=late.session.sendAction;
+      let release;
+      agent.createSession=()=>new Promise(resolve=>{release=resolve;});
+      const switching=late.send();
+      assert.equal(await late.session.changeProject('q'),false);
+      release(detail('B'));
+      await switching;
+      agent.listSessions=async()=>({sessions:[],next_cursor:null});
+      await late.session.changeProject('q');
+      await oldClick(action);
+      assert.deepEqual(late.sent,[['B',action]]);
+    });
     await t.test('selecting a table without a chat uses one global session and preserves pending attachments', async()=>{
       let session;
       const requests=[],created=[];

@@ -81,7 +81,8 @@ export type UiAction =
   | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'data_profile_run'; source_kind: 'project_csv'; table_id?: string }
   | { kind: 'data_profile_run'; source_kind: 'workspace_annotations'|'active_draft'; table_id?: never }
-  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: number }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: never }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id: string; revision: number }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
 
 export type SendAction = (action: UiAction) => void | Promise<void>;
@@ -89,6 +90,8 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'csv_start_training': return action.revision===undefined
+      ? '新建训练方案 · '+action.table_id.slice(0,8) : '更换测试表 · '+action.test_table_id.slice(0,8);
     case 'band_validation_start': return '开始开发验证';
     case 'band_trial_select': return '基于波段方案 '+action.letter+' 调整';
     case 'band_trial_apply': return '应用波段方案 '+action.letter+' 到当前草稿';
@@ -142,7 +145,7 @@ export function actionLabel(action: UiAction): string {
       experiment_cancel:'关闭训练方案',experiment_resume:'回到训练方案编辑',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
-      data_profile_run:'查看数据分布与类间差异',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',
+      data_profile_run:'查看数据分布',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',inference_from_csv:'用已归档模型预测此表',
     }[action.kind];
   }
 }

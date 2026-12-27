@@ -56,6 +56,18 @@ def send(app, owner, model=None, **kwargs):
     return list(machine_for(app, owner, model or ScriptedModel()).message(**kwargs))
 
 
+def test_project_csv_profile_identifies_regression_table_and_unit(csv_env, tmp_path):
+    app, _, caller = csv_env
+    table = publish(csv_env, tmp_path, kind='regression', group='source', target_unit='%')
+    service = data_service(app)
+    result = service.run(caller.session_id, 'project_csv', table)
+    report = service.summary(caller.session_id, result['profile_id'])
+    assert report['source_table_id'] == table and '%' in report['source_note']
+    assert report['target_distribution']['n'] == 48 and not report['classes']
+    html = service.export_report(caller.session_id, result['profile_id']).decode('utf-8')
+    assert '连续目标单位 %' in html and '每类上限' not in html and '各类均值' not in html
+
+
 def test_multiclass_project_csv_matches_distances_and_bands(csv_env, tmp_path):
     app, worker, caller = csv_env
     service = data_service(app)

@@ -394,13 +394,17 @@ LABELS = {
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
-    'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布与类间差异',
-    'csv_import_confirm': '确认导入 CSV', 'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
+    'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布',
+    'csv_import_confirm': '确认导入 CSV', 'inference_from_csv': '用已归档模型预测此表',
 }
 
 
 def label(action):
     kind = action['kind']
+    if kind == 'csv_start_training':
+        if action.get('revision') is not None:
+            return '更换测试表 · ' + action['test_table_id'][:8]
+        return '新建训练方案 · ' + action['table_id'][:8]
     if kind == 'task_stop_confirm':
         return '确认停止后台任务'
     if kind == 'task_reconcile_confirm':
@@ -493,7 +497,7 @@ def run_data_profile(machine, content, action):
             answer = '数据体检已完成，请查看分布、质量与差异分析。'
             event, payload = 'done', {'content':answer, 'step_count':1}
         else:
-            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布与类间差异」。'
+            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布」。'
             event, payload = 'clarify', {'question':answer, 'step_count':0}
         machine.store.save_answer(row['id'], answer)
         machine.store.round_status(row['id'], 'done')

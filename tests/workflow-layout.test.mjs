@@ -113,9 +113,10 @@ test('CSV preview keeps statistics and row identifiers readable',async()=>{
     const source='486a7698-0090-4a6c-b8a1-30153ce87251';
     const rowId='1f3a7a5b-b21d-4488-be65-31900a973127';
     const missing={rows_with_missing:0,all_missing_columns:[],infinity_count:0,missing_per_column:Array(200).fill(0)};
-    const data={metadata:{missing,csv:{feature_columns:['1120 nm']}},preview:[{
+    const data={metadata:{missing,targets:{kind:'regression',unit:'%'},rows:{sample_ids:['01','01',null],source_ids:['a','a','b']},csv:{feature_columns:['1120 nm']}},preview:[{
       info:{row_id:rowId,region_id:'ROI-1',source_id:source,y:'PE'},features:['0.123']}]};
     const preview=renderToStaticMarkup(h(CsvDatasetPreview,{data,sourceNames:new Map([[source,'PE_01']])}));
+    assert.match(preview,/连续目标回归 · % · 1 个不同样品编号 · 2 个来源/);
     assert.match(preview,/<p>缺失与异常统计：无缺失值（0 行缺失，0 列全缺失）<\/p>/);
     assert.match(preview,/<details class="csv-missing-detail"><summary>查看原始缺失统计明细<\/summary><pre>.*0,\s+0,\s+0,/s);
     assert.match(preview,/<th>来源<\/th><th>目标（y）<\/th><th>区域<\/th><th>1120 nm<\/th>/);

@@ -1,4 +1,4 @@
-export type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
+export type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number;unit?:string|null;classes?:Record<string,string>};rows:{sample_ids?:Array<string|null>;source_ids?:string[];sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
  preview:{info:Record<string,string|number|null>;features:string[]}[]};
 export function csvMissingSummary(missing:unknown):string {
  if(!missing||typeof missing!=='object')return '缺失与异常统计：待核对。';
@@ -13,6 +13,8 @@ export function csvMissingSummary(missing:unknown):string {
 const primaryColumns=[['source_id','来源'],['y','目标（y）'],['region_id','区域']] as const;
 const otherColumns=[['row_id','观测'],['sample_id','样品'],['batch_id','批次'],['group_id','分组'],['row','行'],['col','列']] as const;
 export function CsvDatasetPreview({data,sourceNames}:{data:DatasetView;sourceNames:ReadonlyMap<string,string>}){
+ const {targets,rows}=data.metadata;
+ const distinct=(ids:Array<string|null>)=>new Set(ids.filter(Boolean)).size;
  function cell(info:DatasetView['preview'][number]['info'],key:string){
   const value=info[key];
   const identifier=typeof value==='string'&&(key==='source_id'||key==='row_id');
@@ -20,6 +22,11 @@ export function CsvDatasetPreview({data,sourceNames}:{data:DatasetView;sourceNam
   return <td key={key} title={identifier?value:undefined}>{shown??'未知／空'}</td>;
  }
  return <>
+  <p>{targets?.kind==='regression'?'连续目标回归'+(targets.unit?' · '+targets.unit:'')
+    :targets?.kind==='classification'?'分类 · '+Object.values(targets.classes??{}).join('、')
+    :targets?.kind==='none'?'无目标值':'目标类型未记录'}
+   {rows?.sample_ids&&' · '+distinct(rows.sample_ids)+' 个不同样品编号'}
+   {rows?.source_ids&&' · '+distinct(rows.source_ids)+' 个来源'}</p>
   <p>{csvMissingSummary(data.metadata.missing)}</p>
   <details className="csv-missing-detail"><summary>查看原始缺失统计明细</summary><pre>{JSON.stringify(data.metadata.missing,null,2)}</pre></details>
   <div className="spectral-preview"><table><caption>实际重读前 {data.preview.length} 条观测（保留数值字符串）</caption>

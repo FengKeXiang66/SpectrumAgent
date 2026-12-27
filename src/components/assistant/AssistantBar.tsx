@@ -2,7 +2,7 @@ import { manualRequest } from './chat-annotation';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
 import { extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
@@ -146,7 +146,7 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
       {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
       {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
         onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
-        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布与类间差异'}</button>}
+        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
       {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
         onClick={()=>send({kind:'study_auto_start',revision,folds})}>
         <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
@@ -353,7 +353,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const view=session.active?.workflow_actions;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget} tabIndex={-1}>
-      <SamplingCard owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+      <SamplingCard canTrain={canPrepareCsv(view)} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),'confirm')} send={sendAction}/>
     </div>

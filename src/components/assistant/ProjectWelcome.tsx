@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react';
 import useProjectResults from '../project-results/useProjectResults';
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import {statusNames,type ProjectResultPage,type ResultRef} from '../project-results/api';
 import {readImageSummaries,trainingImages,savedAnnotation} from './TrainingSelection';
 import {spectralTables,type SpectralTable} from './spectral-table-api';
@@ -66,6 +66,7 @@ export function nextStep(props:Props, inventory:Inventory, page:ProjectResultPag
   if(trainable&&!recent.length)return step('配置训练方案',onSelectTraining,'已保存 '+saved+' 张');
   if(recent.length===1){
     const [table]=recent;
+    if(table.has_target&&!canPrepareCsv(session.active?.workflow_actions))return step('查看项目光谱表',onTables);
     if(table.storage_kind==='csv_v3')return table.has_target
       ?step('用此表配置训练',()=>void session.sendAction({kind:'csv_start_training',table_id:table.id}),table.name)
       :step('用此表预测',()=>void session.sendAction({kind:'inference_from_csv',table_id:table.id}),table.name+' · 无目标值');

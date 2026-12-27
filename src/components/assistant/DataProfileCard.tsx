@@ -6,8 +6,8 @@ import {requestError} from './sse';
 
 const metricLabels = {sam_deg:'光谱角 SAM (°)',cosine:'余弦距离',euclidean:'欧氏距离'} as const;
 const metrics = Object.keys(metricLabels) as DataProfileMetric[];
-const plotLabels = {'mean_curves.png':'各类均值光谱与标准差','band_separability.png':'逐波段可分性（ANOVA F）',
-  'processed_mean_curves.png':'预处理后各类均值光谱与标准差','processed_band_separability.png':'预处理后逐波段／分量可分性（ANOVA F）'} as const;
+const plotLabels = {'mean_curves.png':'均值光谱与标准差','band_separability.png':'逐波段可分性（ANOVA F）',
+  'processed_mean_curves.png':'预处理后均值光谱与标准差','processed_band_separability.png':'预处理后逐波段／分量可分性（ANOVA F）'} as const;
 const views = {compare:'前后对比',raw:'原始输入',processed:'预处理后'} as const;
 type ProfileView = keyof typeof views;
 const sources = {project_csv:'项目 CSV',workspace_annotations:'已保存 ENVI 标注',active_draft:'当前草稿训练侧'} as const;
@@ -82,7 +82,7 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
   if (available.length && !available.includes(metric)) metric=available[0];
   const stat = stage.distances[metric];
   return <>
-    <p><strong>{profile.source_name}</strong> · {sources[profile.source_kind]}</p>
+    <p><strong>{profile.source_name}</strong> · {sources[profile.source_kind]}{profile.source_table_id&&' · '+profile.source_table_id.slice(0,8)}</p>
     <p>{profile.source_note}</p>
     {comparison?.available&&<>
       <p><strong>{comparison.pipeline_label}</strong> · {comparison.training_only_note}</p>
@@ -98,7 +98,9 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
     {!processed&&<p>{profile.sg_ready ? '波长等距，可继续核对 SG 窗口等参数。'
       : range && profile.equidistant===false ? '波长非等距，须先对齐等距网格再做 SG。' : '波长轴或波段数暂不满足直接做 SG 的条件。'}</p>}
     <p className="profile-note">{profile.notice}。</p>
-    {profile.cap_per_class&&<p className="profile-note">每类上限 {profile.cap_per_class.toLocaleString()} 条 · {profile.sampled
+    {profile.target_distribution
+      ? profile.sampled&&<p className="profile-note">整体光谱曲线抽样 {profile.cap_per_class.toLocaleString()} 条 · 随机种子 {profile.seed}</p>
+      : profile.cap_per_class&&<p className="profile-note">每类上限 {profile.cap_per_class.toLocaleString()} 条 · {profile.sampled
       ? '距离、曲线与 F 值按类无放回抽样，随机种子 '+profile.seed : '未超上限，使用全部有效观测'}。</p>}
     {profile.imbalanced&&<p className="draft-unapplied">样本分布不平衡，最多类约为最少类的 {number(profile.imbalance_ratio)} 倍。</p>}
     <p>含 NaN {quality.nan_rows} 行 · 含 Inf {quality.inf_rows} 行 · 零方差 {quality.zero_variance_rows} 行

@@ -116,8 +116,12 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.equal(validSpec({...spec,...bad}),false);
   }
   const result=view('region_cluster',{status:'succeeded',table_id:'table',shape:[8,200]});
-  for(const label of ['8 条光谱 × 200 波段','下载通用 CSV（波长表头）','下载标准 NPZ','用此表新建训练方案','查看数据分布与类间差异'])assert.ok(result.includes(label));
+  for(const label of ['8 条光谱 × 200 波段','下载通用 CSV（波长表头）','下载标准 NPZ','用此表新建训练方案','查看数据分布'])assert.ok(result.includes(label));
   assert.doesNotMatch(result,/确认执行采样/);
+  const regressionResult=view('region_mean',{spec:{...spec,method:'region_mean',target_kind:'regression'},
+    status:'succeeded',table_id:'abcd1234-5678',shape:[4,6],target_unit:'%'});
+  assert.match(regressionResult,/4 条光谱 × 6 波段.*abcd1234.*连续目标回归 · %.*查看数据分布/s);
+  assert.doesNotMatch(regressionResult,/类间差异|分类/);
   const {default:Tables}=await server.ssrLoadModule(root+'SpectralTablesPanel.tsx');
   const session={enabled:true,state:{entries:[]}};
   const tables=render(h(Tables,{session,onSampling:assert.fail}));

@@ -15,7 +15,7 @@ export default function ClassificationPreprocessingFields({ steps, onChange, dis
   const numeric = (index: number, key: string, title: string) => <label key={key}>{title}
     <input type="number" step="any" value={steps[index][key] ?? ''} onChange={event =>
       update(index, key, event.target.value === '' ? null : Number(event.target.value))} /></label>;
-  return <fieldset disabled={disabled}><legend>分类预处理步骤</legend>
+  return <fieldset disabled={disabled}><legend>训练预处理步骤</legend>
     <p>参数写入训练方案；需要学习的参数仅在训练折内拟合，再应用于验证和测试数据。</p>
     <label>算子<select value={op} onChange={event => setOp(event.target.value)}>
       {operators.map(value => <option key={value}>{value}</option>)}</select></label>

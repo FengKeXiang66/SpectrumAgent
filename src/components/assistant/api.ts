@@ -156,6 +156,7 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  source_table_id?:string;
   target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;
   profile_id:string;
@@ -310,7 +311,7 @@ export type SessionListPage = { sessions: SessionSummary[]; next_cursor: string 
 export type HistoryEvent = { seq: number; request_id: string | null; kind: AgentEvent['event'] | 'user' | 'decision';
   payload: Record<string, unknown>; origin: string };
 export type HistoryPage = { session_id: string; events: HistoryEvent[]; watermark: number; has_more: boolean; next_before: number | null; next_after: number | null };
-export type Session = { id: string; title: string; skill_version_id: string; created_at: string;
+export type Session = { id: string; project_id?: string; title: string; skill_version_id: string; created_at: string;
   skill_name: string; skill_version_no: number; runtime: RuntimeInfo };
 export type RuntimeInfo = { skill_name: string | null; skill_version_id: string | null; skill_version_no: number | null;
   assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string};

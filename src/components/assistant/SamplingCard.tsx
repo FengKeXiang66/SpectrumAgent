@@ -227,7 +227,8 @@ export async function saveSamplingTable(name:string,tableId:string,filename:stri
   return csv?'已保存通用 CSV。':'已保存标准 NPZ。';
 }
 
-export default function SamplingCard({card,owner='',disabled,act,send,onHide,actError,onViewer}:{
+export default function SamplingCard({card,canTrain=true,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
+  canTrain?:boolean;newChat?:boolean;
   owner?:string;onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const {review_token}=card;
   const [form,setForm]=useState<Form>(()=>{
@@ -336,15 +337,15 @@ export default function SamplingCard({card,owner='',disabled,act,send,onHide,act
     {card.error&&<p role="alert">{card.error}</p>}
     {card.status==='succeeded'&&table_id&&card.shape&&<>
       <strong>{card.shape[0]} 条光谱 × {card.shape[1]} 波段</strong>
-      <p>光谱行数不代表独立实物数。项目表编号 {table_id}</p>
-      <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {regression?'连续目标回归'+(card.target_unit??''):Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
+      <p>光谱行数不代表独立实物数。项目表编号 <span title={table_id}>{table_id.slice(0,8)}</span></p>
+      <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {regression?'连续目标回归'+(card.target_unit?' · '+card.target_unit:''):'分类 · '+Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       <div className="work-actions">
         {onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看提取数据</button>}
         <button onClick={()=>void download('readable.csv')}>下载通用 CSV（波长表头）</button>
         <button onClick={()=>void download('data.npz')}>下载标准 NPZ</button>
-        <button disabled={disabled} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案</button>
-        <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
+        <button disabled={disabled||!canTrain} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案{newChat?'（新对话）':''}</button>
+        <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布</button>
       </div>
     </>}
     {actError&&<p role="alert">{actError}</p>}

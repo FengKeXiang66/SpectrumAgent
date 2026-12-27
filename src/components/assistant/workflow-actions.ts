@@ -23,3 +23,7 @@ export function showInteraction(row: WorkflowObject | undefined, name: string) {
 export function liveTask(row: WorkflowObject) {
   return row.kind === 'task' && ['registered','queued','running','cancel_requested'].includes(row.status ?? '');
 }
+
+export function canPrepareCsv(view?: WorkflowActions | null) {
+  return !view || showInteraction(objectFor(view,'training','entry',undefined,'csv'),'prepare');
+}

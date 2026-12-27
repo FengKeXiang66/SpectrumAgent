@@ -1728,13 +1728,14 @@ class ExperimentDialogue:
             groups = csv.get('split_group_counts') or {}
             def size(role):
                 return f"{sizes[role]} 行" + (f" · {groups[role]} 组" if role in groups else '')
-            summary.append(f"训练表：{csv['table_name']} · {size('train')}")
+            summary.append(f"训练表：{csv['table_name']} · {size('train')} · {csv['table_id'][:8]}")
             if 'test' in sizes:
                 method = {'external_table': '另一张表', 'specified_groups': '同表指定分组留出',
                           'class_tail': '同表按类尾部留出', 'stratified': '同表分层随机留出',
                           'random': '同表随机留出'}.get(csv.get('split_method'))
                 source = csv.get('test_table_name') or csv.get('test_table_id') or ''
-                summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test')))))
+                summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test'),
+                                                           (csv.get('test_table_id') or '')[:8]))))
             else:
                 summary.append('不设测试集' if document.get('test_usage') == 'none' else '测试待划分')
             from .csv_training import training_spectra

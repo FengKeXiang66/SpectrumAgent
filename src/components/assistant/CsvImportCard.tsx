@@ -116,7 +116,7 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
   </form>;
 }
 
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import type {WorkflowActions,WorkflowState} from './api';
 
 export default function CsvImportCard({ card, sessionId, canAct, send, view, current, onRefresh }: {
@@ -134,14 +134,14 @@ export default function CsvImportCard({ card, sessionId, canAct, send, view, cur
     const table_id = card.table_id;
     return <section className="draft-review csv-import-review" aria-label="CSV 已导入">
       <strong>CSV 已导入</strong>
-      <p>{card.row_count} 条观测 · {card.feature_count} 个特征</p>
+      <p>{card.row_count} 条观测 · {card.feature_count} 个特征 · {table_id.slice(0,8)}</p>
       <div className="work-actions">
         {card.has_target === true && <button className={next === 'training' ? 'draft-primary' : undefined}
-          disabled={!canAct||!!view&&!showInteraction(objectFor(view,'training','entry',undefined,'csv'),'prepare')} onClick={() => send({ kind: 'csv_start_training', table_id })}>用此 CSV 新建训练方案</button>}
+          disabled={!canAct||!canPrepareCsv(view)} onClick={() => send({ kind: 'csv_start_training', table_id })}>用此 CSV 新建训练方案</button>}
         <button className={next === 'inference' ? 'draft-primary' : undefined}
           disabled={!canAct||!!view&&!showInteraction(objectFor(view,'inference','entry',undefined,'archive'),'prepare')} onClick={() => send({ kind: 'inference_from_csv', table_id })}>用已归档模型预测此表</button>
         <button type="button" disabled={!canAct}
-          onClick={() => send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
+          onClick={() => send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布</button>
       </div>
     </section>;
   }

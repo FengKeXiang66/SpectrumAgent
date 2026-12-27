@@ -495,6 +495,61 @@ def test_table_choice_and_truth(csv_env, tmp_path, first):
             assert all(r['true_class']==result['classes'][str(truth[i])] for i,r in enumerate(rows))
 
 
+def test_csv_new_chat_disconnect_keeps_study_and_replays_once(csv_env, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments.csv_training import prepare_from_csv
+
+    app, worker, caller = csv_env
+    sessions = app.state.agent_sessions
+    base = app.state.agent_tools.experiment_dialogue
+    source = caller.session_id
+    sessions.activate(source)
+    table = publish(csv_env, tmp_path, kind='regression', target_unit='%', group='source')
+    prepare_from_csv(base, worker.paths, source, table, test_fraction=1/3)
+    _, preview = base.study.prepare_structured(source, str(uuid4()), dict(
+        folds=2, profiles=['raw'], normalizations=['none'], model_kinds=['plsr'],
+        components_min=1, components_max=2), structured=True)
+    original = base._read(source)
+    key = str(uuid4())
+    target = sessions.create(request_id=key, project_id=caller.project_id)['id']
+    assert sessions.create(request_id=key, project_id=caller.project_id)['id'] == target != source
+    sessions.activate(target)
+    body = dict(ui_action=dict(kind='csv_start_training', table_id=table))
+    model, rid = ScriptedModel(), str(uuid4())
+    events = stream(app, target, body, model, rid)
+    card = next(v['result_summary'] for k, v in events if k == 'step' and v['tool'] == 'experiments.draft_presentation')
+    events.close()
+    saved = base._read(target)
+    assert saved['revision'] == 1 and 'test' not in saved['document']
+    assert saved['document']['csv_selection']['table_id'] == table and table[:8] in card['draft_summary']
+    assert 'PLSR' in card['draft_summary'] and '%' in card['draft_summary']
+    list(stream(app, target, body, model, rid))
+    assert base._read(target) == saved and base._read(source) == original
+    with connect_database(base.database) as db:
+        assert base.study._active_preview(source, db)['id'] == preview['study_preview_id']
+        assert not base.confirmations(target, db) and not base.study._active_preview(target, db)
+    assert not model.requests and not base.tasks.latest(target) and not base.study.latest(target)
+
+
+def test_csv_button_cannot_use_a_table_from_another_project(csv_env, tmp_path):
+    from spectrumagent.projects import Projects
+
+    app, worker, caller = csv_env
+    table = publish(csv_env, tmp_path, group='source')
+    projects = Projects(worker.database)
+    other = projects.create('other')['id']
+    projects.select(other)
+    sessions = app.state.agent_sessions
+    owner = sessions.create(project_id=other)['id']
+    sessions.activate(owner)
+    model = ScriptedModel()
+    body = dict(ui_action=dict(kind='csv_start_training', table_id=table))
+    events = list(stream(app, owner, body, model, str(uuid4())))
+    base = app.state.agent_tools.experiment_dialogue
+    assert events[-1][0] in ('error','clarify') and not model.requests
+    assert not base._read(owner) and not base._read(caller.session_id)
+
+
 def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     from spectrumagent.experiments.csv_training import prepare_from_csv
     app, worker, caller = csv_env
@@ -503,7 +558,9 @@ def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     base = app.state.agent_tools.experiment_dialogue
     train = publish(csv_env, tmp_path, group='source', unit='um')
     test = publish(csv_env, tmp_path, group='source', seed=29, quantity='absorbance')
-    prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    revision = prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    base.update(owner, DraftUpdate(expected_revision=revision, preprocessing=[dict(op='snv')]))
     old = base._read(owner)
     view = base.presented(owner,str(uuid4()))
     assert all(word in str(view) for word in ('反射率','吸光度','不一致','更换测试表'))
@@ -517,6 +574,9 @@ def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     assert current['revision']==old['revision']+1, events[-1]
     assert current['document']['csv_selection']['test_table_id']==good
     assert current['document']['model']==old['document']['model']
+    assert current['document']['preprocessing']==old['document']['preprocessing']
+    assert current['document']['preprocessing'][0]['op']=='snv'
+    assert current['document']['csv_selection']['table_id']==train
     assert current['document']['train']['spectrum']['wavelength_unit']=='um'
     assert '不一致' not in step(events,'experiments.draft_presentation')['draft_summary']
     list(stream(app,owner,{'ui_action':action},ScriptedModel(),str(uuid4())))
