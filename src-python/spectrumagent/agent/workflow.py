@@ -7,7 +7,6 @@ from time import perf_counter_ns
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
 from . import context as memory, observations, route_trace, step_plan
-from .egress import DENY_TEXT
 from .llm import ABSOLUTE_FRAGMENT, _mask_drive_paths, validate_tool_response
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench

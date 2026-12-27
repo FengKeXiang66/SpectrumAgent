@@ -1,5 +1,29 @@
 # SpectrumAgent 对话重构进度
 
+## 第 25 轮后专项修复 · LaTeX 公式在思考链门禁与定稿清洗中的误伤
+
+针对第二十五轮及后续真实网关复测暴露的三项真实模型问题做定点修复，未改任何既有测试断言，未放宽凭据保护。
+
+### 根因与复测证据
+
+1. **思考链反斜杠导致下一轮工具调用被门禁拦截**：真实模型工具轮返回的 `reasoning_content` 若含 LaTeX 反斜杠（如 `\frac`、`\bar`、`\sigma`），下一轮回传前路径脱敏只处理 `assistant.content` 不处理 `reasoning_content`，随后 `llm.py` 的 `blocked(..., paths=True)` 命中 `DENY_TEXT` 中的反斜杠/斜杠规则，在发出 HTTP 前抛 `EGRESS_BLOCKED` 终止对话。方式 A 首次试跑 A 场景第 2 轮真实命中该错误（第 2 次 HTTP 未发出）。
+2. **定稿公式正文被整段抹除**：`workflow.py` 在生成最终答复时执行 `if DENY_TEXT.search(model_text): model_text = '[路径已隐藏]'`，`readable` 再将 `[路径已隐藏]` 移除并因空文本填入“本次回复包含内部状态，已隐藏”。因此只要模型的正常解释里含一个 LaTeX 反斜杠，整段答案被清空，而流式预览已放出前半段文字（第 25 轮 `live1` B1：`reply_delta` 89 字、`done` 为 29 字兜底句、`match=False`）。
+3. **只读未写却声称已修改**：方式 A 真实复测 F 场景（“回到分类训练方案，只保留 SNV”）中模型仅调用只读 `draft_get`，数据库修订保持 rev 1 未变，正文却声称“已更新 revision 1 → 2、预检通过”（后端 `task_result` 正确保持 `observed` 未出假卡）。
+
+### 改动
+
+- `egress.py`：`reasoning_content` 字段使用独立的 `reasoning` 检查模式，跳过裸反斜杠/斜杠的 `DENY_TEXT` 路径正则与反斜杠转义重解码；保留真实 API Key 包含检查、`_SECRET_TEXT`/`_has_secret` 凭据赋值扫描、`_MATRIX` 矩阵检查、JSON 递归与字段名检查。
+- `llm.py`：`_redact_assistant_paths` 对 assistant 的 `content` 和 `reasoning_content` 改用局部盘符绝对路径脱敏（`_mask_drive_paths`），不再把含公式的历史 assistant 消息或思考链整段替换掉；真实凭据检查原样执行。
+- `workflow.py`：删除最终正文 `DENY_TEXT` 命中即整段覆盖为 `[路径已隐藏]` 的逻辑，改为 `_mask_drive_paths` 局部盘符路径脱敏；`readable()` 原逻辑不动。
+- `workflow_messages.py`：`CORE_PROMPT` 增加“参数修改、修订号和预检结论只按写工具或预检回执陈述；只读或未调用修改工具时如实说明未改动，不得声称已更新或已通过预检”的通用纪律约束（非意图门控、非正则）。
+- 新增独立测试 `tests/test_reasoning_egress_and_formula.py`（4 项，修改前 4 项全红，其中主循环测试精确复现“本次回复包含内部状态，已隐藏”）。
+
+### 验证与对照
+
+- 流式与隐私定向组：`test_reasoning_egress_and_formula.py` + `test_reply_preview.py` + `test_reply_stream.py` + `test_agent_reasoning.py`（原断言未动）+ `test_streaming_plans.py` 共 **152 项通过**。
+- 外发/规划/单循环扩展组（`test_a01_egress.py`、`test_model_planning.py`、`test_single_loop_agent.py`、`test_csv_chat_destination.py`）：修改后 163 通过、10 失败。使用 `try/finally` 临时换回未修改基线 `b5488c0` 的上述 4 个源文件重跑相同用例，**同样 10 项全部失败（10 failed）**（如旧断言要求固定口令“确认修改训练草稿”、本地路由抛 `DataError` 等历史残留断言），证明本次改动 0 新增失败；日志见 `.runtime/round26-fix/orig10.log`。未顺手改写这批无关旧断言。
+- 证据（隔离合成库、方式 A 账本与本专项测试日志）在本机 `.runtime/` 下，不入库；未 push。
+
 ## 第二十五轮 · 流式工具调用、连续建模与隔离数据验证
 
 **25.0 基线与边界**　master 起点 `8d9d37e32eb968fb314898541bddf427d9e117bb`，本地 origin/master 为 `0b2cc3cf2c9ab6fdef9e5afbca525b66a0c27e1d`，领先 1，两个 diff 均为空。未跟踪的 `docs/end-to-end-ux-review.md` 原 SHA-256 为 `895d9a896387d2d818b2795d965dd766a12d5b26f53a1fe49bad31a030f42d8a`，未改动。证据根目录为本机 `.runtime/round25-dev/`，不入库。见 notes.md、baseline/git.txt、questions.json、baseline/main、after/main、failures.json。先用隔离项目、SQLite 和慢速回环 HTTP 网关采基线，再改源码。同一组九问通过 SessionHistory 显式开启 reply_stream，另测 FastAPI 的 delta-v1 请求头与原生通道。修正过脚手架的空草稿计数、带编号题面提取及预测审阅终态判定。原始失败日志保留。
