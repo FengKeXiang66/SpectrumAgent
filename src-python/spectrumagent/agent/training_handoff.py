@@ -1,4 +1,5 @@
 """Read saved workspace evidence, then (only with a live edit grant) enter configuration."""
+from collections import Counter
 from dataclasses import dataclass
 import json
 import re
@@ -73,31 +74,40 @@ class Assessment:
 
 def named_selection(db, project, *, class_names=None, folder_names=None):
     """Resolve names only against this project's registered images, never scan the filesystem."""
-    from pathlib import Path
-    from spectrumagent.annotation.folders import norm
+    from spectrumagent.annotation.folders import directory_identity, norm
     from .experiment_authorization import require
 
     names = class_names if class_names is not None else folder_names
-    wanted = {norm(name): set() for name in names}
+    def key(name):
+        value = norm(name)
+        return value if class_names is not None else value.replace('\\', '/')
+    wanted = {key(name): set() for name in names}
     require(bool(wanted) and '' not in wanted and len(wanted) == len(names), '请提供非空、不重复的类别或文件夹名称。')
+    ids = {}
     if class_names is not None:
         rows = db.execute("""SELECT d.id,l.name,l.id FROM dataset_registry d
             JOIN annotation_confirmation_state c ON c.cube_id=d.id
             JOIN annotation a ON a.version_id=c.annotation_version_id AND a.pixel_count>0
             JOIN label l ON l.id=a.label_id AND l.project_id=d.project_id AND l.deleted_at IS NULL AND l.is_background=0
             WHERE d.project_id=? ORDER BY d.rowid""", (project,))
+        for cube, name, identity in rows:
+            if norm(name) in wanted:
+                wanted[norm(name)].add(identity)
+                ids[cube] = None
     else:
+        from spectrumagent.storage.guard import for_database
+        sources = for_database(db.execute('PRAGMA database_list').fetchone()[2]).sources
         headers = db.execute("""SELECT id,json_extract(payload,'$.header_path') FROM dataset_registry
             WHERE project_id=? AND json_valid(payload) ORDER BY rowid""", (project,))
-        rows = ((cube, Path(header).parent.name, str(Path(header).parent)) for cube,header in headers if header)
-    ids = {}
-    for cube, name, identity in rows:
-        key = norm(name)
-        if key in wanted:
-            wanted[key].add(identity)
-            ids[cube] = None
+        for cube, header in headers:
+            if not isinstance(header, str) or not header:
+                continue
+            ref, display = directory_identity(project, header, sources)
+            for alias in {key(display), key(display.rsplit('/', 1)[-1]), norm(ref)} & wanted.keys():
+                wanted[alias].add(ref)
+                ids[cube] = None
     require(all(wanted.values()), '所选类别或文件夹未全部匹配当前项目，请核对名称或逐张选图。')
-    require(all(len(matches)==1 for matches in wanted.values()), '存在同名类别或文件夹，请使用图片编号明确范围。')
+    require(all(len(matches)==1 for matches in wanted.values()), '存在同名类别或文件夹，请使用选图界面的完整目录名或图片编号明确范围。')
     return list(ids)
 
 
@@ -151,7 +161,13 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         uncertain = len(ids)>1
     if len(set(ids))!=len(ids) or not set(ids)<=set(project_ids):
         raise DataError('SESSION_SCOPE_MISMATCH','原图片范围已变化，请重新指定本项目的数据。')
-    saved = set(confirmed_cube_ids(db,only=set(ids))) if not tools.work else set()
+    issues = {}
+    if not tools.work and (class_names is not None or folder_names is not None or selected is not None):
+        from spectrumagent.annotation.overview import training_rows
+        issues = {item['cube_id']: item['training_issue'] for item in training_rows(db, ids)}
+        saved = {cube for cube, issue in issues.items() if not issue}
+    else:
+        saved = set(confirmed_cube_ids(db,only=set(ids))) if not tools.work else set()
     rows = []
     labels = set()
     for cube in ids:
@@ -192,6 +208,10 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         return reply('要使用本次标注范围，还是当前导入批次？')
     if len(rows)!=len(ids):
         missing = set(ids)-{r[0] for r in rows}
+        if issues:
+            counts = Counter(issues.get(c) or '标注版本需核对' for c in ids if c in missing)
+            reasons = '、'.join(f'{reason} {count} 张' for reason, count in counts.items())
+            return reply(f'需排除 {len(missing)} 张（{reasons}）。未自动缩小范围，请核对后保存或在选图界面只选可用图片。')
         numbers = '、'.join(str(i) for i,c in enumerate(ids,1) if c in missing) if len(missing)<=8 else ''
         return reply(f'还有 {len(missing)} 张未保存、已变化或标注无效'+(f'（范围内第 {numbers} 张）' if numbers else '')+'，请先核对并保存这些图片。')
     if len(labels)<2:

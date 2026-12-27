@@ -204,9 +204,32 @@ def restore(document, sources):
                     development_only=saved.get('development_only', False), workspace_audit=saved['audit'])
 
 
+def check_profile_holdouts(db, cubes):
+    """Whole-workspace diagnostics cannot exclude held regions within an image."""
+    selected = set(cubes)
+    for raw, in db.execute("""SELECT d.document_json FROM experiment_dialogue d
+            JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?
+            AND json_type(d.document_json,'$.workspace_selection')='array'
+            AND (d.active=1 OR d.run_status IN ('running','succeeded') OR EXISTS (
+                SELECT 1 FROM study_task t WHERE t.session_id=d.session_id AND t.revision=d.revision
+                AND t.status IN ('queued','running')))""", (projects.current(db),)):
+        document = json.loads(raw)
+        refs = {r['roi_ref'] for r in document['workspace_selection'] if r['cube_id'] in selected}
+        if any(m['roi_ref'] in refs and (m.get('region_split') or {}).get('test_ids')
+               for m in (document.get('train') or {}).get('members', [])):
+            raise DataError('DATA_PROFILE_INPUT_INVALID',
+                            '全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。')
+        if (any(m['roi_ref'] in refs for m in (document.get('test') or {}).get('members', []))
+                or any(r['cube_id'] in selected for r in document.get('inference_reserve', []))):
+            raise DataError('DATA_PROFILE_INPUT_INVALID',
+                            '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。')
+
+
 def record_profile(database, identifier, cubes, hashes):
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
+        # Another session may have changed its split while large files were being hashed.
+        check_profile_holdouts(db, cubes)
         rows = [source_use.image(c, h) for c, h in zip(cubes, hashes, strict=True)]
         graph = source_use.Graph(db, rows)
         for row in rows:

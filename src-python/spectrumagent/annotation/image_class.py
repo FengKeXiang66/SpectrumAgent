@@ -154,6 +154,18 @@ def eligible(db, cube):
                 and saved_ids(db, cube) == {state['label_id']})
 
 
+def confirmed_cube_ids(db, *, only=None):
+    """Project-ordered, saved and trainable images for both selection and training."""
+    from spectrumagent.projects import current
+    return [row[0] for row in db.execute(
+        'SELECT c.cube_id FROM annotation_confirmation_state c '
+        'JOIN dataset_registry r ON r.id=c.cube_id '
+        'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
+        'JOIN annotation_version v ON v.id=c.annotation_version_id '
+        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current(db),))
+        if (only is None or row[0] in only) and eligible(db, row[0])]
+
+
 def training_target(db, cube):
     if not eligible(db, cube):
         fail('此图片的历史标注或样品类别不符合一图一类要求，请重新选择训练范围', 'ANNOTATION_NOT_TRAINABLE')

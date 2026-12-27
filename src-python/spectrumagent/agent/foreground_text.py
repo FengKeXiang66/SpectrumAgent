@@ -63,7 +63,7 @@ def parameters(frozen,row,numbers,check):
         paths,excluded,_ = src.manifest(frozen,row,check)
         src.require(max(numbers)<=len(paths),f'排除后仅 {len(paths)} 张。')
         for i in numbers:
-            ds = src.inference_window(paths[i-1], open_envi(paths[i-1], raw=True), frozen)
+            ds = src.inference_window(paths[i-1], open_envi(paths[i-1], raw=True), frozen, check)
             lines.append(f'排除后第{i}张推理区域宽 {ds.shape[1]} 列，左右合计至多 {ds.shape[1]-1} 列。')
     return dict(facts,local_answer='\n'.join(lines))
 

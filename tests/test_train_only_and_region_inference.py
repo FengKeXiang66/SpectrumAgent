@@ -22,7 +22,7 @@ from spectrumagent.experiments.session_state import snapshot
 from spectrumagent.experiments import spatial_split
 from test_data_intake import session
 from test_experiment_conversation import (
-    ScriptedModel, application, enable_kit, machine_for, tool, wait_task, workspace,
+    ScriptedModel, application, confirm_current, enable_kit, machine_for, tool, wait_task, workspace,
 )
 from test_experiment_inference import wait as wait_inference
 from test_experiment_study import chat, until as until_study
@@ -147,7 +147,7 @@ def test_study_sampling_override_and_reuse(application, tmp_path, monkeypatch):
     )
     assert any(event.get('tool') == 'experiments.study_preview' for event in events), events
     assert dialogue._read(owner) == before
-    chat(application, owner, '确认探索性寻优')
+    confirm_current(application, owner, 'study')
     study_id = manager.latest(owner)['study_id']
     state = until_study(manager, owner, study_id)
     assert state['status'] == 'succeeded', state
@@ -215,7 +215,7 @@ def test_single_image_train_only_study_finalize_and_subregion_inference(applicat
         enable_kit('experiment', 'study'),
         tool('experiments.study_prepare', {'folds': 2, 'components_min': 1, 'components_max': 2}),
     )
-    chat(application, owner, '确认探索性寻优')
+    confirm_current(application, owner, 'study')
     study_id = dialogue.study.latest(owner)['study_id']
     assert until_study(dialogue.study, owner, study_id)['status'] == 'succeeded'
     _send_authorized(
@@ -240,7 +240,7 @@ def test_single_image_train_only_study_finalize_and_subregion_inference(applicat
     assert presented['can_review'] is True and presented['can_run'] is True
     assert '不设测试集' in presented['plan']
 
-    chat(application, owner, '确认训练')
+    confirm_current(application, owner)
     task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']
@@ -422,7 +422,7 @@ def test_single_image_spatial_split_model_holdout_inference_and_boundary_isolati
 
     presented = dialogue.presented(owner, str(uuid4()))
     assert presented['can_run'] is True
-    chat(application, owner, '确认训练')
+    confirm_current(application, owner)
     task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']
@@ -493,7 +493,7 @@ def test_train_only_set_before_spatial_split_preserves_no_test_and_unified_label
     # 3. Formal training generates spatial report maps with holdout-only captions (no "测试" labels).
     presented = dialogue.presented(owner, str(uuid4()))
     assert presented['can_run'] is True
-    chat(application, owner, '确认训练')
+    confirm_current(application, owner)
     task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']
@@ -558,7 +558,7 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     # 3. Formal training finishes as a region_mean train-only model; archived draft still exposes holdout facts.
     presented = dialogue.presented(owner, str(uuid4()))
     assert presented['can_run'] is True
-    chat(application, owner, '确认训练')
+    confirm_current(application, owner)
     task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']
@@ -683,7 +683,7 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
         for field in group['fields']
     }
     assert group_fields['评价单位'] == '标注区域（训练）→ 单像元染色（推理）'
-    assert group_fields['推理区域'] == '继承模型空间分界线的留出侧'
+    assert '留出侧矩形窗口' in group_fields['推理区域'] and '跨线标注' in group_fields['推理区域']
 
     run_id = inf.confirm_action(
         owner, str(uuid4()), revision=inf.read(owner)['revision'], review_token=review_turn,
@@ -719,3 +719,136 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     with pytest.raises(DataError) as tampered:
         inf.prepare_holdout(tamper_owner, model_id)
     assert tampered.value.code == 'INFERENCE_SOURCE_CHANGED' and inf.read(tamper_owner) is None
+
+
+def _held_out_draft(application, tmp_path, tmp_path_factory):
+    registry = projects.Projects(application.state.agent_tools.experiment_dialogue.database)
+    # Keep the segmentation cache's versioned filenames within Win32 path limits.
+    registry.select(registry.create('留出核验', output_root=str(tmp_path_factory.mktemp('roi')))['id'])
+    owner, header, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=True)
+    application.state.agent_sessions.activate(owner)
+    dialogue.update(owner, DraftUpdate(expected_revision=dialogue._read(owner)['revision'], test_usage='none'))
+    client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+    model = ScriptedModel(tool('experiments.workspace_split', {
+        'spatial': dict(axis='vertical', basis='image', position=0.5, test_side='after'),
+    }))
+    list(machine_for(application, owner, model).message(content='按整幅图纵向50%空间划分，右侧留出'))
+    card = spatial_split.latest(dialogue, owner, dialogue._read(owner)['revision'])
+    action(client, owner, 'spatial_apply', preview_id=card['spatial_id'])
+    assert card['test_regions'] == 8 and not dialogue._read(owner)['document'].get('test')
+    return owner, header, dialogue
+
+
+def test_holdout_profile(application, tmp_path, tmp_path_factory):
+    owner, _, dialogue = _held_out_draft(application, tmp_path, tmp_path_factory)
+    profiles = dialogue.data_profiles
+    client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+    events = action(client, owner, 'data_profile_run', source_kind='active_draft')
+    training = step(events, 'experiments.data_profile_presentation')
+    assert profiles.summary(owner, training['profile_id'])['total_count'] == 160
+    model = ScriptedModel(tool('experiments.data_profile', {'source_kind': 'active_draft'}))
+    events = list(machine_for(application, owner, model).message(content='查看当前训练侧的数据分布'))
+    result = step([data for event, data in events if event == 'step'], 'experiments.data_profile_presentation')
+    assert result['source_kind'] == 'active_draft' and result['total_count'] == 160
+    with pytest.raises(DataError, match='图内留出'):
+        profiles.run(owner, 'workspace_annotations')
+    other, _ = session(application)
+    with pytest.raises(DataError, match='图内留出'):
+        profiles.run(other, 'workspace_annotations')
+
+
+def test_holdout_pair(application, tmp_path, tmp_path_factory):
+    owner, header, dialogue = _held_out_draft(application, tmp_path, tmp_path_factory)
+    assert dialogue.presented(owner, str(uuid4()))['can_run']
+    confirm_current(application, owner)
+    task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
+    assert task['status'] == 'succeeded'
+    model_id = task['experiment_id']
+    restored, _ = session(application)
+    dialogue.resume_training(restored, archive_id=model_id)
+    profiles = dialogue.data_profiles
+    assert profiles.run(restored, 'active_draft')['total_count'] == 160
+    with pytest.raises(DataError, match='图内留出'):
+        profiles.run(restored, 'workspace_annotations')
+    copied = tmp_path / 'copy' / header.name
+    copied.parent.mkdir()
+    copied.write_bytes(header.read_bytes())
+    binary = header.with_suffix('.dat')
+    dat = copied.with_suffix('.dat')
+    dat.write_bytes(bytes(binary.stat().st_size))
+
+    def review(path, region):
+        sid, _ = session(application)
+        view, token = _run_official_envi_inference(dialogue, sid, model_id, path, region=region)
+        return sid, view, token
+
+    holdout = {'mode': 'model_holdout'}
+    _, wrong, _ = review(copied, holdout)
+    assert not wrong['can_run'] and '原图' in wrong['question']
+    box_sid, box, box_token = review(copied, dict(mode='box', row_start=0, row_end=24, col_start=12, col_end=24))
+    assert box['can_run'] and '未核验' in box['plan'] and '无像元重叠' not in box['plan']
+    inf = dialogue.inference
+    run_id = inf.confirm_action(box_sid, str(uuid4()), revision=inf.read(box_sid)['revision'],
+                                review_token=box_token)['inference_run_id']
+    assert wait_inference(inf.service, model_id, run_id)['status'] == 'succeeded'
+    assert inf.service.prepare_report(model_id, run_id) == {'ready': True}
+    report = (inf.service.folder(model_id, run_id) / 'report.html').read_text('utf-8')
+    assert '重叠情况未核验' in report and '与训练标注区无重叠' not in report
+    dat.write_bytes(binary.read_bytes())
+    sid, valid, token = review(copied, holdout)
+    assert valid['can_run'] and '无像元重叠' in valid['plan']
+    dat.write_bytes(bytes(binary.stat().st_size))
+    with pytest.raises(DataError) as changed_after_review:
+        inf.confirm_action(sid, str(uuid4()), revision=inf.read(sid)['revision'], review_token=token)
+    assert changed_after_review.value.code == 'INFERENCE_SOURCE_CHANGED'
+    assert inf.read(sid)['review'] is None and not inf.service.has_active(sid)
+    binary.write_bytes(dat.read_bytes())
+    _, changed, _ = review(header, holdout)
+    assert not changed['can_run'] and '原图' in changed['question']
+
+
+def test_matching_image_needs_unique_archived_pair(tmp_path):
+    from spectrumagent.experiments.inference import matching_train_member
+    from spectrumagent.experiments.inputs import record_source
+
+    sources, members = {}, []
+    for stem in ('first', 'second', 'copy'):
+        header, data = tmp_path / (stem + '.hdr'), tmp_path / (stem + '.dat')
+        header.write_bytes(b'common header')
+        data.write_bytes(b'first' if stem == 'first' else b'second')
+        if stem != 'copy':
+            members.append(dict(header_path=str(header), data_path=str(data)))
+            record_source(header, sources)
+            record_source(data, sources)
+    record = dict(config=dict(train=dict(kind='roi_images', members=members)))
+    assert matching_train_member(header, data, record, sources) == members[1]
+    assert matching_train_member(header, data, record, None) is None
+    incomplete = dict(sources)
+    incomplete.pop(members[1]['data_path'])
+    assert matching_train_member(header, data, record, incomplete) is None
+    (tmp_path / 'first.dat').write_bytes(b'second')
+    assert matching_train_member(members[0]['header_path'], members[0]['data_path'], record, sources) is None
+    sources[members[0]['data_path']] = dict(sources[members[1]['data_path']])
+    assert matching_train_member(header, data, record, sources) is None
+    assert matching_train_member(members[1]['header_path'], members[1]['data_path'], record, sources) == members[1]
+
+
+@pytest.mark.parametrize('counts', [(0, None), (3, None), (None, None), (0, 0), (0, 3)])
+def test_region_review_reports_each_window_and_unknowns(counts):
+    from spectrumagent.experiments.inference_dialogue import InferenceDialogue
+    images = {}
+    for i, count in enumerate(counts):
+        start = 12 + i * 3
+        region = dict(row_start=0, row_end=24, col_start=start, col_end=24,
+                      shape=[24, 24-start], full_shape=[24, 24])
+        if count is not None:
+            region['training_overlap_pixels'] = count
+        images[f'private-{i}'] = dict(region=region)
+    view = dict(plan='', presentation=dict(groups=[]))
+    InferenceDialogue._review_details(view, dict(files=list(images), images=images, model_sha256='test'),
+                                      'envi', 'turn')
+    for summary in (view['plan'], str(view['presentation'])):
+        assert '列 12–24' in summary and '列 15–24' in summary and 'private' not in summary
+        assert ('无像元重叠' in summary) == (counts == (0, 0))
+        assert ('未核验' in summary) == (None in counts)
+        assert ('3 个像元重叠' in summary) == (3 in counts)

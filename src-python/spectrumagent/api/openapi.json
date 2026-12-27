@@ -13480,9 +13480,16 @@
                 "title": "Fill"
               },
               "keep_picks": {
-                "default": false,
-                "title": "Keep Picks",
-                "type": "boolean"
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "省略沿用画布已有点选，true 要求有点选，false 比较全部达标连通域",
+                "title": "Keep Picks"
               },
               "preserve": {
                 "items": {
@@ -27959,6 +27966,11 @@
             "maxItems": 200,
             "minItems": 1,
             "title": "Cube Ids"
+          },
+          "for_training": {
+            "type": "boolean",
+            "title": "For Training",
+            "default": false
           }
         },
         "additionalProperties": false,

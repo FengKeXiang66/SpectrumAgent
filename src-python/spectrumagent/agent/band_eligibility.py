@@ -22,12 +22,12 @@ DECLARATION = re.compile(r'我确认第\s*(\d+)\s*张\s*(V[0-9a-f]{10})\s*独立
 NUMBERS = re.compile(r'(?:第\s*)?(\d+(?:\s*(?:、|,|，|和|及)\s*(?:第\s*)?\d+)*)\s*张')
 
 
-def previous(tools, tool=TOOL):
+def previous(tools, tool=TOOL, *, request_id=None):
     """Only bridge the immediately preceding completed read. This grants no access."""
     if not tools or not getattr(tools, 'service', None):
         return {}
     with connect_database(tools.service.database) as db:
-        row = db.execute("""SELECT e.payload_json FROM agent_session_event e
+        row = db.execute("""SELECT e.payload_json, e.request_id FROM agent_session_event e
             JOIN agent_session_request r USING(session_id,request_id)
             WHERE e.session_id=? AND e.request_id=(SELECT request_id FROM agent_session_event
               WHERE session_id=? AND request_id<>? AND kind='user' ORDER BY seq DESC LIMIT 1)
@@ -36,7 +36,9 @@ def previous(tools, tool=TOOL):
                 THEN 'business_receipt' ELSE 'live' END AND json_extract(e.payload_json,'$.status')='ok'
             AND json_extract(e.payload_json,'$.tool')=? ORDER BY e.seq DESC LIMIT 1""",
             (tools.session_id, tools.session_id, tools.request_id or '', tools.service.boot_id, tool)).fetchone()
-    return json.loads(row[0]).get('result_summary', {}) if row else {}
+    if not row or request_id is not None and row[1] != request_id:
+        return {}
+    return json.loads(row[0]).get('result_summary', {})
 
 
 def relevant(text, machine=None, *, tools=None):

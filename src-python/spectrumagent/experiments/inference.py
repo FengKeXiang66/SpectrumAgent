@@ -210,31 +210,29 @@ class ENVIInference(InputModel):
     region: ENVIInferenceRegion | None = None
 
 
-def _matching_train_member(path, dataset, model_record, model_sources=None):
-    if not model_record:
+def matching_train_member(header, binary, model_record, model_sources, *, check=None, manifest=None):
+    """Only a verified HDR/data pair can identify the training mask and split."""
+    train = ((model_record or {}).get('config') or {}).get('train') or {}
+    if train.get('kind') != 'roi_images' or not model_sources:
         return None
-    train = (model_record.get('config') or {}).get('train') or {}
-    if train.get('kind') != 'roi_images':
+    header, binary = Path(header).resolve(), Path(binary).resolve()
+    observed = {} if manifest is None else manifest
+    record_source(header, observed, check)
+    members = [m for m in train.get('members') or () if m.get('data_path')]
+    # Replacing a registered pair must not silently switch to another member's split.
+    originals = [m for m in members if Path(m['header_path']) == header and Path(m['data_path']) == binary]
+    candidates = [m for m in originals or members
+                  if model_sources.get(m['header_path'], {}).get('sha256') == observed[str(header)]['sha256']]
+    if not candidates:
         return None
-    hdr_resolved = Path(path).resolve()
-    data_resolved = Path(dataset.data_path).resolve()
-    for member in train.get('members') or ():
-        try:
-            if Path(member['header_path']).resolve() == hdr_resolved:
-                return member
-            if member.get('data_path') and Path(member['data_path']).resolve() == data_resolved:
-                return member
-        except OSError:
-            continue
-    if model_sources:
-        hdr_sha = sha256(hdr_resolved)
-        for member in train.get('members') or ():
-            if (model_sources.get(member.get('header_path')) or {}).get('sha256') == hdr_sha:
-                return member
-    return None
+    # ENVI images often share identical header bytes. Hash the binary once per manifest.
+    record_source(binary, observed, check)
+    matches = [m for m in candidates
+               if model_sources.get(m['data_path'], {}).get('sha256') == observed[str(binary)]['sha256']]
+    return matches[0] if len(matches) == 1 else None
 
 
-def _roi_arrays(member, model_sources=None):
+def _roi_arrays(member, model_sources=None, check=None):
     roi_path = member.get('roi_path')
     if not roi_path:
         return None, None
@@ -242,7 +240,9 @@ def _roi_arrays(member, model_sources=None):
     if not path.is_file():
         return None, None
     expected = (model_sources or {}).get(str(path), {}).get('sha256')
-    if expected and sha256(path) != expected:
+    if not expected:
+        return None, None
+    if sha256(path, check) != expected:
         raise DataError('INFERENCE_REGION_INVALID', '模型归档的标注区域快照已变化，无法安全核验推理区域。')
     with np.load(path, allow_pickle=False) as archive:
         regions = archive['annotation_regions'].copy() if 'annotation_regions' in archive else None
@@ -270,15 +270,20 @@ class EnviWindow:
         return self.dataset.read_region(r0 + first, r0 + last, c0 + left, c0 + right)
 
 
-def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=None, *, neighborhood=1):
+def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=None, *,
+                        neighborhood=1, check=None, manifest=None):
     region = getattr(spec, 'region', None)
     if region is None or region.mode == 'full':
         return None
     height, width = int(dataset.shape[0]), int(dataset.shape[1])
-    member = _matching_train_member(path, dataset, model_record, model_sources)
-    regions, labels = _roi_arrays(member, model_sources) if member else (None, None)
+    member = matching_train_member(path, dataset.data_path, model_record, model_sources,
+                                   check=check, manifest=manifest)
+    regions, labels = _roi_arrays(member, model_sources, check) if member else (None, None)
     if region.mode == 'model_holdout':
-        plan = (member or {}).get('region_split') or {}
+        if not member:
+            raise DataError('INFERENCE_SOURCE_CHANGED',
+                            '无法将头文件和光谱数据唯一匹配到模型训练原图，请核对文件配对或归档摘要。')
+        plan = member.get('region_split') or {}
         line = plan.get('spatial')
         if not line:
             raise DataError('INFERENCE_REGION_INVALID',
@@ -569,7 +574,9 @@ class InferenceService:
                     if file_snapshot(binary,check) != image:
                         raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 在核验期间发生变化。')
                 region_info = resolve_envi_region(path, dataset, spec, model_record, model_sources,
-                                                  neighborhood=metadata['neighborhood'])
+                                                  neighborhood=metadata['neighborhood'], check=check, manifest=manifest)
+                if region_info and file_snapshot(binary, check) != image:
+                    raise DataError('INFERENCE_SOURCE_CHANGED', '原图在子区域核验期间发生变化，请重新审阅。')
                 eff_h, eff_w = region_info['shape'] if region_info else dataset.shape[:2]
                 images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape),
                                      **({'region': region_info} if region_info else {})}

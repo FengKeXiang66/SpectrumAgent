@@ -165,7 +165,7 @@ def instructions(request, tools):
         '问已有方案如何取舍只传 compare_goal 同枚举，可加 inspect。L1 同批笔画可能偏乐观，不能宣称最佳、泛化或独立验证。'
         '基于已有 L1 按偏好再求建议阈值用 changes.stroke_preference。不要猜读数或坐标。'
         '普通试算自动阈值必须显式 threshold=null，各波段分别计算。明确要保持的字段列入 preserve。'
-        '默认全选，明确沿用点选才 keep_picks。查看已有项用 inspect 如 ["A","C"]，偏好或口头应用用 prefer 如 "B"，只能提示点击卡片。'
+        '新试算默认沿用画布点选，无点选时比较全部达标连通域。查看已有项用 inspect 如 ["A","C"]，偏好或口头应用用 prefer 如 "B"，只能提示点击卡片。'
         '续改只传 {"based_on":"B","changes":{"min_area":32}}。未指字母时用 selected，继承真实方案，勿重填 plans 或未改项。'
         '相对调整用 changes.threshold_step 或 area_step 的 lower/higher，恢复自动用 threshold:null，清空点选 keep_picks:false。'
         '新组 A 复现原项，B 为续改目标。多个调整对象先澄清。没有明确新参数或相对方向不可重算。'
@@ -476,7 +476,7 @@ def preview(args, snapshot, indices, current, check, study=None, parent=None):
         raise trials.Problem('上下档需要改变阈值，请核对保持要求。', 'preserve')
     if args.keep_picks and not params.get('picks'):
         raise trials.Problem('没有可核实的点选，请先在选区点选或明确比较所有连通域。', 'keep_picks')
-    settings['picks'] = params['picks'] if args.keep_picks else []
+    settings['picks'] = [] if args.keep_picks is False else (params.get('picks') or [])
     plans, seen = [], {}
     configs, preferences, alternatives, small = {'A': settings}, {}, None, args.small_limit
     if study:

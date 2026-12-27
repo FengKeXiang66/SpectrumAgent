@@ -5,7 +5,7 @@ import type {SendAction,UiAction} from './ui-actions';
 import type {InferenceDraft} from './InferenceDraftCard';
 import type {Scalars} from './sse';
 
-type Cards={train?:Scalars;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
+type Cards={train?:Scalars;rolesPending?:boolean;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
 type Dock={title:string;disabled:boolean;buttons:{label:string;action:UiAction}[]};
 
 // The message timeline locates a card. Only a current receipt may authorize it.
@@ -56,6 +56,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
      && t.revision===c.train.draft_revision && !access.current)
     return dock('训练方案 · 请重新核对');
   if(c.train&&t&&access.current){
+    if(c.rolesPending)return dock('训练方案 · 图片用途待应用或重置');
     if(access.confirm){
       buttons.push({label:'开始训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});
@@ -68,6 +69,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
     return dock('推理方案 · 修订 '+i.revision+' · '+(c.infer.probe_id?'待选择前景':access.row?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.study&&s.study&&access.current){
+    if(c.rolesPending)return dock('寻优方案 · 图片用途待应用或重置');
     if(access.confirm)
       buttons.push({label:s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
     return dock('寻优方案 · '+(access.row?.note??'待确认'));

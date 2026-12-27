@@ -554,6 +554,7 @@ class StateMachine:
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
+                route_trace.decision('stop_command' if task_read.action == 'stop' else 'reconcile_command')
                 task_read = pin(self,original,task_read)
             from . import foreground_intent
             foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
@@ -977,7 +978,7 @@ class StateMachine:
 
     def _history_messages(self, version, *, exclude_round_id=None, exclude_turn_id=None, limit=10):
         """Replay actual answers and only complete call/result pairs."""
-        from .conversation import ANNOTATION_LOCAL, TRIAL_READS, journal_messages, reference_message
+        from .conversation import LOCAL_CARD_TEXT, journal_messages, reference_message
         journal = journal_messages(self.store.database, self.session_id, getattr(self, 'request_id', None), machine=self)
         if journal is not None:
             return self._pairing_history(journal)
@@ -996,7 +997,7 @@ class StateMachine:
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
             if prior_round.get("assistant_content") and not any(
-                    step['tool'] in ANNOTATION_LOCAL | TRIAL_READS or 'task_window' in step['result_summary']
+                    step['tool'] in LOCAL_CARD_TEXT or 'task_window' in step['result_summary']
                     for step in self.store.steps(self.session_id, prior_round['id'])):
                 messages.append({"role": "assistant", "content": prior_round["assistant_content"]})
             if prior_round['status'] == 'error':

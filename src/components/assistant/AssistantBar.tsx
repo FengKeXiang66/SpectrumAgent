@@ -40,7 +40,7 @@ import SamTrialCard from './SamTrialCard';
 import SpectrumCurves from './SpectrumCurves';
 import ImageSplitCard from './ImageSplitCard';
 import DataProfileCard from './DataProfileCard';
-import TrainingSelection, {ImageRoles, type RoleItem} from './TrainingSelection';
+import TrainingSelection, {ImageRoles, type RoleChanges, type RoleItem} from './TrainingSelection';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
@@ -94,7 +94,8 @@ function UserText({value}:{value:string}){
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
 }
 
-function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining}:{
+export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles}:{
+  roles:RoleChanges;onRoles:(changes:RoleChanges)=>void;
   canConfirm:boolean;note?:string;
   card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
   onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;onSelectTraining:()=>void;
@@ -105,6 +106,8 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
   }
   const split=card.draft_split_detail as unknown as SplitDetail|undefined;
   const revision = card.draft_revision;
+  const pendingRoles = active && Object.keys(roles).length>0;
+  const useDraft = canAct && !pendingRoles;
   const folds = card.study_folds;
   const changes = typeof card.draft_changes==='string' ? card.draft_changes.split('\n').filter(Boolean) : [];
   const warnings = typeof card.draft_warnings==='string' ? card.draft_warnings.split('\n').filter(Boolean) : [];
@@ -136,29 +139,30 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
     {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
+    {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
     <div className="work-actions">
-      {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!canAct}
+      {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!useDraft}
         onClick={()=>send({kind:'wavelength_adopt',revision})}>
         <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
       {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
-      {active&&typeof card.input_kind==='string'&&<button disabled={!canAct}
+      {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
         onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
         {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布与类间差异'}</button>}
-      {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!canAct}
+      {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
         onClick={()=>send({kind:'study_auto_start',revision,folds})}>
         <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
     </div>
     {active&&<div className="work-actions">
-      <button disabled={!canAct} onClick={onPreprocess}>编辑预处理参数</button>
-      <button disabled={!canAct} onClick={onEdit}>手动改参</button>
+      <button disabled={!useDraft} onClick={onPreprocess}>编辑预处理参数</button>
+      <button disabled={!useDraft} onClick={onEdit}>手动改参</button>
       {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
         onClick={onSelectTraining}>另选图片建新方案</button>}
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭方案</button>
-      {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
+      {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!useDraft} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
         开始训练</button>}
     </div>}
     {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
-      <ImageRoles key={revision} items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct}/>}
+      <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
     {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
@@ -188,6 +192,16 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   const [editorOpen,setEditorOpen] = useState<string|null>(null);
   const {trainingPicker,setTrainingPicker}=session;
   const editorOwner = session.projectId+':'+session.selectionEpoch;
+  const [roleEdit,setRoleEdit]=useState<{key:string; changes:RoleChanges}>();
+  const {latestIntake,latestTrainingDraft,latestInferenceDraft,latestStudyPreview}=guideCards(state.entries);
+  const latestTrain=state.entries[latestTrainingDraft];
+  const trainCard=latestTrain?.event==='step'?latestTrain.data.result_summary:undefined;
+  const roleKey=JSON.stringify([editorOwner,session.active?.id,trainCard?.draft_revision,trainCard?.draft_review_token]);
+  const roleChanges=roleEdit?.key===roleKey&&Array.isArray(trainCard?.draft_image_roles)
+    &&draftAccess(session.active?.workflow_state,{train:trainCard},session.active?.workflow_actions).current
+    ?roleEdit.changes:{};
+  const rolesPending=Object.keys(roleChanges).length>0;
+  useEffect(()=>{setRoleEdit(prev=>prev?.key===roleKey?prev:undefined);},[roleKey]);
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
   const pickerId = useId();
@@ -399,7 +413,6 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       const tasks=taskPositions(state.entries,session.taskCards??[]);
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
-      const { latestIntake, latestTrainingDraft, latestInferenceDraft, latestStudyPreview } = guideCards(state.entries);
       const edit=session.inferenceEdit;
       const currentInference=session.active?.workflow_state?.inference;
       const latest=state.entries[latestInferenceDraft];
@@ -597,6 +610,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
+                    roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
                     onSelectTraining={()=>setTrainingPicker(true)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
@@ -608,6 +622,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 </> : null;
             const candidate=visible&&reply?deriveActiveDock(workflow,{
               train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
+              rolesPending,
               study:studyActive?study:undefined,
               csv:csvView&&csvView.index===latestCsvBySource.get(csvView.card.source_ref)?csvView.card:undefined,
               intake:!owner?.automatic_task && review?.kind!=='automatic' && index===latestIntake&&entry.event==='done'&&intake?.id===entry.data.data_intake?.id?intake:undefined
@@ -630,7 +645,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
 
                       {studyActive&&row&&<p>{row.note}</p>}
                       {studyActive&&<div className="work-actions">
-                        {access.confirm&&<button className="draft-primary" disabled={!draftEnabled||typeof study.study_preview_id!=='string'}
+                        {access.confirm&&<button className="draft-primary" disabled={!draftEnabled||rolesPending||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>}
                         <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>关闭寻优方案</button>
                         {study.task_type!=='regression'&&<>
@@ -870,6 +885,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label htmlFor="assistant-message">对话</label>
       {session.unsent&&<button type="button" onClick={session.restoreUnsent}>切换未发送草稿（保留当前内容）</button>}
+      {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
       <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
         placeholder={canvas?'试试“下一张”“手绘补标”“橡皮”或“保存本图”':welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>

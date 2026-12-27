@@ -273,9 +273,14 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         assert data.metadata.rows.batch_ids == [r[1] for r in rows]
         assert data.metadata.rows.grouping_basis == 'unknown'
         send(client,caller,content='你好。')
-        assert {item['function']['name'] for item in model.requests[-1][1]} == CORE_TOOLS
+        from spectrumagent.agent.observations import READS
+        from spectrumagent.agent.tool_catalog import ORCHESTRATION
+        offered = {item['function']['name'] for item in model.requests[-1][1]}
+        assert offered == CORE_TOOLS | READS | (ORCHESTRATION - {'experiments.workspace_training_prepare', 'preprocess.preview'})
+        assert not offered.intersection({PROBE, DRAFT, 'experiments.draft_cancel'})
         train = send(client,caller,ui_action={'kind':'csv_start_training','table_id':imported['table_id']})
         assert step(train,'experiments.draft_presentation')['csv_selection']
+        assert rows[0][15] in str(train)
         assert not any(kind=='step' and e['tool']=='experiments.run' for kind,e in train)
         send(client,caller,content='核对当前方案。')
         assert 'experiment_draft' in str(model.requests[-1][0])
@@ -326,8 +331,25 @@ def test_csv_changed_bytes_reject_preview_and_confirm(csv_env,tmp_path):
         assert client.get(f"{URL}/spectral-tables").json()["tables"] == []
         continuation=len(model.requests)
         replacement=step(send(client,caller,content='重新探查这张表'),CARD)
-        assert DRAFT in {item['function']['name'] for item in model.requests[continuation][1]}
+        following = model.requests[continuation:]
+        assert len(following) == 2
+        assert all({PROBE, DRAFT} <= {item['function']['name'] for item in tools} for _, tools in following)
         assert not replacement['ready'] and 'source_changed' in json.loads(replacement['needs_confirmation_json'])
+        assert client.get(f"{URL}/spectral-tables").json()["tables"] == []
+
+
+def test_successful_probe_without_card_does_not_enable_csv_next_turn(csv_env, tmp_path):
+    app, _, caller = csv_env
+    path, _, _ = fixture_csv(tmp_path)
+    reply = ChatResult(content='已核对。', finish_reason='stop')
+    model = ScriptedModel(tool(PROBE, {'source_ref':'S1'}), reply, reply)
+    first = list(machine_for(app, caller.session_id, model).message(content=f'"{path}"'))
+    assert step(first, PROBE) and first[-1][0] == 'done'
+    second = list(machine_for(app, caller.session_id, model).message(content='查看当前会话状态'))
+    assert second[-1][0] == 'done'
+    _, after_probe, next_turn = [{t['function']['name'] for t in tools} for _, tools in model.requests]
+    assert {PROBE, DRAFT} <= after_probe
+    assert not {PROBE, DRAFT} & next_turn
 
 
 def test_csv_review_state_isolates_annotation_authorization(csv_env,tmp_path):

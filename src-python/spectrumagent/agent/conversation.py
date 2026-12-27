@@ -14,6 +14,7 @@ from .tool_policy import TRIAL_READS, PLANNING
 
 
 ANNOTATION_LOCAL = PLANNING | {'annotation.review', 'references.catalog'}
+LOCAL_CARD_TEXT = ANNOTATION_LOCAL | TRIAL_READS | {'experiments.draft_presentation'}
 
 
 def model_arguments(call):
@@ -346,7 +347,11 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             if request in egress_blocked:
                 continue
             if kind == 'step' and payload.get('tool') == 'experiments.draft_presentation':
-                continue  # Local projection only. Replay the paired native receipt.
+                # The accompanying review text can contain original CSV labels.
+                # Keep the native receipt and leave the complete card in the local journal.
+                if request:
+                    group[:] = [m for m in group if m['role'] != 'assistant' or m.get('tool_calls')]
+                continue
             if kind == 'step' and request and payload.get('tool') == TOOL and (
                     payload.get('result_summary', {}).get('action') in ('preview', 'edit') or
                     payload.get('result_summary', {}).get('action') in ('create', 'replace')

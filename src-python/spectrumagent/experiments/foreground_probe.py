@@ -19,7 +19,7 @@ def suggest(spec, wavelengths, sample=None, *, check=None, prepared=None, render
     if path not in files:
         raise DataError('INFERENCE_PROBE_SOURCE','样本图必须在本次待推理原图清单内')
     dataset, _ = envi_mapping(path,spec,wavelengths)
-    region = resolve_envi_region(path, dataset, spec, model_record, model_sources)
+    region = resolve_envi_region(path, dataset, spec, model_record, model_sources, check=check)
     if region:
         dataset = EnviWindow(dataset, region)
     return _sample(dataset, path, excluded, spec, wavelengths, check, render)

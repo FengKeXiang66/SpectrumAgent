@@ -281,7 +281,8 @@ def render_report(result, config, companions):
                            f"（原图 {region['full_shape'][0]}×{region['full_shape'][1]}）"
                            + (f" · 与训练标注区重叠 {region['training_overlap_pixels']} 像元"
                               if region.get('training_overlap_pixels') else
-                              ' · 与训练标注区无重叠' if region.get('training_overlap_pixels') == 0 else '')
+                              ' · 与训练标注区无重叠' if region.get('training_overlap_pixels') == 0 else
+                              ' · 与训练标注区的重叠情况未核验')
                            if region else '')
             content.append(f'<article data-path="{escape(path)}" data-vote="{winner or "none"}" data-class="{escape(vote_name)}">'
                            f'<h3>{escape(row["name"])}</h3><p>{escape(path)}{escape(region_text)} · 多数票 {escape(vote_name)} · '

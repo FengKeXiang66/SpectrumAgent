@@ -89,7 +89,10 @@ class ContinueEdit(AdviceOnly):
 
 class StudyAdoptDraft(ContinueEdit):
     study_id: ExperimentId | None = None
-    candidate_id: Annotated[int, Field(ge=1)] | None = None
+    candidate_id: Annotated[int, Field(ge=1, strict=True)] | None = None
+    rank: Annotated[int, Field(ge=1, strict=True)] | None = None
+    rank_by: Literal['archive', 'precision', 'recall'] | None = None
+    n_components: Annotated[int, Field(ge=1, strict=True)] | None = None
 
 
 class ReuseBands(ToolInput):
@@ -731,7 +734,8 @@ def study_prepare(dialogue, args):
 
 
 def study_candidate_summary(row, target):
-    summary = {key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error')
+    summary = {key: row[key] for key in ('id', 'rank', 'sample_rank', 'name', 'model_label', 'n_components',
+               'cv_f1', 'cv_precision', 'cv_recall', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error')
                if key in row}
     if 'error' not in row and row.get('cv_rmse') is not None:
         summary['metrics'] = f"交叉验证 RMSE {row['cv_rmse']:.4g}"
@@ -891,7 +895,8 @@ def register_experiments(registry, dialogue):
                       '用已保存波段更新训练草稿，不训练。key_bands、frozen_bands 用 experiment_id 派生方案；'
                       'diff_bands 用本会话 profile_id 的原始差异排名更新活跃方案。除冻结整组外须指定 top_n，容差默认 1 nm。', reuse_bands)
     registry.register('experiments.study_adopt', StudyAdoptDraft,
-                      '明确采用后单独提交已核实的 study_id 和 candidate_id，按该次寻优输入替换训练草稿。最佳用 best，推荐用 recommended，不能互换。不训练。', study_adopt)
+                      '明确采用后提交 study_id。编号用 candidate_id，名次用 rank（从1开始，默认归档顺序），'
+                      '潜变量用 n_components。仅按用户指定的条件定位，替换训练草稿，不训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
     from .inference import register_inference

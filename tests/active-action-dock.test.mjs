@@ -62,6 +62,9 @@ test('only matching ready receipts enable deterministic actions',()=>{
   const s={stage:'training_draft_ready',training_draft:{active:true,run_status:"idle",ready:true,revision:3,has_preprocessing:true},active_confirmation:auth};
   const c={train:{draft_ready:true,draft_revision:3,draft_review_token:'token'}};
   assert.deepEqual(derive(s,c,false).buttons.map(b=>b.action.kind),['experiment_confirm','data_profile_run']);
+  const dirty=derive(s,{...c,rolesPending:true},false);
+  assert.deepEqual(dirty.buttons,[]);
+  assert.match(dirty.title,/待应用或重置/);
   assert.ok(derive(s,c,true).disabled);
   assert.equal(derive({...s,stage:'training_draft_incomplete'},c,false).buttons.length,0);
   assert.equal(derive({...s,active_confirmation:{...auth,review_token:'expired'}},c,false).buttons.length,0);
@@ -70,9 +73,11 @@ test('only matching ready receipts enable deterministic actions',()=>{
   const study={...s,stage:'study_preview',study:{preview_pending:true,study_id:'token'},active_confirmation:{...auth,kind:'study'}};
   assert.equal(derive({...study,active_confirmation:null},{study:{study_preview_id:'token'}},false).buttons.length,0);
   assert.equal(derive(study,{study:{study_preview_id:'token'}},false).buttons[0].action.kind,'study_confirm');
+  assert.deepEqual(derive(study,{study:{study_preview_id:'token'},rolesPending:true},false).buttons,[]);
   const infer={stage:'inference_draft_ready',inference:{active:true,run_status:"idle",ready:true,revision:3},active_confirmation:{...auth,kind:'inference'}};
   const card={revision:3,ready:true,editable:true,review_token:'token'};
   assert.equal(derive(infer,{infer:card},false).buttons[0].action.kind,'inference_confirm');
+  assert.equal(derive(infer,{infer:card,rolesPending:true},false).buttons[0].action.kind,'inference_confirm');
   assert.equal(derive(infer,{infer:{...card,ready:false}},false).buttons.length,0);
   const csv={stage:'imported',source_ref:'S1',table_id:'id',has_target:true};
   assert.equal(derive({stage:'csv_imported',csv_import:csv},{csv},false).buttons[0].action.kind,'csv_start_training');

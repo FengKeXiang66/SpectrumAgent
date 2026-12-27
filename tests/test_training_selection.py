@@ -11,7 +11,7 @@ from spectrumagent.annotation.overview import _rows
 from spectrumagent.experiments import workspace_training
 from spectrumagent.experiments import study
 from test_experiment_study import until
-from test_experiment_conversation import wait_task
+from test_experiment_conversation import confirm_current, wait_task
 from test_data_intake import session, source
 from test_single_loop_agent import Model, card, enable, journaled, owner, send, single_app, tool, workspace
 
@@ -49,6 +49,31 @@ def project_images(single_app, tmp_path, request):
         ids = workspace_training.confirmed_cube_ids(db)
     assert len(ids) == saved
     return base, ids
+
+
+def test_workspace_profile_releases_cancelled_draft_but_not_sealed_images(single_app, project_images):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.data import DataError
+    base, ids = project_images
+    sid = owner(single_app)
+    build(single_app, sid, '用三类所有已保存图片新建训练方案', cube_ids=ids)
+    record = base._read(sid)
+    rows = record['document']['workspace_selection']
+    def numbers(indices):
+        return [r['number'] for r in rows if r['name'] in {f'plastic{i}' for i in indices}]
+    base.update(sid, DraftUpdate(expected_revision=record['revision'], test_numbers=numbers(range(3)),
+                                 inference_numbers=numbers(range(3, 6))))
+    profiles = base.data_profiles
+    other = owner(single_app)
+    with pytest.raises(DataError, match='留出'):
+        profiles.run(other, 'workspace_annotations')
+    assert base.cancel(sid)
+    assert profiles.run(other, 'workspace_annotations')['profile_id']
+    with connect_database(base.database) as db:
+        db.execute('INSERT INTO workspace_data_use VALUES (?,?,?,?,?)',
+                   (projects.current(db), str(uuid4()), 'independent_test', '2026-01-01', json.dumps(['cube:' + ids[0]])))
+    with pytest.raises(DataError, match='封存'):
+        profiles.run(other, 'workspace_annotations')
 
 
 @pytest.mark.parametrize('project_images', [12], indirect=True)
@@ -96,13 +121,13 @@ def test_whole_image_reserve_end_to_end(single_app, project_images, monkeypatch)
     assert [r['number'] for r in cfg.workspace_evidence['inference_reserve']] == reserved
     base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'], normalizations=['none'],
                                                         components_min=1, components_max=1))
-    study_card = card(send(single_app,sid,'确认探索性寻优',Model()), 'experiments.study')
+    study_card = card(confirm_current(single_app, sid, 'study'), 'experiments.study')
     assert study_card
     assert until(base.study,sid,study_card['study_id'])['status']=='succeeded'
     base.resume_training(sid, expected_revision=current['revision'])
     review = base.presented(sid,str(uuid4()))
     assert review['can_run'], review['question']
-    assert card(send(single_app,sid,'确认训练',Model()),'experiments.run')
+    assert card(confirm_current(single_app, sid), 'experiments.run')
     task = wait_task(base.tasks,sid,base.tasks.latest(sid))
     assert task['status']=='succeeded', task
     model = task['experiment_id']
@@ -216,14 +241,14 @@ def test_selected_classes_only_reach_training_study_and_profile(single_app, proj
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
     base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'], normalizations=['none'],
                                                         components_min=1, components_max=1))
-    result = card(send(single_app, sid, '确认探索性寻优', Model()), 'experiments.study')
+    result = card(confirm_current(single_app, sid, 'study'), 'experiments.study')
     outcome = until(base.study, sid, result['study_id'])
     assert outcome['status'] == 'succeeded', outcome
     assert reads == [{m.header_path for m in config.train.members}]
     base.resume_training(sid, expected_revision=record['revision'])
     review = base.presented(sid,str(uuid4()))
     assert review['can_run'], review['question']
-    assert card(send(single_app,sid,'确认训练',Model()), 'experiments.run')
+    assert card(confirm_current(single_app, sid), 'experiments.run')
     task = wait_task(base.tasks,sid,base.tasks.latest(sid))
     assert task['status']=='succeeded', task
     result = base.service.get(task['experiment_id'])
@@ -250,6 +275,62 @@ def test_folders_and_manual_selection(single_app, project_images):
     assert card(events,'experiments.draft_presentation'), events[-1]
     assert [r['cube_id'] for r in base._read(other)['document']['workspace_selection']] == selected
     assert base._read(sid)['document'] == doc
+
+
+def test_registered_directory_scopes_and_training_readiness(single_app, project_images):
+    from spectrumagent.agent.training_handoff import named_selection
+    from spectrumagent.agent.experiment_authorization import EditDenied
+    from spectrumagent.annotation.overview import OverviewRead, overview
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    base, ids = project_images
+    service = SimpleNamespace(paths=SimpleNamespace(database=base.database))
+    with connect_database(base.database) as db:
+        project = projects.current(db)
+        rows = [row for row, _ in _rows(db, ids)]
+        by_id = {r['cube_id']: r for r in rows}
+        target = by_id[ids[0]]['directory']
+        other = next(r['directory'] for r in rows if r['directory']!=target)
+        expected = [i for i in ids if by_id[i]['directory']==target]
+        assert named_selection(db, project, folder_names=[by_id[ids[0]]['directory_ref']]) == expected
+        assert named_selection(db, project, folder_names=[target]) == expected
+        for unsafe in ('../'+target, '/'+target, 'D:/'+target):
+            with pytest.raises(EditDenied):
+                named_selection(db, project, folder_names=[unsafe])
+
+    # The only authority for a folder is its registered identity, including its parent.
+    with connect_database(base.database) as db:
+        db.execute('BEGIN')
+        header = Path(db.execute("SELECT json_extract(payload,'$.header_path') FROM dataset_registry WHERE id=?",
+                                 (ids[0],)).fetchone()[0])
+        nested = header.parent / 'sub' / header.parent.name / header.name
+        db.execute("UPDATE dataset_registry SET payload=json_set(payload,'$.header_path',?) WHERE id=?",
+                   (str(nested), ids[0]))
+        with pytest.raises(EditDenied, match='同名'):
+            named_selection(db, project, folder_names=[header.parent.name])
+        nested_row = next(_rows(db, [ids[0]]))[0]
+        ref, display = nested_row['directory_ref'], nested_row['directory']
+        assert named_selection(db, project, folder_names=[ref]) == [ids[0]]
+        assert named_selection(db, project, folder_names=[display]) == [ids[0]]
+        db.rollback()
+
+    assert all('training_issue' not in r for r in overview(service, ids[0], OverviewRead(cube_ids=ids))['items'])
+    good_sid = owner(single_app)
+    ready = build(single_app, good_sid, '使用选图界面显示的目录建方案', folder_names=[target, other])
+    assert card(ready, 'experiments.draft_presentation'), ready[-1]
+    assert [r['cube_id'] for r in base._read(good_sid)['document']['workspace_selection']] == [
+        i for i in ids if by_id[i]['directory'] in (target, other)]
+    with connect_database(base.database) as db:
+        db.execute('UPDATE annotation_draft SET revision=revision+1 WHERE cube_id=?', (ids[0],))
+    request = OverviewRead(cube_ids=ids, for_training=True)
+    items = overview(service, ids[0], request)['items']
+    assert [r['cube_id'] for r in items if r['training_issue']] == [ids[0]]
+    assert '未保存' in next(r['training_issue'] for r in items if r['cube_id']==ids[0])
+    sid = owner(single_app)
+    events = build(single_app, sid, '选择这两组数据建方案', folder_names=[target, other])
+    assert not base._read(sid)
+    assert '未保存' in str(events[-1]) and '排除 1 张' in str(events[-1]), events[-1]
 
 
 def test_files_from_catalog_and_no_implicit_replacement(single_app, project_images):

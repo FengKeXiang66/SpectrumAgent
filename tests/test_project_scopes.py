@@ -180,6 +180,25 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     assert not dialogue.study.latest(owner) and not dialogue.confirmation(owner,'study')
 
 
+def test_replaced_plan_cannot_reuse_a_released_step(application, tmp_path):
+    owner, dialogue, _ = imported(application, tmp_path, 4, prepare_training=False)
+    plan = '每步确认【第1步】用已标注图片建立训练草稿【第2步】划分测试集'
+    replacements = []
+
+    def replace_plan(messages):
+        current = step_plan.read(dialogue.database, owner)
+        _, replacement = step_plan.prepare(dialogue.database, owner, plan, request_id=str(uuid4()))
+        assert replacement['document']['plan_id'] != current['document']['plan_id']
+        replacements.append(replacement)
+        return tool('experiments.workspace_training_prepare', dict(expected_count=4))
+
+    model = ScriptedModel(tool('steps.change', dict(action='create', kinds=['draft', 'draft'])), replace_plan)
+    events = list(session_for(application, owner, model).message(content=plan))
+    assert len(replacements) == 1 and events[-1][0] in ('clarify', 'error'), events
+    assert step_plan.read(dialogue.database, owner) == replacements[0]
+    assert not dialogue._read(owner) and not dialogue.tasks.latest(owner)
+
+
 def test_archive_ownership_and_worker_capture_survive_desktop_switch(divided, tmp_path):
     app, management, a, b, _ = divided
     service = app.state.experiments

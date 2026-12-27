@@ -81,6 +81,27 @@ def test_static_shared_oracles(case):
     assert encode_csv(table.X, table.y, matrix=doc.matrix, targets=doc.targets, rows=doc.rows, spatial=doc.spatial) == raw
 
 
+def test_schema_script_check_never_writes(monkeypatch, tmp_path):
+    from scripts import update_contract_v3_schema as script
+
+    monkeypatch.setattr(script, 'ROOT', tmp_path)
+    target = tmp_path / 'docs/contracts/schema_v3.schema.json'
+    target.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys, 'argv', ['schema', '--check'])
+    with pytest.raises(SystemExit):
+        script.main()
+    assert not target.exists()
+    for data in (b'{}', (ROOT / 'docs/contracts/schema_v3.schema.json').read_bytes()):
+        target.write_bytes(data)
+        before = target.stat().st_mtime_ns
+        if data == b'{}':
+            with pytest.raises(SystemExit):
+                script.main()
+        else:
+            script.main()
+        assert (target.read_bytes(), target.stat().st_mtime_ns) == (data, before)
+
+
 def test_schema_readonly(monkeypatch):
     schema_path = ROOT/'docs/contracts/schema_v3.schema.json'
     before = (schema_path.read_bytes(), schema_path.stat().st_mtime_ns)

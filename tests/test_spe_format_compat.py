@@ -10,6 +10,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from fastapi.testclient import TestClient
+
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.annotation.engines.superpixels import Parameters
@@ -22,9 +24,9 @@ from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.agent.tools.inference import InferenceUpdate
 from spectrumagent.experiments import group_split, pairing
 from test_data_intake import session
-from test_experiment_conversation import application, wait_task, workspace
+from test_experiment_conversation import application, confirm_current, wait_task, workspace
 from test_experiment_inference import wait as wait_inference
-from test_experiment_study import chat
+from test_ui_actions import action, step
 
 
 def _write_spe_cube(
@@ -283,12 +285,14 @@ def test_spe_end_to_end_import_annotate_train_only_and_subregion_inference(appli
         sessions.save(cube_id)
 
     dialogue = application.state.agent_tools.experiment_dialogue
-    send('接下来对数据进行预处理')
+    client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+    events = action(client, owner, 'annotation_complete', cube_ids=cubes)
     rev = dialogue._read(owner)['revision']
+    assert step(events, 'experiments.draft_presentation')['draft_revision'] == rev
     dialogue.update(owner, DraftUpdate(expected_revision=rev, test_usage='none'))
     presented = dialogue.presented(owner, str(uuid4()))
     assert presented['can_run'] is True, presented
-    chat(application, owner, '确认训练')
+    confirm_current(application, owner)
     task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']

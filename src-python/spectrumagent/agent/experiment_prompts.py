@@ -108,7 +108,9 @@ def _study(request):
     if 'experiments.study_result' in names:
         add('study.result', '用 experiments.study_result 查排行和采纳记录。best 仅表示排名，明确打开排行榜才传 show_card=true。')
     if 'experiments.study_adopt' in names:
-        add('study.adopt', '先用 study_result 核对实际 study_id 和 candidate_id，分别按 best、recommended 或指定编号选择。只有明确采用才单独调用 experiments.study_adopt，假设和比较不采用。')
+        add('study.adopt', '先用 study_result 核对 study_id。只有明确采用才单独调用 study_adopt，比较不采用。'
+            '最佳和推荐分别用 best、recommended 的编号。名次传 rank 和 rank_by（默认 archive，精确率 precision，召回率 recall），'
+            '潜变量传 n_components，不把名次或参数当编号，不代选。')
     if 'experiments.study_cancel' in names:
         add('study.cancel', 'experiments.study_cancel 仅取消待确认的寻优预览。')
 

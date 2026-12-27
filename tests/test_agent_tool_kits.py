@@ -9,10 +9,10 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from test_experiment_conversation import application, machine_for, session_for, tool, workspace
 from backend.database import connect_database
-from spectrumagent.agent import single_loop, workflow, tool_catalog, workbench_turn
+from spectrumagent.agent import observations, single_loop, workflow, tool_catalog, workbench_turn
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
-from spectrumagent.agent.tool_policy import CORE_TOOLS, FOCUSED_CORE, PLANNING, EXPERIMENT_GROUPS
+from spectrumagent.agent.tool_policy import CORE_TOOLS, FOCUSED_CORE, PLANNING, EXPERIMENT_GROUPS, NUMERICAL_RUNS
 from spectrumagent.agent.tool_policy import V2_POLICIES as CATALOG, ToolPolicy, index_policies
 from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, NoArguments, ToolInput, _parameters, build_registry
 from spectrumagent.data import DataError
@@ -48,9 +48,13 @@ def test_core_and_hidden_compatibility_handlers(application):
     events = list(machine_for(application, owner, model).message(content='请整理一下当前的信息'))
     assert events[-1][0] == 'done', events
     _, offered = model.requests[0]
-    assert CORE_TOOLS <= names(offered)
-    assert names(offered).isdisjoint(HIDDEN_CLASSIFICATION_TOOLS | {'experiments.draft_update','preprocess.adoption'})
-    assert all(not CATALOG[name].effect({}).writes for name in names(offered))
+    visible = names(offered)
+    assert CORE_TOOLS | {'experiments.draft_update', 'experiments.inspect', 'experiments.request_run'} <= visible
+    assert visible <= CORE_TOOLS | observations.READS | tool_catalog.ORCHESTRATION
+    assert visible.isdisjoint(HIDDEN_CLASSIFICATION_TOOLS | NUMERICAL_RUNS | {
+        'preprocess.adoption', 'settings.llm_get', 'experiments.draft_cancel'})
+    assert not CATALOG['experiments.request_run'].effect({}).writes
+    assert not any(kind == 'step' for kind, _ in events)
 
     registry = application.state.agent_tools
     snapshot = names(registry.snapshot())
@@ -259,23 +263,25 @@ def test_recipe_switch_and_return_preserves_draft_without_extra_calls(applicatio
         step['tool']=='experiments.history_list' and step['status']=='ok'
         for step in application.state.agent_sessions.store.steps(sid))
     assert get in names(history[0][1])
-    assert get not in names(history[-1][1])
+    assert {get, 'experiments.history_list'} <= names(history[-1][1])
+    assert drafts.get(sid)['revision'] == before['revision']
     messages, tools = ask('谢谢')[0]
-    assert CORE_TOOLS <= names(tools) and get not in names(tools)
+    # Discovery persists in this session. It must not change the active draft.
+    assert CORE_TOOLS | {get} <= names(tools)
     assert 'recipe_editing' not in messages[1]['content']
 
     config, patch = patch_for(tmp_path)
-    model = Model(tool(ENABLE_KIT,{'kit':'experiment','group':'draft'}),tool('experiments.draft_update', patch))
+    model = Model(tool(ENABLE_KIT,{'kit':'experiment','group':'draft'}),tool('experiments.draft_update', patch), answer())
     content = f'训练 "{config["train"]["paths"][0]}"，测试 "{config["test"]["paths"][0]}"'
     events = list(session_for(application, sid, model).message(content=content))
     assert any(k == 'step' and p['tool'] == 'experiments.draft_presentation' for k, p in events), events
-    assert get not in names(model.requests[0][1])
+    assert get in names(model.requests[0][1])
     dialogue = application.state.agent_tools.experiment_dialogue
     training = dialogue._read(sid)
     inference = ask('看看推理方案', tool(ENABLE_KIT, {'kit':'inference'}), tool('experiments.inference_get', {}))
-    assert all(get not in names(tools) for _, tools in inference)
-    back = ask('继续原配方', enable, tool(get, {}))
-    assert get in names(back[1][1])
+    assert all(get in names(tools) for _, tools in inference)
+    back = ask('继续原配方', tool(get, {}))
+    assert get in names(back[0][1])
     assert drafts.get(sid) == before
     assert dialogue._read(sid)['document'] == training['document']
     assert dialogue._read(sid)['revision'] == training['revision']
@@ -312,7 +318,7 @@ def test_recipe_does_not_block_canvas_or_grant_annotation_save(application, tmp_
     assert state['candidate_ref'] == 'candidate' and state['selected_cube_id'] == cube
 
 
-def test_enable_kit_replays_tools_and_does_not_expose_them_in_the_next_turn(application):
+def test_enable_kit_replays_tools_only_in_the_same_session(application):
     owner = application.state.agent_sessions.create()['id']
     enable = tool(ENABLE_KIT, {'kit': 'admin'})
     enable.tool_calls.extend(tool('settings.llm_get', {}).tool_calls)
@@ -326,14 +332,20 @@ def test_enable_kit_replays_tools_and_does_not_expose_them_in_the_next_turn(appl
     assert 'settings.llm_get' not in names(first_tools)
     assert 'settings.llm_get' in names(second_tools)
     assert 'tools.enable_kit' in ''.join(message['content'] for message in first_messages if message['role'] == 'system')
-    feedback = [message['content'] for message in second_messages if message['role'] == 'system']
-    assert any('TOOL_KIT_NOT_ENABLED' in text and 'kit=admin' in text for text in feedback)
+    rejected = next(p['result_summary'] for kind, p in events if kind == 'step' and p['status'] == 'rejected')
+    assert rejected['error'] == 'TOOL_KIT_NOT_ENABLED' and rejected['reload_kit'] == 'admin'
+    assert any('admin' in m['content'] and '尚未执行' in m['content'] for m in second_messages if m['role'] == 'system')
     steps = [(step['tool'], step['status']) for step in machine.store.steps(owner)]
     assert steps == [('settings.llm_get', 'rejected'), ('settings.llm_get', 'ok')]
 
     assert list(machine.message(content='请再整理一下现有信息'))[-1][0] == 'done'
     messages, pool = model.requests[-1]
-    assert 'settings.llm_get' not in names(pool)
+    assert 'settings.llm_get' in names(pool)
+    assert names(pool).isdisjoint({'settings.llm_set', 'projects.paths_set', 'datasets.delete'})
+    other = application.state.agent_sessions.create()['id']
+    fresh = Model(answer())
+    assert list(machine_for(application, other, fresh).message(content='请再整理一下现有信息'))[-1][0] == 'done'
+    assert 'settings.llm_get' not in names(fresh.requests[0][1])
     wire_messages, wire_tools, _ = _workflow_wire(messages, pool)
     assert 'sa_tools__enable_kit' in names(wire_tools)
     historical_names = {call['function']['name'] for message in wire_messages for call in message.get('tool_calls', [])}

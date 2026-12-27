@@ -1212,7 +1212,47 @@ def test_study_metric_labels_keep_f1_separate_from_accuracy():
     assert study_candidate_summary({'id':1,'cv_rmse':.32}, 'pixel')['metrics'] == '交叉验证 RMSE 0.32'
 
 
-def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
+def test_study_candidate_selectors_use_verified_result(single_app, monkeypatch):
+    from backend.database import connect_database
+    from spectrumagent.agent.experiment_authorization import candidate, EditDenied
+    from spectrumagent.agent.observations import digest
+    sid, study_id = owner(single_app), str(uuid4())
+    base = single_app.state.agent_tools.experiment_dialogue
+    with connect_database(base.database) as db:
+        projects.register(db, 'study', study_id)
+    status = dict(study_id=study_id, status='succeeded')
+    result = dict(evaluation_target='pixel', best=29, recommended=1, candidates=[
+        dict(id=29, n_components=15, cv_f1=.9, cv_precision=.7, cv_recall=.95),
+        dict(id=1, n_components=12, cv_f1=.8, cv_precision=.9, cv_recall=.8),
+        dict(id=3, n_components=12, cv_f1=.7, cv_precision=.9, cv_recall=.6),
+        dict(id=15, n_components=15, error='failed'),
+        dict(id=2, n_components=15, evaluation_target='sample', cv_f1=1.0)])
+    monkeypatch.setattr(base.study, 'status', lambda owner, identifier: status)
+    monkeypatch.setattr(base.study, 'result', lambda owner, identifier: result)
+    def resolve(text, **fields):
+        args = dict(study_id=study_id, **fields)
+        assert candidate(base, sid, args, {}) == digest([status, result])
+        return args['candidate_id']
+    assert resolve('按原排行采用第1名', rank=1) == 29
+    assert resolve('采用排名第1的候选', candidate_id=29, rank=1) == 29
+    assert resolve('采用潜变量15的候选', n_components=15) == 29
+    assert resolve('选择精确率最高的方案', rank=1, rank_by='precision') == 1
+    assert resolve('改按召回率，取第二个', rank=2, rank_by='recall') == 1
+    assert resolve('采用编号1', candidate_id=1) == 1
+    with pytest.raises(EditDenied, match='1.*3'):
+        resolve('候选只指定潜变量', n_components=12)
+    for selector in (dict(rank=4), dict(rank=1, candidate_id=1), dict(n_components=15, candidate_id=1),
+                     dict(candidate_id=15), dict(candidate_id=2), dict(rank_by='precision')):
+        with pytest.raises(EditDenied):
+            resolve('核对不匹配条件', **selector)
+    result.update(task_type='regression', candidates=[dict(id=29, cv_rmse=.2), dict(id=1, cv_rmse=.5)])
+    assert resolve('按归档回归榜选第一名', rank=1) == 29
+    with pytest.raises(EditDenied):
+        resolve('回归不适用', rank=1, rank_by='recall')
+
+
+@pytest.mark.parametrize('selector', ['rank', 'candidate_id'])
+def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path, selector):
     from test_experiment_study import until
 
     sid, base, _, _ = seeded(single_app, tmp_path)
@@ -1230,6 +1270,8 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
         candidates = json.loads(received['candidates_json'])
         assert [row['id'] for row in candidates] == [row['id'] for row in saved['candidates'][:3]]
         assert candidates[0]['cv_f1'] == saved['candidates'][0]['cv_f1']
+        for field in ('rank', 'cv_precision', 'cv_recall', 'n_components'):
+            assert candidates[0][field] == saved['candidates'][0][field]
         assert 'Macro-F1' in candidates[0]['metrics'] and received['show_card'] is False
         assert str(tmp_path) not in received['candidates_json']
         return say('这三个候选已按归档成绩排序。')
@@ -1239,8 +1281,15 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
     assert events[-1][1]['content'] == '这三个候选已按归档成绩排序。'
     show = Model(enable('experiment'), tool('experiments.study_result', {'show_card':True}), say('已展开排行榜。'))
     assert card(send(single_app, sid, '打开排行榜', show), 'experiments.study_result')['show_card'] is True
-    events = send(single_app, sid, '把刚才第一名装到正式方案里看看', Model(enable('experiment'),
-        tool('experiments.study_adopt', {'study_id':study_id, 'candidate_id':saved['best'],
+    if selector == 'rank':
+        before = base._read(sid)
+        ambiguous = send(single_app, sid, '用潜变量为1的候选建方案', Model(enable('experiment'),
+            tool('experiments.study_adopt', {'study_id':study_id, 'n_components':1})))
+        assert '请指定候选编号' in str(ambiguous[-1][1]), ambiguous[-1]
+        assert base._read(sid) == before and base.tasks.latest(sid) is None
+    choice = {'rank':1} if selector == 'rank' else {'candidate_id':saved['best']}
+    events = send(single_app, sid, '把刚才第1名装到正式方案里看看', Model(enable('experiment'),
+        tool('experiments.study_adopt', {'study_id':study_id, **choice,
                                         'advice':'留出测试分数须待正式训练后查看。'})))
     preview = card(events, 'experiments.draft_presentation')
     assert preview['draft_ready'] and '留出测试' in preview['draft_advice']
@@ -1425,6 +1474,10 @@ def test_parallel_confirmations(single_app, tmp_path, action):
     summary = session_summary(base, sid)
     assert summary['pending_count'] == 2 and all(label in summary['pending_json'] for label in ('训练','推理'))
     assert 'review_token' not in str(summary) and infer_token[2] not in str(summary)
+    question = Model(tool('experiments.session_summary', {}), say('可以继续查资料。'))
+    events = send(single_app, sid, '如果停止训练，推理方案会受影响吗？', question)
+    assert events[-1][0] == 'done' and card(events, 'experiments.session_summary')
+    assert (base.confirmation(sid, 'experiment'), base.confirmation(sid, 'inference')) == (train_token, infer_token)
     if action == '寻优':
         base.study.prepare_structured(sid, str(uuid4()), {'folds': 2, 'profiles': ['raw'],
             'normalizations': ['none'], 'components_min': 1, 'components_max': 1})
@@ -1624,6 +1677,122 @@ def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app
         assert model.requests[0][0][-1]['content']==text
         assert not dialogue.inference.read(sid) and not dialogue.study.latest(sid)
         assert not (dialogue._read(sid) or {}).get('document') and not dialogue.tasks.latest(sid)
+
+
+def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
+    from time import monotonic
+    from spectrumagent.agent import annotation_dialogue, sam_transfer
+    from spectrumagent.agent.session_history import SessionHistory
+    sid = owner(single_app)
+    state = annotation_dialogue.session_state(single_app.state.agent_sessions, sid)
+    history = SessionHistory(single_app.state.agent_sessions)
+    body = {'content': '预览自动标注方案'}
+    request, _ = history.start(sid, body)
+    history.append(sid, 'user', body, request, request + ':input')
+    history.append(sid, 'step', dict(tool='automatic.plan', status='ok', result_summary={'stage':'scope'}),
+                   request, request + ':1')
+    history.finish(sid, request, 'completed', True)
+    state.sam_choice = dict(request=request, ids=[], source=dict(group='old', expires=monotonic()+600))
+    tools = machine_for(single_app, sid, Model()).tools
+    assert sam_transfer.requested('A', tools)
+    answer = send(single_app, sid, '比较两种数据来源', Model(say('请选择 A 或 B。')))
+    assert answer[-1][0] == 'done'
+    assert not sam_transfer.requested('A', tools)
+    for letter in ('A', 'B'):
+        model = Model(say('收到选择。'))
+        events = send(single_app, sid, letter, model)
+        assert events[-1][0] == 'done' and events[-1][1]['content'] == '收到选择。', events[-1]
+        assert 'experiments.session_summary' in names(model.requests[0][1])
+    assert state.sam_choice['source']['group'] == 'old'
+
+
+def test_read_then_edit_uses_actual_revision_and_invalidates_only_its_review(single_app, tmp_path):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    base.presented(sid, str(uuid4()))
+    revision = base._read(sid)['revision']
+    before = base.confirmation(sid, 'experiment')
+    assert before
+    model = Model(tool('experiments.session_summary', {}), tool('experiments.draft_get', {}),
+                  tool('experiments.draft_update', {'expected_revision': revision, 'additional_metrics': ['kappa']}),
+                  say('已更新方案。'))
+    events = send(single_app, sid, '先看看当前方案，补一个 Kappa 指标', model)
+    assert card(events, 'experiments.draft_update') and len(model.requests) == 4, events[-1]
+    assert card(events, 'experiments.draft_presentation')
+    current = base._read(sid)
+    assert current['revision'] == revision + 1 and current['document']['additional_metrics'] == ['kappa']
+    assert base.confirmation(sid, 'experiment') != before and base.tasks.latest(sid) is None
+
+
+def test_control_mentions_reach_main_loop_without_task_authority(single_app):
+    from backend.database import connect_database
+    from spectrumagent.agent import annotation_dialogue
+    sid = owner(single_app)
+    state = annotation_dialogue.session_state(single_app.state.agent_sessions, sid)
+    state.control = (str(uuid4()), uuid4().hex)
+    for text in ('训练一直停在准备数据', '取消测试集，改为仅训练', '恢复之前取消的寻优',
+                 '停用训练集标准化', '把训练的早停参数改为10', '请不要取消训练，查看训练进度',
+                 '调整波段范围后取消中心化', '如果停止后台推理会怎样？', '“停止训练”是什么意思',
+                 '停止训练，然后重新训练', '这次预处理什么时候停止的？', '停一下', '取消预处理'):
+        model = Model(say('已收到问题。'))
+        events = send(single_app, sid, text, model)
+        assert len(model.requests) == 1 and events[-1][0] == 'done', (text, events[-1])
+        assert 'task.control' not in names(model.requests[0][1])
+    with connect_database(single_app.state.experiments.paths.database) as db:
+        assert not db.execute('SELECT 1 FROM agent_task_control WHERE session_id=?', (sid,)).fetchone()
+    model = Model(tool('tasks.observe', {'domain': 'inference', 'detail': 'propose_stop'}))
+    events = send(single_app, sid, '请停止后台推理', model)
+    assert len(model.requests) == 1 and events[-1][0] == 'done', events
+    receipt = card(events, 'tasks.observe')
+    assert receipt['conclusion'] == 'absent' and 'control_offer' not in receipt
+    with connect_database(single_app.state.experiments.paths.database) as db:
+        assert not db.execute('SELECT 1 FROM agent_task_control WHERE session_id=?', (sid,)).fetchone()
+
+
+def test_control_selectors_are_complete_and_bound(monkeypatch):
+    from spectrumagent.agent import task_commands as commands
+    prior = {}
+    monkeypatch.setattr(commands, 'recent', lambda _: prior)
+    for text in ('帮我取消寻优', '取消寻优', '停用预处理', '取消预处理', '不要停止训练', '训练停在第3版', '训练停止',
+                 '取消训练并停止寻优', '只想看看刚才那次推理为什么停了', '停止推理和训练', 'A'):
+        assert commands.command(text, None) is None
+    for text, domain in [('停止后台寻优', 'study'), ('把推理任务停掉', 'inference'), ('确认停止训练', 'training'),
+                         ('请取消正在运行的寻优', 'study'), ('取消推理任务', 'inference')]:
+        control = commands.command(text, None)
+        assert (control.action, control.domain, control.confirmation) == ('stop', domain, False)
+    prior.update(pending_control='stop', task_window='["task"]', choices=False)
+    assert commands.command('确认停止', None).confirmation
+    assert commands.command('不要停止训练，看看进度', None) is None
+    assert commands.command('训练停在准备中', None) is None
+    prior['choices'] = True
+    picked = commands.command('第2项', None)
+    assert picked.ask and picked.ordinal == 2 and not picked.confirmation
+
+
+def test_route_decisions_are_local_and_sanitized(single_app, monkeypatch):
+    from spectrumagent.agent import route_trace
+    decisions = []
+    def collect(self, event, **fields):
+        if event == 'agent_route_decision':
+            decisions.append(fields)
+    monkeypatch.setattr(route_trace.Trace, 'emit', collect)
+    sid = owner(single_app)
+    # Only offline commands take the deterministic path. Online proposals are read-only.
+    send(single_app, sid, '停止后台训练', None)
+    def failed_reply(messages, tools):
+        raise RuntimeError('private provider error')
+    send(single_app, sid, '检查当前会话', Model(tool('experiments.session_summary', {}), failed_reply))
+    @route_trace.observe
+    def simulate(machine, **kwargs):
+        route_trace.offered([{'function': {'name':'experiments.session_summary'}}])
+        route_trace.offered([])
+        route_trace.decision('permission_denied', ['experiments.draft_cancel', 'private name'])
+        yield 'step', {'tool':'experiments.draft_get', 'result_summary':{'error':'TOOL_ARGS_INVALID'}}
+    list(simulate(None, content='private user content'))
+    assert {'stop_command', 'model_failure', 'context_changed', 'permission_denied',
+            'invalid_arguments'} <= {d['reason'] for d in decisions}
+    assert decisions[-1]['tools'] == ['experiments.draft_get']
+    assert 'private' not in str(decisions) and sid not in str(decisions)
+    assert all(set(d) == {'reason', 'tools'} for d in decisions)
 
 
 def test_free_text_routes_to_main_agent(single_app):

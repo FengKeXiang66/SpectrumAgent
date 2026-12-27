@@ -139,12 +139,38 @@ def test_latest_restart_choice_and_viewing_results_preserve_old_run(application,
     events = action(application, owner, 'inference_restart', revision=first['revision'], token=first['restart_token'])
     assert events[-1][0] == 'clarify' and '新建请求已更新' in events[-1][1]['question']
     assert dialogue.read(owner) == before
+    # Read-only status and browsing an archive do not choose either button.
+    dialogue.observe_run(owner, 'latest')
+    dialogue.focus_run(owner, model, run)
+    assert dialogue.view(owner, structured=True)['presentation']['restart_token'] == second['restart_token']
     events = action(application, owner, 'inference_view_latest')
     assert any(kind == 'step' and data['tool'] == 'experiments.inference_status' for kind, data in events)
     with connect_database(dialogue.database) as db:
         assert db.execute('SELECT count(*) FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()[0] == 0
+    events = action(application, owner, 'inference_restart', revision=second['revision'], token=second['restart_token'])
+    assert events[-1][0] == 'clarify' and '新建请求已更新' in events[-1][1]['question']
     assert dialogue.read(owner) == before
     assert files(dialogue, model, run) == artifacts
+
+
+def test_view_latest_cannot_dismiss_a_newer_restart_request(application, tmp_path, monkeypatch):
+    model, dialogue, owner, header, run, _ = completed(application, tmp_path)
+    dialogue.request_restart(owner, f'使用模型 {model} 推理 "{header}"')
+    first = dialogue.view(owner, structured=True)['presentation']
+    status = dialogue.service.status
+
+    def replace_during_read(*args, **kwargs):
+        result = status(*args, **kwargs)
+        dialogue.request_restart(owner, f'使用模型 {model} 再次推理 "{header}"')
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dialogue.service, 'status', replace_during_read)
+        dialogue.focus_run(owner, model, run, view_latest=True)
+    current = dialogue.view(owner, structured=True)['presentation']
+    assert current['revision'] == first['revision']
+    assert current['restart_token'] != first['restart_token']
+    assert dialogue.read(owner)['run_id'] == run
 
 
 def test_projected_inference_revision_conflict_reports_latest():

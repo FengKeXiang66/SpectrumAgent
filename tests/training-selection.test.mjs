@@ -7,7 +7,7 @@ import {createServer} from 'vite';
 test('training picker preserves project order and only shows saved, usable class members',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
-    const {trainingImages,TrainingChoices,ImageRoles}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
+    const {trainingImages,TrainingChoices,ImageRoles,updateRole}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
     const {default:Welcome}=await server.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
     const records=Array.from({length:8},(_,i)=>({id:String(i),display_name:'图'+i,workflow_status:'need_preprocess'}));
     const summaries=records.map(({id})=>({
@@ -34,6 +34,8 @@ test('training picker preserves project order and only shows saved, usable class
     assert.equal(reviewScope(batch,rows).failed.length,1);
     const images=trainingImages(records,summaries.reverse());
     assert.deepEqual(images.map(row=>row.id),['0','1','2']);
+    const checked=summaries.map(row=>row.cube_id==='1'?{...row,training_issue:'标注版本需核对'}:row);
+    assert.deepEqual(trainingImages(records,checked).map(row=>row.id),['0','2']);
     const html=renderToStaticMarkup(createElement(TrainingChoices,{images,selected:new Set(['1','2'])}));
     assert.match(html,/按类别.*按文件夹.*全选可用图片/s);
     assert.match(html,/红波旁.*1 \/ 2 张.*图0.*图2.*第二批.*卡蒂姆.*1 \/ 1 张.*图1/s);
@@ -43,6 +45,25 @@ test('training picker preserves project order and only shows saved, usable class
     assert.match(roles,/训练 1 \/ 测试 1 \/ 仅推理 1/);
     assert.match(roles,/第 3 张用途.*disabled="" aria-pressed="true">仅推理/s);
     assert.match(roles,/应用图片用途/);
+    const {DraftCard}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+    const items=['train','test','inference'].map((role,i)=>({number:i+1,name:'图'+i,label:'标签',role,fixed:i===2}));
+    const card={draft_revision:2,draft_ready:true,draft_review_token:'token',input_kind:'roi_images',
+      study_folds:3,study_label:'3 折',draft_image_roles:items};
+    const render=changes=>renderToStaticMarkup(createElement(DraftCard,{
+      card,details:'方案',active:true,canAct:true,canConfirm:true,roles:changes,
+    }));
+    const changed=updateRole({},items[1],'inference');
+    assert.deepEqual(updateRole(changed,items[2],'test'),changed);
+    const pending=render(changed);
+    assert.match(pending,/图片用途尚未应用.*设置图片用途（待应用） · 训练 1 \/ 测试 0 \/ 仅推理 2/s);
+    assert.match(pending,/<button[^>]+disabled=""[^>]*><strong>训练集内自动寻优/);
+    assert.match(pending,/<button[^>]+disabled=""[^>]*>开始训练/);
+    assert.match(pending,/<button[^>]+disabled=""[^>]*>查看训练集分布/);
+    assert.match(pending,/<button type="button">应用图片用途/);
+    const reset=render(updateRole(changed,items[1],'test'));
+    assert.doesNotMatch(reset,/图片用途尚未应用|待应用/);
+    assert.match(reset,/<button class="draft-primary">开始训练/);
+    assert.match(reset,/<button class="draft-primary"><strong>训练集内自动寻优/);
     const session={records,projectId:'coffee',projects:[{id:'coffee',name:'咖啡豆'}],canSend:true,state:{}};
     for (const conversationTitle of [undefined,'对话']) {
       const header=renderToStaticMarkup(createElement(Welcome,{session,conversationTitle,onSelectTraining(){}}));

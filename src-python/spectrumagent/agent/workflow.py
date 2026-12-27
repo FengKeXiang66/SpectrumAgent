@@ -420,6 +420,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         nonlocal state, followup_kit, catalogue_seen
         if call['name'] == 'experiments.tables_list' and not error:
             catalogue_seen = True
+        if call['name'] == 'experiments.csv_probe' and single and not error:
+            ref = call['arguments']['source_ref']
+            if path := single.context.sources['experiment'].get(ref):
+                single.context.probed_csv[ref] = path
         if followup_kit and not error and followup_kit not in tool_kits(call['name']):
             followup_kit = None
         if call['name'] == ENABLE_KIT and not error:
@@ -840,6 +844,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     raise
                 except Exception as error:
                     import structlog
+                    route_trace.decision('model_failure')
                     structlog.get_logger().warning(
                         'agent_chat_error',
                         error_type=type(error).__name__,
@@ -1035,6 +1040,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         correction = '请先单独调用 tools.enable_kit 展开所需工具组，不要与后续操作混在同一批；收到新工具定义后再执行后续步骤。'
                         calls = None
                         continue
+                    route_trace.decision('permission_denied' if selected - offer.eligible else 'mixed_after_read',
+                                         selected)
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
@@ -1370,6 +1377,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
                     summary = safe_error(error)
+                    if name in missing:
+                        route_trace.decision('not_offered', [name])
                     route_trace.experiment('not_offered' if name in missing else 'invalid_arguments', name)
                     if selected_plan:
                         from spectrumagent.parameter_feedback import issue_summary
@@ -1632,6 +1641,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             store.cancel_running(row["id"])
         raise
     except Exception as exc:
+        if isinstance(exc, edits.EditDenied) or getattr(exc, 'code', None) in (
+                'OPERATION_NOT_AUTHORIZED', 'SESSION_SCOPE_MISMATCH'):
+            route_trace.decision('permission_denied')
         if reads.answers and not write_attempted and row and not continuation:
             if isinstance(exc, DataError):
                 from .llm import ABSOLUTE_FRAGMENT

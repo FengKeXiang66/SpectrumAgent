@@ -283,6 +283,7 @@ class ExperimentContext:
         self.requested_refs = {ref.upper() for ref in re.findall(r'(?<![a-z0-9])[si]\d+(?![a-z0-9])',
                                                                  text, re.I)}
         self.csv_names = set()
+        self.probed_csv = {}
         self.captured = set()
         self.image_read_only = False
         self.edit = self.initial_training = None
@@ -406,6 +407,10 @@ class ExperimentContext:
             select('sampling', 'sampling' if facts.sampling == 'review' else 'external')
         if any(card.pending for card in facts.imports):
             select('inputs', 'csv_import')
+        # A successful re-probe invalidates the old card. Keep discovery only
+        # for this request and only while the verified local reference survives.
+        if any(self.sources['experiment'].get(ref) == path for ref, path in self.probed_csv.items()):
+            select('inputs', 'csv_probe')
         if not document and any(not path.lower().endswith('.csv') for path in self.sources['experiment'].values()):
             select('inputs', 'inspection')
         if self.paths:

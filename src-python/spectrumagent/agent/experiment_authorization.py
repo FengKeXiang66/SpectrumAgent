@@ -256,23 +256,56 @@ def describe_fields(patch):
     return '，'.join(labels.get(k, k) + '=' + render(v, k) for k, v in patch.items())
 
 
+def _study_choice(result, args, best):
+    """Resolve against the full archived ranking, never a truncated model receipt."""
+    from .workflow_rules import valid_study_candidate
+
+    rows = [r for r in result['candidates'] if valid_study_candidate(r, result['evaluation_target'])]
+    choice = result.get('best') if best else args.get('candidate_id')
+    rank, metric = args.get('rank'), args.get('rank_by')
+    components = args.get('n_components')
+    require(not metric or rank, '按指标选择时请指定名次，未采用。')
+    require(choice is not None or rank or components, '请先核对该次寻优的候选编号，最佳和推荐可能不同。')
+    if rank:
+        if metric and metric != 'archive':
+            # Same ordering as study-ranking.ts, including ties. Older reports
+            # may not contain the alternate metric, so never substitute F1.
+            key = {'precision': 'cv_precision', 'recall': 'cv_recall'}[metric]
+            rows = [r for r in rows if r.get(key) is not None and 'cv_f1' in r]
+            def order(row):
+                complexity = row.get('model_complexity') or [
+                    {'plsda': 0, 'svm': 1, 'rf': 2, 'cnn1d': 3}.get(row.get('model_kind'), 0),
+                    row.get('n_components') or 0]
+                return -row[key], -row['cv_f1'], complexity, len(row.get('preprocessing', [])), row['id']
+            rows.sort(key=order)
+        require(1 <= rank <= len(rows), '该排序下没有对应名次，请核对有效候选和排序指标。')
+        rows = [rows[rank - 1]]
+    if components is not None:
+        rows = [r for r in rows if r.get('n_components') == components]
+    if choice is not None:
+        rows = [r for r in rows if r['id'] == choice]
+    require(rows, '该次寻优没有同时满足所选条件的有效候选，请核对原排行。')
+    if len(rows) > 1:
+        options = '、'.join(f"编号 {r['id']}（{r.get('name', '候选')}）" for r in rows[:4])
+        raise EditDenied(f'符合条件的候选有 {len(rows)} 个，{options}。请指定候选编号，未修改训练草稿。')
+    return rows[0]['id']
+
+
 def candidate(dialogue, owner, args, state, *, ui=False):
     """Pin exact ids. A numbered request never resolves against a different Study."""
-    from .workflow_rules import valid_study_candidate
     identifier, choice = args.get('study_id'), args.get('candidate_id')
-    require(identifier and (choice is not None or ui), '请先核对该次寻优的任务和候选编号，最佳和推荐可能不同。')
+    require(identifier, '请先核对该次寻优的任务和候选编号。')
+    best = ui and choice is None
     with connect_database(dialogue.database) as db:
         projects.require(db, 'study', identifier)
     manager = dialogue.study
     status = manager.status(owner, identifier)
     result = manager.result(owner, identifier)
-    if choice is None:
-        choice = result.get('best')
-    require(choice is not None
-            and any(r['id'] == choice and valid_study_candidate(r, result['evaluation_target'])
-                    for r in result['candidates']), '该次寻优没有对应的有效候选，请核对排行。')
+    require(status.get('study_id') == identifier and status.get('status') == 'succeeded')
+    require(not best or result.get('best') is not None and choice in (None, result['best']),
+            '请核对归档最佳方案和指定候选。')
+    choice = _study_choice(result, args, best)
     args.update(study_id=identifier, candidate_id=choice)
-    require(status.get('study_id') == identifier)
     rank = [label for key, label in (('best', '最佳'), ('recommended', '推荐')) if result.get(key) == choice]
     state['ranking'] = '、'.join(rank) or '指定编号'
     return digest([status, result])
@@ -336,7 +369,7 @@ class Edit:
         # Pin both, without turning stored instructions into confirmation.
         if (request.released_input and self.plan and not (review or ui)
                 and self.name in DRAFT_STEPS):
-            require(content == self.plan['document']['steps'][self.plan['step']], DENIED)
+            require(not self.plan['waiting'] and content == self.plan['document']['steps'][self.plan['step']], DENIED)
             self.content = request.released_input
         if args.get('expected_revision', self.revision) != self.revision:
             raise EditDenied(f'版本已变化，当前最新修订为 {self.revision}。请核对当前方案。')

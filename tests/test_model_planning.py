@@ -338,6 +338,32 @@ def test_selectors_cannot_claim_authority(arguments):
         TaskObserve.model_validate(arguments)
 
 
+@pytest.mark.parametrize('picks,options,expected', [
+    ([], {}, 0), ([], {'keep_picks':True}, None), ([], {'keep_picks':False}, 0),
+    ([[2,3]], {}, 1), ([[2,3]], {'keep_picks':True}, 1), ([[2,3]], {'keep_picks':False}, 0),
+])
+def test_band_preview_uses_canvas_and_structured_selection(monkeypatch, picks, options, expected):
+    from types import SimpleNamespace
+    from spectrumagent.agent import band_trials
+    from spectrumagent.agent.tools.band_trials import BandPreview
+    call = SimpleNamespace(name='annotations.band_preview', arguments_json=json.dumps(options))
+    band_trials.validate_input(call, options)
+    args = BandPreview.model_validate(options)
+    snapshot = dict(canvas={'selection':{'picks':picks}}, ds=None, info={'reading':'raw'}, before_read=None)
+    monkeypatch.setattr(band_trials.trials, 'resolve', lambda *a: {'index':1})
+    monkeypatch.setattr(band_trials.band_snapshot, 'occupancy', lambda *a: (b'', ''))
+    def compute(ds, plans, configs, *a, **kw):
+        assert configs['A']['picks'] == (picks if expected else [])
+        return {'common':1}, {'A':{}}
+    monkeypatch.setattr(band_trials.trials, 'compute', compute)
+    if expected is None:
+        with pytest.raises(band_trials.trials.Problem, match='点选'):
+            band_trials.preview(args, snapshot, [1], 1, None)
+    else:
+        result, _ = band_trials.preview(args, snapshot, [1], 1, None)
+        assert result['selection']['picks'] == expected
+
+
 def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
     import json
     from types import SimpleNamespace

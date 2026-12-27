@@ -62,8 +62,8 @@ class WorkspaceTrainingPrepare(ToolInput):
         description='仅当用户明确要求不设测试集、只拟合时传 none。未指定则保留待划分状态。')
     cube_ids: Annotated[list[Reference], Field(min_length=1, description='指定图片时用 datasets.list 返回的 D 引用。与类别、文件夹、全项目选择互斥。')] | None = None
     class_names: list[str] | None = Field(default=None, min_length=1, description='按已保存标注的前景类别名选图，分类至少需要两个类别。')
-    folder_names: list[str] | None = Field(default=None, min_length=1, description='按已登记图片的直接父目录名选图，支持中文；同名目录请改用 D 引用。')
-    all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
+    folder_names: list[str] | None = Field(default=None, min_length=1, description='用选图界面显示的相对目录、唯一末级目录名或 directory_ref 选择已登记图片。不要传本机绝对路径。')
+    all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部已保存标注图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
     no_defaults: bool = Field(default=False, strict=True, description='只接入数据、暂不选模型时为 true。显式选模型时使用该模型基础参数并应用用户设置。')
 
 

@@ -484,6 +484,7 @@ class InferenceDialogue:
 
     def prepare_holdout(self, owner, model_id, args=None, *, check=None, revision=None, new_plan=False):
         """Bind the archived model's verified original ENVI images for spatial model_holdout inference."""
+        from .inference import matching_train_member
         from .workspace_evidence import pin, registry_version
         from spectrumagent.data.readers import open_envi
 
@@ -514,8 +515,8 @@ class InferenceDialogue:
             raise DataError('INFERENCE_INPUT_INVALID', '此模型未记录图内空间分界线留出区，无法使用 model_holdout 自动绑定原图。')
         try:
             sources_json = read_json(self.base.service.artifact(model_id, 'sources.json', check=check))
-        except (DataError, OSError, ValueError):
-            sources_json = {}
+        except (DataError, OSError, ValueError) as exc:
+            raise DataError('INFERENCE_SOURCE_CHANGED', '无法读取训练原图摘要，无法继承模型留出区域。') from exc
         paths, stamps, checked_cubes = [], {}, []
 
         def verify_cube(db, cube_id, reg_version):
@@ -534,10 +535,6 @@ class InferenceDialogue:
                     header, data = Path(dataset.header_path), Path(dataset.data_path)
                     if not header.is_file() or Path(open_envi(header, raw=True).data_path).resolve() != data.resolve():
                         raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图配对与登记记录不一致。')
-                    for path, field in ((header, 'header_hash'), (data, 'source_hash')):
-                        stamps[path], digest = pin(path, check)
-                        if item.get(field) and digest != item[field]:
-                            raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图与模型训练时不同，未替换推理输入。')
                 else:
                     header = Path(member['header_path'])
                     if not header.is_file():
@@ -546,11 +543,14 @@ class InferenceDialogue:
                     data = Path(member.get('data_path') or opened.data_path)
                     if Path(opened.data_path).resolve() != data.resolve():
                         raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图配对与模型归档记录不一致。')
-                    for path in (header, data):
-                        stamps[path], digest = pin(path, check)
-                        expected_sha = (sources_json.get(str(path)) or {}).get('sha256')
-                        if expected_sha and digest != expected_sha:
-                            raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图与模型训练时不同，未替换推理输入。')
+                observed = {}
+                for path, field in ((header, 'header_hash'), (data, 'source_hash')):
+                    stamps[path], digest = pin(path, check)
+                    if item and item.get(field) and digest != item[field]:
+                        raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图与模型训练时不同，未替换推理输入。')
+                    observed[str(path.resolve())] = {'sha256': digest}
+                if matching_train_member(header, data, record, sources_json, check=check, manifest=observed) is not member:
+                    raise DataError('INFERENCE_SOURCE_CHANGED', '无法唯一核验留出区域原图与训练时的文件配对。')
                 hdr_str = str(header)
                 if hdr_str not in paths:
                     paths.append(hdr_str)
@@ -993,22 +993,8 @@ class InferenceDialogue:
         count = len(reviewed['files'])
         view['plan'] += f"\n已核验 {count} 个输入文件；模型SHA-256：{reviewed['model_sha256']}。"
         if kind == 'envi':
-            regions = [item['region'] for item in (reviewed.get('images') or {}).values() if item.get('region')]
-            if regions:
-                first = regions[0]
-                span = f"行 {first['row_start']}–{first['row_end']}，列 {first['col_start']}–{first['col_end']}（输出 {first['shape'][0]} × {first['shape'][1]} / 原图 {first['full_shape'][0]} × {first['full_shape'][1]}）"
-                overlaps = [r['training_overlap_pixels'] for r in regions if r.get('training_overlap_pixels') is not None]
-                overlap_note = ''
-                if overlaps:
-                    total_overlap = sum(overlaps)
-                    overlap_note = (f'；注意：与模型训练标注区存在 {total_overlap} 个像元重叠，请确认边界。'
-                                    if total_overlap > 0 else '；已核验与模型训练标注区无像元重叠。')
-                view['plan'] += f'\n已核验子区域：{span}{overlap_note}'
-                if card := view.get('presentation'):
-                    card['groups'].append({'title': '子区域核验', 'fields': [
-                        {'label': '实际推理窗口', 'value': span},
-                        *([{'label': '训练区重叠核验', 'value': f'存在 {sum(overlaps)} 个像元重叠，请核对边界' if sum(overlaps) > 0 else '与模型训练标注区无像元重叠'}] if overlaps else []),
-                    ]})
+            from .inference_presentation import show_region_review
+            show_region_review(view, reviewed)
         if kind == 'csv':
             from .inference_presentation import show_resampling
             show_resampling(view, reviewed)
@@ -1283,11 +1269,23 @@ class InferenceDialogue:
         return dict(query=query, target=source, **result)
 
     def focus_run(self, owner, model_id, run_id, *, view_latest=False):
+        pending = None
+        if view_latest:
+            with connect_database(self.database) as db:
+                db.execute('BEGIN')
+                target = self._run_target(db, owner, 'open')
+                if target[1:] != (model_id, run_id):
+                    raise DataError('INFERENCE_DRAFT_CONFLICT', '推理目标已更新，请重新核对当前方案。')
+                pending = db.execute('''SELECT token FROM inference_restart_request WHERE session_id=? AND revision=(
+                    SELECT revision FROM inference_draft WHERE session_id=? AND run_id=?)''', (owner, owner, run_id)).fetchone()
         state = self.service.status(model_id, run_id, owner=owner)
         with connect_database(self.database) as db:
-            self.base.set_focus(db, owner, 'inference', model_id, run_id)
             if view_latest:
-                # Choosing the submitted result dismisses only its staged alternative.
-                db.execute('''DELETE FROM inference_restart_request WHERE session_id=? AND revision=(
-                    SELECT revision FROM inference_draft WHERE session_id=? AND run_id=?)''', (owner, owner, run_id))
+                db.execute('BEGIN IMMEDIATE')
+                if self._run_target(db, owner, 'open') != target:
+                    raise DataError('INFERENCE_DRAFT_CONFLICT', '推理目标已更新，请重新核对当前方案。')
+                if pending:
+                    # A newer alternative can share the submitted revision.
+                    db.execute('DELETE FROM inference_restart_request WHERE session_id=? AND token=?', (owner, pending[0]))
+            self.base.set_focus(db, owner, 'inference', model_id, run_id)
         return state

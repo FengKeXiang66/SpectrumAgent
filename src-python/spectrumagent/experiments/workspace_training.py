@@ -11,10 +11,10 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent.annotation import image_class
+from spectrumagent.annotation.image_class import confirmed_cube_ids as confirmed_cube_ids
 from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.data import DataError
 from spectrumagent.api.registry import safe_name
-from spectrumagent.projects import current as current_project
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
 from .class_order import class_key
@@ -22,16 +22,6 @@ from . import workspace_audit, workspace_evidence
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
-
-
-def confirmed_cube_ids(db, *, only=None):
-    return [row[0] for row in db.execute(
-        'SELECT c.cube_id FROM annotation_confirmation_state c '
-        'JOIN dataset_registry r ON r.id=c.cube_id '
-        'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
-        'JOIN annotation_version v ON v.id=c.annotation_version_id '
-        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))
-        if (only is None or row[0] in only) and image_class.eligible(db, row[0])]
 
 
 @contextmanager
