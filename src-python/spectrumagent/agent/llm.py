@@ -304,8 +304,8 @@ def _workflow_wire(messages, tools, available_names=()):
     return wire_messages, wire_tools, {wire: name for name, wire in mapping.items()}
 
 
-async def _parse_stream(response, preview, control):
-    content, calls, finish, usage = [], {}, None, None
+async def _parse_stream(response, preview, control, record_usage):
+    content, calls, finish = [], {}, None
     reasoning = []
     finished = False
     async for line in response.aiter_lines():
@@ -321,7 +321,7 @@ async def _parse_stream(response, preview, control):
         if "error" in body:
             raise ValueError("provider stream error")
         if body.get("usage") is not None:
-            usage = Usage(**body["usage"])
+            record_usage(Usage(**body["usage"]))
         for choice in body.get("choices", []):
             if choice["index"] != 0:
                 continue
@@ -350,7 +350,7 @@ async def _parse_stream(response, preview, control):
     return ChatResult(content="".join(content) if content else None,
                       reasoning_content="".join(reasoning) if reasoning else None,
                       tool_calls=[ToolCall(**calls[i]) for i in sorted(calls)],
-                      usage=usage, finish_reason=finish)
+                      finish_reason=finish)
 
 
 class OpenAICompatibleClient(LLMClient):
@@ -430,6 +430,12 @@ class OpenAICompatibleClient(LLMClient):
             if control is not None or stream:
                 preview = ReplyPreview(on_delta, key, filenames) if stream else None
                 bounded_timeout = timeout if timeout is not None else 300
+
+                def record_usage(value):
+                    # A disconnect after the usage frame must not erase the audit.
+                    nonlocal usage
+                    usage = value
+
                 async def request():
                     nonlocal http_status
                     async with httpx.AsyncClient(transport=self.transport, timeout=bounded_timeout, trust_env=False,
@@ -437,7 +443,7 @@ class OpenAICompatibleClient(LLMClient):
                         async with client.stream("POST", endpoint, content=body, headers=headers) as response:
                             http_status = response.status_code
                             if preview and response.is_success:
-                                return await _parse_stream(response, preview, control)
+                                return await _parse_stream(response, preview, control, record_usage)
                             await response.aread()
                             response.raise_for_status()
                             return _parse_result(response.json())
@@ -454,7 +460,10 @@ class OpenAICompatibleClient(LLMClient):
                     result = _parse_result(response.json())
             result.tool_calls = [call.model_copy(update={"name": reverse_names.get(call.name, call.name)}) for call in result.tool_calls]
             # A provider can bill a response even when tool protocol checks fail.
-            usage = result.usage
+            if stream:
+                result.usage = usage
+            else:
+                usage = result.usage
             validate_tool_response(result)
             if stream and result.tool_calls:
                 for call in result.tool_calls:

@@ -185,20 +185,23 @@ export function createReplyStream() {
     frame=undefined;
     pending='';
   }
-  function reset(id?:string) {
+  function clearText() {
     discard();
+    publish('');
+  }
+  function reset(id?:string) {
     owner=id;
     seq=closed=-1;
-    publish('');
+    clearText();
   }
   function receive(id:string,event:PreviewEvent) {
     const n=event.data.seq;
     if(id!==owner||n<seq||n<=closed)return;
-    if(n!==seq){discard();publish('');seq=n;}
+    if(n!==seq){clearText();seq=n;}
     if(event.event==='round_state'){
       closed=n;
       // Tool notes are already owned by the appropriate business receipt.
-      if(event.data.state==='process'){discard();publish('');}
+      if(event.data.state==='process')clearText();
       return;
     }
     pending+=event.data.text;

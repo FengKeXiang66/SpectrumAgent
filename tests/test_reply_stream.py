@@ -321,3 +321,89 @@ def test_cancel_during_blocked_next_returns_promptly():
     control.cancel()
     thread.join(.2)
     assert not thread.is_alive() and not any(t.name=='assistant-model' for t in threading.enumerate())
+
+@pytest.mark.parametrize('ending', [b'', b'data: invalid\n\n', END])
+def test_usage_audited_even_if_stream_fails(application, workspace, ending):
+    wire = (frame('stop', content='正文') +
+            b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n' + ending)
+    model = gateway(workspace.database, lambda r: httpx.Response(200, content=wire))
+    if ending == END:
+        assert model.chat([], [], stream=True).usage.total_tokens == 5
+    else:
+        with pytest.raises(llm.LLMError) as error:
+            model.chat([], [], stream=True)
+        assert error.value.code == 'LLM_PROTOCOL'
+    with connect_database(workspace.database) as db:
+        assert db.execute('SELECT prompt_tokens,completion_tokens,total_tokens FROM llm_call WHERE id=?',
+                          (model.last_audit_id,)).fetchone() == (3, 2, 5)
+
+
+def test_interleaved_stream_calls(application, workspace):
+    first = tool('read', '{"x":')
+    second = dict(tool('list', '{"y":', 1), id='other')
+    wire = (frame(content='先检查。') + frame(tool_calls=[second, first]) +
+            frame(tool_calls=[dict(index=0, function=dict(arguments='1'))]) +
+            frame('tool_calls', tool_calls=[dict(index=1, function=dict(arguments='2}')),
+                                            dict(index=0, function=dict(arguments='}'))]) + END)
+    seen = []
+    reply = gateway(workspace.database, lambda r: httpx.Response(200, content=wire)).chat(
+        [], [], stream=True, on_delta=seen.append)
+    assert seen == ['先检查。'] and reply.reasoning_content is None
+    assert [(c.id, c.name, json.loads(c.arguments_json)) for c in reply.tool_calls] == [
+        ('call', 'read', {'x': 1}), ('other', 'list', {'y': 2})]
+
+
+def test_close_with_saturated_queue():
+    control = RequestControl('slow')
+    writing = threading.Event()
+    released = threading.Event()
+
+    def producer(emit):
+        try:
+            emit('先到。')
+            writing.set()
+            for _ in range(10000):
+                emit('字' * 200)
+        finally:
+            released.set()
+
+    events = control.stream_model(producer)
+    assert next(events)[1]['text'].startswith('先到。')
+    assert writing.wait(1) and not released.wait(.05)
+    events.close()
+    assert released.wait(.5)
+    assert not any(t.name == 'assistant-model' for t in threading.enumerate())
+
+
+def test_disconnect_after_save_audits_usage_without_repeating_write(prepared):
+    app, base, sid, _, table = prepared
+    rid = str(uuid4())
+    before = counts(base)
+    original = base._read(sid)
+    responses = [
+        frame('tool_calls', tool_calls=[tool('sa_experiments__csv_training_prepare',
+                                             json.dumps(dict(table_id=table, destination='new')))]) + END,
+        frame('tool_calls', tool_calls=[tool('sa_experiments__draft_update', '{"name":"未完成"}')]) +
+        b'data: {"choices":[],"usage":{"total_tokens":31}}\n\n',
+    ]
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=responses[len(calls)-1])
+
+    client = gateway(base.database, handler, sid)
+
+    def send():
+        return list(stream(app, sid, dict(content='保留分类方案，另建回归方案'), client, rid, reply_stream=True))
+
+    events = send()
+    assert not summaries(events, 'experiments.draft_update')
+    with connect_database(base.database) as db:
+        assert db.execute('SELECT error,total_tokens FROM llm_call WHERE id=?',
+                          (client.last_audit_id,)).fetchone() == ('LLM_PROTOCOL', 31)
+        target, = db.execute('SELECT session_id FROM experiment_dialogue WHERE session_id<>?', (sid,)).fetchone()
+    assert base._read(target)['revision'] == 1
+    send()
+    assert len(calls) == 2 and counts(base) == (before[0]+1, before[1]+1, 0, 0, 0)
+    assert base._read(sid) == original and base._read(target)['revision'] == 1

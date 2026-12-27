@@ -923,7 +923,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
-      replyStream.finish(requestId);
       result.events=result.events.filter(event=>!isPreview(event));
       accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event));
       if (callbacks.current.generation !== requestGeneration) return;
@@ -1062,7 +1061,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
       }
     } catch (error) {
-      replyStream.finish(requestId);
       if (epoch.current === requestEpoch) {
         if(!sessionId.current || error&&typeof error==='object'&&(error as {pre_execution?:boolean}).pre_execution){
           setRecoveryFailed(false);setStopError(null);
@@ -1083,6 +1081,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
       }
     } finally {
+      replyStream.finish(requestId);
       if(outgoing&&!accepted){
         if(hasMessage(owner.draft))(owner.unsent??=[]).push(outgoing);
         else owner.draft=outgoing;

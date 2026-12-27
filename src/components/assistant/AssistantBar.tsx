@@ -251,7 +251,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const scrollRoot=useRef<HTMLDivElement>(null);
   const pinned=useRef(true);
   const lastTop=useRef(0);
-  const returning=useRef(false);
+  const follow=useCallback(()=>{
+    const root=scrollRoot.current;
+    if(!root||!pinned.current)return;
+    root.scrollTop=root.scrollHeight;
+    lastTop.current=root.scrollTop;
+  },[]);
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
@@ -264,25 +269,19 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   useLayoutEffect(()=>{
     setPickerError('');
     pinned.current=true;
-    returning.current=false;
     setAway(false);
   },[editorOwner]);
   useLayoutEffect(()=>{
     const root=scrollRoot.current;
     if(!active||!root||welcome)return;
     if(canvas && !root.querySelector('.chat-canvas'))pinned.current=true;
-    const follow=()=>{
-      if(!pinned.current)return;
-      root.scrollTop=root.scrollHeight;
-      lastTop.current=root.scrollTop;
-    };
     follow();
     if(typeof ResizeObserver==='undefined')return;
     const observer=new ResizeObserver(follow);
     observer.observe(root);
     for(const child of Array.from(root.children))observer.observe(child);
     return ()=>observer.disconnect();
-  },[active,editorOwner,state.entries,state.busy,welcome,canvas]);
+  },[active,editorOwner,state.entries,state.busy,welcome,canvas,follow]);
   const located=useRef(0);
   useLayoutEffect(()=>{
     const request=sampling?.location;
@@ -424,7 +423,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
-      onWheel={event=>{returning.current=false;if(event.deltaY<0)pinned.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
+      onWheel={event=>{if(event.deltaY<0)pinned.current=false;}} onScroll={event=>{
       const el=event.currentTarget;
       if(!el.clientHeight)return;
       const gap=el.scrollHeight-el.clientHeight-el.scrollTop;
@@ -433,8 +432,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       if(gap<4)pinned.current=true;
       else if(el.scrollTop<lastTop.current-1)pinned.current=false;
       lastTop.current=el.scrollTop;
-      if(gap<=120)returning.current=false;
-      setAway(!pinned.current&&!returning.current&&gap>120);
+      setAway(!pinned.current&&gap>120);
     }}>
       {session.historyBefore!=null&&<button type="button" className="chat-older" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
@@ -948,8 +946,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
     {away&&<button className="chat-bottom" aria-label="回到底部" onClick={()=>{
-      returning.current=true;
-      scrollRoot.current?.scrollTo({top:scrollRoot.current.scrollHeight,behavior:'smooth'});
+      // A smooth scroll targets an obsolete height while the reply grows.
+      pinned.current=true;
+      follow();
       setAway(false);
     }}>↓</button>}
     </div>
