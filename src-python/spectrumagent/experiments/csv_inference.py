@@ -172,9 +172,12 @@ def matching_truth(data, model):
 
 
 def counts_text(counts):
-    units = {'spectrum_rows': '行光谱', 'distinct_sample_ids': '个不同样品编号', 'source_count': '个来源',
+    units = {'spectrum_rows': '行光谱', 'distinct_sample_ids': '个不同样品编号', 'source_count': '个来源编号',
              'batch_count': '个批次', 'region_count': '个区域', 'matched_truth_rows': '行匹配真值'}
-    return ' · '.join(f'{counts[key]} {label}' for key, label in units.items() if key in counts)
+    fields = [f'{counts[key]} {label}' for key, label in units.items() if counts.get(key) is not None]
+    if fields:
+        fields.append('独立实物数量未知')
+    return ' · '.join(fields)
 
 
 def values(paths, path, table_id, spec, model, check=None, *, applied=None, counts=None):

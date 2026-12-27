@@ -1,5 +1,5 @@
 import type { SendAction } from './ui-actions';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { agent, type ArchivedExperiment, type ExperimentHistory as History, type ExperimentComparison } from './api';
 import ExperimentResults from './ExperimentResults';
 import type { OpenInferenceView } from './InferenceResultsView';
@@ -12,8 +12,14 @@ const purpose=(value:string|undefined)=>value==='none'?'仅训练定型（无测
 const checks:Record<string,string>={evaluation_unit:'评价单位',test_usage:'测试用途',classes:'类别映射',input_declarations:'输入与划分声明',source_fingerprints:'来源指纹',wavelength_axis:'波长轴',metric_definition:'指标口径'};
 
 export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onAction,onInferenceView}:{sessionId:string;enabled:boolean;bandsDisabled?:boolean;onAction?:SendAction;onInferenceView?:OpenInferenceView}) {
+  const detail=useRef<HTMLDivElement>(null);
   const [page,setPage]=useState<History|null>(null),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0);
   const [selected,setSelected]=useState<ArchivedExperiment|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  function showDetail(){
+    detail.current?.focus({preventScroll:true});
+    detail.current?.scrollIntoView({block:'start'});
+  }
+  useEffect(()=>{if(selected)showDetail();},[selected]);
   const [pair,setPair]=useState<string[]>([]),[comparison,setComparison]=useState<ExperimentComparison|null>(null);
   useEffect(()=>{setSelected(null);setPair([]);setComparison(null);setOffset(0);setPage(null);},[sessionId]);
   useEffect(()=>{
@@ -45,9 +51,9 @@ export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onAct
               disabled={busy||row.status!=='succeeded'||(pair.length>=2&&!pair.includes(row.experiment_id))} onChange={event=>{
                 setPair(old=>event.target.checked?[...old,row.experiment_id]:old.filter(id=>id!==row.experiment_id));setComparison(null);
               }}/></td>
-            <th>{row.name}<br/>{row.goal}<br/><small>{row.created_at?new Date(row.created_at).toLocaleString():'时间未知'}</small></th>
+            <th>{row.name} · {row.experiment_id.slice(0,8)}<br/>{row.goal}<br/><small>{row.created_at?new Date(row.created_at).toLocaleString():'时间未知'}</small></th>
             <td>{statusNames[row.status]??row.status}</td><td>{row.score_summary??'—'}</td><td>{unit(row.evaluation_unit)}／{row.evaluation_scope??purpose(row.test_usage)}</td>
-            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>{setError('');setSelected(row);}}>查看</button></td>
+            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>{setError('');if(row===selected)showDetail();else setSelected(row);}}>查看</button></td>
           </tr>)}
         </tbody></table></div>
         {page.total>20&&<><button disabled={!enabled||busy||offset===0} onClick={()=>setOffset(x=>Math.max(0,x-20))}>上一页</button>
@@ -68,8 +74,8 @@ export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onAct
           <tr><th>评价单位／用途</th>{comparison.metrics.map((score,i)=><td key={i}>{unit(score.test?.evaluation_unit??score.train.evaluation_unit)}／{purpose(score.test?.purpose??'none')}</td>)}</tr>
         </tbody></table></div><p>{comparison.note}</p>
       </section>}
-      {selected&&(selected.status==='succeeded'
+      {selected&&<div className="history-detail" ref={detail} tabIndex={-1}>{selected.status==='succeeded'
         ?<ExperimentResults key={selected.experiment_id} sessionId={sessionId} experimentId={selected.experiment_id} enabled={enabled} bandsDisabled={bandsDisabled} onAction={onAction} onInferenceView={onInferenceView}/>
-        :<p>实验 {selected.experiment_id.slice(0,8)}：{statusNames[selected.status]??selected.status}。{selected.phase&&`最后记录阶段：${phaseNames[selected.phase]??selected.phase}。`}已完成产物保留；未完成实验不自动续训。</p>)}
+        :<p>实验 {selected.experiment_id.slice(0,8)}：{statusNames[selected.status]??selected.status}。{selected.phase&&`最后记录阶段：${phaseNames[selected.phase]??selected.phase}。`}已完成产物保留；未完成实验不自动续训。</p>}</div>}
   </section>;
 }

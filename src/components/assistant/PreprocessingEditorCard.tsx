@@ -142,14 +142,14 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
       <p>参考样品用于波段校验；未选择时仅检查参数格式，裁剪和重采样必须选择参考。实际执行时仍逐个校验所选样品。</p>
     </fieldset>}
     {data?.draft_id ? <form onSubmit={event => { event.preventDefault(); void submit('update'); }}>
-      <p>当前草稿修订 {data.revision}</p>
+      <p>{kind==='classification'?'训练方案':'配方草稿'} · 修订 {data.revision}</p>
       {kind === 'classification' ? <ClassificationFields steps={steps as ExperimentStep[]} disabled={disabled || !!data.busy} operators={data.operators && editorNames(data.operators)}
         onChange={next => { setSteps(next); setDirty(true); }} /> : <>
         <label>{data.recipe_id ? '当前配方名称' : '新配方名称'}<input value={name} disabled={disabled || !!data.recipe_id} maxLength={80} onChange={event => { setName(event.target.value); setDirty(true); }} /></label>
         <PipelineEditor steps={steps as Step[]} initialAxis={data.axis} bands={axisId ? data.bands : Number.MAX_SAFE_INTEGER} disabled={disabled} operators={data.operators && editorNames(data.operators)}
           onChange={next => { setSteps(next); setDirty(true); }} />
       </>}
-      <button type="submit" disabled={disabled || stale || !dirty || !!data.busy}>提交参数到当前草稿</button>
+      <button type="submit" disabled={disabled || stale || !dirty || !!data.busy}>{kind==='classification'?'保存并重新预检':'提交参数到当前草稿'}</button>
       {kind==='recipe'&&data.recipe_id&&<><button type="button" disabled={disabled||stale||recipeId!==data.recipe_id}
         onClick={()=>void previewImpact()}>预览当前参数的保存影响</button>
         {impact&&<ImpactSummary data={impact} preview/>}</>}

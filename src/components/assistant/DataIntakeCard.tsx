@@ -23,7 +23,7 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract,
+export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
   message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
   mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
   children?:React.ReactNode;
@@ -34,6 +34,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   records?: DatasetReference[];
   projectName?: string; projectId?: string;
   onExtract?():void;
+  onSelectTraining?():void;
   send: SendAction; edit(text: string): void;
 }) {
   const [error, setError] = useState('');
@@ -214,6 +215,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined}
           disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
         {trainFirst && train}
+        {remaining>0&&card.ready_count>0&&onSelectTraining&&<button type="button" disabled={!canAct}
+          onClick={onSelectTraining}>从已保存图片中选择训练数据</button>}
         {createFirst && folderLabels}
         {createFirst && labelsButton}
         {annotate && !createFirst && preview}

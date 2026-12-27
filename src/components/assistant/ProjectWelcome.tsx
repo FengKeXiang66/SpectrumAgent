@@ -1,13 +1,35 @@
 import {useEffect,useState} from 'react';
 import useProjectResults from '../project-results/useProjectResults';
-import type {ProjectResultPage,ResultRef} from '../project-results/api';
+import {objectFor,showInteraction} from './workflow-actions';
+import {statusNames,type ProjectResultPage,type ResultRef} from '../project-results/api';
 import {readImageSummaries,trainingImages,savedAnnotation} from './TrainingSelection';
 import {spectralTables,type SpectralTable} from './spectral-table-api';
 import type { AssistantSession } from './useSession';
 import { currentProjectName } from './SessionScope';
 import SidebarIcon from './SidebarIcon';
 
+export type ReviewKind='training'|'inference'|'study';
+const reviewNames={training:'查看训练方案',inference:'查看推理方案',study:'查看寻优方案'};
+
+export function reviewLinks(session:AssistantSession){
+  const {active,activeSessionId,projectId}=session;
+  if(!active||active.project_id!==projectId||active.id!==activeSessionId)return [];
+  const state=active.workflow_state,view=active.workflow_actions;
+  const train=state?.training_draft,infer=state?.inference,study=state?.study;
+  const links:ReviewKind[]=[];
+  function available(kind:ReviewKind,revision:number,ref?:string){
+    if(!view)return true;
+    const row=objectFor(view,kind,'draft',revision,ref);
+    return showInteraction(row,'edit')||showInteraction(row,'confirm');
+  }
+  if(study?.preview_pending&&train?.run_status==='idle'&&available('study',train.revision,study.study_id))links.push('study');
+  if(infer?.active&&infer.run_status==='idle'&&available('inference',infer.revision))links.push('inference');
+  if(train?.active&&train.run_status==='idle'&&available('training',train.revision))links.push('training');
+  return links;
+}
+
 type Props={
+  onReview(kind:ReviewKind):void;
   session:AssistantSession; pickerId:string; conversationTitle?:string;
   onImport():void; onImportFile():void; onData():void; onTables():void;
   onResult(result:ResultRef|null):void; onSelectTraining():void; onContinue():void;
@@ -16,24 +38,34 @@ type Inventory={tables:SpectralTable[];saved:number;trainable:boolean;unfinished
 export function nextStep(props:Props, inventory:Inventory, page:ProjectResultPage){
   const {session,onData,onResult,onContinue,onTables,onSelectTraining}=props;
   const {tables,saved,trainable,unfinished}=inventory;
-  const workflow=session.active?.workflow_state;
-  const running=page.items.find(row=>['running','queued'].includes(row.status));
+  const running=page.items.find(row=>['registered','running','queued'].includes(row.status));
   const prediction=page.items.find(row=>row.kind==='inference'&&row.status==='succeeded');
-  const model=page.items.find(row=>row.kind==='experiment'&&row.status==='succeeded');
+  const models=page.items.filter(row=>row.kind==='experiment'&&row.status==='succeeded');
   const open=(item?:ResultRef)=>()=>onResult(item?{kind:item.kind,id:item.id}:null);
   const annotate=()=>session.openAnnotationOverview?.();
-  const train=workflow?.training_draft;
+  const review=reviewLinks(session)[0];
   const total=session.records.length;
   const step=(label:string,click?:()=>void,note='')=>({label,click,note});
-  if(page.counts.active)return step('查看任务进度',open(running),running?[running.name,running.status==='queued'?'等待执行':'进行中'].filter(Boolean).join(' · '):page.counts.active+' 项进行中');
+  if(page.counts.active){
+    const only=page.counts.active===1?(page.single_active??running):undefined;
+    return step('查看任务进度',open(only),only&&running?[running.name,statusNames[running.status]].join(' · '):page.counts.active+' 项进行中');
+  }
   if(session.content||session.pendingAttachments.length)return step('继续编辑',onContinue);
-  if(train?.active&&train.run_status==='idle')return step('查看训练方案',()=>void session.sendAction({kind:'experiment_resume',revision:train.revision}));
-  if(prediction)return step('查看预测结果',open(prediction),'可查看明细或导出结果');
-  if(model)return step('预测新数据',open(model),'选择模型的预测输入');
+  if(review)return step(reviewNames[review],()=>props.onReview(review));
   if(unfinished)return step(saved?'继续标注':'开始标注',annotate,'已保存 '+saved+' / '+total+' 张');
-  if(trainable)return step('配置训练方案',onSelectTraining,'已保存 '+saved+' 张');
-  if(tables.length===1){
-    const [table]=tables;
+  // Compare recorded import and result times only when both are available.
+  const last=page.items.find(row=>row.status==='succeeded');
+  if(!last&&page.counts.succeeded&&tables.length)return step('查看项目光谱表',onTables);
+  const recent=last?tables.filter(t=>Date.parse(t.created_at)>Date.parse(last.created_at)):tables;
+  if(!recent.length){
+    if(prediction)return step('查看预测结果',open(prediction),'可查看明细或导出结果');
+    if(models.length)return (page.model_count??models.length)===1
+      ?step('查看归档模型',open(models[0]),models[0].name)
+      :step('选择归档模型',open(),'在项目结果中选择模型');
+  }
+  if(trainable&&!recent.length)return step('配置训练方案',onSelectTraining,'已保存 '+saved+' 张');
+  if(recent.length===1){
+    const [table]=recent;
     if(table.storage_kind==='csv_v3')return table.has_target
       ?step('用此表配置训练',()=>void session.sendAction({kind:'csv_start_training',table_id:table.id}),table.name)
       :step('用此表预测',()=>void session.sendAction({kind:'inference_from_csv',table_id:table.id}),table.name+' · 无目标值');
@@ -80,6 +112,10 @@ function WelcomeAction(props:Props){
 export default function ProjectWelcome(props:Props) {
   const {session,pickerId,onImport,onImportFile,conversationTitle,onSelectTraining,onData,onTables,onResult}=props;
   const welcome = conversationTitle === undefined;
+  const reviews=reviewLinks(session);
+  const reviewButton=(kind:ReviewKind,menu=false)=><button key={kind} type="button"
+    popoverTarget={menu?pickerId:undefined} popoverTargetAction={menu?'hide':undefined}
+    onClick={()=>props.onReview(kind)}>{reviewNames[kind]}</button>;
   const disabled = !session.canSend || !!session.state.pending || !session.projectId;
   const pickerDisabled = welcome ? disabled : !session.enabled;
   return <header className={welcome ? 'project-welcome' : 'conversation-header'}
@@ -91,11 +127,13 @@ export default function ProjectWelcome(props:Props) {
     {welcome ? <>
     <h2>今天想分析什么数据？</h2>
     <WelcomeAction {...props}/>
-    </> : <span className="conversation-title" title={conversationTitle}>{conversationTitle}</span>}
+    </> : <><span className="conversation-title" title={conversationTitle}>{conversationTitle}</span>
+      {reviews[0]&&reviewButton(reviews[0])}</>}
     <div id={pickerId} popover="auto" className="welcome-sources" role="group" aria-label="选择数据来源">
       <div className="source-heading"><strong>选择数据来源</strong>
         <button type="button" popoverTarget={pickerId} popoverTargetAction="hide" aria-label="关闭"><SidebarIcon name="close"/></button>
       </div>
+      {reviews.slice(welcome?0:1).map(kind=>reviewButton(kind,true))}
       <button type="button" disabled={pickerDisabled} popoverTarget={pickerId} popoverTargetAction="hide" onClick={onImport}>选择目录导入数据</button>
       <button type="button" disabled={pickerDisabled} popoverTarget={pickerId} popoverTargetAction="hide" onClick={onImportFile}>
         {welcome ? '选择文件导入（ENVI / CSV / NPZ / MAT）' : '选择文件'}</button>

@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {projectResults,categoryNames,statusNames,resultTime,type ResultRef,type ResultDetail as Detail} from './api';
 import {requestError} from '../assistant/sse';
 import {InferenceExports} from '../assistant/InferenceTaskCard';
@@ -32,9 +32,14 @@ function SavedInference({data,projectId,session}:{data:InferenceResult;projectId
 
 export default function ResultDetail({projectId,reference,onSource,onClose,session,onEdit,onAssistant}:{projectId:string;reference:ResultRef;onSource(sessionId:string):void;onClose():void;
   session:AssistantSession;onEdit(cube:string,run:string):void;onAssistant():void}){
+  const panel=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    panel.current?.focus({preventScroll:true});
+    panel.current?.scrollIntoView({block:'start'});
+  },[reference.id,reference.kind]);
   const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
-    let active=true;setError('');setDetail(null);
+    let active=true;setError('');
     void projectResults.detail(projectId,reference).then(result=>{
       if(result.project_id!==projectId||result.item.id!==reference.id||result.item.kind!==reference.kind)throw Error('结果身份不一致');
       if(active)setDetail(result);
@@ -47,9 +52,9 @@ export default function ResultDetail({projectId,reference,onSource,onClose,sessi
     return()=>clearTimeout(timer);
   },[detail]);
   const item=detail?.item,data=detail?.data as Record<string,any>|null;
-  return <section className="project-result-detail" aria-label="项目结果详情"><header className="project-results-head"><h3>{item?.name??'结果详情'}</h3><button onClick={onClose}>收起详情</button></header>
+  return <section ref={panel} tabIndex={-1} className="project-result-detail" aria-label="项目结果详情"><header className="project-results-head"><h3>{item?.name??'结果详情'}</h3><button onClick={onClose}>收起详情</button></header>
     {error?<p role="alert">{error}<button onClick={()=>setRetry(x=>x+1)}>重新读取</button></p>:!detail?<p role="status">正在核对已保存结果…</p>:<>
-      <p>{categoryNames[item!.category]} · {statusNames[item!.status]??item!.status} · {resultTime(item!.created_at)}</p>
+      <p>{categoryNames[item!.category]} · {statusNames[item!.status]??item!.status} · {resultTime(item!.created_at)} · 任务或结果 {item!.id.slice(0,8)}</p>
       {detail.impact && <ImpactSummary data={detail.impact}/>}
       {item?.status==='succeeded'&&data&&<RebuildPanel session={session} item={item} task={data.task} onEdit={onEdit} onAssistant={onAssistant}/>}
       <p>来源：{item!.session_title}{item!.session_archived?'（已移除的对话，项目结果保留）':''} {item!.session_id&&!item!.session_archived&&<button onClick={()=>onSource(item!.session_id!)}>回到来源对话</button>}</p>

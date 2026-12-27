@@ -312,7 +312,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       for (const detail of [undefined, {train_total:1,test_total:1,train_items:[],test_items:[]}]) {
         const current = render([user('选择图片'), receipt('experiments.draft_presentation',
           {...workspace,draft_split_detail:detail}), reply]);
-        assert.match(current,/手动改参<\/button><button[^>]*>另选图片建新方案/);
+        assert.match(current,/在对话中改参<\/button><button[^>]*>另选图片建新方案/);
         assert.match(current,/设置图片用途 · 训练 1 \/ 测试 1 \/ 仅推理 1/);
       }
       assert.doesNotMatch(render(prefix,false,null), /<button[^>]*>开始训练<\/button>/);
@@ -327,7 +327,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(html, /<button class="draft-primary">开始训练<\/button>/);
       assert.match(html, /编辑预处理参数/);
       assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);
-      assert.match(html, /本次修改/);
+      assert.match(html, /本轮变更/);
       const {draft_changes: omitted, ...unchanged} = review;
       const blocked = render([user('请加 SG'), receipt('experiments.draft_presentation', {
         ...unchanged, draft_changed:false, draft_unapplied:'当前波长轴非等距，SG 未应用。', draft_advice:'先重采样到等距网格。',
@@ -338,9 +338,9 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const combined = [...prefix, user('配置推理'), receipt('experiments.inference_presentation', {
         inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true, review_token:'inference-review'}),
       }), reply];
-      assert.match(render(combined), />关闭方案<.*>关闭方案</s);
+      assert.match(render(combined), />关闭训练方案<.*>关闭推理方案</s);
       const closed=render([...combined,receipt('experiments.draft_cancelled')]);
-      assert.equal(closed.match(/>关闭方案</g)?.length,1);
+      assert.equal(closed.match(/>关闭推理方案</g)?.length,1);
       assert.doesNotMatch(closed,/>开始训练</);
       assert.match(closed,/>确认推理</);
       assert.match(render(combined), /class="draft-primary">开始训练<.*class="draft-primary">确认推理</s);

@@ -121,7 +121,8 @@
 .csv-import-review > strong { display: block; margin-bottom: 8px; }
 .csv-import-checks { padding: 7px 10px; margin: 8px 0; border-radius: 6px; background: #fff4dc; color: #684b22; }
 .csv-import-checks ul { margin: 4px 0 0; padding-left: 18px; }
-.draft-summary { color: #536373; }
+.draft-summary { color: #344f60; border-inline-start: 3px solid #91cbd9; padding-inline-start: 10px; }
+.draft-review, .experiment-results { overflow-wrap: anywhere; }
 .assistant-bar .draft-primary { text-align: left; background: #e7f3f7; border-color: #b9dbe6; color: #0a5670; }
 .draft-primary small { display: block; margin-top: 3px; font-size: 11px; line-height: 1.35; }
 .draft-details { margin-top: 8px; }
@@ -156,7 +157,8 @@
 .draft-probe .experiment-plot { max-width: 100%; height: auto; }
 .draft-before { color: #516274; }
 .draft-after { font-weight: 650; color: #175779; }
-.draft-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); align-items: start; gap: 8px; margin: 10px 0; }
+.draft-groups .draft-group:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.draft-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); align-items: start; gap: 8px; margin: 10px 0; }
 .draft-group { min-width: 0; border: 1px solid #dae4ec; border-radius: 7px; padding: 6px 9px; background: #fff; }
 .draft-group h3 { margin: 0 0 4px; color: #244a63; font-size: 12px; }
 .draft-group dl { margin: 0; }
@@ -304,6 +306,7 @@
 .conversation-header { display: flex; justify-content: center; align-items: center; padding: 19px 0 14px; }
 .conversation-header .welcome-brand { position: relative; z-index: 1; flex: none; gap: 7px; font-size: 15px; }
 .conversation-header .welcome-brand img { width: 30px; height: 24px; }
+.conversation-header > button { flex: none; margin-left: 10px; }
 .conversation-title { margin-left: 14px; border-left: 1px solid #cbdde5; padding-left: 14px; font-size: 13px; line-height: 1.4; color: #546e7f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-conversation .assistant-scroll-frame { width: 100%; }
 .assistant-conversation .assistant-messages { padding: 16px 0 0; background: transparent; scrollbar-gutter: stable both-edges; }
@@ -427,6 +430,12 @@
 .experiment-history { min-height: 0; overflow-y: auto; margin: 0 18px 12px; padding: 12px; border: 1px solid #c7d3dd; border-radius: 8px; background: #fff; }
 .experiment-model summary { cursor: pointer; font-weight: bold; }
 .experiment-history button { margin: 4px; }
+/* Leave room to scroll the heading into view while the archive is loading. */
+.experiment-history > .history-detail:focus { min-height: 65vh; }
+.experiment-history > .experiment-table :is(th:nth-child(2),td:nth-child(4),td:nth-child(5)),
+.prediction-files th:first-child { white-space: normal; overflow-wrap: anywhere; }
+.experiment-history > .experiment-table th:nth-child(2) { min-width: 9em; }
+.prediction-files th:first-child { min-width: 12em; }
 .experiment-model p { overflow-wrap: anywhere; }
 .experiment-model pre { overflow-x: auto; padding: 8px; background: #f7f9fb; }
 .inference-legend { display: inline-flex; align-items: center; margin-right: 8px; }

@@ -168,7 +168,7 @@ def _scalar_summary(value):
             'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_image_roles', 'draft_summary', 'path', 'filename',
+            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_image_roles', 'draft_summary', 'draft_plan', 'path', 'filename',
                             'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref',
                             'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id','probe_id','foreground_group',
                             'retained_study_preview_id', 'inference_card_json', 'restart_token'}

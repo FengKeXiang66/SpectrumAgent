@@ -32,6 +32,7 @@ import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
 import SpatialSplitCard from './SpatialSplitCard';
+import {DraftChanges} from './DraftReview';
 import StudyPreview from './StudyPreview';
 import BandValidationCard from './BandValidationCard';
 import BandTrialCard, { BandEligibilityChoices } from './BandTrialCard';
@@ -46,7 +47,7 @@ import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
 import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
-import ProjectWelcome from './ProjectWelcome';
+import ProjectWelcome,{type ReviewKind} from './ProjectWelcome';
 import SidebarIcon from './SidebarIcon';
 import { annotationPreview, guideCards, isManualIntakeReply, unsavedWorkspacePrompt, type GuideTaskUpdate } from './workflow-guide';
 import PreprocessingEditorCard from './PreprocessingEditorCard';
@@ -116,21 +117,19 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
   const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
   const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
-  const heading = card.draft_changed ? '训练方案 · 已保存\n' : '当前训练方案\n';
-  const planStart = details.indexOf(heading);
-  const plan = planStart >= 0 ? details.slice(planStart + heading.length) : details;
-  const fullPlan = active ? plan : plan.split(/\n\n请核对以上方案/)[0];
-  return <section className="draft-review" aria-label="当前实验方案">
-    {card.task_type==='regression'&&<strong>连续目标回归 · R² / RMSE / MAE / RPD / Bias</strong>}
+  const plan=typeof card.draft_plan==='string'?card.draft_plan:undefined;
+  const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
+  return <section className="draft-review" aria-label="训练方案">
+    <strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
+      {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>
     {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
       <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
       <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
     </section>}
-    {typeof card.draft_todo==='string'&&<p className="draft-todo">{active
-      ? note??card.draft_todo : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
-    {changes.length>0&&<section className="draft-changes" aria-label="本次修改"><strong>本次修改</strong>
-      <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
-    </section>}
+    <p className="draft-todo">{active
+      ? canConfirm||card.draft_ready===true?note??todo:todo
+      : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>
+    <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
     {summary&&<p className="draft-summary">{summary}</p>}
     {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
       <ChangeTable key={revision} disabled={!canAct} training exclude={[card.csv_table_id,card.csv_test_table_id]}
@@ -154,24 +153,25 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
     </div>
     {active&&<div className="work-actions">
       <button disabled={!useDraft} onClick={onPreprocess}>编辑预处理参数</button>
-      <button disabled={!useDraft} onClick={onEdit}>手动改参</button>
+      <button disabled={!useDraft} onClick={onEdit}>在对话中改参</button>
       {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
         onClick={onSelectTraining}>另选图片建新方案</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭方案</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭训练方案</button>
       {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!useDraft} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
         开始训练</button>}
     </div>}
     {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
       <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
-    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
+    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details"><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
     </details>}
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>
     </details>}
-    <details className="draft-details"><summary>当前参数 · 修订 {String(revision)}</summary>
-      <p>{changes.length ? fullPlan.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : fullPlan}</p>
+    <details className="draft-details"><summary>完整配置与回复 · 修订 {String(revision)}</summary>
+      {plan&&!details.includes(plan)&&<pre>{plan}</pre>}
+      <p>{details}</p>
     </details>
   </section>;
 }
@@ -179,10 +179,10 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
 const ChatCanvas=lazy(()=>import('./AutoChatResults'));
-type AssistantBarProps={session:AssistantSession;onData():void;onTables():void;onResult(result:import('../project-results/api').ResultRef|null):void;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
+type AssistantBarProps={onReview(kind:ReviewKind):void;session:AssistantSession;onData():void;onTables():void;onResult(result:import('../project-results/api').ResultRef|null):void;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
   sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
+export default function AssistantBar({session,onReview,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -387,7 +387,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   </section>;
   return <section className="assistant-bar assistant-conversation" ref={container} data-welcome={welcome || undefined} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
-    <ProjectWelcome key={editorOwner} session={session} pickerId={pickerId}
+    <ProjectWelcome key={editorOwner} onReview={onReview} session={session} pickerId={pickerId}
       onSelectTraining={()=>setTrainingPicker(true)}
       conversationTitle={welcome ? undefined : session.loading ? '正在加载…' : session.active?.title || '新对话'}
       onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onData={onData} onResult={onResult} onTables={onTables} onContinue={()=>input.current?.focus()}/>
@@ -479,7 +479,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
         labelCount={facts?.stage==='imported' ? facts.label_count : undefined}
         canPreview={!review && !showNext && !['queued','running','canceling'].includes(facts?.task?.status??'')}
         message={content=>void request({content})}
-        edit={editDraft} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
+        edit={editDraft} onSelectTraining={()=>setTrainingPicker(true)} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       let latestSpatial = -1;
@@ -635,6 +635,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
             },!draftEnabled || !!(inference && edit) || !!(card && editorOpen===editorKey),view,access):null;
             if(candidate)dock=candidate;
             return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
+              tabIndex={currentDraft||studyActive?-1:undefined}
               data-current={currentDraft?(inference?'inference':'training'):studyActive?'study':undefined}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>

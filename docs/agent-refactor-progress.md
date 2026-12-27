@@ -1,5 +1,51 @@
 # SpectrumAgent 对话重构进度
 
+## 第十八轮 · 返回项目、核对训练方案与追溯预测
+
+开工于 `master` 的 `a68fe77c3e343b6a7adf4dad57e890e9c6d62651`，领先本地 origin/master 7 个提交。已先查状态、最近 8 条历史、未暂存及已暂存差异，两个差异均为空。未跟踪审查稿 `docs/end-to-end-ux-review.md` 的 SHA-256 为 `895d9a896387d2d818b2795d965dd766a12d5b26f53a1fe49bad31a030f42d8a`，原样保留。先按第十三轮隔离方式和第十七轮数据库对照实跑 A–E，保存基线后才动产品。代码、测试与本节同一提交。证据在本机 `.runtime/round18-dev/{baseline,after}/` 的 notes.md、metrics.json、PNG 和 UIA 文本，运行库、模型和证据均不入库。
+
+### 实际问题与处理
+
+1. 欢迎区已有单主操作，空会话才显示。已按项目活动任务、未发送内容、当前会话可核对的寻优／推理／训练、未完标注、时间可证的新表、既有预测或模型、其他数据排序。活动任务先提供状态入口，保留未发送内容。用导入与成功结果记录时间比较，时间不足或有多项时可进光谱表或总览。多个成功模型不代选。已进入对话的用户可从标题和添加数据菜单定位本会话卡片。校验项目、会话、工作流对象与修订，切会话后停止查找。已有结果页支持总览，补全跨页唯一任务引用、各活动状态计数及成功模型数。多个任务按 registered、queued、running 各自过滤，可翻页。详情保留轮询与刷新。实测列表异步加载会挤走详情，已将选中详情置于列表之前。
+2. 训练摘要按任务、表来源、同表或另表、记录及已知组数、测试用途、光谱、预处理与模型呈现。标出单次配置和比较候选。缺项、冲突和独立性提示留在正文，不再截掉第三行后的问题。较长变更、分组和完整配置按需展开。沿用脱敏方案单独传 draft_plan，排除在模型摘要之外，旧卡可读原回复。确认仍由 draftAccess 和服务端有效审阅绑定，导航不签票。C 的查看前后，post2/view0.json 与 view1.json 中方案整行（含修订）、冻结分组、确认记录、训练及推理任务五项指纹全部一致。
+3. 三处结果本来就共用 ExperimentResults 和 PredictionPicker。复测同一模型 4937c9ed 的 Chat-pick、History-pick、Project-pick 均列出表 ceb45f24、无附加步骤、1100–1495 nm 共 80 波段，分别取消。核对页和归档范围补上身份与单位。分类分数沿用各模型说明，回归保留连续指标。真实无标签样本三类各 6 行，原多数票会取首类，现显示最高票并列并支持筛选。真值零与未知分开，零匹配不评估。
+4. 原导入对话已保存 10/12 时增加直达已有 TrainingSelection 的入口，B-in 和 B-extra 证实可用 10、排除 2，保留继续核查。未改标注、取谱或 LLM 规划、工具权限、版本与指纹、折内拟合、测试隔离或 Study 留出保护。
+
+### 动作与去重
+
+核对前端 ui-actions.ts、useSession、任务卡及后端 agent/ui_actions.py、experiment_flow.py、inference_flow.py。下列入口沿用原对象和校验。
+
+|原入口 → 当前入口及条件|实际调用与后果|
+|---|---|
+|查看训练方案 → 同名只读，当前绑定有效|原先走 experiment_resume。现在 S01.navigateGuide 只定位，必要时读较早消息。缺卡提示核对状态，不写方案。|
+|回到编辑／恢复原训练方案 → 继续编辑训练方案／恢复编辑原训练方案|显式 experiment_resume 携 revision，进入编辑流程。RebuildPanel 的“在助手查看训练草稿”也改为“在助手继续编辑训练方案”。|
+|手动改参 → 在对话中改参，另保留编辑预处理参数|前者聚焦输入框，后者打开表单。“提交参数到当前草稿”在分类训练中改为“保存并重新预检”，update 携 form_id、draft_id、expected_revision、steps，不提交训练。|
+|更换测试表、另选图片建新方案、查看分布、设置图片用途|按数据类型与当前修订出现。分别更新测试来源、打开选择器、读取分布或编辑用途，各自保留。|
+|开始训练／确认推理／确认寻优，最新有效审阅|experiment_confirm、inference_confirm 使用 revision 与 review_token，study_confirm 使用 study_preview_id。保留长卡离屏时的 ActiveActionDock。旧卡不能借用新票。|
+|“关闭方案”改为“关闭训练方案／关闭推理方案”，关闭寻优方案保留，当前卡优先，卡不在已加载历史时指引兜底|experiment_cancel + revision 停用未提交训练方案。study_cancel + study_preview_id 取消当前预览，可回到原训练方案。inference_cancel + revision 关闭当前推理方案。均不删除归档，不停后台计算。|
+|停止回复，消息处理中|cancelRequest(sessionId, requestId) 只请求停止本次回复。|
+|停止训练／寻优／推理 → 请求停止对应计算|experimentTask(sessionId, taskId, cancel)、study(sessionId, id, cancel)、cancelInference(sessionId, modelId, runId)。cancel_requested 仅表示已请求，等 cancelled 才显示已停止。|
+|保留收起详情、选择器取消|ResultDetail 的 onClose 只 setSelected(null)，PredictionPicker 的 onClose 只收起选择器，不发业务请求。|
+|用此模型预测新数据 → 保留一个共享入口|inference_from_csv 带 model_id、table_id，文件入口带 model_id、paths。先核对，正式确认后才提交。|
+
+实际移除的重复代码在 `AssistantBar.tsx/DraftCard` 与 `DraftReview.tsx/DraftReview` 的两套变更列表，统一到 DraftChanges。DraftCard 删除按回复标题切割方案和正则删除变更段的逻辑。`WorkflowGuidePanel.tsx/WorkflowGuidePanel` 删掉待办行重复的“查看推理方案”，同去向快捷操作只列一次，新旧投影共用关闭按钮。`PredictionPicker.tsx/PredictionPicker` 不再重复上方模型名称、目标和输入说明。`experiments/conversation.py/ExperimentDialogue.draft_presentation` 合并相同光谱声明，CSV 已列分组时不重复追加划分摘要。按 git diff --numstat -- src 统计核心前端新增 234、删除 100、净增 134 行。
+
+### 真实验收与限制
+
+基线 base2，复测 post2，D 另用 post3 重放同一 CDE 种子和历史列表。两侧同为隔离原生 Tauri 调试副本 r18、Vite 14182、真实 Python sidecar 与隔离 SQLite，独立 LOCALAPPDATA 和 WebView2。仅使用本地脚本模型。主窗口均为 1920×1080、150%。激活含键盘替代，不计等待、滚动和焦点，系统文件框另列。两侧均无额外手输消息、无重复确认。正式确认按各路径起止点计。
+
+|路径与实际序列|前 → 后（其中键盘）|正式确认|核对结果及截图名|
+|---|---|---|---|
+|A 导入数据、选文件、发附件、nm、反射率、普通表、应用、确认导入、用此表建案|9 → 9（0 → 0）|1|A-start 至 A5，文件框另选路径。界面代发附件一次，本地脚本两次，表 ID 与方案一致。|
+|B 更多操作、选图建案、全选、建立、编辑预处理、展开、选 SNV、添加、保存|9 → 9（4 → 4）|0|B-home 至 Bh12。相同空对话起点，选中恰好 10 张，修订 1 → 2，仅 preprocessing 改变。导入对话直达另测，不折算节省。|
+|C 开始训练、选测试数据|2 → 2（1 → 1）|1|C0 至 C3，测试数据已默认选中，仍按基线激活。任务 ee1f582d 仅一次，实验 08bfc874，训练 72 行 36 组，另一表 24 行 12 组，16/24、66.67%、宏 F1 0.555556、Kappa 0.500000。|
+|D 历史列表查看、用此模型预测、选无标签表、确认推理、导出|5 → 5（3 → 3）|1|D0 至 D5 对 RD0 至 RD5，另存文件框单列。留出模型训练 48 行 24 组，同表测试 24 行 12 组，24/24 只属于此留出集。预测 0 → 1 个任务。导出 18 行、9 个不同样品编号、3 个来源编号、匹配真值 0 行，独立实物未知。|
+|E 计算中查看历史与模型、返回对话|2 → 2（0 → 0）|0|E1 至 E3。启动属于准备。任务 7bee521c，E2 时间位于真实起止区间，返回后 UIA、引擎日志和库中同一任务 succeeded。自然完成，未实测停止。|
+
+首次 D 复测有窗口最大化、焦点丢失、额外 HTML 导出及重试，保留原始记录，不混入上表。post2 的 ec05a437 → e526e862 与 post3 的 bf74d4a2 → 7b85282e 各自验证。聊天、项目结果 Project-C-score、Project-LDA-score、ProjectD-metrics、HTML 报告与 ZIP 中可比的来源、计数及准确率相符。没有把新数据当作留出集。基线 B 曾试用缺窗口参数的 SG，被本地校验拦下，正式对照均在新对话使用 SNV。两档窗口另查 1366×768、150%，长标题省略、详情换行，滚动后可操作，完整配置可展开。修复历史表长名称挤出操作列与加载时焦点偏下。小窗仍需滚动，未逐页覆盖两档所有组合。
+
+短回归 12 个前端文件 72 项通过，含推荐、选择器、会话切换、确认与生命周期。Python 定向 10 项通过，覆盖项目结果跨页和终态、CSV 训练与推理、标注交接。隔离 OpenAPI 一致，TypeScript、Vite 构建、git diff --check 通过。测试有 Vite HMR 端口占用和 Starlette 弃用提示。仅组件或后端覆盖多待办、registered、第 51 项、过期确认等边界。未跑小时级全量、发行包、真实模型、真实停止和全组合快速连击。第十九轮再看自动标注候选、手工保存、单项重试、画布与取谱内部体验。
+
 ## 第十七轮 · 历史来源、光谱计数与中心取谱
 
 从 `master` 的 `464eb284fd0aefe28c2cbf300e5e3c19188f02cc` 开工，原有 5 个本地提交和未跟踪的 `docs/end-to-end-ux-review.md` 均保留。业务代码与测试见 `70db296`。本机证据在 `.runtime/round17-dev/`，未提交运行库、日志或模型文件。

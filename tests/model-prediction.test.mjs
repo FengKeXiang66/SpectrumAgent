@@ -143,4 +143,26 @@ test('prediction summaries distinguish measured values, estimates and class coun
   const actual=render({...cls,metrics:{accuracy:1,n:2,correct:2,confusion_labels:[1],confusion:[[2]]}});
   assert.match(actual,/100.00%/);
   assert.match(actual,/混淆矩阵/);
+  const files=[{file_index:0,name:'无标签表',classified:18,total:18,excluded:0,counts:{1:6,2:6,3:6},
+    row_counts:{spectrum_rows:18,distinct_sample_ids:9,source_count:3,matched_truth_rows:0}}];
+  const input={...cls,classes:{1:'甲',2:'乙',3:'丙'},model_id:'old-model',run_id:'new-task',files,metrics:{accuracy:1,n:24,correct:24}};
+  assert.match(render(input),/old-mode.*new-task.*独立实物数量未知.*最高票并列/s);
+  assert.doesNotMatch(render(input),/准确率/);
+  assert.doesNotMatch(render({...regression,files,metrics:{rmse:1,n:24}}),/RMSE/);
+  const table=component('assistant/InferenceResultsView',{react:React},'InferenceFileTable');
+  const rows=()=>renderToStaticMarkup(React.createElement(table,{result:input,rows:files}));
+  assert.match(rows(),/18 行光谱.*9 个不同样品编号.*3 个来源编号.*0 行匹配真值.*最高票并列/s);
+  delete files[0].row_counts.matched_truth_rows;
+  assert.match(rows(),/真值匹配数未知/);
+});
+
+test('archive scope uses the recorded table IDs and keeps unknown groups distinct from zero',()=>{
+  const scope=component('assistant/ExperimentResults',{react:React},'ArchiveScope');
+  const result={metrics:{train:{n:48},test:{n:24}},model:{csv_partition:{
+    evaluation_scope:'同表留出测试',train_source_table_id:'archived',independent_test_source_table_id:'archived',
+    train_groups:24,test_groups:12}}};
+  const render=()=>renderToStaticMarkup(React.createElement(scope,{result}));
+  assert.match(render(),/同表留出测试.*训练表 archived · 48 行 · 24 组.*测试表 archived · 24 行 · 12 组/s);
+  delete result.model.csv_partition.test_groups;
+  assert.doesNotMatch(render(),/24 行 · 0 组/);
 });

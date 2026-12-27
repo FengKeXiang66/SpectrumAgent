@@ -1725,10 +1725,23 @@ class ExperimentDialogue:
         csv = document.get('csv_selection')
         if csv:
             sizes = csv['split_counts']
-            summary.append(f"项目 CSV：{csv['table_name']} · 训练 {sizes['train']} 行 · "+
-                           (f"测试 {sizes['test']} 行" if 'test' in sizes else '不设测试集' if document.get('test_usage') == 'none' else '测试待划分'))
+            groups = csv.get('split_group_counts') or {}
+            def size(role):
+                return f"{sizes[role]} 行" + (f" · {groups[role]} 组" if role in groups else '')
+            summary.append(f"训练表：{csv['table_name']} · {size('train')}")
+            if 'test' in sizes:
+                method = {'external_table': '另一张表', 'specified_groups': '同表指定分组留出',
+                          'class_tail': '同表按类尾部留出', 'stratified': '同表分层随机留出',
+                          'random': '同表随机留出'}.get(csv.get('split_method'))
+                source = csv.get('test_table_name') or csv.get('test_table_id') or ''
+                summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test')))))
+            else:
+                summary.append('不设测试集' if document.get('test_usage') == 'none' else '测试待划分')
             from .csv_training import training_spectra
-            summary.extend(training_spectra(document))
+            spectra = training_spectra(document)
+            if len(spectra) == 2 and spectra[0][2:] == spectra[1][2:]:
+                spectra = ['训练与' + spectra[1]]
+            summary.extend(spectra)
             summary.append(document['notes'])
             if document.get('task_type') != 'regression':
                 summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
@@ -1800,7 +1813,8 @@ class ExperimentDialogue:
                     pass  # A missing manifest is reported by the draft validation.
             if detail:
                 split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
-                summary.append(split_line)
+                if not csv:
+                    summary.append(split_line)
         usage = document.get('test_usage')
         warnings = []
         independence_text = ''
@@ -1841,27 +1855,26 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
                                                 for text in details))
-        summary.extend(line for line in plan_lines if line.startswith(('预处理候选 ', '收缩 LDA ·', 'CSV 线性重采样：', 'CSV 样条重采样：')))
+        summary.extend(line for line in plan_lines if line.startswith(('收缩 LDA ·', 'CSV 线性重采样：', 'CSV 样条重采样：')))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
+        for line in plan_lines:
+            if line.startswith('预处理候选 '):
+                summary.append('比较候选（单次训练仅用首个组合）：' + line.removeprefix('预处理候选 '))
         checks = view.get('split_checks')
         if checks and checks['conflicts'] and not partitions:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
         if checks and checks['physical_sample_independence'] == 'unknown' and not any('实物编号' in w for w in warnings):
             summary.append('实物独立性未知。')
         todo = '方案已就绪。可确认训练，或修改当前方案。' if ready else view['question']
-        if todo.startswith('请补充或修正：\n'):
-            lines = todo.splitlines()
-            todo = '\n'.join(lines[:3])
-            if len(lines)>3:
-                todo += '\n其余待补项见完整配置。'
         previous = record['previous_document_json']
         awaiting_edit = document.get('resume_pending_revision') == record['revision']
         changes = [] if awaiting_edit else draft_changes(json.loads(previous) if previous else None, document)
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
-        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary),
+        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'],
+                      draft_plan=view['plan'], draft_summary='\n'.join(summary),
                       draft_active=bool(record['active']), draft_ready=ready,
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))

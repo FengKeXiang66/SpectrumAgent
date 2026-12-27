@@ -142,9 +142,13 @@ class ProjectResults:
                 (not status or r['status']==status) and
                 (not search or search.casefold() in (r['name']+' '+r['session_title']+' '+r['id']).casefold())]
         counts = Counter(r['status'] for r in all_rows)
-        return dict(project_id=project, items=rows[offset:offset+limit], total=len(rows), offset=offset, limit=limit,
+        active = [r for r in all_rows if r['status'] in ('queued', 'running', 'registered')]
+        single = {key: active[0][key] for key in ('kind', 'id')} if len(active) == 1 else None
+        return dict(single_active=single, active_statuses=dict(Counter(r['status'] for r in active)),
+            model_count=sum(r['kind']=='experiment' and r['status']=='succeeded' for r in all_rows),
+            project_id=project, items=rows[offset:offset+limit], total=len(rows), offset=offset, limit=limit,
             counts=dict(total=len(all_rows), succeeded=counts['succeeded'],
-                active=sum(counts[s] for s in ('queued','running','registered')),
+                active=len(active),
                 attention=sum(counts[s] for s in ('failed','interrupted','unreadable','needs_reconciliation'))),
             categories=dict(Counter(r['category'] for r in all_rows)))
 

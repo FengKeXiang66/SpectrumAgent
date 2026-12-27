@@ -323,6 +323,7 @@ def test_archive_draft_and_unlabelled_table(csv_env, tmp_path):
             verify_inference_review(events, sid, base, model_id, tables['new'])
             pending = base.inference.read(sid)
             review = json.loads(pending['review'])['csv_inputs'][0]
+            assert '3 个来源编号' in str(events) and '独立实物数量未知' in str(events)
             assert not review['has_truth'] and review['row_counts']['matched_truth_rows'] == 0
             assert review['row_counts']['distinct_sample_ids'] == 9 and 'metrics' not in review
         if turn == 7:
@@ -332,6 +333,12 @@ def test_archive_draft_and_unlabelled_table(csv_env, tmp_path):
     after = base._read(sid)
     assert after['revision'] == after['reviewed_revision'] == before['revision'] + 1
     assert base.inference.read(sid) == pending
+    card = step(events, 'experiments.draft_presentation')
+    assert '黄芪产地分类训练 · 72 行 · 36 组' in card['draft_summary']
+    assert '黄芪产地独立测试 · 另一张表 · 24 行 · 12 组' in card['draft_summary']
+    assert '比较候选' in card['draft_summary'] and 'SNV' in card['draft_plan']
+    assert card['draft_revision'] == after['reviewed_revision']
+    assert 'draft_plan' not in str(model.requests)
     doc = after['document']
     assert doc['comparison'] == {**before['document']['comparison'], 'preprocessing': ['snv']}
     for key in ('csv_selection', 'csv_snapshot', 'train', 'test', 'axis', 'test_usage', 'model'):

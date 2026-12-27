@@ -48,7 +48,8 @@ function TableOptions({disabled,exclude,training,onSelect}:{
 export default function PredictionPicker({result,disabled,send,onClose}:{
   result:ExperimentResult;disabled:boolean;send:SendAction;onClose():void;
 }){
-  const {model_id,wavelengths_nm:axis}=result.model;
+  const {model_id,wavelengths_nm:axis,preprocessing}=result.model;
+  const steps=preprocessing?.map(step=>step.op.toUpperCase()).join(' → ')??'未记录';
   const envi=result.task_type!=='regression'&&(result.model.evaluation_unit==='center_pixel'||
     result.model.input_stage==='roi_images'&&result.model.evaluation_unit==='region');
   const {tables,error,setError,mounted}=useProjectTables();
@@ -72,9 +73,9 @@ export default function PredictionPicker({result,disabled,send,onClose}:{
     finally{if(mounted.current)setPicking(false);}
   }
   return <section className="draft-group" aria-label="选择预测数据">
-    <h4>{result.name} · 选择预测数据</h4>
-    <p>{result.model.goal} · 模型输入光谱 {result.model.spectrum_label??"未记录"}</p>
-    <p>沿用训练时的预处理和 {axis.length} 个波段（{axis[0]}–{axis.at(-1)} nm）。核对方案并确认后才开始预测。</p>
+    <h4>选择预测数据 · 模型 {model_id.slice(0,8)}</h4>
+    <p>沿用预处理：{steps||'无附加步骤'} · {axis.length} 个波段（{axis[0]}–{axis.at(-1)} nm）</p>
+    <p>选择后先核对输入，确认方案后才开始预测。</p>
     {!tables&&!error&&<p role="status">正在读取项目光谱表…</p>}
     {tables?.length===0&&<p>暂无项目 CSV，可选择本地文件或目录。</p>}
     {error&&<p role="alert">{error}</p>}

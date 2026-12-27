@@ -43,7 +43,8 @@ export type ExperimentResult = {model_holdout_available?:boolean;reserved_image_
   split_checks:{status:string;conflicts?:string[];duplicate_test_spectra?:number|null;physical_sample_independence?:string};
   split_check_text:string;split_warning?:string|null;
   metrics:{train:ExperimentScore;test?:ExperimentScore};score_definition:string;
-  model:{csv_partition?:{evaluation_scope?:string};goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
+  model:{csv_partition?:{evaluation_scope?:string;train_groups?:number;test_groups?:number;
+    train_source_table_id?:string;independent_test_source_table_id?:string;development_regression_source_table_id?:string};goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
     parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string;region_sampling?:string}};
 export type ArchivedExperiment = {evaluation_scope?:string;goal?:string;score_summary?:string;test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
