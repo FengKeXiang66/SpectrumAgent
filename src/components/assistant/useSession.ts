@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { actionLabel, type UiAction } from './ui-actions';
 import { canPrepareCsv, liveTask } from './workflow-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
-import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
+import { initialChat, reduceChat, requestError, validateWorkspaceEvent, createReplyStream, isPreview, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
 import { catalogChanged, changedCubes, datasetChoices, proposedCandidates, parseBatchSummary } from './presentation.ts';
 import type { DatasetReference } from '../datasets/types.ts';
 import { recipesChanged, draftsChanged } from '../preprocess/recipe-events.ts';
@@ -71,6 +71,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
 }) {
   const [state, dispatch] = useReducer(reduceChat, initialChat);
+  const [replyStream]=useState(createReplyStream);
   // Unsaved form values are local to this app instance. Do not send them with chat turns.
   type Editor = import('./preprocessing-form').EditorState;
   const editorBuffers = useRef(new Map<string, {
@@ -165,7 +166,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const stopRequested = useRef(false);
   const stopInFlight = useRef(false);
   const refreshing = useRef(false);
@@ -311,14 +311,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       break;
     }
   };
-  const hydrate = (detail: SessionDetail, rows: HistoryEvent[]) => {
+  const hydrate = (detail: SessionDetail, rows: HistoryEvent[], automatic=false) => {
     if (pendingBand.current) {
       for (const row of rows) if (row.kind==='step' && row.request_id===pendingBand.current?.request)
         reconcileBand(detail.id,row.request_id,[{event:'step',data:row.payload} as AgentEvent]);
     }
     if (detail.request?.status!=='running') setBandApplying(false);
     const pending = detail.pending;
-    dispatch({ type: 'hydrate', entries: displayEntries(rows), busy:detail.request?.status==='running', pending: pending ?
+    dispatch({ type: 'hydrate', automatic, entries: displayEntries(rows), busy:detail.request?.status==='running', pending: pending ?
       ('check_id' in pending ? {check_id: pending.check_id, tool: pending.tool, summary: pending.summary, reason: pending.reason, blocked:pending.blocked}
         : {plan_id: pending.plan_id, steps: pending.steps, reason: pending.reason, blocked:pending.blocked}) : null });
     const restored:TaskCard[]=rows.flatMap(row=>{
@@ -336,6 +336,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       .map(card=>[card.taskId,{...current.find(old=>old.taskId===card.taskId),...card}])).values()]);
   };
   function clearSession() {
+    replyStream.reset();
     const id=sessionId.current;
     const requestId=id && submitted.current.get(id)?.requestId;
     const row=sessionRows.current.find(item=>item.id===id);
@@ -629,14 +630,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     })();
     restoringSession.current=restoration;
     void restoration.finally(()=>{if(restoringSession.current===restoration)restoringSession.current=null;});
-    return ()=>{epoch.current++;};
+    return ()=>{epoch.current++;replyStream.reset();};
   }, [enabled,generation]);
-  useEffect(()=>{
-    if(!state.busy){setElapsedSeconds(0);return;}
-    const started=Date.now();
-    const timer=setInterval(()=>setElapsedSeconds(Math.floor((Date.now()-started)/1000)),1000);
-    return()=>clearInterval(timer);
-  },[state.busy]);
 
   const refreshSession = async () => {
     const id=sessionId.current,ticket=epoch.current;
@@ -722,6 +717,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const ticket=epoch.current;
     const pending=sessionId.current && submitted.current.get(sessionId.current);
     if(pending)pending.stopped=true;
+    replyStream.discard();
     stopRequested.current=true;stopInFlight.current=true;setStopping(true);setStopError(null);
     try {
       // Session creation/HTTP admission can race the first stop click.
@@ -829,6 +825,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const requestEpoch = epoch.current;
     const requestId = crypto.randomUUID();
     latestRequest.current = requestId;
+    replyStream.reset(requestId);
     const requestGeneration = generation;
     const requestProject = projectRef.current;
     inFlight.current = true;
@@ -874,7 +871,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
         const recorded=await persistLocal(answer.content,false,answer.summary?.view_kind==='settings'?'settings':undefined);
         if(currentTicket(requestEpoch)) {
-          const events:AgentEvent[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
+          const events:Extract<AgentEvent,{event:'step'|'done'}>[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
             {event:'done',data:{content:answer.content,step_count:0,request_status:'finished',reply_status:'replied'}}];
           if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
             {event:'user',data:{content:displayedInput},requestId},...events.map(event=>({...event,requestId}))]});
@@ -907,10 +904,17 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const result = await agent.sendMessage(requestSessionId, 'content' in body
         ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
           if(['done','clarify','human_check','plan'].includes(event.event))accepted=true;
-          if(epoch.current!==requestEpoch||callbacks.current.generation!==requestGeneration)return;
+          if(!currentTicket(requestEpoch)||callbacks.current.generation!==requestGeneration||
+             sessionId.current!==requestSessionId||submitted.current.get(requestSessionId)!==pending)return;
+          if(isPreview(event)){
+            if(!pending.stopped||event.event==='round_state')replyStream.receive(requestId,event);
+            return;
+          }
+          const stoppedText=['done','clarify','error','human_check','plan'].includes(event.event)
+            ? replyStream.finish(requestId) : undefined;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);
-          dispatch({type:'events',events:[event],requestId,streaming:true});
+          dispatch({type:'events',events:[event],requestId,streaming:true,stoppedText});
           // Refresh committed imports even if a later model/transport step fails.
           if (catalogChanged([event])) catalogRefresh = onCatalogChanged?.();
           if(event.event==='step'&&['annotations.prepare_batch','annotations.task'].includes(event.data.tool)&&event.data.result_summary.status==='accepted'
@@ -919,6 +923,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
+      replyStream.finish(requestId);
+      result.events=result.events.filter(event=>!isPreview(event));
       accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event));
       if (callbacks.current.generation !== requestGeneration) return;
       if ('ui_action' in body && body.ui_action.kind === 'csv_import_confirm' && requestProject === projectRef.current) {
@@ -1004,7 +1010,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             openChatScope({batch:task.job_ref,items:task.images});
           }
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
-          hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
+          hydrate(detail,page.events,true);setRecoveryFailed(false);setSyncError(null);
           // Only a live, completed chat can move focus. Hydration and recovery never replay navigation.
           if ('content' in body && detail.request?.request_id===requestId && detail.request.status==='completed'
               && !detail.pending && !pending.stopped && !stopRequested.current) {
@@ -1056,6 +1062,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
       }
     } catch (error) {
+      replyStream.finish(requestId);
       if (epoch.current === requestEpoch) {
         if(!sessionId.current || error&&typeof error==='object'&&(error as {pre_execution?:boolean}).pre_execution){
           setRecoveryFailed(false);setStopError(null);
@@ -1193,7 +1200,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
     sessionSwitchDisabled:annotationLocked||!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
     sessionControlsDisabled:annotationLocked||!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
-    stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
+    stop, stopping, stopError, syncError, replyStream, refreshSession,
     recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
     editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
     continueRequest:()=>recoveryId && request({recover_request_id:recoveryId}),

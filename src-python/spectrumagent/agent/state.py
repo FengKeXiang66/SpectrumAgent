@@ -715,6 +715,16 @@ class StateMachine:
                         item = next(events)
                     except StopIteration:
                         return
+                # Model prefixes have already passed ReplyPreview across chunks.
+                # They are never inputs to plan advancement or receipt detection.
+                if item[0] in ('reply_delta', 'round_state'):
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        with bind(project), request.bind():
+                            events.close()
+                        raise
+                    continue
                 if sensitive(item[1]):
                     events.close()
                     yield sensitive_error()
@@ -1036,7 +1046,7 @@ class StateMachine:
                 message['content'] = safe
         return messages
 
-    def _chat(self, messages, tools, *, available_names=()):
+    def _chat(self, messages, tools, *, available_names=(), filenames=()):
         # Injected clients also see replayed history. The HTTP client applies
         # its own audited checks after the egress switch.
         if not isinstance(self.llm, OpenAICompatibleClient):
@@ -1045,11 +1055,20 @@ class StateMachine:
         control = getattr(self, 'control', None)
         if control is not None:
             control.begin('model')
+            control.model_seq += 1
+            if self.streaming:
+                return (yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
+                    messages, tools, control, on_delta=emit, filenames=filenames, **options)))
             cancellable = getattr(self.llm, 'chat_cancellable', None)
             result = cancellable(messages, tools, control, **options) if callable(cancellable) else self.llm.chat(messages, tools, **options)
             control.check()
             return result
         return self.llm.chat(messages, tools, **options)
+
+    @property
+    def streaming(self):
+        return (isinstance(self.llm, OpenAICompatibleClient)
+                and getattr(getattr(self, 'control', None), 'reply_stream', False))
 
     def _execute(self, round_, call, pending=None, *, binding=None, draft_context=None):
         if getattr(self, 'control', None) is not None:

@@ -3,7 +3,8 @@ import asyncio
 from dataclasses import dataclass
 
 from spectrumagent.data import DataError
-from threading import Event, Lock
+from queue import Empty, SimpleQueue
+from threading import Event, Lock, Thread
 
 from .tool_policy import NUMERICAL_RUNS
 
@@ -73,6 +74,8 @@ class RequestControl:
         self.cancelled = Event()
         self.lock = Lock()
         self.phase = 'starting'
+        self.reply_stream = False
+        self.model_seq = 0
 
     def cancel(self):
         with self.lock:
@@ -102,3 +105,43 @@ class RequestControl:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    def stream_model(self, call):
+        """Pump one async HTTP request while the synchronous lease yields frames."""
+        from spectrumagent.projects import worker
+        queue = SimpleQueue()
+        result = failure = None
+
+        def run():
+            nonlocal result, failure
+            try:
+                result = call(queue.put)
+            except BaseException as exc:
+                failure = exc
+            finally:
+                queue.put(None)
+
+        thread = Thread(target=worker(run), name='assistant-model')
+        thread.start()
+        finished = False
+        try:
+            while True:
+                self.check()
+                try:
+                    text = queue.get(timeout=.05)
+                except Empty:
+                    continue
+                if text is None:
+                    finished = True
+                    break
+                for start in range(0, len(text), 200):
+                    self.check()
+                    yield 'reply_delta', dict(seq=self.model_seq, text=text[start:start+200])
+            if failure is not None:
+                raise failure
+            self.check()
+            return result
+        finally:
+            if not finished:
+                self.cancel()
+            thread.join(timeout=.12)

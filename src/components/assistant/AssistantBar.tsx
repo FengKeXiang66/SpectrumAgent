@@ -90,6 +90,18 @@ function Chips({items,remove}:{items:Attachment[];remove?:(item:Attachment)=>voi
     </span>)}</div>;
 }
 
+function stepLabel(tool:string,summary:Scalars) {
+  const labels:Record<string,string>={
+    'experiments.tables_list':'查询项目光谱表','experiments.csv_training_prepare':'建立训练方案',
+    'experiments.draft_get':'读取训练方案','experiments.draft_update':'保存训练参数',
+    'experiments.draft_presentation':'核对训练方案','experiments.csv_training_created':'另建方案回执',
+    'experiments.inspect':'预检训练方案','workspace.annotation_check':'标注与建稿条件',
+    'tools.enable_kit':'展开工具目录',
+  };
+  const rev=summary.draft_revision??summary.revision;
+  return (labels[tool]??'执行记录')+(typeof rev==='number'?' · 修订 '+rev:'');
+}
+
 function UserText({value}:{value:string}){
   const {text,attachments}=extractDisplayAttachments(value);
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
@@ -136,7 +148,7 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
         onSelect={test_table_id=>send({kind:'csv_start_training',revision,table_id:String(card.csv_table_id),test_table_id})}/>}
     {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
-    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
+    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note&&!details.includes(note)).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
     {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
     <div className="work-actions">
@@ -169,10 +181,10 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>
     </details>}
-    <details className="draft-details"><summary>完整配置与回复 · 修订 {String(revision)}</summary>
-      {plan&&!details.includes(plan)&&<pre>{plan}</pre>}
-      <p>{details}</p>
-    </details>
+    {plan&&!details.includes(plan)&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
+      <pre>{plan}</pre>
+    </details>}
+    {details&&<RichMessage text={details}/>}
   </section>;
 }
 
@@ -238,6 +250,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   },[input,replaceAttachments]);
   const scrollRoot=useRef<HTMLDivElement>(null);
   const pinned=useRef(true);
+  const lastTop=useRef(0);
   const returning=useRef(false);
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
@@ -258,7 +271,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     const root=scrollRoot.current;
     if(!active||!root||welcome)return;
     if(canvas && !root.querySelector('.chat-canvas'))pinned.current=true;
-    const follow=()=>{if(pinned.current)root.scrollTop=root.scrollHeight;};
+    const follow=()=>{
+      if(!pinned.current)return;
+      root.scrollTop=root.scrollHeight;
+      lastTop.current=root.scrollTop;
+    };
     follow();
     if(typeof ResizeObserver==='undefined')return;
     const observer=new ResizeObserver(follow);
@@ -303,6 +320,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       const shared = container.current.querySelectorAll<HTMLElement>('.welcome-brand, #assistant-compose-form, .welcome-keys');
       firstSend.current = Array.from(shared, element => ({element, before: element.getBoundingClientRect()}));
     }
+    pinned.current=true;
+    setAway(false);
     return session.submitComposer(content);
   }
   const [dragOver, setDragOver] = useState(false);
@@ -405,13 +424,17 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
-      onWheel={()=>{returning.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
+      onWheel={event=>{returning.current=false;if(event.deltaY<0)pinned.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
       const el=event.currentTarget;
       if(!el.clientHeight)return;
       const gap=el.scrollHeight-el.clientHeight-el.scrollTop;
-      pinned.current=gap<4;
+      // Layout changes (notably the action dock) can increase the gap
+      // without scrolling up. Only an upward movement detaches the reader.
+      if(gap<4)pinned.current=true;
+      else if(el.scrollTop<lastTop.current-1)pinned.current=false;
+      lastTop.current=el.scrollTop;
       if(gap<=120)returning.current=false;
-      setAway(!returning.current&&gap>120);
+      setAway(!pinned.current&&!returning.current&&gap>120);
     }}>
       {session.historyBefore!=null&&<button type="button" className="chat-older" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
@@ -558,6 +581,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
+            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED'&&entry.stoppedText)
+              return <li key={index} className="agent-msg agent-msg-ai" data-event="stopped">
+                <div className="agent-bubble"><div className="agent-name">已停止 · 未完成部分未保存</div>
+                  <div className="reply-partial">{entry.stoppedText}</div></div>
+              </li>;
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
               const summary = entry.data.result_summary;
@@ -886,8 +914,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             <div className="agent-bubble">{adjustment}</div>
           </li>}
         </ol>
-        {!canvas && logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
-          <summary>执行日志（{logs.length}）</summary>
+        {!canvas && logs.length > 0 && <details key={state.busy?'running':'history'} open={state.busy} className="assistant-logs" aria-label="执行日志">
+          <summary>分析与执行过程 · {logs.length} 条记录</summary>
           <ol>{logs.map((entry, index) => {
             if (entry.event !== 'step') return null;
             const {tool, result_summary: summary} = entry.data;
@@ -895,17 +923,18 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               ? '输入未识别' : entry.data.status === 'ok' && tool === 'experiments.draft_get' && summary.status === 'needs_input'
               ? '草稿待补充' : null;
             return <li key={index} className="agent-tool" data-event="step">
-            <span className="agent-tool-name">{tool==='workspace.annotation_check'?'标注与建稿条件':entry.data.tool}</span>
-            <span className="agent-tool-detail">{tool==='workspace.current' && typeof summary.sample_count==='number'
+            <span className="agent-tool-name">{stepLabel(tool,summary)}</span>
+            <details className="agent-tool-detail"><summary>{tool}</summary>{tool==='workspace.current' && typeof summary.sample_count==='number'
               ? `图片 ${summary.sample_count} 张${summary.truncated?'（分页）':''}`
               : typeof summary.study_grid_json==='string'&&typeof summary.study_overview==='string'
-                ? summary.study_overview : scalarText(summary) || '—'}</span>
+                ? summary.study_overview : scalarText(summary) || '—'}</details>
             <span className={`agent-tool-status ${(!inspection && (entry.data.tool === 'annotations.prepare_batch'
               ? entry.data.status === 'ok' && parseBatchSummary(entry.data.result_summary)?.status === 'ready'
               : entry.data.status === 'ok' && (!['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool) || preprocessingBusiness(entry.data.result_summary).complete))) ? 'is-ok' : 'is-other'}`}>
               {inspection ?? (entry.data.tool === 'annotations.prepare_batch'
                 ? entry.data.status === 'ok' && entry.data.result_summary.status === 'accepted' ? '已受理' : batchBusinessLabel(entry.data.status === 'ok' ? parseBatchSummary(entry.data.result_summary) : null)
-                : entry.data.status === 'ok' ? ['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool)?preprocessingBusiness(entry.data.result_summary).label:'✓ 完成' : entry.data.status)}
+                : entry.data.status === 'ok' ? ['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool)?preprocessingBusiness(entry.data.result_summary).label:'✓ 完成'
+                : entry.data.status==='error'?'执行失败':entry.data.status==='rejected'?'未通过校验':entry.data.status)}
             </span>
           </li>})}</ol>
         </details>}
@@ -915,7 +944,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>
-    {state.error && <p role="alert" className="agent-error">{state.error}</p>}
+    {state.error && !session.stopped && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
     {away&&<button className="chat-bottom" aria-label="回到底部" onClick={()=>{

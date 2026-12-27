@@ -216,3 +216,48 @@ def blocked(value, key, *, paths=True, arrays=True, request=False):
         return _Inspection(key, paths, arrays).visit(value, kind="request" if request else "")
     except (RecursionError, ValueError, OverflowError):
         return True
+
+
+# A completed record can be inspected recursively. A prefix cannot. Defer
+# structural data, paths, credential fields and provider markup to final
+# validation. Never resume inside the value of a suspected private field.
+_DEFER = re.compile(r"""[\\/{\[<]|(?<![a-z0-9_])(?:bearer|sk-|https?:)|[a-z]:|[0-9a-f]{8}-""", re.I)
+_WORD_TAIL = re.compile(r"[a-zA-Z0-9_.~-]+$")
+
+
+class ReplyPreview:
+    def __init__(self, emit, key, filenames=()):
+        self.emit = emit
+        self.key = key
+        self.private = tuple(filter(None, (key, *filenames)))
+        self.pending = ''
+        self.context = ''
+
+    def finish(self):
+        # The last open word is releasable only after full response validation.
+        if self.emit and self.pending:
+            self.emit(self.pending)
+            self.pending = ''
+
+    def feed(self, text):
+        if not self.emit or not text:
+            return
+        self.pending += text
+        sample = self.context + self.pending
+        if (len(self.pending) > 8192 or _DEFER.search(sample) or _SECRET_FIELD.search(sample)
+                or blocked(sample, self.key) or any(s.casefold() in sample.casefold() for s in self.private)):
+            self.emit = None
+            return
+        # Keep open identifiers (including drive letters and sk- prefixes)
+        # and every possible prefix of the actual credential / source names.
+        tail = _WORD_TAIL.search(self.pending)
+        end = tail.start() if tail else len(self.pending)
+        for value in self.private:
+            for size in range(min(len(self.pending), len(value)-1), 0, -1):
+                if self.pending[-size:].casefold() == value[:size].casefold():
+                    end = min(end, len(self.pending)-size)
+                    break
+        if end:
+            visible, self.pending = self.pending[:end], self.pending[end:]
+            self.context = (self.context + visible)[-128:]
+            self.emit(visible)

@@ -7,7 +7,8 @@ from time import perf_counter_ns
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
 from . import context as memory, observations, route_trace, step_plan
-from .llm import validate_tool_response
+from .egress import DENY_TEXT
+from .llm import ABSOLUTE_FRAGMENT, validate_tool_response
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only
@@ -144,6 +145,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     model_note = ''
     control = getattr(machine, 'control', None)
     check_request = control.check if control else None
+
+    def settle_round(destination='process'):
+        # Nested step releases share the control and hence the model counter.
+        if machine.streaming:
+            yield 'round_state', dict(seq=control.model_seq, state=destination)
+            control.check()
+
     correction, correction_used, write_attempted = None, False, False
     prepared = False
     native_calls = 0
@@ -865,11 +873,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.offered(offered_tools, offer=offer, reasons=reasons or {'core'})
                 route_trace.context(request, offered_tools)
                 try:
-                    reply = machine._chat(request.messages, offered_tools, available_names=available_names)
+                    reply = yield from machine._chat(request.messages, offered_tools, available_names=available_names,
+                                                     filenames=tuple(single.context.csv_names) if single else ())
                     validate_tool_response(reply)
                 except RequestCancelled:
                     raise
                 except Exception as error:
+                    yield from settle_round()
+                    if getattr(error, 'code', None) == 'EGRESS_BLOCKED':
+                        raise
                     import structlog
                     route_trace.decision('model_failure')
                     structlog.get_logger().warning(
@@ -897,10 +909,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
+                if selected:
+                    yield from settle_round()
                 if preview_messages and not selected:
+                    yield from settle_round()
                     yield 'done', dict(content=preview_note, step_count=1)
                     return
                 if released_scope == 'query' and not (selected or reads.answers or reads.issues or correction_used):
+                    yield from settle_round()
                     correction_used = True
                     correction = '尚无查询回执。需要核实数据时请调用对应工具。'
                     continue
@@ -1003,6 +1019,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         lookup or selected & observations.READS or observing
                         or (reads.answers or reads.issues) and not selected and not (reply.content or '').strip()):
                     if not lookup and not selected & observations.READS:
+                        if not selected:
+                            yield from settle_round()
                         if selected and not reads.stalls:
                             reads.stalls += 1
                             correction = '只核实当前目标。请按本次可用的查询补充依据。'
@@ -1100,6 +1118,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     planning.target = reply.tool_calls[0].name
                     route_trace.planning('selected')
                 if trial_only and not selected:
+                    yield from settle_round()
                     yield from finish_query('未取得试算结果，请核对当前对象。', 'needs_input', 'needs_input')
                     return
                 if (single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS)
@@ -1123,11 +1142,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                      'inputs' in enabled_groups or any(
                                          key[0] == 'experiments.draft_get' for key in reads.answers))))):
                     discovery_replanned = True
+                    yield from settle_round()
                     correction = ('本轮尚无保存或执行回执。若用户要求操作且信息充分，'
                                   '现在调用相应工具。仅查询、预览或缺少必要信息时直接回答。')
                     continue
-                model_note = (reply.content or '').strip()
+                model_text = (single.context.redact(reply.content or "") if single
+                              else ABSOLUTE_FRAGMENT.sub('本地输入源', reply.content or ""))
+                if DENY_TEXT.search(model_text):
+                    model_text = '[路径已隐藏]'
+                model_note = model_text.strip()
                 if not reply.tool_calls:
+                    yield from settle_round('answer')
                     if not (single and single.context.image_read_only):
                         commit_context()
                     if row is None:
@@ -1136,7 +1161,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         turn_id = row["turn_id"]
                     else:
                         store.round_status(row["id"], "done")
-                    answer = readable(single.context.redact(reply.content or "") if single else reply.content or "", state)
+                    answer = readable(model_text, state)
                     if mapping:
                         answer = mapping + "\n" + answer
                     store.save_answer(row["id"], answer)
@@ -1590,7 +1615,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield from finish_query(answer, outcome, outcome)
                     return
                 if call['name'] in PLANNING:
-                    from .llm import ABSOLUTE_FRAGMENT
                     result = json.loads(step['result_summary'])
                     if error:
                         answer = ABSOLUTE_FRAGMENT.sub('本地来源', getattr(planning, 'failure', error.payload.detail))[:500]
@@ -1663,9 +1687,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         if isinstance(exc, edits.EditDenied) or getattr(exc, 'code', None) in (
                 'OPERATION_NOT_AUTHORIZED', 'SESSION_SCOPE_MISMATCH'):
             route_trace.decision('permission_denied')
-        if reads.answers and not write_attempted and row and not continuation:
+        if (reads.answers and not write_attempted and row and not continuation
+                and getattr(exc, 'code', None) != 'EGRESS_BLOCKED'):
             if isinstance(exc, DataError):
-                from .llm import ABSOLUTE_FRAGMENT
                 detail = single.context.redact(exc.payload.detail) if single else exc.payload.detail
                 note = ABSOLUTE_FRAGMENT.sub('本地来源', detail)
             else:

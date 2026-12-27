@@ -19,8 +19,9 @@ from test_project_storage import make_project
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    from spectrumagent.agent.open_access import OPEN_ACCESS
-    assert OPEN_ACCESS == workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    from spectrumagent.agent.open_access import MAX_TOOL_CALLS, OPEN_ACCESS
+    assert OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    assert workflow.MAX_TOOL_CALLS == MAX_TOOL_CALLS == (256 if OPEN_ACCESS else 32)
     monkeypatch.setenv("SPECTRUMAGENT_PERMANENT_ROOT", str(tmp_path / "settings"))
     monkeypatch.setattr(llm, "_credentials", llm._Credentials())
 

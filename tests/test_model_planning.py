@@ -18,7 +18,7 @@ def end():
     return ChatResult(content='核对完成。', finish_reason='stop')
 
 
-def stream(app, owner, body, model, request_id):
+def stream(app, owner, body, model, request_id, *, reply_stream=False):
     state = app.state
 
     def make_machine(request):
@@ -26,7 +26,7 @@ def stream(app, owner, body, model, request_id):
                                    engine=state.superpixel_engine, annotations=state.annotation_sessions,
                                    batch=state.annotation_batch, tasks=state.agent_sessions.annotation_tasks)
         return StateMachine(AgentStore(state.experiments.paths.database), owner, model, tools)
-    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id)
+    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id, reply_stream=reply_stream)
 
 
 def run(app, owner, content, model):

@@ -1,5 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { AgentEvent, PlanDecision } from './sse.ts';
+import type { AgentEvent, PlanDecision, PreviewEvent } from './sse.ts';
 
 export type StudyStatus = {study_id:string;cancel_requested?:boolean;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
   phase:string;fold_stage?:'preprocessing'|'fitting';started_at?:number;finished_at?:number|null;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
@@ -308,14 +308,14 @@ export type SessionDetail = Availability & { workflow_state?: WorkflowState; pro
 export type SessionSummary = Pick<SessionDetail, 'id' | 'title' | 'created_at' | 'updated_at' | 'request' | 'history_watermark'>
   & { pending: boolean };
 export type SessionListPage = { sessions: SessionSummary[]; next_cursor: string | null };
-export type HistoryEvent = { seq: number; request_id: string | null; kind: AgentEvent['event'] | 'user' | 'decision';
+export type HistoryEvent = { seq: number; request_id: string | null; kind: Exclude<AgentEvent,PreviewEvent>['event'] | 'user' | 'decision';
   payload: Record<string, unknown>; origin: string };
 export type HistoryPage = { session_id: string; events: HistoryEvent[]; watermark: number; has_more: boolean; next_before: number | null; next_after: number | null };
 export type Session = { id: string; project_id?: string; title: string; skill_version_id: string; created_at: string;
   skill_name: string; skill_version_no: number; runtime: RuntimeInfo };
 export type RuntimeInfo = { skill_name: string | null; skill_version_id: string | null; skill_version_no: number | null;
-  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string};
-  desktop_transport?:{protocol:number;stream:boolean};
+  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string;reply_delta?:boolean};
+  desktop_transport?:{protocol:number;stream:boolean;reply_delta?:boolean};
   tool_catalogue_version: number; tool_count: number; sessions_by_skill: Record<string, number>;
   sessions_upgraded?: number };
 export type Steps = { session_id: string; steps: { seq: number; tool: string; status: string; arguments_json: string;
@@ -323,7 +323,7 @@ export type Steps = { session_id: string; steps: { seq: number; tool: string; st
 export type EventBatch = { events: AgentEvent[] };
 export type RequestState = {session_id:string;request_id:string;status:'running'|'completed'|'failed'|'interrupted';cancel_requested:boolean;phase:string;boot_id:string};
 export type StreamFrame = AgentEvent | {event:'stream_end';data:null};
-export type InvokeAgent = <T>(command: string, args: { request: AgentRequest; onEvent?: Channel<StreamFrame> }) => Promise<T>;
+export type InvokeAgent = <T>(command: string, args: { request: AgentRequest; onEvent?: Channel<StreamFrame>; replyDelta?:boolean }) => Promise<T>;
 
 export const requests = {
   checkBatchPrepare: (id: string, datasetVersionId?: string): AgentRequest => ({ op: 'check_batch_prepare', id,
@@ -457,7 +457,9 @@ export function agentClient(send: InvokeAgent = invoke) {
         try{onEvent(event);}catch(error){streamFailure=error;}
       };
       let result:EventBatch;
-      try {result=await send<EventBatch>('agent_stream', {request: requests.sendMessage(id, body), onEvent: channel});}
+      const preview=runtime.assistant_transport.reply_delta===true&&runtime.desktop_transport.reply_delta===true;
+      try {result=await send<EventBatch>('agent_stream', {request: requests.sendMessage(id, body), onEvent: channel,
+        ...(preview?{replyDelta:true}:{})});}
       catch(error){
         const message=typeof error==='string'?error:error instanceof Error?error.message:'';
         if(/command\s+[`'"]?agent_stream[`'"]?\s+not found|agent_stream.*(?:not allowed|denied)/i.test(message)){

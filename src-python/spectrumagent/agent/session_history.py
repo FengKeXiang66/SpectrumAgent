@@ -14,6 +14,7 @@ from .llm import sensitive, sensitive_input, sensitive_error
 MAX_EVENT_BYTES = 256 * 1024
 PAGE_BYTES = 1024 * 1024
 EVENTS = {'step','plan','human_check','workspace','clarify','done','error','progress'}
+EPHEMERAL_EVENTS = {'reply_delta', 'round_state'}
 
 
 class SessionHistory:
@@ -361,11 +362,12 @@ class SessionHistory:
                                   'step_count':len(rows), 'request_status':'finished', 'reply_status':'replied'}))
         return events
 
-    def execute(self, sid, body, make_machine, request_id=None):
+    def execute(self, sid, body, make_machine, request_id=None, *, reply_stream=False):
         with self.lock:
             request,old=self.start(sid,body,request_id)
             if old:return self.replay(sid,request,old)
             control = RequestControl(request)
+            control.reply_stream = reply_stream
             self.controls[sid, request] = control
         try:
             # start() hashes the unmodified input for conflict detection. A
@@ -415,7 +417,15 @@ class SessionHistory:
             answered = False
             try:
                 control.check()
-                for index,(event,payload) in enumerate(events):
+                index = -1
+                for event,payload in events:
+                    if event in EPHEMERAL_EVENTS:
+                        # Only ReplyPreview emits text. A fragment alone is not
+                        # a record. Keep progress in the legacy numbering.
+                        if reply_stream:
+                            yield event, payload
+                        continue
+                    index += 1
                     if event not in EVENTS:raise _failure('SESSION_EVENT_INVALID','未知显示事件')
                     if sensitive(payload):
                         event, payload = sensitive_error()
