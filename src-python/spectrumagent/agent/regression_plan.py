@@ -306,7 +306,7 @@ class RegressionPlans:
                         wavelengths=data['wavelengths'].tolist(), members=data['meta']['cubes'], pipeline=pipeline, schema=list(schema))
         digest = hashlib.sha256(encode(evidence).encode()).hexdigest()
         review = dict(training_protocol=PROTOCOL, target_name=schema[0], unit=schema[1],
-                      input_stage='已标前景均值谱；每张原图计一个样品',
+                      input_stage='已标前景均值谱；每张原图计一条观测',
                       pipeline=pipeline, train_cube_ids=data['groups'][train].tolist(), test_cube_ids=data['groups'][test].tolist(),
                       values=[dict(cube_id=c, value=float(y)) for c, y in zip(data['groups'].tolist(), data['y'])],
                       inner_folds=len(folds), lv_upper_bound=maximum, coverage_repaired=split['coverage_repaired'],

@@ -21786,6 +21786,11 @@
             "title": "Action"
           },
           "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "replay_id": {
             "anyOf": [
               {
                 "type": "string",
@@ -21795,14 +21800,15 @@
                 "type": "null"
               }
             ],
-            "title": "Preview Id"
+            "title": "Replay Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
-          "action"
+          "action",
+          "preview_id"
         ],
         "title": "CenterAction"
       },

@@ -103,6 +103,17 @@ def _checked(store, table_id):
     return data, wavelengths(data.metadata.axis)
 
 
+def row_counts(rows):
+    counts = dict(source_count=len(set(rows.source_ids)))
+    if confirmed_samples(rows):
+        counts['distinct_sample_ids'] = len(set(rows.sample_ids))
+    if all(rows.batch_ids):
+        counts['batch_count'] = len(set(rows.batch_ids))
+    if all(rows.region_ids):
+        counts['region_count'] = len(set(zip(rows.source_ids, rows.region_ids)))
+    return counts
+
+
 def _group_kind(rows):
     if confirmed_samples(rows):
         return 'confirmed_sample'
@@ -192,7 +203,7 @@ def _freeze(dialogue, document, axis, splits, manifest):
         projects.require_project(db, project)
         if projects.current(db) != project:
             raise projects.denied()
-        csv_snapshot(db, root.name, manifest, fingerprints)
+        csv_snapshot(db, root.name, manifest, fingerprints, selection)
     return sources
 
 

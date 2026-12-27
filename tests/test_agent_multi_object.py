@@ -255,3 +255,133 @@ def test_active_reset(csv_env, tmp_path, disconnect):
     assert base._read(sid) == saved and not local.requests
     assert base.data_profiles.csv_store.read(table, cache=False).X.shape == (72, 80)
     idle(base, sid)
+
+
+QUESTIONS = (
+    '帮我看看之前做的黄芪产地分类模型，当时用的训练数据和测试数据分别是什么？效果怎么样？',
+    '那它当时用的是我现在这张独立测试表吗？',
+    '现在这个还没训练的方案和以前那个模型，数据划分有什么区别？',
+    '看看项目中有没有适合以前那个分类模型直接预测的新数据。',
+    '这张没有标签的数据到底有多少条光谱？有多少个样品？',
+    '就用以前那个模型预测这张表，先把预测方案准备好，别正式运行。',
+    '以前的准确率能不能代表这批数据的准确率？',
+    '先放着预测方案，回到刚才正在修改的训练方案，把预处理改为只用 SNV，其他参数全部保持不变。',
+)
+
+
+def comparison_project(env, tmp_path):
+    from spectrumagent.experiments.schema import Comparison
+    app, sid, base, tables, models = project(env, tmp_path)
+    prepare_from_csv(base, base.service.paths, sid, tables['train'], test_table_id=tables['test'],
+                     comparison=Comparison(preprocessing=['raw', 'snv'], models=['lda', 'svm']))
+    assert base.presented(sid, str(uuid4()))['can_run']
+    return app, sid, base, tables, models
+
+
+def test_archive_draft_and_unlabelled_table(csv_env, tmp_path):
+    app, sid, base, tables, models = comparison_project(csv_env, tmp_path)
+    before = base._read(sid)
+    model_id = models['train']
+    archive = base.service.get(model_id)
+    partition = archive['csv_partition']
+    assert partition['train_source_table_id'] == partition['independent_test_source_table_id'] == tables['train']
+    assert partition['external_test'] is False and partition['split_method'] == 'stratified'
+    assert (partition['train_groups'], partition['test_groups']) == (24, 12)
+    assert (archive['metrics']['train']['n'], archive['metrics']['test']['n']) == (48, 24)
+    assert before['document']['csv_selection']['test_table_id'] == tables['test']
+    explain = tool('experiments.explain_result', dict(topic='result', experiment_id=model_id))
+    inventory = tool('experiments.tables_list', dict(model_id=model_id))
+    calls = [
+        [tool('experiments.history_list', {}), explain], [], [tool('experiments.draft_get', {})],
+        [inventory], [], [tool('experiments.inference_update', dict(model_id=model_id,
+                          input=dict(kind='csv', table_ids=[tables['new']])))], [],
+        [tool('experiments.draft_update', dict(comparison=dict(preprocessing=['snv'], models=['lda', 'svm'])))],
+    ]
+    for turn, (question, actions) in enumerate(zip(QUESTIONS, calls, strict=True), 1):
+        model = Model(*actions, say('已核对。'))
+        events = run(app, sid, question, model)
+        assert events[-1][0] in ('done', 'clarify')
+        if turn < 8:
+            assert base._read(sid) == before
+        if turn == 1:
+            facts = json.loads(step(events, 'experiments.explain_result')['facts_json'])
+            assert facts['archived_partition'] == partition and facts['model_id'] == model_id
+            assert facts['metrics']['test']['accuracy'] == archive['metrics']['test']['accuracy']
+        if turn == 3:
+            draft = step(events, 'experiments.draft_get')
+            assert not draft['submitted'] and draft['ready'] and 'metrics' not in draft
+            assert json.loads(draft['partition'])['external_test']
+        if turn == 4:
+            assert any(k == 'progress' and v.get('activity') == 'compatibility' for k, v in events)
+            items = json.loads(step(events, 'experiments.tables_list')['tables_json'])
+            new = next(item for item in items if item['table_id'] == tables['new'])
+            assert (new['spectrum_rows'], new['distinct_sample_ids'], new['source_count']) == (18, 9, 3)
+            assert new['input_check'] == 'exact_bands' and new['target_kind'] == 'none'
+        if turn == 5:
+            assert 'distinct_sample_ids' in str(model.requests[0][0])
+        if turn == 6:
+            verify_inference_review(events, sid, base, model_id, tables['new'])
+            pending = base.inference.read(sid)
+            review = json.loads(pending['review'])['csv_inputs'][0]
+            assert not review['has_truth'] and review['row_counts']['matched_truth_rows'] == 0
+            assert review['row_counts']['distinct_sample_ids'] == 9 and 'metrics' not in review
+        if turn == 7:
+            context = str(model.requests[0][0])
+            assert 'archived_preprocessing' in context and 'snv' in context and 'matched_truth_rows' in context
+        idle(base, sid)
+    after = base._read(sid)
+    assert after['revision'] == after['reviewed_revision'] == before['revision'] + 1
+    assert base.inference.read(sid) == pending
+    doc = after['document']
+    assert doc['comparison'] == {**before['document']['comparison'], 'preprocessing': ['snv']}
+    for key in ('csv_selection', 'csv_snapshot', 'train', 'test', 'axis', 'test_usage', 'model'):
+        assert doc[key] == before['document'][key]
+
+
+def test_absent_identifiers_and_incomplete_archive():
+    from types import SimpleNamespace
+    from spectrumagent.experiments.csv_training import row_counts
+    from spectrumagent.experiments.sources import csv_partition
+    rows = SimpleNamespace(sample_mapping_status='unknown', sample_ids=[None, None], source_ids=['a', 'a'],
+                           batch_ids=[None, None], region_ids=['one', 'two'])
+    assert row_counts(rows) == {'source_count': 1, 'region_count': 2}
+    assert csv_partition(None, [], 'independent_test') == {'evaluation_scope': '测试表来源无法核实'}
+
+
+def test_replay_actions_bind_run_and_revision(csv_env, tmp_path):
+    from test_center_replay import make_release
+    app, _, caller = csv_env
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    base = app.state.agent_tools.experiment_dialogue
+    release = tmp_path/'release'
+    release.mkdir()
+    report = make_release(release)
+    preview = str(uuid4())
+    report.update(manifest_path=str(release/'来源与标注清单.csv'), preview_id=preview, draft_revision=0)
+    with connect_database(base.database) as db:
+        db.execute('INSERT INTO experiment_pairing(session_id,report_json) VALUES (?,?)', (sid, json.dumps(report)))
+    local = Model()
+
+    def click(action, request=None, **fields):
+        body = dict(ui_action=dict(kind='center_action', action=action, preview_id=preview, **fields))
+        return list(stream(app, sid, body, local, request or str(uuid4())))
+
+    model = Model(tool('experiments.pairing_preview', dict(verify_preview_id=preview)), say('已核验。'))
+    verified = run(app, sid, '按冻结中心重新取谱，和原始结果逐值对一下。', model)
+    assert preview in str(model.requests[0][0])
+    assert any(k == 'progress' and v.get('activity') == 'center_replay' for k, v in verified)
+    previous = step(verified, 'experiments.pairing_preview')
+    replay = step(click('verify'), 'experiments.center_replay')
+    assert previous['replay_id'] != replay['replay_id']
+    assert replay['center_action'] == 'prepare_training'
+    click('train', replay_id=previous['replay_id'])
+    assert not (base._read(sid) or {}).get('document')
+    request = str(uuid4())
+    events = click('train', request, replay_id=replay['replay_id'])
+    saved = base._read(sid)
+    assert saved and saved['revision'] == 1 and saved['document']['test_usage'] == 'development_regression', events[-1]
+    click('train', request, replay_id=replay['replay_id'])
+    click('train', replay_id=replay['replay_id'])
+    assert base._read(sid) == saved and not local.requests
+    idle(base, sid)

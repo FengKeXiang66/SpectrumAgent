@@ -9,7 +9,7 @@ export type PlanDecision = { action: 'approve' } | { action: 'reject'; reason: s
   | { action: 'skip' | 'rollback'; step_ref: number; reason: string };
 export type WorkspaceEventData = { cube_id: string; gesture_ref?: string; display_name?: string; stage?: 'annotation' | 'preprocess'; revision?: number };
 export type AgentEvent =
-  | { event: 'progress'; data: {phase:'model'|'tool';tool?:string} }
+  | { event: 'progress'; data: {phase:'model'|'tool';tool?:string;activity?:string} }
   | { event: 'step'; data: { seq: number; tool: string; status: string; result_summary: Scalars } }
   | { event: 'clarify'; data: { question: string; step_plan?:StepProgress; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
   | { event: 'human_check'; data: { blocked?: boolean; check_id: string; tool: string; summary: Scalars; reason: string } }
@@ -74,7 +74,7 @@ const TOOL_PHASES:Record<string,string> = {
   'experiments.draft_get':'正在读取训练方案', 'experiments.csv_training_prepare':'正在从光谱表建立训练方案',
   'experiments.workspace_training_prepare':'正在从已保存标注建立训练方案',
   'experiments.csv_split':'正在核对测试数据与划分',
-  'experiments.pairing_preview':'正在核对原图与标注',
+  'experiments.pairing_preview':'正在核对配对预览', 'experiments.center_replay':'正在核验中心取谱',
   'experiments.paired_training_prepare':'正在根据配对结果建立训练方案',
   'experiments.draft_update':'正在保存训练参数', 'experiments.inspect':'正在预检训练方案',
   'experiments.request_run':'正在核对运行条件', 'experiments.study_prepare':'正在预览寻优方案',
@@ -130,7 +130,9 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
   let next: ChatState = { ...state, busy: action.streaming ? state.busy : false, executing: false, error: state.error };
   for (const event of action.events) {
     if (event.event === 'progress') {
-      next.phase = event.data.phase === 'model' ? '等待模型回复' : TOOL_PHASES[event.data.tool??'']??'正在执行本地操作';
+      next.phase = event.data.phase === 'model' ? '等待模型回复' :
+        event.data.activity==='compatibility'?'正在核对模型与光谱表的兼容性':
+        event.data.activity==='center_replay'?'正在核验中心取谱':TOOL_PHASES[event.data.tool??'']??'正在执行本地操作';
       next.executing = event.data.phase === 'tool';
       continue;
     }

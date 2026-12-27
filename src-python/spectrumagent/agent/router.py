@@ -49,11 +49,6 @@ def _answer(machine, content, note, *, clarify=True):
         'task_result': 'needs_input' if clarify else 'succeeded'}
 
 
-def inquiry(content, machine=None):
-    """Natural-language queries stay in the main loop instead of regex pre-hijacking."""
-    return None
-
-
 def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
     """Resolve once before streaming. Explicit requests retain the original receipt path."""
     from .foreground_intent import pending_review
@@ -192,7 +187,7 @@ def direct(machine, dialogue, content):
     if local and not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'study_cancel' if '寻优' in bare else 'experiment_cancel'})
-    if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:
+    if pairing.PAGE.fullmatch(text) or local and (pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY):
         return experiment(machine,content,pairing=True)
     if local and bare.startswith('配对预览') and PATHS.search(text):
         pairing_intake.save(dialogue.database,owner,{})

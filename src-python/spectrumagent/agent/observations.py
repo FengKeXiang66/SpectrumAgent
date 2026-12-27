@@ -255,7 +255,6 @@ def deny(reason):
 
 def check_resume(batches, steps):
     """Pure reads never require approval. A legacy pause cannot give one write access."""
-    from .router import inquiry
     from .experiment_arguments import IMAGE_PREVIEW
 
     from .experiment_authorization import protected
@@ -280,7 +279,7 @@ def check_resume(batches, steps):
                 and all(s['tool'] in READS for s in steps[batch['id']])):
             continue
         text = batch['user_message'] or ''
-        if (trial_request(text) or inquiry(text) or image_trial(text) or band_only(text) or sam_read(text) or sam_plan(text) or text.strip(' 。？！!?') in ('下一页', '上一页') or any(
+        if (trial_request(text) or image_trial(text) or band_only(text) or sam_read(text) or sam_plan(text) or text.strip(' 。？！!?') in ('下一页', '上一页') or any(
                 restricted(c['name'], c['arguments']) for c in json.loads(batch['calls_json']))):
             deny('restore')
         for step in steps[batch['id']]:

@@ -374,7 +374,15 @@ def spatial_html(figures):
     return ''.join(body) + '</div></section>'
 
 
+def partition_html(record):
+    if partition := record.get('csv_partition'):
+        return ('<p data-csv-partition="1">归档数据范围 · ' + escape(partition['evaluation_scope'])
+                + '。光谱行和分组均不等于独立实物。</p>')
+    return ''
+
+
 def html_report(result, figures=()):
+    from .archive import evaluation_label
     from .inputs import split_check_text
     config = result["config"]
     has_test = config.get("test") is not None
@@ -383,7 +391,7 @@ def html_report(result, figures=()):
                      if not has_test else
                      '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>')
     body = [f'<h1>{escape(config["name"])}</h1>',
-            protocol_line,
+            protocol_line, partition_html(result),
             '<p>评价单位：' + escape('标注区域' if unit_value=='region' else unit_value) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
@@ -431,7 +439,7 @@ def html_report(result, figures=()):
                              for label, item in ordered)
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
-        title = '训练集拟合' if role == 'train' else ('独立测试' if config['test_usage']=='independent_test' else '开发复现核验')
+        title = '训练集拟合' if role == 'train' else evaluation_label(result)
         if 'rmse' in score:
             body.append(f'<h2>{title}</h2><p>{regression_text(score)}</p>')
             body.append(f'<img src="{role}_input.png"><img src="{role}_processed.png">')

@@ -10,7 +10,7 @@ import {displayName} from '../datasets/types';
 const stages:Record<TableStage,string>={raw_dn:'原始光强 / DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
 
 export const tableLabel=(item:SpectralTable)=>
-  `${item.name} · ${item.n_samples} × ${item.n_bands} · ${stages[item.stage]} · ${item.id.slice(0,8)}`;
+  `${item.name} · ${item.n_samples} 行光谱 × ${item.n_bands} 波段 · ${stages[item.stage]} · ${item.id.slice(0,8)}`;
 
 export type ImportChoices={client_request_id:string;axis_kind:string;dtype:string;target_kind:string;target_dtype:string;batch_column:string;ordinary:boolean};
 export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{

@@ -270,6 +270,11 @@ def center_available(report):
                 and (Path(report['manifest_path']).parent / '版本清单.json').is_file())
 
 
+def preview_summary(report):
+    return dict(pairing_preview_id=report['preview_id'], paired_training_available=can_train(report),
+                **({'center_action': 'verify_centers'} if center_available(report) else {}))
+
+
 def overview(report, *, legacy=False):
     lines = ['ENVI 原图与标注配对预览']
     for role in ROLES:
@@ -289,7 +294,7 @@ def overview(report, *, legacy=False):
         lines.append(f'可发送“{TRAIN_COMMAND}”，沿用以上训练／测试用途和标注创建草稿。' if legacy
                      else '可沿用已核对的训练和测试用途建立训练草稿。')
     if center_available(report):
-        lines.append('已有冻结中心和参考光谱时，可发送“核验中心取谱”，重新提取并逐条比较。')
+        lines.append('可按冻结中心重新取谱，与参考光谱逐条比较。')
     return '\n'.join(lines)
 
 

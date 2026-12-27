@@ -20,6 +20,7 @@ REASONS = {'brightness':'低亮度', 'side_edges':'左右边缘', 'quality_or_ne
 
 def spectra_html(result):
     from .archive import prediction_goal
+    from .csv_inference import counts_text
     from .report import confusion_table, regression_text
     from .csv_training import spectrum_label
     regression = result['task_type'] == 'regression'
@@ -44,7 +45,8 @@ def spectra_html(result):
             summary = f"预测均值 {row['prediction_mean']:.6g} {result.get('target_unit') or ''}".rstrip()
         else:
             summary = '、'.join(f"{result['classes'][label]} {count}" for label,count in row['counts'].items())
-        body.append(f"<tr><td>{escape(row['name'])}</td><td>{row['total']}</td>"
+        counts = counts_text(row.get('row_counts', {})) or str(row['total'])
+        body.append(f"<tr><td>{escape(row['name'])}</td><td>{escape(counts)}</td>"
                     f"<td>{escape(spectrum_label(row.get('spectrum')))}</td>"
                     f"<td>{escape(summary)} · {row['file_index']}.csv</td></tr>")
     return ''.join(body) + '</table></html>'

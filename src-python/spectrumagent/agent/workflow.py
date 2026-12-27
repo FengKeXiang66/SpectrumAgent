@@ -155,7 +155,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     retried_revisions = set()
     enabled_kits, enabled_groups, expansions = set(), set(), set()
     recovered = set()
-    from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP
+    from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP, tool_progress
     reads = ReadPlan(machine)
     catalogues = set()
     observing = inquiry is not None or trial_only or read_only
@@ -794,7 +794,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 call, effect = calls[offset - 1], group.effects[offset - 1]
                 check_repeat(machine, turn_id, call, effect)
                 if getattr(machine, 'control', None) is not None:
-                    yield 'progress', {'phase': 'tool', 'tool': call['name']}
+                    yield 'progress', tool_progress(call)
                 write_attempted |= effect.writes
                 binding = group.binding(offset - 1, completed)
                 step, error = execute(call, pending=pending, binding=binding)
@@ -1273,7 +1273,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             failures.append(f'{index} {name} 未执行，{summary["detail"]}')
                             continue
                         if control:
-                            yield 'progress', {'phase': 'tool', 'tool': name}
+                            yield 'progress', tool_progress(item)
                         step, error = execute(item)
                         result, stop = yield from observe_step(item, effect, step, error)
                         if stop:
@@ -1538,7 +1538,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 machine.state = State.CALL_TOOL
                 if getattr(machine, 'control', None) is not None:
-                    yield 'progress', {'phase': 'tool', 'tool': call['name']}
+                    yield 'progress', tool_progress(call)
                 binding = group.binding(index, store.steps(session_id, row['id'])) if group.bindings else None
                 step, error = execute(call, binding=binding)
                 if error and single and not requested_edit and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}:

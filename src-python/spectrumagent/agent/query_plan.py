@@ -32,6 +32,16 @@ FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺
           '原请求明确要求预览、建稿或修改时，可根据回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
 
 
+def tool_progress(call):
+    name, args = call['name'], call['arguments']
+    event = dict(phase='tool', tool=name)
+    if name == 'experiments.tables_list' and args.get('model_id'):
+        event['activity'] = 'compatibility'
+    if name == 'experiments.pairing_preview' and args.get('verify_preview_id'):
+        event['activity'] = 'center_replay'
+    return event
+
+
 def _task_query(machine, args, previous):
     """Resolve model filters against the displayed receipt, never a freshly sorted ordinal."""
     domain = args.get('domain', 'any')
@@ -293,7 +303,7 @@ class ReadPlan:
                 route_trace.observation('reused',tool=name,topic=q.topic)
                 error = None
             else:
-                yield 'progress', {'phase':'tool','tool':name}
+                yield 'progress', tool_progress(call)
                 step,error = execute(call, query=q)
             if error:
                 failed.add(name)

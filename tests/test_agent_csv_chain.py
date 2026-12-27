@@ -338,8 +338,12 @@ def test_agent_table_to_archived_prediction(csv_env, tmp_path, kind):
         assert archive.read('0.csv') == service.artifact(identifier, run_id, '0.csv').read_bytes()
         result = json.loads(archive.read('result.json'))
         assert result['run_id'] == run_id and 'metrics' not in result
+        counts = result['files'][0]['row_counts']
+        assert counts['spectrum_rows'] == result['files'][0]['classified'] == 48
+        assert counts['matched_truth_rows'] == 0
         assert result['task_type'] == kind
         html = archive.read('report.html').decode()
+        assert '48 行光谱' in html and '0 行匹配真值' in html
         assert '无匹配真值' in html and all(t not in html for t in ('准确率','RMSE','R²','混淆矩阵'))
         assert ('连续回归' in html) == (kind=='regression')
 
@@ -367,6 +371,8 @@ def test_archived_chat_prediction_and_exports_use_the_selected_model(csv_env, tm
     html = api.get(root+'/export/report')
     bundle = api.get(root+'/export/bundle')
     assert html.status_code == bundle.status_code == 200
+    assert saved['model']['csv_partition']['evaluation_scope'] == '同表留出测试'
+    assert '同表留出测试' in html.content.decode()
     with ZipFile(BytesIO(bundle.content)) as z:
         assert z.read('report.html') == html.content
         assert json.loads(z.read('result.json'))['experiment_id'] == model
@@ -450,7 +456,7 @@ def test_table_choice_and_truth(csv_env, tmp_path, first):
     choices = card['csv_input']['choices']['options']
     assert [c['goal'] for c in choices] == ['判断样品类别','预测y（g）']
     assert {c['model_id'] for c in choices} == {model, other}
-    assert all(c['score'].startswith('独立测试') for c in choices)
+    assert all(c['score'].startswith('同表留出测试') for c in choices)
     chosen = choose(table, model_id=model)
     assert chosen['ready'] and chosen['csv_input']['model_id'] == model
     wrong = publish(csv_env, tmp_path, seed=43, kind='none', quantity='absorbance')

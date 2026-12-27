@@ -560,9 +560,12 @@ class InferenceService:
                 sidecar = path.with_name('metadata.json')
                 if sidecar.is_file():
                     record_source(sidecar, manifest, check)
-                *_, name, values, truth = csv_inference.values(
-                    self.experiments.paths, path, csv_entries[path], spec, metadata, check, applied=applied)
-                csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None,
+                counts = {}
+                matrix, _, _, name, values, truth = csv_inference.values(
+                    self.experiments.paths, path, csv_entries[path], spec, metadata, check, applied=applied, counts=counts)
+                counts.update(spectrum_rows=len(matrix), matched_truth_rows=len(truth) if truth is not None else 0)
+                del matrix
+                csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'])
@@ -603,6 +606,10 @@ class InferenceService:
         # Historical reviews hash the entire IMG instead of storing snapshots.
         legacy = 'images' not in reviewed
         ignored = {'sources', 'images'} if legacy else {'sources'}
+        # Older reviews predate display counts. Still compare every original binding and file digest.
+        if reviewed.get('csv_inputs') and 'row_counts' not in reviewed['csv_inputs'][0]:
+            for item in current.get('csv_inputs', []):
+                item.pop('row_counts', None)
         if ({k:v for k,v in reviewed.items() if k not in ignored} !=
                 {k:v for k,v in current.items() if k not in ignored}
                 or any(reviewed['sources'].get(k) != v for k,v in current['sources'].items())):

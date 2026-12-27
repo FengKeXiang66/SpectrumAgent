@@ -43,9 +43,9 @@ export type ExperimentResult = {model_holdout_available?:boolean;reserved_image_
   split_checks:{status:string;conflicts?:string[];duplicate_test_spectra?:number|null;physical_sample_independence?:string};
   split_check_text:string;split_warning?:string|null;
   metrics:{train:ExperimentScore;test?:ExperimentScore};score_definition:string;
-  model:{goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
+  model:{csv_partition?:{evaluation_scope?:string};goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
     parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string;region_sampling?:string}};
-export type ArchivedExperiment = {goal?:string;score_summary?:string;test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
+export type ArchivedExperiment = {evaluation_scope?:string;goal?:string;score_summary?:string;test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
 export type PairingSection = 'pairs' | 'unused' | 'issues';
 export type PairingRole = '训练' | '测试';
@@ -66,7 +66,7 @@ export type InferenceResult = {metrics?:ExperimentScore;target_name?:string;targ
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
   evaluation_unit:string;note:string;training_unit_note?:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
-  files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
+  files:{file_index:number;name:string;row_counts?:{spectrum_rows:number;distinct_sample_ids?:number;source_count?:number;batch_count?:number;region_count?:number;matched_truth_rows:number};relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};region?:{mode:string;row_start:number;row_end:number;col_start:number;col_end:number;full_shape:number[];shape:number[];training_overlap_pixels?:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
 export type BandCanvas = {

@@ -58,7 +58,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         <ul>{result.excluded_files?.map((item,index)=><li key={index}>{item.file} · {item.reason}</li>)}</ul>
       </details>}
       {result.task_type==='regression'&&<p>导出包中的 predictions.csv 包含每条光谱的连续预测值。</p>}
-      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱样本'}</p>
+      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱记录'}</p>
       <details><summary>模型校验值</summary><code>{result.model_sha256}</code></details>
       <InferenceSummary result={result}/>
       <InferenceFileTable result={result} rows={result.files.slice(0,10)}

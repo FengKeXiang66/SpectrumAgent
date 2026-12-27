@@ -21,18 +21,17 @@ from .conversation import PATHS, merge
 from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining
 from .inference_presentation import change_list, display_groups
 from .exclusions import read_exclusions
+from .schema import EVALUATION_UNITS
 from .service import read_json
 from .session_state import inference_receipt
 
-from .language import INFERENCE_INTENT as INTENT, source_aliases
+from .language import source_aliases
 QUERY = re.compile(r'(?:请)?(?:查询|查看|打开|展示)?(?:本次|上次|最近)?推理(?:结果|进度)[。！!\s]*')
 CONFIRM = confirmation_command(r'(?:确认(?:并)?(?:执行)?推理|开始推理|确认执行)')
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?推理[。！!\s]*')
 UUID = re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
-PROBE = re.compile(r'(?:探查前景|前景探查)(?:[：:\s]+(.+))?[。！!\s]*')
 PROBE_ACTIONS = {'采用前景建议','关闭前景筛选'}
 INLINE_PREFIX = '应用推理参数 '
-NEW = re.compile(r'新建推理方案(?:\s+(\d+)(?:\s+([0-9a-f-]{36}))?)?[。！!\s]*')
 READ_ONLY = '该方案已执行或已关闭，如需修改请新建推理方案。'
 
 
@@ -40,11 +39,6 @@ def prediction_note(model):
     if not model:
         return '选定模型后核对输入要求。'
     return model['goal'] + '。复用已拟合模型。' + SCORE_NOTES[model['score_definition']]
-
-
-def probe_requested(content):
-    text = content.strip(' 。！!')
-    return text.startswith(INLINE_PREFIX) or text in PROBE_ACTIONS or PROBE.fullmatch(text)
 
 
 def provided(value):
@@ -159,12 +153,6 @@ class InferenceDialogue:
                                   (identifier,)).fetchone()
                        for identifier in (spec or {}).get('table_ids') or ())
         return target, row, tables
-
-    def handles(self, owner, content):
-        row = self.read(owner)
-        semantic = PATHS.sub('输入源', content)
-        return bool(CANCEL.fullmatch(content.strip()) or QUERY.fullmatch(content.strip())
-                    or INTENT.search(semantic) or row and row['active'] and not row['run_id'])
 
     def capture(self, owner, content, *, expected=None):
         with self.lock:
@@ -738,21 +726,20 @@ class InferenceDialogue:
         if config:
             shown = config.model_dump(mode='json')
             shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in (config.input.paths or [])]
-            units={'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
             neighborhood=config.input.neighborhood if config.input.kind!='envi' else model['neighborhood']
             unit=config.input.evaluation_unit if config.input.kind!='envi' else model['evaluation_unit']
             if config.input.kind=='csv' and config.input.table_ids:
                 shown['input']['paths'] = ['项目 CSV '+table_id[:8] for table_id in config.input.table_ids]
             scale_note = region_pixel_inference_note(model) if config.input.kind == 'envi' else None
-            unit_note = ('（模型训练按'+units[model['evaluation_unit']]+'评价）' if config.input.kind=='csv' else
+            unit_note = ('（模型训练按'+EVALUATION_UNITS[model['evaluation_unit']]+'评价）' if config.input.kind=='csv' else
                          '（训练按区域取谱，本次按单像元输出染色图）' if scale_note else
                          '（沿用归档模型）' if unit==model['evaluation_unit'] else
-                         '（与归档模型要求的'+units[model['evaluation_unit']]+'不同）')
+                         '（与归档模型要求的'+EVALUATION_UNITS[model['evaluation_unit']]+'不同）')
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
                    '输入格式：'+{'npz':'NPZ / MAT 光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
                    '输入源：'+'、'.join(shown['input']['paths']),
                    '空间邻域：'+str(neighborhood)+'×'+str(neighborhood)+'（模型要求'+str(model['neighborhood'])+'×'+str(model['neighborhood'])+'）',
-                   '评价单位：'+units[unit]+unit_note]
+                   '评价单位：'+EVALUATION_UNITS[unit]+unit_note]
             if config.input.kind=='npz':
                 lines += ['光谱字段：'+config.input.spectra_key+'；波长字段：'+config.input.wavelengths_key+'；波长单位：'+config.input.wavelength_unit,
                           '输入阶段：'+{'spectra':'未做空间平均的光谱矩阵','neighborhood_mean':'已完成邻域均值的光谱矩阵'}[config.input.input_stage]]
@@ -999,9 +986,12 @@ class InferenceDialogue:
             from .inference_presentation import show_resampling
             show_resampling(view, reviewed)
             from .csv_training import spectrum_label
+            from .csv_inference import counts_text
             fields = []
             for i, info in enumerate(reviewed.get('csv_inputs', []), 1):
                 value = info['name'] + ' · ' + spectrum_label(info['spectrum'])
+                if info.get('row_counts'):
+                    value += ' · ' + counts_text(info['row_counts'])
                 value += ' · 有匹配真值' if info['has_truth'] else ' · 无匹配真值，仅预测'
                 if info['conflict']:
                     value += '。⚠ 与模型的' + info['conflict'] + '不一致，未自动转换，请更换输入。'

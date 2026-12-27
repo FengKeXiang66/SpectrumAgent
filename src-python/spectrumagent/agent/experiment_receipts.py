@@ -230,10 +230,8 @@ class ExperimentReceipts:
             if not (record and training_editable(record) and record['document']):
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
-        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
-                    'experiments.paired_training_prepare',
-                    'experiments.workspace_training_prepare', 'experiments.csv_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
-                    'experiments.study_adopt', 'experiments.reuse_bands'}:
+        from .experiment_authorization import TRAINING_WRITES
+        if name in TRAINING_WRITES or name == 'experiments.study_cancel':
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
                                     redact=self.context.redact, note=note)
         if name == 'experiments.sampling_draft':
@@ -274,7 +272,7 @@ class ExperimentReceipts:
             return None, {}, report_reply(summary, saved=name == 'experiments.sample_evaluation_update'), False
         if name == 'experiments.history_select':
             from .experiment_flow import archive_summary
-            result = self.dialogue.result(self.owner)
+            result = self.dialogue.service.get(summary['archived_experiment_id'])
             return None, {}, archive_summary(result), result['status'] != 'succeeded'
         if name == 'experiments.history_compare':
             from .experiment_flow import comparison_answer

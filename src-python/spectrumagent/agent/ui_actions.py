@@ -282,7 +282,14 @@ class SplitAction(ToolInput):
 class CenterAction(ToolInput):
     kind: Literal['center_action']
     action: Literal['verify', 'train']
-    preview_id: Uuid | None = None
+    preview_id: Uuid
+    replay_id: Uuid | None = None
+
+    @model_validator(mode='after')
+    def bind_replay(self):
+        if (self.action == 'train') != bool(self.replay_id):
+            raise ValueError('请从本次中心核验结果建立训练草稿。')
+        return self
 
 
 class CsvImportUpdateAction(ToolInput):
@@ -526,13 +533,16 @@ def dispatch(machine, action):
     if (inference_entry or kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'}) and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
-    if kind == 'pairing_action' and action['action'] == 'train':
+    if kind == 'center_action' and getattr(machine.tools, 'work', False):
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作中心取谱。')
+    if kind in ('pairing_action', 'center_action') and action['action'] == 'train':
         from .workflow import generate
         from .experiment_authorization import PAIRED
         if not action.get('preview_id'):
             from .router import _answer
             return _answer(machine, content, '请从已核对的配对预览卡建立训练草稿。')
-        return generate(machine, content=content, edit_action=(PAIRED, {'preview_id': action['preview_id']}))
+        args = {key: action[key] for key in ('preview_id', 'replay_id') if action.get(key)}
+        return generate(machine, content=content, edit_action=(PAIRED, args))
     if kind in annotation_actions.KINDS:
         from .annotation_dialogue import generate
         return generate(machine, content, ui_action=action)

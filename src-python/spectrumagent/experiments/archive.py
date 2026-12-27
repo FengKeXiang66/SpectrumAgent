@@ -15,11 +15,20 @@ def prediction_goal(model):
     return '判断样品类别'
 
 
+def evaluation_label(record):
+    usage = (record.get('metrics') or {}).get('test', {}).get('purpose') or record['config'].get('test_usage')
+    if usage == 'development_regression':
+        return '开发复现核验'
+    return record.get('csv_partition', {}).get('evaluation_scope', '独立测试')
+
+
 def score_summary(record):
     scores = record.get('metrics') or {}
     score = scores if scores.get('purpose') == 'prediction' else scores.get('test') or scores.get('train') or {}
     purpose = {'prediction':'新数据匹配真值', 'training_fit':'训练拟合', 'development_regression':'开发验证',
                'independent_test':'独立测试'}.get(score.get('purpose'), '测试' if scores.get('test') else '训练拟合')
+    if score.get('purpose') == 'independent_test' and record.get('csv_partition'):
+        purpose = evaluation_label(record)
     metrics = []
     if score.get('accuracy') is not None:
         metrics.append(f"准确率 {score['accuracy']:.1%}")
@@ -101,10 +110,14 @@ class ExperimentArchive:
             waves = config.get('wavelengths_nm') or []
             details = dict(model_kind=config['model'].get('kind', 'plsda'),
                            train_quantity=spectrum.get('quantity'), train_stage=spectrum.get('stage'),
-                           grouping=train.get('csv_group_kind'), train_rows=scores.get('train', {}).get('n'),
-                           test_rows=scores.get('test', {}).get('n'))
+                           grouping=train.get('csv_group_kind'))
+            if train.get('evaluation_unit') == 'spectrum':
+                details.update({role + '_rows': scores[role]['n'] for role in ('train', 'test') if role in scores})
+            details.update(record.get('csv_partition', {}))
             if waves:
                 details['axis_nm'] = f'{min(waves):g}–{max(waves):g} ({len(waves)})'
+        elif record.get('csv_partition'):
+            details['evaluation_scope'] = evaluation_label(record)
         return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'], **details,
                 'created_at': record.get('started_at', record.get('created_at', '')),
                 'model_id': record.get('model_id', identifier) if record['status'] == 'succeeded' else None,
@@ -142,6 +155,7 @@ class ExperimentArchive:
         return {'spectrum': train.get('spectrum'), 'spectrum_label': spectrum_label(train.get('spectrum')),
                 'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
                 'goal': prediction_goal(config), 'score_summary': score_summary(record),
+                'csv_partition': record.get('csv_partition', {}),
                 **({'region_sampling':region_description(train['region_method'], train.get('erosion_radius', 1))}
                    if train.get('region_method') else {}),
                 'name': config['name'], 'stage': 'experiment', 'task_type':config.get('task_type','classification'), 'target_name':config.get('target_name'),'target_unit':config.get('target_unit'), 'format': f'explicit_{kind}_joblib_v1',

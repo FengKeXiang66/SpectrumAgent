@@ -15,7 +15,7 @@ from .confirmation import command as confirmation_command
 from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
+from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
 from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
@@ -441,7 +441,6 @@ def describe(document, *, wavelengths_nm=None):
         uncovered = document.get('split_test_uncovered', [])
         if uncovered:
             lines.append('划分清单的测试侧未覆盖：' + '、'.join(uncovered) + '。')
-    unit_names = {'spectrum': '光谱样本', 'center_pixel': '中心像元', 'region':'标注区域'}
     for role, title in (('train', '训练数据'), ('test', '测试数据')):
         spec = document.get(role)
         if not spec:
@@ -481,7 +480,7 @@ def describe(document, *, wavelengths_nm=None):
                 spatial = '单像元取谱'
             elif neighborhood and neighborhood > 1 and spec.get('non_overlapping'):
                 spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
-        lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
+        lines.append('  ' + spatial + '；评价单位：' + EVALUATION_UNITS.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     if document.get('csv_selection'):
         from .csv_training import training_spectra
@@ -734,52 +733,38 @@ class ExperimentDialogue:
                          'previous_document_json', 'base_experiment_id'),
                         (row[0], json.loads(row[1]), json.loads(row[2]), *row[3:])))
 
-    def pairing_answer(self, session_id, content, check=lambda: None, *, fields=None, verify_centers=False, preview_id=None):
-        from .pairing import PAGE, PREPARE_REPLAY, REPLAY, details, directories, overview
-        page = PAGE.fullmatch(content.strip()) if not verify_centers and fields is None else None
-        if page or verify_centers or fields is None and REPLAY.match(content):
-            with connect_database(self.database) as db:
-                row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?', (session_id,)).fetchone()
-            if row is None:
-                return '当前会话还没有配对预览。'
-            report = json.loads(row[0])
-            if page:
-                return details(report, page[1], int(page[2] or 1))
-            if preview_id and self._pairing_id(report) != preview_id:
-                raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
-            from .center_replay import replay
-            tail = '' if verify_centers else content[REPLAY.match(content).end():].strip(' ，,：:；;。！!\n\t')
-            location = PATHS.fullmatch(tail) if tail else None
-            if tail and not location:
-                return '请发送“核验中心取谱”，或在其后加一个用双引号括起的发布目录。'
-            if not location and not report.get('manifest_path'):
-                return '请在“核验中心取谱”后提供发布目录，或附来源清单重新进行配对预览。'
-            release = Path(location['quoted'] or location['bare']) if location else Path(report['manifest_path']).parent
-            if not self.service.lock.acquire(blocking=False):
-                return '已有数值任务运行，请在结束后再核验中心取谱。'
-            try:
-                with connect_database(self.database) as db:
-                    db.execute('UPDATE experiment_pairing SET replay_id=NULL WHERE session_id=?', (session_id,))
-                run,stats = replay(report,release,self.service.paths.exports/'center-replays',check)
-                with connect_database(self.database) as db:
-                    changed = db.execute('UPDATE experiment_pairing SET replay_id=? WHERE session_id=? AND report_json=?',
-                                         (run.name, session_id, row[0])).rowcount
-                return ('中心取谱核验通过。\n' + '\n'.join(
-                    f"{role}：{s['images']} 幅，{s['exact']}/{s['centers']} 条 X3 逐值一致，标签、波长轴一致。"
-                    for role,s in stats.items()) + f'\n新光谱与核验记录：{run}\n' +
-                    (f'如需按归档参数拟合，可发送“{PREPARE_REPLAY}”，审阅后确认执行。' if changed else '会话配对清单已更新。'))
-            except (OSError, KeyError, ValueError, DataError) as error:
-                detail = error.payload.detail if isinstance(error, DataError) else str(error)
-                return '中心取谱核验未完成：' + detail
-            finally:
-                self.service.lock.release()
+    def verify_centers(self, session_id, preview_id, check, release=None):
+        from .center_replay import replay
+        with connect_database(self.database) as db:
+            row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?', (session_id,)).fetchone()
+        if not row:
+            raise DataError('CENTER_REPLAY_REQUIRED', '当前会话还没有配对预览。')
+        report = json.loads(row[0])
+        if self._pairing_id(report) != preview_id:
+            raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
+        if release is None:
+            if not report.get('manifest_path'):
+                raise DataError('CENTER_REPLAY_REQUIRED', '请提供发布目录或附来源清单重新进行配对预览。')
+            release = Path(report['manifest_path']).parent
+        if not self.service.lock.acquire(blocking=False):
+            raise DataError('EXPERIMENT_BUSY', '已有数值任务运行，请在结束后再核验中心取谱。')
         try:
-            from .pairing import validate_directories
-            report = self.preview_pairs(session_id, validate_directories(fields) if fields is not None
-                                        else directories(content, PATHS))
-        except (OSError, ValueError) as error:
-            return '未生成新的配对预览。' + str(error)
-        return overview(report, legacy=True)
+            with connect_database(self.database) as db:
+                db.execute('UPDATE experiment_pairing SET replay_id=NULL WHERE session_id=? AND report_json=?',
+                           (session_id, row[0]))
+            run, stats = replay(report, release, self.service.paths.exports/'center-replays', check)
+            with connect_database(self.database) as db:
+                if not db.execute('UPDATE experiment_pairing SET replay_id=? WHERE session_id=? AND report_json=?',
+                                  (run.name, session_id, row[0])).rowcount:
+                    raise DataError('PAIRING_PREVIEW_STALE', '核验期间配对预览已更新，请重新核对。')
+        except (OSError, KeyError, ValueError) as error:
+            raise DataError('CENTER_REPLAY_FAILED', '中心取谱核验未完成：' + self.redact(session_id, str(error))) from None
+        finally:
+            self.service.lock.release()
+        answer = '中心取谱核验通过。\n' + '\n'.join(
+            f"{role}：{s['images']} 幅，{s['exact']}/{s['centers']} 条 X3 逐值一致，标签、波长轴一致。"
+            for role, s in stats.items())
+        return dict(answer=answer, pairing_preview_id=preview_id, replay_id=run.name, center_action='prepare_training')
 
     def preview_pairs(self, session_id, fields):
         from uuid import uuid4
@@ -815,21 +800,26 @@ class ExperimentDialogue:
         report = self.pairing_report(session_id)
         return report['preview_id'] if report else None
 
-    def prepare_replay(self, session_id):
-        from .center_replay import CLASSES
+    def prepare_replay(self, session_id, *, edit=None, preview_id=None, replay_id=None):
+        from .center_replay import CLASSES, verified_output
         from spectrumagent.agent.tools.experiments import DraftUpdate
+        def binding(db):
+            return db.execute('SELECT replay_id,report_json FROM experiment_pairing WHERE session_id=?',
+                              (session_id,)).fetchone()
         with connect_database(self.database) as db:
-            row = db.execute('SELECT replay_id FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
+            row = binding(db)
         if not row or not row[0]:
             raise DataError('CENTER_REPLAY_REQUIRED','请先在本会话完成中心取谱核验')
+        report = json.loads(row[1])
+        if edit and (row[0] != replay_id or self._pairing_id(report) != preview_id
+                     or report.get('draft_revision', 0) != edit.revision):
+            raise DataError('PAIRING_PREVIEW_STALE', '配对、核验结果或训练草稿已变化，请重新核对。')
         run = self.service.paths.exports/'center-replays'/row[0]
-        summary = json.loads((run/'核验.json').read_text('utf-8'))
         specs = {}
         for role,title,filename in [('train','训练','训练光谱.npz'),('test','测试','测试V2光谱.npz')]:
             path = run/filename
-            if sha256(path) != summary['splits'][title]['output_sha256']:
-                raise DataError('CENTER_REPLAY_CHANGED','重新生成的光谱文件发生变化，请重新核验')
-            self.capture(session_id, f'"{path}"')
+            verified_output(path, sha256(path))
+            self.capture(session_id, f'"{path}"', edit=edit)
             record = self._read(session_id)
             reference = next(ref for ref,value in record['sources'].items() if value == str(path))
             specs[role] = dict(kind='npz',source_refs=[reference],spectra_key='X3',labels_key='y',
@@ -845,10 +835,13 @@ class ExperimentDialogue:
             model=dict(n_components=12,scale=False,max_iter=1000),additional_metrics=['kappa'])
         # A verified replay seeds a fixed local baseline as one revision. Model
         # tool calls still cannot combine reset with a preprocessing edit.
-        self.update(session_id,draft.model_copy(update={'preprocessing':preprocessing}))
-        # A separate confirmation now belongs to the new training draft.
-        with connect_database(self.database) as db:
-            self.clear_confirmation(db, session_id, ('experiment', 'study'))
+        def verify(db, document):
+            if edit:
+                edit.verify_update(db, document)
+            if binding(db) != row:
+                raise DataError('PAIRING_PREVIEW_STALE', '中心取谱核验已更新，请重新核对。')
+        return self.update(session_id, draft.model_copy(update={'preprocessing': preprocessing}),
+                           verify=verify, checkpoint=edit.checkpoint_draft if edit else None)['revision']
 
     def handles(self, session_id, content):
         if HISTORY.search(content):
@@ -887,9 +880,10 @@ class ExperimentDialogue:
                 binding.sources_bound(db)
         return self.redact(session_id, content)
 
-    def redact(self, session_id, content):
-        record = self._read(session_id)
-        for reference, value in sorted((record or {}).get('sources', {}).items(), key=lambda pair: -len(pair[1])):
+    def redact(self, session_id, content, *, sources=None):
+        if sources is None:
+            sources = (self._read(session_id) or {}).get('sources', {})
+        for reference, value in sorted(sources.items(), key=lambda pair: -len(pair[1])):
             content = content.replace(json.dumps(value, ensure_ascii=False)[1:-1], reference).replace(value, reference)
         return PATHS.sub('本地输入源', content)
 
@@ -1214,12 +1208,6 @@ class ExperimentDialogue:
             for candidate in Comparison.model_validate(comparison).combinations(delta):
                 ExperimentConfig.model_validate({**document, **candidate})
         return normalize_config(config, training_only=no_test) if normalize_evaluation else config
-
-    def has_paired_inputs(self, session_id):
-        from .pairing import can_train
-        with connect_database(self.database) as db:
-            row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
-        return bool(row and can_train(json.loads(row[0])))
 
     def prepare_paired_baseline(self, session_id, check=None, *, edit=None, preview_id=None):
         from uuid import uuid4
@@ -2607,31 +2595,13 @@ class ExperimentDialogue:
             self.set_focus(db, session_id, 'experiment', identifier)
         return {'archived_experiment_id': identifier, **{key: value for key, value in item.items() if key != 'experiment_id'}}
 
-    @staticmethod
-    def archive_tables(db, experiment_id):
-        """Only report roles traced through this experiment's input snapshots."""
-        from spectrumagent.provenance import Sources, ref
-        book = Sources(db)
-        return {use.role: parent.source.object_id
-                for use in book.upstream(ref('experiment', experiment_id)).items
-                if use.source.kind == 'csv_snapshot'
-                for parent in book.upstream(use.source).items if parent.source.kind == 'csv_table'}
-
     def history_list(self, offset=0, limit=10):
         page = self.service.archive.list(offset=offset, limit=limit, include_input=True)
         summary = {'total': page['total'], 'offset': offset, 'count': len(page['items'])}
-        with connect_database(self.database) as db:
-            for index, row in enumerate(page['items'], 1):
-                if row.get('grouping'):
-                    sources = self.archive_tables(db, row['experiment_id'])
-                    row.update({role + '_source_table_id': table for role, table in sources.items()})
-                    if 'train' in sources and 'independent_test' in sources:
-                        row['external_test'] = sources['train'] != sources['independent_test']
-                for key, value in row.items():
-                    if value is not None:
-                        summary[f'item_{index}_{key}'] = value
+        for index, row in enumerate(page['items'], 1):
+            summary.update({f'item_{index}_{key}': value for key, value in row.items() if value is not None})
         if page['items']:
-            summary['scope'] = '归档来源与当前草稿分别记录，缺少来源不代表未使用。波段范围相同不证明兼容，逐表核对用 tables_list(model_id)。'
+            summary['scope'] = '归档成绩仅属各自实验。测试用途不证明实物独立，缺失来源不可推断。波段范围相同不证明兼容，逐表核对用 tables_list(model_id)。'
         return summary
 
     def compare(self, first, second):

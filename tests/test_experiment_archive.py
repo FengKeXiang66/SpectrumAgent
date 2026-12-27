@@ -161,7 +161,7 @@ def test_history_summary_uses_test_counts_and_keeps_evaluation_boundaries():
                                      n=12, r2=None, rmse=.25, mae=.2)
     config['model'] = dict(kind='plsr', n_components=2)
     reply = archive_summary(result)
-    assert all(text in reply for text in ('开发复现', '光谱样本', 'PLSR', 'R² 未定义', 'RMSE 0.25', 'MAE 0.2'))
+    assert all(text in reply for text in ('开发复现', '光谱记录', 'PLSR', 'R² 未定义', 'RMSE 0.25', 'MAE 0.2'))
     assert '准确率' not in reply and '独立测试' not in reply
 
 

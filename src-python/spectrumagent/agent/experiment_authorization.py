@@ -492,7 +492,7 @@ class Edit:
             # The write and its release survive a disconnect together. An
             # intermediate save cannot complete a multi-call configuration.
             require(step_plan.wait_in(db, self.owner, self.plan), DENIED)
-        if self.followup or self.name in DRAFT_STEPS:
+        if self.followup or self.name in DRAFT_STEPS or self.name == PAIRED:
             require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
                        WHERE session_id=? AND request_id=? AND stopped=0""",
                        (revision, self.owner, self.tools.request_id)).rowcount == 1)

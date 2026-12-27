@@ -19,9 +19,11 @@ test('running chats detach from the view without stopping or unlocking another r
     await t.test('live tool progress follows each operation without creating result cards', async()=>{
       const {reduceChat,initialChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
       let state=reduceChat(initialChat,{type:'send',content:'配置后预检'});
-      for(const [tool,label] of [['experiments.tables_list','查询'],['experiments.draft_update','保存'],
+      for(const [tool,label,activity] of [['experiments.tables_list','查询'],['experiments.draft_update','保存'],
+          ['experiments.history_list','查询实验记录'],['experiments.tables_list','兼容性','compatibility'],
+          ['experiments.pairing_preview','中心取谱','center_replay'],
           ['preprocess.preview','试算'],['experiments.inspect','预检']]){
-        state=reduceChat(state,{type:'events',streaming:true,events:[{event:'progress',data:{phase:'tool',tool}}]});
+        state=reduceChat(state,{type:'events',streaming:true,events:[{event:'progress',data:{phase:'tool',tool,activity}}]});
         assert.ok(state.executing && state.phase.includes(label));
         assert.equal(state.entries.length,1);
       }

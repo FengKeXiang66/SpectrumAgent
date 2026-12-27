@@ -97,8 +97,10 @@ class ExperimentResults:
         record = self.record(owner, task_id, experiment_id=experiment_id)
         report = self.read(record, 'report.html').decode('utf-8')
         # Upgrade old reports in memory without rewriting signed archive files.
-        from .report import class_metrics_table, configuration_html, confusion_table, spatial_html
+        from .report import class_metrics_table, configuration_html, confusion_table, spatial_html, partition_html
         config = record['config']
+        if 'data-csv-partition=' not in report and record.get('csv_partition'):
+            report = report.replace('</h1>', '</h1>'+partition_html(record), 1)
         if 'data-experiment-config=' not in report:
             report = report.replace('</h1>', '</h1>'+configuration_html(config), 1)
         for role in ('train', 'test'):

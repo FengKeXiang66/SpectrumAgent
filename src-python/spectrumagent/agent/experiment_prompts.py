@@ -154,7 +154,7 @@ def rules(request, context, facts):
         add('history', 'experiments.history_list 分页核对归档真实编号。结合目标区分，无法区分再问。')
     if 'experiments.tables_list' in names:
         add('tables', '项目表用 tables_list，原图用 datasets.list。目标唯一且信息充分时直接办理。'
-            'group_kind 为 confirmed_sample 样品、source 来源、batch 批次、row 行。')
+            'group_kind 为 confirmed_sample 样品编号、source 来源、batch 批次、row 行。均不证明实物独立。')
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')
     if 'experiment' in kits and 'preprocess.operators' in names:

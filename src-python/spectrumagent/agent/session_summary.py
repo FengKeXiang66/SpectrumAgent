@@ -15,21 +15,14 @@ def workflow_facts(dialogue, owner, *, include_document=False):
         return read_workflow_in(db, owner, include_document=include_document)
 
 
-def workflow_state(dialogue, owner, *, facts=None):
-    return project_workflow(facts or workflow_facts(dialogue, owner)).model_dump()
-
-
 def draft_status(draft):
     if not draft:
         return 'absent'
-    status, active, ready = ((draft['run_status'], draft['active'], draft['ready'])
-                             if isinstance(draft, dict) else (draft.run_status, draft.active, draft.ready))
-    if status != 'idle':
-        return status
-    if not active:
+    if draft.run_status != 'idle':
+        return draft.run_status
+    if not draft.active:
         return 'closed'
-    return 'awaiting_confirmation' if ready else 'editing'
-
+    return 'awaiting_confirmation' if draft.ready else 'editing'
 
 
 _LABELS = dict(training='训练', classification='分类训练', inference='推理', study='寻优', sampling='采样', csv='CSV 导入',

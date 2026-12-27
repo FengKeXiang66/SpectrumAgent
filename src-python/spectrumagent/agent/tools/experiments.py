@@ -767,7 +767,7 @@ def register_experiments(registry, dialogue):
         from spectrumagent.api.registry import safe_name
         from spectrumagent.csv_store.store import safe_path, sha, bounded
         from spectrumagent.contracts.schema_v3 import DataModelV3
-        from spectrumagent.experiments.csv_training import _group_kind, wavelengths
+        from spectrumagent.experiments.csv_training import _group_kind, wavelengths, row_counts
         from spectrumagent.experiments.csv_inference import metadata_match
 
         model = None
@@ -783,22 +783,22 @@ def register_experiments(registry, dialogue):
             project = projects.require_project(db, projects.current(db))
             rows = db.execute('SELECT id,document,created_at FROM spectral_table WHERE project_id=? ORDER BY created_at,id',
                               (project,)).fetchall()
-            sources = dialogue.archive_tables(db, args.model_id) if model else {}
+        sources = {key.removesuffix('_source_table_id'): value for key, value in
+                   (model or {}).get('csv_partition', {}).items() if key.endswith('_source_table_id')}
         tables = []
         root = None
         for identifier, document, created in rows:
             if control:
                 control.check()
             record = json.loads(document)
-            item = {key: record.get(key) for key in ('n_samples', 'n_bands', 'stage', 'has_target', 'sample_grouped')}
+            item = {key: record.get(key) for key in ('n_bands', 'stage', 'has_target', 'sample_grouped')}
+            item['spectrum_rows'] = record['n_samples']
             if model:
                 item['input_check'] = '元数据不可核实'
                 item['archived_roles'] = [role for role, table in sources.items() if table == identifier]
             waves = record.get('wavelengths_nm')
             storage = record.get('storage_kind', 'legacy_readonly')
             target = record.get('target_kind')
-            # sample_grouped only describes the sample column. Sources and
-            # acquisition batches are independent partition keys.
             group_kind = None
             if storage == 'csv_v3' and record.get('metadata_sha256'):
                 try:
@@ -811,10 +811,8 @@ def register_experiments(registry, dialogue):
                         item.update(quantity=metadata.values.quantity, unit=metadata.values.unit,
                                     processing=metadata.processing.state, fit_scope=metadata.fitting.scope,
                                     origin='extraction' if metadata.extraction else 'project_csv',
-                                    source_count=len(set(filter(None, metadata.rows.source_ids))),
+                                    **row_counts(metadata.rows),
                                     missing_targets=metadata.targets.missing_count)
-                        if group_kind == 'confirmed_sample':
-                            item['sample_groups'] = len(set(metadata.rows.sample_ids))
                         if target == 'classification':
                             item['class_count'] = len(metadata.targets.classes)
                         if target == 'regression':
@@ -839,7 +837,9 @@ def register_experiments(registry, dialogue):
             tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
                                storage_kind=storage, target_kind=target, group_kind=group_kind,
                                wavelength_range_nm=[min(waves), max(waves)] if waves else None))
-        result = {'tables_json': _json(tables), 'group_kind_note': 'n_samples 为行数，group_kind 为划分依据。'}
+        result = {'tables_json': _json(tables), 'group_kind_note': (
+            'spectrum_rows 为光谱行数，distinct_sample_ids 为不同样品编号数。sample_grouped 仅指导入时按编号分组。'
+            'source_count 统计来源 ID（可为文件）。独立实物数未知。')}
         if model:
             result.update(checked_model_id=model['model_id'], expected_spectrum=model['spectrum_label'],
                           check_scope='仅核对波长与已声明的物理量、处理阶段。未知项未验证，未核对矩阵与真值。archived_roles 是该模型可追溯的表用途，空表示无记录。')
@@ -900,7 +900,8 @@ def register_experiments(registry, dialogue):
                 from spectrumagent.experiments.study import UPPER_BOUND_HINT
                 summary['component_hint'] = UPPER_BOUND_HINT
             rows = [study_candidate_summary(row, result.get('evaluation_target')) for row in result['candidates'][:args.limit]]
-            summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
+            sources = (record or {}).get('sources', {})
+            summary['candidates_json'] = _json(redact_values(rows, lambda v: dialogue.redact(owner, v, sources=sources)))
         return summary
 
     def study_adopt(args):

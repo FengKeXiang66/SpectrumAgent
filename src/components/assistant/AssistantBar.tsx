@@ -540,7 +540,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       let inferCard: InferenceDraft|undefined;
       let studyPreview: Scalars|undefined;
       let draftIndex = -1, studyIndex = -1;
-      let pairedPreview: {id:string;canTrain:boolean}|undefined;
+      let pairedPreview: {id:string;canTrain:boolean;verify:boolean;replay?:string}|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
@@ -557,7 +557,9 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               }
               if(entry.data.tool==='experiments.study_preview'){studyPreview=summary;studyIndex=index;}
               if(typeof summary.pairing_preview_id==='string')pairedPreview={
-                id:summary.pairing_preview_id,canTrain:summary.paired_training_available===true};
+                id:summary.pairing_preview_id,canTrain:summary.paired_training_available===true,
+                verify:summary.center_action==='verify_centers',
+                replay:summary.center_action==='prepare_training'&&typeof summary.replay_id==='string'?summary.replay_id:undefined};
             }
             const reply = entry.event==='clarify'||entry.event==='done';
             const csvView = reply ? csv : undefined;
@@ -697,6 +699,10 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview.id,section:key as keyof typeof pairingSections})}>{title}</button>)}
+                {current && index===lastResponse && preview.verify && <button disabled={nextDisabled}
+                  onClick={()=>void sendAction({kind:'center_action',action:'verify',preview_id:preview.id})}>核验中心取谱</button>}
+                {current && index===lastResponse && preview.replay && <button disabled={nextDisabled}
+                  onClick={()=>preview.replay&&void sendAction({kind:'center_action',action:'train',preview_id:preview.id,replay_id:preview.replay})}>用核验光谱建立训练草稿</button>}
                 {current && index===lastResponse && preview.canTrain && <button disabled={nextDisabled}
                   onClick={()=>void sendAction({kind:'pairing_action',action:'train',preview_id:preview.id})}>用配对结果建立训练草稿</button>}
               </div>}

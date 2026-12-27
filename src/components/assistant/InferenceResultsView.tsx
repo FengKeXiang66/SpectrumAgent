@@ -75,10 +75,18 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
   </section>;
 }
 
+function rowUnits({row_counts:counts}:Row) {
+  if(!counts)return null;
+  return <small> · {counts.spectrum_rows} 行光谱{counts.distinct_sample_ids!=null&&` · ${counts.distinct_sample_ids} 个不同样品编号`}
+    {counts.source_count!=null&&` · ${counts.source_count} 个来源编号`}
+    {counts.batch_count!=null&&` · ${counts.batch_count} 个批次`}
+    {counts.region_count!=null&&` · ${counts.region_count} 个区域`} · {counts.matched_truth_rows} 行匹配真值</small>;
+}
+
 export function InferenceFileTable({result,rows,onSelect,selected}:{result:InferenceResult;rows:Row[];
   onSelect?:(row:Row)=>void;selected?:number}) {
   if(result.task_type==='regression')return <ul>{rows.map(row=><li key={row.file_index}>
-    {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.total} 条预测</li>)}</ul>;
+    {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.classified} 条预测{rowUnits(row)}</li>)}</ul>;
   const ids = labels(result);
   return <div className="experiment-table"><table><caption>按文件统计的分类数量</caption>
     <thead><tr><th>文件</th><th>多数票</th>
@@ -88,7 +96,7 @@ export function InferenceFileTable({result,rows,onSelect,selected}:{result:Infer
       const winner = majority(row,ids);
       return <tr key={row.file_index}><th>{onSelect
         ?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>
-        :path(row)}</th><td> {winner===null?(result.kind==='envi'?'无已分类像元':none):result.classes[winner]}</td>
+        :path(row)}{rowUnits(row)}</th><td> {winner===null?(result.kind==='envi'?'无已分类像元':none):result.classes[winner]}</td>
         {result.kind==='envi'&&<><td>{winner===null?'—':percent(row.counts[winner],row.classified)}</td><td>{percent(row.classified,row.total)}</td></>}
         <td>{num(row.total)}</td>
         <td>{num(row.classified)}</td><td>{num(row.excluded)}</td>{ids.map(id=><td key={id}>{num(row.counts[id]??0)}</td>)}</tr>;

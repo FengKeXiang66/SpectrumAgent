@@ -171,8 +171,9 @@ pub enum UiAction {
     },
     CenterAction {
         action: CenterOperation,
+        preview_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        preview_id: Option<String>,
+        replay_id: Option<String>,
     },
     CsvImportUpdate {
         source_ref: String,
@@ -601,7 +602,12 @@ impl UiAction {
                 optional_id(review_token.as_deref())
             }
             Self::WavelengthAdopt { revision } => rev(*revision),
-            Self::PairingAction { preview_id, .. } | Self::CenterAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::PairingAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::CenterAction { action, preview_id, replay_id } => {
+                canonical_id(preview_id)?;
+                boundary(matches!(action, CenterOperation::Train) == replay_id.is_some())?;
+                optional_id(replay_id.as_deref())
+            }
             Self::ExperimentExplain { experiment_id } | Self::StudyFromArchive { experiment_id } => canonical_id(experiment_id),
             Self::StudyAutoStart { revision, folds } => {
                 rev(*revision)?;

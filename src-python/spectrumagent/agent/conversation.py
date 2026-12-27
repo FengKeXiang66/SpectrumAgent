@@ -182,13 +182,13 @@ def _historical_result(tool, result):
     if tool.startswith('experiments.') and 'draft_changed' in result and 'split_counts' in result:
         # Live draft parameters come from the database. Preserve the history of edits.
         return _scalar_summary({k: result[k] for k in ('revision', 'draft_changed', 'changed_fields',
-                                'table_id', 'test_table_id', 'unapplied_notes') if k in result})
+                                'unapplied_notes') if k in result})
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}
     if tool == 'experiments.history_list' and 'count' in result:
         # Page order and identity only. Scores and availability need a fresh archive read.
-        keep = ('_experiment_id', '_name', '_task_type')
+        keep = ('_experiment_id', '_name', '_task_type', '_source_table_id', '_evaluation_scope')
         return _scalar_summary(dict(historical=True, refresh=tool, **{
             k: v for k, v in result.items() if k in ('offset', 'total', 'count') or k.endswith(keep)}))
     if tool == 'experiments.tables_list' and 'tables_json' in result:
@@ -202,7 +202,7 @@ def _historical_result(tool, result):
             return {'historical': True, 'refresh': tool}
         result = {'historical': True, 'refresh':tool, 'count':len(items),
                   'checked_model_id':result.get('checked_model_id'),
-                  'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind') if k in t}
+                  'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind','spectrum_rows','distinct_sample_ids','source_count') if k in t}
                                        for t in items[:32]]), 'truncated':len(items)>32}
     if tool == 'experiments.explain_result':
         result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error','experiment_id')}

@@ -9,7 +9,8 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.language import PATHS
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .experiment_arguments import IMAGE_PREVIEW
-from .session_summary import draft_status, workflow_facts, workflow_state
+from .session_summary import draft_status, workflow_facts
+from spectrumagent.experiments.session_state import project_workflow
 
 
 ROW_HOLDOUT = '按行留出，未验证跨独立样品、来源或批次的泛化。'
@@ -150,12 +151,12 @@ def _training_fields(document, requested=()):
     return result
 
 
-def _draft_header(facts):
-    train = facts.training
-    return dict(revision=facts.training_revision, state=draft_status(train),
-                active=bool(train and train.active), ready=bool(train and train.ready),
-                run_status=train.run_status if train else 'idle',
-                **({'experiment_id': train.experiment_id} if train and train.experiment_id else {}))
+def _draft_header(train):
+    if not train:
+        return dict(revision=0, state='absent', active=False, ready=False, run_status='idle')
+    return dict(revision=train.revision, state=draft_status(train), active=train.active, ready=train.ready,
+                run_status=train.run_status, submitted=bool(train.task_id), input_kind=train.input_kind,
+                task_type=train.task_type, **({'experiment_id': train.experiment_id} if train.experiment_id else {}))
 
 
 EMPTY_PLAN = '当前会话尚无已保存的训练草稿。如需建立方案，请调用建稿工具保存。'
@@ -163,12 +164,15 @@ EMPTY_PLAN = '当前会话尚无已保存的训练草稿。如需建立方案，
 
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
     facts = facts or workflow_facts(dialogue, owner, include_document=True)
-    if not facts.training:
-        header = _draft_header(facts)
+    train = project_workflow(facts).training_draft
+    summary = _draft_header(train)
+    if not train or summary['state'] == 'closed':
         if not compact:
-            header['plan_summary'] = EMPTY_PLAN
-        return header
-    state = workflow_state(dialogue, owner, facts=facts)
+            if train:
+                summary['next_step'] = dialogue.resume_hint
+            else:
+                summary['plan_summary'] = EMPTY_PLAN
+        return summary
     document = facts.training_document or {}
     if document.get('workspace_selection'):
         from spectrumagent.experiments.workspace_audit import refresh
@@ -180,19 +184,9 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         # Class and grouping names may be literal CSV cells. Keep display values local.
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
-    train = state['training_draft']
-    if draft_status(train) == 'closed':
-        header = _draft_header(facts)
-        if train:
-            header.update(input_kind=train['input_kind'], task_type=train['task_type'])
-        if not compact:
-            header['next_step'] = dialogue.resume_hint
-        return header
-    summary = {'revision': facts.training_revision, 'run_status': train['run_status'] if train else 'idle',
-               'active': bool(train and train['active']), 'ready': bool(train and train['ready']),
-               'state': draft_status(train),
-               **({} if compact else {'plan': dialogue.describe_plan(document)}),
-               **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'comparison', 'classes', 'test_usage') if key in document}}
+    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage'))
+    if not compact:
+        summary['plan'] = dialogue.describe_plan(document)
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
     if document.get('workspace_selection'):
@@ -213,11 +207,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
     if compact:
         if facts.training_missing:
             summary['missing'] = list(facts.training_missing)
-        if train:
-            summary['task_type'] = train['task_type']
-            summary['input_kind'] = train['input_kind']
-            if train['active'] and dialogue.can_undo_draft(dialogue._read(owner)):
-                summary['can_undo'] = True
+        if train.active and dialogue.can_undo_draft(dialogue._read(owner)):
+            summary['can_undo'] = True
         if 'preprocessing' in summary:
             summary['preprocessing'] = _pipeline(summary['preprocessing'])
         summary.update(_training_fields(document, refs))
@@ -233,12 +224,13 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
             summary['evaluation_scope'] = partition['evaluation_scope']
         if compact:
             # The compact view already carries group_kind and both row counts.
-            partition = _pick(partition, 'split_method', 'split_basis', 'train_groups', 'test_groups')
+            partition = _pick(partition, 'external_test', 'split_method', 'split_basis', 'train_groups', 'test_groups')
         summary['partition'] = partition
         selection = summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts'])}
         groups = selection.pop('groups')
         if compact and selection.get('split_counts') and not requested:
-            selection['group_count'] = len(groups)
+            if groups:
+                selection['group_count'] = len(groups)
         else:
             if compact:
                 groups, selection['group_page'] = _numbered(
@@ -274,32 +266,33 @@ def redact_values(value, redact):
 
 
 def recent_results(store, owner):
-    """Read the preceding completed turn in one snapshot. A list never selects a model."""
+    """Keep references across plain Q&A until the next tool turn. A list never selects a model."""
     form = lookup = None
     listed = False
     with connect_database(store.database) as db:
-        rows = db.execute("""SELECT s.tool,s.result_summary FROM agent_step s
+        rows = db.execute("""SELECT s.tool,s.result_summary,
+            COALESCE(r.turn_id,r.id)=(SELECT COALESCE(turn_id,id) FROM agent_round
+                WHERE session_id=? AND status='done' ORDER BY seq DESC LIMIT 1)
+            FROM agent_step s
             JOIN agent_round r ON r.id=s.round_id AND r.session_id=s.session_id
             WHERE s.session_id=? AND r.status='done' AND s.status='ok'
-            AND COALESCE(r.turn_id,r.id)=(SELECT COALESCE(turn_id,id) FROM agent_round
-                WHERE session_id=? AND status='done' ORDER BY seq DESC LIMIT 1)
+            AND COALESCE(r.turn_id,r.id)=(SELECT COALESCE(a.turn_id,a.id) FROM agent_round a
+                WHERE a.session_id=? AND a.status='done' AND EXISTS (
+                    SELECT 1 FROM agent_step step WHERE step.round_id=a.id)
+                ORDER BY a.seq DESC LIMIT 1)
             AND s.tool IN ('experiments.sample_evaluation_get','experiments.sample_evaluation_update',
                            'experiments.sample_evaluation_form','experiments.history_list',
                            'experiments.explain_result','experiments.tables_list')
-            ORDER BY s.seq DESC""", (owner, owner))
-        for name, raw in rows:
+            ORDER BY r.seq DESC,s.seq DESC""", (owner, owner, owner))
+        for name, raw, latest in rows:
             result = json.loads(raw)
             if name == 'experiments.history_list':
                 listed |= bool(result.get('count'))
             elif name in ('experiments.explain_result', 'experiments.tables_list'):
                 lookup = lookup or result.get('checked_model_id') or result.get('experiment_id')
-            elif not form and result.get('experiment_id') and 'revision' in result:
+            elif latest and not form and result.get('experiment_id') and 'revision' in result:
                 form = _pick(result, 'experiment_id', 'revision', 'applicable')
     return form, lookup, listed
-
-
-def recent_form(store, owner):
-    return recent_results(store, owner)[0]
 
 
 class ExperimentContext:
@@ -485,7 +478,9 @@ class ExperimentContext:
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
         if not self.paths and not self.sources['experiment']:
-            self.blocked.update({'experiments.input_inspect', 'experiments.archive_split', 'experiments.pairing_preview'})
+            self.blocked.update({'experiments.input_inspect', 'experiments.archive_split'})
+            if not facts.pairing_ready:
+                self.blocked.add('experiments.pairing_preview')
             if not facts.split_available:
                 self.blocked.add('experiments.group_split_preview')
         if not any(p.lower().endswith('.csv') for p in [*self.paths, *self.sources['experiment'].values()]):
@@ -604,7 +599,8 @@ class ExperimentContext:
     def _experiment(self, request, facts):
         groups, names = request.offer.groups, request.names
         data = {}
-        if groups & {'workspace', 'draft', 'study'} and names & {'experiments.draft_get', 'experiments.draft_update'}:
+        if ((groups & {'workspace', 'draft', 'study'} and names & {'experiments.draft_get', 'experiments.draft_update'})
+                or 'inputs' in groups and 'experiments.csv_split' in names and (facts.training_document or {}).get('csv_selection')):
             view = draft_metadata(self.dialogue, self.owner, facts=facts, compact=True,
                                   requested=self.requested, refs=self.requested_refs, workspace='workspace' in groups)
             if 'workspace' in groups and view.get('workspace_selection'):
@@ -616,12 +612,7 @@ class ExperimentContext:
                         view['spatial_preview'] = json.loads(card['spatial_json'])
             data['experiment_draft'] = view
         elif 'inputs' in groups:
-            data['experiment_draft'] = _draft_header(facts)
-            if facts.training:
-                data['experiment_draft']['input_kind'] = facts.training.input_kind
-                if 'experiments.csv_split' in names and (facts.training_document or {}).get('csv_selection'):
-                    data['experiment_draft'] = draft_metadata(self.dialogue, self.owner, facts=facts,
-                                                              compact=True, requested=self.requested)
+            data['experiment_draft'] = _draft_header(facts.training)
         if 'inputs' in groups and names & {'experiments.csv_probe','experiments.csv_import_draft',
                                             'experiments.workspace_training_prepare'}:
             intake = {}
@@ -647,6 +638,8 @@ class ExperimentContext:
             data['sampling_state'] = dict(status=facts.sampling, pairing_pending=facts.pairing_pending,
                                           pairing_ready=facts.pairing_ready, split_pending=facts.split_pending,
                                           split_available=facts.split_available)
+            if facts.pairing_ready and facts.pairing_preview_id:
+                data['sampling_state'].update(pairing_preview_id=facts.pairing_preview_id, replay_id=facts.replay_id)
             if facts.sampling_spec and 'experiments.sampling_draft' in names:
                 spec = facts.sampling_spec
                 plan = _pick(spec, 'target_kind', 'method', 'step', 'patch_size', 'max_per_class', 'max_per_region',
@@ -680,19 +673,15 @@ class ExperimentContext:
                 return {}
             config = result['config']
             train = config.get('train') or {}
-            members = train.get('members') if train.get('kind') == 'roi_images' else ()
-            holdout_regions = sum(
-                len((m.get('region_split') or {}).get('test_ids') or ())
-                for m in (members or ())
-                if isinstance(m, dict) and (m.get('region_split') or {}).get('spatial')
-            )
-            reserved_images = len((config.get('workspace_evidence') or {}).get('inference_reserve') or ())
+            from spectrumagent.experiments.archive import holdout_summary
+            capabilities = holdout_summary(config)
+            if reserved := (config.get('workspace_evidence') or {}).get('inference_reserve'):
+                capabilities.update(reserved_images_available=True, reserved_image_count=len(reserved))
             self.archive_info[identifier] = dict(
                 experiment_id=result['experiment_id'], kind=config['model'].get('kind', 'plsda'),
                 task_type=config.get('task_type', 'classification'),
                 preprocessing=_pipeline(config.get('preprocessing', [])),
-                spatial_holdout_regions=holdout_regions,
-                reserved_image_count=reserved_images,
+                capabilities=capabilities,
                 train=_pick(train, 'neighborhood', 'evaluation_unit', 'input_stage',
                             'wavelength_unit', 'mapping_window_nm', 'nearest_tolerance_nm', 'quality'))
         return self.archive_info[identifier]
@@ -729,6 +718,8 @@ class ExperimentContext:
                 if inputs:
                     view.update(reviewed_tables=len(inputs), tables_with_matching_truth=sum(
                         item['has_truth'] for item in inputs))
+                    if len(inputs) == 1:
+                        view.update(inputs[0].get('row_counts', {}))
         model = self._archive(view['model_id'])
         if model:
             train = model['train']
@@ -786,15 +777,8 @@ class ExperimentContext:
                 if not info:
                     continue
                 refs[role] = identifier
-                cap = {}
-                if info.get('spatial_holdout_regions'):
-                    cap['model_holdout_available'] = True
-                    cap['spatial_holdout_regions'] = info['spatial_holdout_regions']
-                if info.get('reserved_image_count'):
-                    cap['reserved_images_available'] = True
-                    cap['reserved_image_count'] = info['reserved_image_count']
-                if cap:
-                    capabilities[role] = cap
+                if info['capabilities']:
+                    capabilities[role] = info['capabilities']
             if refs:
                 data['model_references'] = refs
             if capabilities:
