@@ -60,7 +60,12 @@ def _rank(plane, valid, edge, cut, polarity, auto):
     # Fisher separation penalizes in-object texture. A populated histogram
     # valley is unstable under a small threshold change (blurred edges).
     separation = gap**2 / (gap**2 + 4 * (hit.var() + miss.var()))
-    near = (np.abs(hit - cut) < gap * .15).mean() + (np.abs(miss - cut) < gap * .15).mean()
+    # Otsu returns the last observed value of the lower class. Measuring
+    # distance to that sample would penalize a perfectly separated plateau.
+    # Only score the margin at the gap midpoint. Keep the actual cut for replay.
+    upper = hit.min() if polarity == 'bright' else miss.min()
+    midpoint = cut * .5 + upper * .5
+    near = (np.abs(hit - midpoint) < gap * .15).mean() + (np.abs(miss - midpoint) < gap * .15).mean()
     noise = sizes[1:][sizes[1:] <= 2].sum() / count
     score = (separation * max(.1, 1 - .65 * near) * max(.1, 1 - noise)
              * (1 - mask[edge].mean())**2 * valid.mean())
