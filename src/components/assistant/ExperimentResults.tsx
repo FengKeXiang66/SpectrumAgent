@@ -17,7 +17,7 @@ const scoreNotes:Record<string,string>={
   uncalibrated_cnn_logit:'1D-CNN 输出为网络原始分类响应（logits），未经概率校准。',
   rf_tree_vote_fraction:'随机森林分数为各树叶节点类别频率的平均值，未经概率校准。',
 };
-const units:Record<string,string>={region:'标注区域',center_pixel:'中心像元',spectrum:'光谱样本'};
+const units:Record<string,string>={region:'标注区域',center_pixel:'中心像元',spectrum:'光谱记录'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
 type ResultProps = Reference & {bandsDisabled?:boolean;sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;ensureSession?:()=>Promise<string>;onPredict?:SendAction;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps & {name:string}) {
@@ -35,11 +35,11 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
     :image?<img className="experiment-plot" alt={alt} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
 }
 
-export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}) {
+export function RegressionScores({metrics,evaluationScope}:{metrics:ExperimentResult['metrics'];evaluationScope?:string}) {
   const roles = (['train','test'] as const).filter(role => !!metrics[role]);
   return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
     <thead><tr>{['数据','观测数','R² ↑','RMSE ↓','MAE ↓','RPD ↑','Bias（越近 0 越好）'].map(label=><th key={label}>{label}</th>)}</tr></thead>
-    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练集拟合':row.purpose==='independent_test'?'独立测试':row.purpose==='development_regression'?'开发复现核验':'测试'}</th>
+    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练集拟合':row.purpose==='independent_test'?(evaluationScope??'独立测试'):row.purpose==='development_regression'?'开发复现核验':'测试'}</th>
       <td>{row.n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
         <td key={k}>{row[k]?.toFixed(4)??'—'}</td>)}</tr>;})}</tbody></table></div>;
 }
@@ -90,6 +90,21 @@ export function sampleEvaluationRevisions(entries: readonly ChatEntry[]) {
       revisions.set(experiment_id, Math.max(revision, revisions.get(experiment_id) ?? 0));
   }
   return revisions;
+}
+
+export function ArchiveScope({result}:{result:ExperimentResult}){
+  const partition=result.model.csv_partition;
+  if(!partition?.evaluation_scope)return null;
+  const {train,test}=result.metrics;
+  const source=test?.purpose==='development_regression'
+    ?partition.development_regression_source_table_id:partition.independent_test_source_table_id;
+  function side(label:string,rows:number,groups?:number,id?:string){
+    return <span title={id}>{label}表 {id?.slice(0,8)??'来源未知'} · {rows} 行{groups!=null&&' · '+groups+' 组'}</span>;
+  }
+  return <p className="experiment-note">归档数据范围 · {partition.evaluation_scope}<br/>
+    {side('训练',train.n,partition.train_groups,partition.train_source_table_id)}
+    {test&&<> ／ {side('测试',test.n,partition.test_groups,source)}</>}
+    <br/>光谱行和分组均不等于独立实物。归档指标仅适用于本次实验。</p>;
 }
 
 export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,bandsDisabled,ensureSession,onPredict,onAction,onInferenceView}:ResultProps) {
@@ -153,8 +168,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · {hasTest?'训练与测试结果':'仅训练拟合定型结果'}</h4>
     <p>{result.model.goal} · 输入光谱 {result.model.spectrum_label??'未记录'}</p>
-    <p>实验 {result.experiment_id.slice(0,8)}。下列数值直接读取已保存产物，不重新训练。</p>
-    <p>实验与对应模型已自动归档，退出再打开后可从“历史实验与归档模型”找回。</p>
+    <p>已归档 · 实验 {result.experiment_id.slice(0,8)} · 模型 {result.model.model_id.slice(0,8)}</p>
+    <ArchiveScope result={result}/>
     <div className="work-actions">
       {predict&&<button type="button" className="draft-primary" aria-expanded={choosing} disabled={!enabled||bandsDisabled}
         onClick={()=>setChoosing(open=>!open)}>用此模型预测新数据</button>}
@@ -181,7 +196,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>
     {!projectId&&<InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>}
-    {regression?<><RegressionScores metrics={result.metrics}/>
+    {regression?<><RegressionScores metrics={result.metrics} evaluationScope={result.model.csv_partition?.evaluation_scope}/>
       {regressionPlots.map(name=>
         <details key={name} open={name.startsWith('regression')}><summary>{name==='regression_scatter'?'实测与预测':name==='regression_residuals'?'残差':
           (name.startsWith('train')?'训练':'测试')+(name.endsWith('input')?'输入':'处理后')+'整体均值 ± 标准差'}</summary>
@@ -192,13 +207,13 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <button aria-pressed={activeRole==='train'} onClick={()=>setRole('train')}>训练集拟合</button>
       {hasTest&&<button aria-pressed={activeRole==='test'} onClick={()=>setRole('test')}>测试数据</button>}
     </div>
-    <p>评价单位：{units[score.evaluation_unit]??score.evaluation_unit}；用途：{score.purpose==='training_fit'?'训练拟合':score.purpose==='development_regression'?'开发复现核验':'独立测试'}。</p>
+    <p>评价单位：{units[score.evaluation_unit]??score.evaluation_unit}；用途：{score.purpose==='training_fit'?'训练拟合':score.purpose==='development_regression'?'开发复现核验':result.model.csv_partition?.evaluation_scope??'独立测试'}。</p>
     {score.purpose==='development_regression'&&<p className="experiment-note">该数据用于既有方案的开发复现，不能作为新的独立泛化成绩。</p>}
     <div className="experiment-table"><table><caption>总体指标</caption><thead><tr><th>指标</th><th>数值</th></tr></thead><tbody>
-      <tr><th>样本数／正确数</th><td>{score.n}／{score.correct}</td></tr><tr><th>准确率</th><td>{(score.accuracy*100).toFixed(2)}%</td></tr>
+      <tr><th>观测数／正确数</th><td>{score.n}／{score.correct}</td></tr><tr><th>准确率</th><td>{(score.accuracy*100).toFixed(2)}%</td></tr>
       {(['macro_precision','macro_recall','macro_f1','kappa','weighted_f1','balanced_accuracy'] as const).filter(key=>key in score).map(key=><tr key={key}><th>{{macro_precision:'宏平均精确率',macro_recall:'宏平均召回率',macro_f1:'宏平均 F1',kappa:'Kappa',weighted_f1:'加权 F1',balanced_accuracy:'平衡准确率'}[key]}</th><td>{number(score[key])}</td></tr>)}
     </tbody></table></div>
-    <div className="experiment-table"><table><caption>各类别指标</caption><thead><tr><th>类别</th><th>真值样本数</th><th>精确率</th><th>召回率</th><th>F1</th></tr></thead><tbody>
+    <div className="experiment-table"><table><caption>各类别指标</caption><thead><tr><th>类别</th><th>真值观测数</th><th>精确率</th><th>召回率</th><th>F1</th></tr></thead><tbody>
       {score.per_class.map(row=><tr key={row.label}><th>{row.name}</th><td>{row.support}</td><td>{number(row.precision)}</td><td>{number(row.recall)}</td><td>{number(row.f1)}</td></tr>)}
     </tbody></table></div>
     <p>宏平均仅包括真值中出现的类别；无定义指标显示“未定义”。{scoreNotes[result.score_definition]??'模型分数未经概率校准。'}</p>

@@ -18,7 +18,7 @@ def end():
     return ChatResult(content='核对完成。', finish_reason='stop')
 
 
-def stream(app, owner, body, model, request_id):
+def stream(app, owner, body, model, request_id, *, reply_stream=False):
     state = app.state
 
     def make_machine(request):
@@ -26,7 +26,7 @@ def stream(app, owner, body, model, request_id):
                                    engine=state.superpixel_engine, annotations=state.annotation_sessions,
                                    batch=state.annotation_batch, tasks=state.agent_sessions.annotation_tasks)
         return StateMachine(AgentStore(state.experiments.paths.database), owner, model, tools)
-    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id)
+    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id, reply_stream=reply_stream)
 
 
 def run(app, owner, content, model):
@@ -53,8 +53,11 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
                                       sam_intent, task_intent, training_handoff)
     def unexpected(*args, **kwargs):
         pytest.fail('ordinary online input must reach the model before intent selection')
-    for module, method in ((router, 'inquiry'), (task_intent, 'hint'), (training_handoff, 'intent'),
-                           (band_trials, 'restricted'), (sam_intent, 'relevant'), (sam_transfer, 'requested'),
+    # The retired entry is absent on current builds. Trap any use of it
+    # while still requiring all existing guards to resolve.
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
+    for module, method in ((task_intent, 'hint'), (training_handoff, 'intent'),
+                           (band_trials, 'restricted'), (sam_intent, 'relevant'),
                            (preprocess_intent, 'relevant'), (foreground_intent, 'relevant')):
         monkeypatch.setattr(module, method, unexpected)
     text = '现在已经标注完毕。'
@@ -71,7 +74,8 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
 
 @pytest.mark.parametrize('text', ['现在我能做什么？', '查看当前训练方案', '查询推理进度',
                                   '对比一下 SAM 内缩和波段阈值这两种方法的原理，不计算',
-                                  '列出已导入的数据', '帮我建立训练方案'])
+                                  '列出已导入的数据', '帮我建立训练方案', '确认修改训练草稿',
+                                  '确认开始自动标注', '确认创建标签', '导入数据'])
 def test_free_text_reaches_model_without_a_forced_tool(application, owner, text):
     answer = '你希望了解哪一部分？'
     model = ScriptedModel(ChatResult(content=answer, finish_reason='stop'))
@@ -275,7 +279,7 @@ def test_interrupted_model_read_restores_the_recorded_call(application, owner, m
     def unexpected(*args):
         pytest.fail('a recorded read must not be reclassified from the original message')
 
-    monkeypatch.setattr(router, 'inquiry', unexpected)
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
     original = str(uuid4())
     model = ScriptedModel(tool('tasks.observe', {'domain': 'training', 'basis': 'history'}))
     pending = stream(application, owner, {'content': '把前面折腾过的那些活儿列一下'}, model, original)
@@ -308,8 +312,12 @@ def test_model_prose_is_not_a_receipt(application, owner, claim, read_first):
     sequence = [tool('workspace.current', {})] if read_first else []
     model = ScriptedModel(*sequence, ChatResult(content=claim, finish_reason='stop'))
     events = run(application, owner, '看看当前项目', model)
-    assert claim not in str(events)
-    assert events[-1][1]['task_result'] == 'needs_input'
+    assert len(model.requests) == 1 + read_first
+    assert events[-1][1]['content'] == claim
+    assert events[-1][1].get('task_result') == ('observed' if read_first else None)
+    base = application.state.agent_tools.experiment_dialogue
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)
+    assert not base._read(owner) and not base.inference.read(owner)
     assert steps(events) == (['workspace.current'] if read_first else [])
     assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 
@@ -326,17 +334,19 @@ def test_explanation_is_not_a_command_or_receipt(application, owner, answer):
     assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 
 
-@pytest.mark.parametrize('answer, backed', [
-    ('工作台共 0 张，已保存标注 0 张。', True),
-    ('工作台共 0 张，已保存标注 7 张。', False),
-    ('已保存标注 0 张，已提交训练任务。', False),
+@pytest.mark.parametrize('answer', [
+    '工作台共 0 张，已保存标注 0 张。',
+    '工作台共 0 张，已保存标注 7 张。',
+    '已保存标注 0 张，已提交训练任务。',
 ])
-def test_only_verified_read_clauses_can_describe_completed_work(application, owner, answer, backed):
+def test_model_claim_does_not_change_read_receipt(application, owner, answer):
     model = ScriptedModel(tool('workspace.current', {}), ChatResult(content=answer, finish_reason='stop'))
     events = run(application, owner, '核对当前标注情况', model)
     assert steps(events) == ['workspace.current']
-    assert (events[-1][1].get('content') == answer) == backed, events
-    assert events[-1][1]['task_result'] == ('succeeded' if backed else 'needs_input')
+    assert events[-1][1]['task_result'] == 'observed', events
+    assert len(model.requests) == 2
+    assert not application.state.agent_tools.experiment_dialogue.tasks.latest(owner)
+    assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 
 
 def test_discovery_does_not_start_a_task(application, owner):

@@ -56,6 +56,18 @@ def send(app, owner, model=None, **kwargs):
     return list(machine_for(app, owner, model or ScriptedModel()).message(**kwargs))
 
 
+def test_project_csv_profile_identifies_regression_table_and_unit(csv_env, tmp_path):
+    app, _, caller = csv_env
+    table = publish(csv_env, tmp_path, kind='regression', group='source', target_unit='%')
+    service = data_service(app)
+    result = service.run(caller.session_id, 'project_csv', table)
+    report = service.summary(caller.session_id, result['profile_id'])
+    assert report['source_table_id'] == table and '%' in report['source_note']
+    assert report['target_distribution']['n'] == 48 and not report['classes']
+    html = service.export_report(caller.session_id, result['profile_id']).decode('utf-8')
+    assert '连续目标单位 %' in html and '每类上限' not in html and '各类均值' not in html
+
+
 def test_multiclass_project_csv_matches_distances_and_bands(csv_env, tmp_path):
     app, worker, caller = csv_env
     service = data_service(app)
@@ -682,11 +694,13 @@ def test_profile_after_workspace_summary(csv_env, tmp_path):
     owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
     app.state.agent_sessions.activate(owner)
     model = ScriptedModel(tool('experiments.session_summary', {}), tool('workspace.current', {}),
-                          tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}))
+                          tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}),
+                          ChatResult(content='已核对分布差异。', finish_reason='stop'))
     events = send(app, owner, model, content='核实已保存标注并分析类间差异')
     assert receipt(events)['source_kind'] == 'workspace_annotations'
     assert events[-1][0] == 'done', events[-1]
-    assert '数据体检已完成' in events[-1][1]['content']
+    assert len(model.requests) == 4 and events[-1][1]['task_result'] == 'observed'
+    assert events[-1][1]['content'] == '已核对分布差异。'
     assert '当前会话没有待办' not in events[-1][1]['content']
     assert data_service(app).summary(owner, receipt(events)['profile_id'])['cap_per_class'] == 100000
 

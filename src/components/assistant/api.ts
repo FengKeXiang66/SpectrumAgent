@@ -1,5 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { AgentEvent, PlanDecision } from './sse.ts';
+import type { AgentEvent, PlanDecision, PreviewEvent } from './sse.ts';
 
 export type StudyStatus = {study_id:string;cancel_requested?:boolean;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
   phase:string;fold_stage?:'preprocessing'|'fitting';started_at?:number;finished_at?:number|null;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
@@ -43,9 +43,10 @@ export type ExperimentResult = {model_holdout_available?:boolean;reserved_image_
   split_checks:{status:string;conflicts?:string[];duplicate_test_spectra?:number|null;physical_sample_independence?:string};
   split_check_text:string;split_warning?:string|null;
   metrics:{train:ExperimentScore;test?:ExperimentScore};score_definition:string;
-  model:{goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
+  model:{csv_partition?:{evaluation_scope?:string;train_groups?:number;test_groups?:number;
+    train_source_table_id?:string;independent_test_source_table_id?:string;development_regression_source_table_id?:string};goal?:string;spectrum_label?:string;model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
     parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string;region_sampling?:string}};
-export type ArchivedExperiment = {goal?:string;score_summary?:string;test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
+export type ArchivedExperiment = {evaluation_scope?:string;goal?:string;score_summary?:string;test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
 export type PairingSection = 'pairs' | 'unused' | 'issues';
 export type PairingRole = '训练' | '测试';
@@ -66,7 +67,7 @@ export type InferenceResult = {metrics?:ExperimentScore;target_name?:string;targ
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
   evaluation_unit:string;note:string;training_unit_note?:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
-  files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
+  files:{file_index:number;name:string;row_counts?:{spectrum_rows:number;distinct_sample_ids?:number;source_count?:number;batch_count?:number;region_count?:number;matched_truth_rows:number};relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};region?:{mode:string;row_start:number;row_end:number;col_start:number;col_end:number;full_shape:number[];shape:number[];training_overlap_pixels?:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
 export type BandCanvas = {
@@ -155,6 +156,7 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  source_table_id?:string;
   target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;
   profile_id:string;
@@ -306,14 +308,14 @@ export type SessionDetail = Availability & { workflow_state?: WorkflowState; pro
 export type SessionSummary = Pick<SessionDetail, 'id' | 'title' | 'created_at' | 'updated_at' | 'request' | 'history_watermark'>
   & { pending: boolean };
 export type SessionListPage = { sessions: SessionSummary[]; next_cursor: string | null };
-export type HistoryEvent = { seq: number; request_id: string | null; kind: AgentEvent['event'] | 'user' | 'decision';
+export type HistoryEvent = { seq: number; request_id: string | null; kind: Exclude<AgentEvent,PreviewEvent>['event'] | 'user' | 'decision';
   payload: Record<string, unknown>; origin: string };
 export type HistoryPage = { session_id: string; events: HistoryEvent[]; watermark: number; has_more: boolean; next_before: number | null; next_after: number | null };
-export type Session = { id: string; title: string; skill_version_id: string; created_at: string;
+export type Session = { id: string; project_id?: string; title: string; skill_version_id: string; created_at: string;
   skill_name: string; skill_version_no: number; runtime: RuntimeInfo };
 export type RuntimeInfo = { skill_name: string | null; skill_version_id: string | null; skill_version_no: number | null;
-  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string};
-  desktop_transport?:{protocol:number;stream:boolean};
+  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string;reply_delta?:boolean};
+  desktop_transport?:{protocol:number;stream:boolean;reply_delta?:boolean};
   tool_catalogue_version: number; tool_count: number; sessions_by_skill: Record<string, number>;
   sessions_upgraded?: number };
 export type Steps = { session_id: string; steps: { seq: number; tool: string; status: string; arguments_json: string;
@@ -321,7 +323,7 @@ export type Steps = { session_id: string; steps: { seq: number; tool: string; st
 export type EventBatch = { events: AgentEvent[] };
 export type RequestState = {session_id:string;request_id:string;status:'running'|'completed'|'failed'|'interrupted';cancel_requested:boolean;phase:string;boot_id:string};
 export type StreamFrame = AgentEvent | {event:'stream_end';data:null};
-export type InvokeAgent = <T>(command: string, args: { request: AgentRequest; onEvent?: Channel<StreamFrame> }) => Promise<T>;
+export type InvokeAgent = <T>(command: string, args: { request: AgentRequest; onEvent?: Channel<StreamFrame>; replyDelta?:boolean }) => Promise<T>;
 
 export const requests = {
   checkBatchPrepare: (id: string, datasetVersionId?: string): AgentRequest => ({ op: 'check_batch_prepare', id,
@@ -455,7 +457,9 @@ export function agentClient(send: InvokeAgent = invoke) {
         try{onEvent(event);}catch(error){streamFailure=error;}
       };
       let result:EventBatch;
-      try {result=await send<EventBatch>('agent_stream', {request: requests.sendMessage(id, body), onEvent: channel});}
+      const preview=runtime.assistant_transport.reply_delta===true&&runtime.desktop_transport.reply_delta===true;
+      try {result=await send<EventBatch>('agent_stream', {request: requests.sendMessage(id, body), onEvent: channel,
+        ...(preview?{replyDelta:true}:{})});}
       catch(error){
         const message=typeof error==='string'?error:error instanceof Error?error.message:'';
         if(/command\s+[`'"]?agent_stream[`'"]?\s+not found|agent_stream.*(?:not allowed|denied)/i.test(message)){

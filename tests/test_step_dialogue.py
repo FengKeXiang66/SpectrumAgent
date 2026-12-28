@@ -121,7 +121,7 @@ def test_replace_cancel_and_replay(chat):
     assert chat(text, rid=rid)[:2] == (None, [])
     _, later, _ = chat('光谱是什么？', say('光谱是光强随波长的分布。'))
     assert '介绍留出法' not in str(later) and '比较三种波长选择方法' not in str(later)
-    assert 'steps.change' not in str(later[0][1])
+    assert 'steps.change' in str(later[0][1]) and step_plan.read(chat.database, chat.sid) is None
 
 
 @pytest.mark.parametrize('change', ['project', 'recreate'])
@@ -160,7 +160,8 @@ def test_structured_target_is_independent_of_ordinal_mentions(chat):
 
 def test_no_implicit_action_or_completion(chat):
     record, calls, events = chat(PLAN, say('已创建计划。'))
-    assert not record and len(calls) == 1 and '已创建计划' not in str(events[-1])
+    assert not record and len(calls) == 1 and 'task_result' not in events[-1][1]
+    assert not any(kind == 'step' for kind, _ in events)
     _, _, events = chat(PLAN, tool('steps.change', dict(action='create', kinds=['answer'] * 3, approve=True)))
     assert events[-1][1]['code'] == 'INVALID_STEP_PLAN'
     text = '【第1步】保存训练方案【第2步】正式训练'
@@ -283,9 +284,11 @@ def test_draft_disconnect_and_replay(application, tmp_path):
     assert not base.study.latest(sid) and len(model.requests) == 2
 
 
-def test_unverified_answer_never_counts_as_completion(chat):
-    record, calls, _ = chat(PLAN, create(), say('已提交训练。'), say('已提交训练。'))
-    assert not record['waiting'] and len(calls) == 3
+def test_explanation_cannot_submit_a_task(chat):
+    record, calls, events = chat(PLAN, create(), say('已提交训练。'))
+    assert record['waiting'] and len(calls) == 2
+    assert [p['tool'] for k,p in events if k == 'step'] == ['steps.change']
+    assert 'task_result' not in events[-1][1]
 
 
 def test_advance_after_session_read(chat):
@@ -345,10 +348,11 @@ def test_numeric_parameters_survive_history_without_becoming_steps(chat, existin
     text = '图片 #6、#12、#18；窗口 5、 7、 9。'
     for example in (text, '窗口 5、 7、 9', '编号 1、 2、 3', '图片 #1、#2、#3', '步长 1.5、2.0'):
         assert step_plan.numbered(example) is None
-    after, calls, _ = chat(text, say('已了解范围。'))
+    after, calls, events = chat(text, say('已了解范围。'))
     assert after == before
-    if not existing:
-        assert step_plan.TOOL not in {t['function']['name'] for t in calls[0][1]}
+    # A plan tool may be offered on any turn. Numeric parameters must not invoke it.
+    assert len(calls) == 1 and not any(kind == 'step' for kind, _ in events)
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
     after, calls, _ = chat('刚才这组值有哪些？', say('仅核对，不执行。'))
     assert after == before
     assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
@@ -370,7 +374,8 @@ def test_released_instruction_excludes_discussion_answers(chat):
     record, calls, events = chat('接下来请讲第二步吧', tool('steps.change', dict(action='advance', step=2)),
                                  say('平滑能降低随机噪声。'))
     assert record == dict(first, step=1, revision=2), events
-    assert '留出法' not in str(calls[0][0])
+    # The general turn retains discussion. Only a released step receives isolated instructions.
+    assert question in [m['content'] for m in calls[0][0] if m['role']=='user']
     assert '说明光谱平滑的作用' in str(calls[1][0])
     assert '留出法' not in str(calls[1][0]) and '波长选择' not in str(calls[1][0])
 
@@ -621,7 +626,11 @@ def test_numbered_choice(chat, text, discuss):
     assert 'experiments.draft_update' in str(tools)
     schema = next(t['function'] for t in tools if t['function']['name'] == step_plan.TOOL)
     kinds = schema['parameters']['properties']['kinds']
-    assert kinds['minItems'] == kinds['maxItems'] == 4
+    # Source length is checked on a real board operation, never on admission.
+    assert kinds['minItems'] == 2 and 'maxItems' not in kinds
+    if discuss:
+        _, plain, _ = chat('解释一下光谱。', say('光强随波长的分布。'))
+        assert tools == plain[0][1]
 
 
 @pytest.mark.parametrize('mixed,repair', [(True, True), (False, True), (True, False), (False, False)])
@@ -844,7 +853,7 @@ def test_unnumbered_discovery(chat, retry):
     assert record and record['waiting'] and record['document']['steps'] == ['讲 SNV', '讲 MSC'], events
     kits = next(t['function'] for t in calls[0][1] if t['function']['name'] == 'tools.enable_kit')
     assert ('steps' in kits['parameters']['properties']['kit']['enum']) == (not retry)
-    assert ('steps.change' in str(calls[0][1])) == retry
+    assert 'steps.change' in str(calls[0][1])
     assert 'steps.change' in str(calls[len(discover)][1])
     assert len(calls) == 2 + len(discover) and '讲 MSC' not in str(calls[-1][0])
     after, calls, _ = chat('好，继续吧', tool('steps.change', dict(action='advance')), say('MSC 可校正散射。'))
@@ -920,13 +929,13 @@ def test_query_corrects_missing_receipt_in_same_turn(chat):
     assert '解释早停' not in str(calls[1:])
 
 
-def test_verified_query_corrects_unsupported_claim_without_another_read(chat):
+def test_verified_query_records_only_the_read(chat):
     text = '每步确认【第一步】查当前会话待办【第二步】介绍寻优'
     record, calls, events = chat(text, tool('steps.change', dict(action='create', kinds=['query', 'answer'])),
-        tool('experiments.session_summary', {}), say('已提交训练。'), say('没有可直接确认的任务。'))
-    assert record['waiting'] and len(calls) == 4
+        tool('experiments.session_summary', {}), say('已提交训练。'))
+    assert record['waiting'] and len(calls) == 3
     assert [p['tool'] for k, p in events if k == 'step'] == ['steps.change', 'experiments.session_summary']
-    assert events[-1][1]['content'] == '没有可直接确认的任务。'
+    assert events[-1][1]['task_result'] == 'observed'
 
 
 def test_preserve_legacy_record_without_structured_kinds(chat):

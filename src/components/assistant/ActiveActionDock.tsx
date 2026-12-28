@@ -1,6 +1,6 @@
 import {useLayoutEffect,useState,type RefObject} from 'react';
 import type {WorkflowActions, WorkflowState} from './api';
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import type {SendAction,UiAction} from './ui-actions';
 import type {InferenceDraft} from './InferenceDraftCard';
 import type {Scalars} from './sse';
@@ -77,7 +77,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   if(s.csv_import&&c.csv?.source_ref===s.csv_import.source_ref){
     const id=s.csv_import.table_id;
     if(stage==='csv_imported'&&!s.csv_import.pending&&id&&id===c.csv.table_id&&c.csv.stage==='imported'){
-      if(c.csv.has_target===true&&(!view||showInteraction(objectFor(view,'training','entry',undefined,'csv'),'prepare')))
+      if(c.csv.has_target===true&&canPrepareCsv(view))
         buttons.push({label:'新建训练方案',action:{kind:'csv_start_training',table_id:id}});
       return dock('CSV 已导入');
     }

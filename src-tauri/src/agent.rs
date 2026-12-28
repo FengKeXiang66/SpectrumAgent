@@ -1181,6 +1181,7 @@ pub fn parse_sse(text: &str) -> Result<Value, ForwardError> {
         if !matches!(
             name.as_str(),
             "step" | "clarify" | "human_check" | "plan" | "workspace" | "done" | "error" | "progress"
+                | "reply_delta" | "round_state"
         ) {
             return Err(ForwardError::new("INVALID_BODY", "SSE 事件类型非法"));
         }
@@ -1189,9 +1190,23 @@ pub fn parse_sse(text: &str) -> Result<Value, ForwardError> {
         if !value.is_object() {
             return Err(ForwardError::new("INVALID_BODY", "SSE 数据必须为对象"));
         }
+        if matches!(name.as_str(), "reply_delta" | "round_state") {
+            let fields = value.as_object().ok_or_else(invalid_request)?;
+            let valid = fields.len() == 2
+                && value["seq"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
+                && if name == "reply_delta" {
+                    value["text"].as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= 200)
+                } else {
+                    matches!(value["state"].as_str(), Some("process" | "answer"))
+                };
+            if !valid {
+                return Err(ForwardError::new("INVALID_BODY", "SSE 回复增量非法"));
+            }
+        }
         if name == "progress" && (!value.get("phase").and_then(Value::as_str)
             .is_some_and(|phase| ["model", "tool"].contains(&phase))
-            || value.as_object().is_some_and(|fields| fields.keys().any(|key| !["phase", "tool"].contains(&key.as_str())))
+            || value.as_object().is_some_and(|fields| fields.keys().any(|key| !["phase", "tool", "activity"].contains(&key.as_str())))
+            || value.get("activity").is_some_and(|v| !matches!(v.as_str(), Some("compatibility" | "center_replay")))
             || value.get("tool").is_some_and(|tool| !tool.is_string())) {
             return Err(ForwardError::new("INVALID_BODY", "SSE 阶段非法"));
         }
@@ -1482,7 +1497,7 @@ pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, Fo
         &[],
     )?;
     if matches!(request, AgentRequest::GetRuntime {}) {
-        result["desktop_transport"] = json!({"protocol":1,"stream":true});
+        result["desktop_transport"] = json!({"protocol":1,"stream":true,"reply_delta":true});
     }
     Ok(result)
 }
@@ -1492,6 +1507,7 @@ pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, Fo
 pub fn forward_stream(
     identity: &Handshake,
     request: &AgentRequest,
+    reply_delta: bool,
     mut on_event: impl FnMut(Value) -> Result<(), ForwardError>,
 ) -> Result<(), ForwardError> {
     if !matches!(request, AgentRequest::SendMessage { .. }) {
@@ -1504,8 +1520,11 @@ pub fn forward_stream(
         .connect_timeout(Duration::from_millis(500))
         .timeout(Duration::from_secs(300)))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
-    let response = client.request(method, url).bearer_auth(identity.token())
-        .json(&body).send()
+    let mut outgoing = client.request(method, url).bearer_auth(identity.token());
+    if reply_delta {
+        outgoing = outgoing.header("X-SpectrumAgent-Reply", "delta-v1");
+    }
+    let response = outgoing.json(&body).send()
         .map_err(|_| ForwardError::new("TRANSPORT", "数据引擎请求失败或超时"))?;
     let header = |key| response.headers().get(key).and_then(|v| v.to_str().ok());
     if header("X-SpectrumAgent-Boot-Id") != Some(identity.boot_id.as_str())
@@ -1579,6 +1598,31 @@ fn stream_frames(
 
 #[cfg(test)]
 mod streaming_tests {
+    #[test]
+    fn reply_frames_and_progress_activity() -> Result<(), ForwardError> {
+        let frame = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+        let wire = frame("progress", json!({"phase":"tool","activity":"compatibility"}))
+            + &frame("progress", json!({"phase":"tool","activity":"center_replay"}))
+            + &frame("reply_delta", json!({"seq":0,"text":" 首\n"}))
+            + &frame("round_state", json!({"seq":0,"state":"answer"}));
+        let mut events = vec![];
+        stream_frames(wire.as_bytes(), &[], &mut |e| { events.push(e); Ok(()) })?;
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[2]["data"]["text"], " 首\n");
+        for bad in [
+            frame("other", json!({})),
+            frame("progress", json!({"phase":"tool","activity":"other"})),
+            frame("reply_delta", json!({"seq":0,"text":"好","extra":0})),
+            frame("reply_delta", json!({"seq":0,"text":""})),
+            frame("reply_delta", json!({"seq":0,"text":"好".repeat(201)})),
+            frame("reply_delta", json!({"seq":-1,"text":"好"})),
+            frame("round_state", json!({"seq":"1","state":"answer"})),
+            frame("round_state", json!({"seq":1,"state":"other"})),
+        ] {
+            assert!(stream_frames(bad.as_bytes(), &[], &mut |_| Ok(())).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn csv_workflow_keeps_large_requests_and_responses() -> Result<(), Box<dyn std::error::Error>> {
         use std::{io::Write, net::TcpListener, thread};

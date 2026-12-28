@@ -59,6 +59,12 @@ class IntakeLabels(ToolInput):
     names: Annotated[list[LabelName], Field(min_length=1, max_length=100)]
 
 
+class EditConfirmation(ToolInput):
+    kind: Literal['experiment_edit_confirm']
+    offer_id: Uuid
+    revision: Revision
+
+
 class ExperimentCancel(ToolInput):
     kind: Literal['experiment_cancel']
     revision: Revision | None = None
@@ -276,7 +282,14 @@ class SplitAction(ToolInput):
 class CenterAction(ToolInput):
     kind: Literal['center_action']
     action: Literal['verify', 'train']
-    preview_id: Uuid | None = None
+    preview_id: Uuid
+    replay_id: Uuid | None = None
+
+    @model_validator(mode='after')
+    def bind_replay(self):
+        if (self.action == 'train') != bool(self.replay_id):
+            raise ValueError('请从本次中心核验结果建立训练草稿。')
+        return self
 
 
 class CsvImportUpdateAction(ToolInput):
@@ -349,7 +362,7 @@ class DataProfileRunAction(DataProfileQuery):
 UiAction = Annotated[
     BandTrialSelect | BandTrialApply | BandValidationStart |
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
-    TaskConfirmation | ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
+    TaskConfirmation | EditConfirmation | ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AttachAnnotations | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
@@ -367,6 +380,7 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'experiment_edit_confirm': '确认卡片中的方案操作',
     'inference_from_files': '用所选文件建推理方案', 'inference_from_holdout': '用模型的空间留出区域建推理方案',
     'workspace_image_roles': '更新训练、测试与仅推理图片', 'inference_from_reserve': '用本模型的仅推理图片建方案',
     'workspace_repreview': '重新预览工作台分组', 'workspace_split_apply': '确认应用工作台预览', 'workspace_split_discard': '放弃工作台预览',
@@ -380,13 +394,17 @@ LABELS = {
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
-    'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布与类间差异',
-    'csv_import_confirm': '确认导入 CSV', 'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
+    'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布',
+    'csv_import_confirm': '确认导入 CSV', 'inference_from_csv': '用已归档模型预测此表',
 }
 
 
 def label(action):
     kind = action['kind']
+    if kind == 'csv_start_training':
+        if action.get('revision') is not None:
+            return '更换测试表 · ' + action['test_table_id'][:8]
+        return '新建训练方案 · ' + action['table_id'][:8]
     if kind == 'task_stop_confirm':
         return '确认停止后台任务'
     if kind == 'task_reconcile_confirm':
@@ -479,7 +497,7 @@ def run_data_profile(machine, content, action):
             answer = '数据体检已完成，请查看分布、质量与差异分析。'
             event, payload = 'done', {'content':answer, 'step_count':1}
         else:
-            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布与类间差异」。'
+            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布」。'
             event, payload = 'clarify', {'question':answer, 'step_count':0}
         machine.store.save_answer(row['id'], answer)
         machine.store.round_status(row['id'], 'done')
@@ -495,6 +513,15 @@ def dispatch(machine, action):
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
+    if kind == 'experiment_edit_confirm':
+        from .experiment_authorization import reviewed_edit, EditDenied
+        from .router import _answer
+        from .workflow import generate
+        try:
+            proposal = reviewed_edit(machine, action)
+        except EditDenied as error:
+            return _answer(machine, label(action), error.payload.detail)
+        return generate(machine, content=label(action), proposal=proposal)
     if kind in ('task_stop_confirm', 'task_reconcile_confirm'):
         from .task_control import confirm
         return confirm(machine, label(action), action)
@@ -510,6 +537,16 @@ def dispatch(machine, action):
     if (inference_entry or kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'}) and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
+    if kind == 'center_action' and getattr(machine.tools, 'work', False):
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作中心取谱。')
+    if kind in ('pairing_action', 'center_action') and action['action'] == 'train':
+        from .workflow import generate
+        from .experiment_authorization import PAIRED
+        if not action.get('preview_id'):
+            from .router import _answer
+            return _answer(machine, content, '请从已核对的配对预览卡建立训练草稿。')
+        args = {key: action[key] for key in ('preview_id', 'replay_id') if action.get(key)}
+        return generate(machine, content=content, edit_action=(PAIRED, args))
     if kind in annotation_actions.KINDS:
         from .annotation_dialogue import generate
         return generate(machine, content, ui_action=action)

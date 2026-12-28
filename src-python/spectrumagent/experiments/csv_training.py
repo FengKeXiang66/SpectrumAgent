@@ -103,6 +103,17 @@ def _checked(store, table_id):
     return data, wavelengths(data.metadata.axis)
 
 
+def row_counts(rows):
+    counts = dict(source_count=len(set(rows.source_ids)))
+    if confirmed_samples(rows):
+        counts['distinct_sample_ids'] = len(set(rows.sample_ids))
+    if all(rows.batch_ids):
+        counts['batch_count'] = len(set(rows.batch_ids))
+    if all(rows.region_ids):
+        counts['region_count'] = len(set(zip(rows.source_ids, rows.region_ids)))
+    return counts
+
+
 def _group_kind(rows):
     if confirmed_samples(rows):
         return 'confirmed_sample'
@@ -169,6 +180,17 @@ def _freeze(dialogue, document, axis, splits, manifest):
     document['axis'] = dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm')
     document['wavelengths_nm'] = axis.tolist()
     document['csv_selection']['split_counts'] = {role: len(values[1]) for role, values in splits.items()}
+    selection = document['csv_selection']
+    selection['split_group_counts'] = {role: len(set(groups.tolist()))
+                                       for role, (_, _, groups) in splits.items() if groups is not None}
+    if manifest.get('test_table_id'):
+        selection['split_method'] = 'external_table'
+    elif 'test' in splits:
+        selection['split_method'] = ('specified_groups' if manifest.get('test_numbers') else
+                                     'class_tail' if manifest.get('test_tail_per_class') else
+                                     'stratified' if document['classes'] else 'random')
+    else:
+        selection['split_method'] = 'train_only'
     with connect_database(dialogue.database) as db:
         project = projects.current(db)
     write_json(root/'manifest.json', {**manifest, 'project_id': project, 'wavelengths_nm': axis.tolist(),
@@ -181,7 +203,7 @@ def _freeze(dialogue, document, axis, splits, manifest):
         projects.require_project(db, project)
         if projects.current(db) != project:
             raise projects.denied()
-        csv_snapshot(db, root.name, manifest, fingerprints)
+        csv_snapshot(db, root.name, manifest, fingerprints, selection)
     return sources
 
 
@@ -416,6 +438,8 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
     selection.pop('holdout_study_overlap', None)
     selection['test_partition_sha256'] = partition
     selection['test_table_id'] = test_table_id
+    if not test_table_id:
+        selection.pop('test_table_name', None)
     if test_table_id:
         selection.pop('test_mask_hex', None)
     from . import csv_usage
@@ -465,7 +489,7 @@ def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     return test.X, _encode(test, classes), test_groups
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None):
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
@@ -503,13 +527,23 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
     elif test_table_id:
         test, test_axis = _checked(store, test_table_id)
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
+        selection['test_table_name'] = safe_name(test.record['name'])
         manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
         from .split_detail import table_split
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
     if comparison:
+        from .schema import grid_hint
+        if any(op in ('sg1', 'sg2') for op in comparison.preprocessing) and grid_hint(axis):
+            # Keep the original table and native snapshot. All candidates use
+            # the same physical grid, without learning from either partition.
+            step = float((axis[-1] - axis[0]) / (len(axis) - 1))
+            sources = apply_resample(dialogue, document, sources, float(axis[0]), float(axis[-1]), step)
         dialogue._fill_sg_delta(document, dict(document=document, sources=sources))
+    if new_owner:
+        # Resolve a fresh destination only after the table and split pass validation.
+        owner, previous = new_owner(), None
     _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
     return (previous or {}).get('revision', 0) + 1
 
@@ -586,7 +620,7 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
 
 
 def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
-              test_tail_per_class=None, expected_source=None):
+              test_tail_per_class=None, expected_source=None, verify=None, request_id=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
@@ -622,6 +656,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     if test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
+        selection['test_table_name'] = safe_name(test.record['name'])
         splits = dict(train=(X, y, groups), test=(_replay_spectra(test_X, operations), test_y, test_groups))
         manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
@@ -635,7 +670,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
     document.pop('resume_pending_revision', None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
-    invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'])
+    invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'],
+                        verify=verify, request_id=request_id)
     return dict(revision=record['revision'] + 1,
                 training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
                 study_preview_invalidated=invalidated)

@@ -210,20 +210,22 @@ def test_interrupt_before_grid_parameters_are_complete(training):
 
 
 @pytest.mark.parametrize('answer', [FAKE, '拟修改训练草稿。请回复“确认”。'])
-def test_text_recovery_saves_only_the_structured_call_once(training, answer):
+def test_edit_phrase_goes_to_model_and_only_structured_call_saves_once(training, answer):
     app, owner, base = training
     before = base._read(owner)
     first = '加 SG 平滑，窗口 5 阶数 2，然后 SNV。'
     run(app, owner, first, ScriptedModel(say('请指定等距网格。')))
-    model = ScriptedModel(say(answer), tool(edits.UPDATE, combined(before['revision'])))
-    events = run(app, owner, RANGE, model)
-    assert len(model.requests) == 3 and not reviews(app, owner), events
-    messages, offered = model.requests[-1]
+    initial = ScriptedModel(say(answer))
+    discussion = run(app, owner, RANGE, initial)
+    assert len(initial.requests) == 1 and not steps(discussion)
+    assert base._read(owner) == before and not reviews(app, owner)
+    model = ScriptedModel(tool(edits.UPDATE, combined(before['revision'])))
+    events = run(app, owner, CONFIRM, model)
+    assert len(model.requests) == 2 and not reviews(app, owner), events
+    messages, offered = model.requests[0]
     assert {edits.UPDATE, 'experiments.draft_get'} <= {t['function']['name'] for t in offered}
-    assert [m['content'] for m in messages if m['role'] == 'user'][-2:] == [first, RANGE]
-    assert answer not in str(messages) and answer not in str(events)
+    assert [m['content'] for m in messages if m['role'] == 'user'][-3:] == [first, RANGE, CONFIRM]
     assert steps(events).count(edits.UPDATE) == 1 and 'experiments.draft_presentation' in steps(events)
-    assert CONFIRM not in str(events)
     after = base._read(owner)
     assert after['revision'] == before['revision'] + 1
     assert after['document']['wavelengths_nm'] == list(range(1000, 1601, 5))
@@ -238,7 +240,10 @@ def test_read_then_text_recovery_keeps_original_revision_and_saves_once(training
     model = ScriptedModel(tool('experiments.draft_get', {}), say(FAKE),
                           tool(edits.UPDATE, combined(before['revision'])))
     events = run(app, owner, '先查看草稿，再加 SG 平滑 5/2 和 SNV，' + RANGE, model)
-    assert steps(events)[:2] == ['experiments.draft_get', edits.UPDATE] and len(model.requests) == 4, events
+    assert steps(events) == ['experiments.draft_get'] and len(model.requests) == 2
+    assert base._read(owner) == before
+    events = run(app, owner, CONFIRM, model)
+    assert steps(events).count(edits.UPDATE) == 1 and len(model.requests) == 4, events
     assert not reviews(app, owner) and 'experiments.draft_presentation' in steps(events)
     assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
     assert base._read(owner)['revision'] == before['revision'] + 1
@@ -251,7 +256,8 @@ def test_recovered_edit_cannot_override_a_newer_revision(training):
     def concurrent(messages):
         base.update(owner, DraftUpdate(expected_revision=revision, name='手动编辑后的方案'))
         return tool(edits.UPDATE, combined(revision))
-    events = run(app, owner, RANGE, ScriptedModel(say(FAKE), concurrent))
+    run(app, owner, RANGE, ScriptedModel(say(FAKE)))
+    events = run(app, owner, CONFIRM, ScriptedModel(concurrent))
     current = base._read(owner)
     assert current['revision'] == revision + 1 and current['document']['name'] == '手动编辑后的方案'
     assert not steps(events) and not reviews(app, owner)
@@ -273,9 +279,11 @@ def test_recovery_never_authorizes_unrelated_or_invalid_calls(training, mode):
     retry = {'text': say(FAKE), 'wrong_tool': cancel}.get(mode, update)
     model = ScriptedModel(say(FAKE), retry)
     events = run(app, owner, RANGE, model)
-    assert len(model.requests) == 2 and not reviews(app, owner), events
-    assert events[-1][0] == 'clarify' and CONFIRM not in str(events) and not steps(events), events
-    assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
+    assert len(model.requests) == 1 and not reviews(app, owner) and not steps(events)
+    assert base._read(owner) == before
+    followup = run(app, owner, CONFIRM, model)
+    assert not set(steps(followup)) & {edits.UPDATE, 'experiments.draft_cancel'}
+    assert not base.tasks.latest(owner)
     assert base._read(owner) == before
 
 
@@ -376,7 +384,6 @@ def test_only_the_model_projection_removes_legacy_invitations():
     projected = list(edits.history_for_model(original))
     assert projected[0] == original[0] and CONFIRM not in projected[1]['content']
     assert original[1]['content'] == FAKE
-    assert edits.confirmation('确认') is None
 
 
 def test_csv_crop_widen_grid_and_undo_restore_verified_spectra(training):
@@ -439,7 +446,10 @@ def test_wire_schema_and_legacy_input_share_one_edit_list(training):
     assert steps(events).count(edits.UPDATE) == 1
     messages, tools = model.requests[0]
     schema = next(t['function']['parameters'] for t in tools if t['function']['name'] == edits.UPDATE)
-    assert schema['required'] == ['expected_revision']
+    assert not schema.get('required') and 'expected_revision' in schema['properties']
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        DraftUpdate(preprocessing=['snv'])
     properties = schema['properties']
     assert {'preprocessing', 'preprocessing_edits', 'replace_preprocessing', 'undo'} <= properties.keys()
     assert not {'preprocessing_edit', 'test_numbers', 'inference_numbers', 'train', 'test'} & properties.keys()

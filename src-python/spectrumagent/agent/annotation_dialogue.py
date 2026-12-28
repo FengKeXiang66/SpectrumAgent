@@ -757,13 +757,13 @@ def route(machine, content, *, online=False):
         bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id),online=online)
         if bound:
             return generate(machine,text,bound)
-        if text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:
+        if not online and text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:
             current = machine.tools.service.annotation_dialogue.get(machine.session_id)
             pending = current.current() if current else None
             if pending and pending.kind in ('labels','mapping'):
                 return generate(machine,text,('取消当前方案',pending.ref))
     decision = DECISION.fullmatch(text)
-    if decision:
+    if decision and (not online or decision[2]):
         with LOCK:
             command,ref = decision.groups()
             state = machine.tools.service.annotation_dialogue.get(machine.session_id)

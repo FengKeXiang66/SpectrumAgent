@@ -23,7 +23,7 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract,
+export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
   message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
   mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
   children?:React.ReactNode;
@@ -34,6 +34,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   records?: DatasetReference[];
   projectName?: string; projectId?: string;
   onExtract?():void;
+  onSelectTraining?():void;
   send: SendAction; edit(text: string): void;
 }) {
   const [error, setError] = useState('');
@@ -214,6 +215,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined}
           disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
         {trainFirst && train}
+        {remaining>0&&card.ready_count>0&&onSelectTraining&&<button type="button" disabled={!canAct}
+          onClick={onSelectTraining}>从已保存图片中选择训练数据</button>}
         {createFirst && folderLabels}
         {createFirst && labelsButton}
         {annotate && !createFirst && preview}
@@ -233,7 +236,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
             {(!annotate || createFirst) && preview}
             {(createFirst && folderLabels || !annotate && !manualFirst) && manual}
             {!trainFirst && train}
-            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
+            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={()=>onExtract()}>打开采样卡</button>}
             {card.ready_count > 0 && <button type="button" disabled={!canAct}
               onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
             {!hideMapping && !card.annotation_retry &&

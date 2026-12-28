@@ -394,7 +394,9 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 1
     reply, _ = send(f'配置预处理与训练 {intake}')
-    assert '有效前景类别 1 个' in reply['content'] and '标注未就绪 2 张' in reply['content']
+    assert '有效前景类别 1 个' in reply['content']
+    assert '需排除 2 张（标注未就绪 2 张）' in reply['content']
+    assert '未自动缩小范围' in reply['content']
     assert not (application.state.agent_tools.experiment_dialogue._read(sid) or {}).get('document')
     assert card['missing_count'] == 2
     assert sorted(r['workflow_status'] for r in application.state.dataset_registry.catalog()['datasets']) == ['need_annotation', 'need_annotation', 'need_preprocess']

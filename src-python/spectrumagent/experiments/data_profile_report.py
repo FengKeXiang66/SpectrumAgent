@@ -16,9 +16,9 @@ METRIC_LABELS = (
 )
 
 PLOT_LABELS = {
-    'mean_curves.png': '各类均值光谱与总体标准差（原始输入）',
+    'mean_curves.png': '均值光谱与总体标准差（原始输入）',
     'band_separability.png': '逐波段可分性（ANOVA F，原始输入）',
-    'processed_mean_curves.png': '各类均值光谱与总体标准差（预处理后）',
+    'processed_mean_curves.png': '均值光谱与总体标准差（预处理后）',
     'processed_band_separability.png': '逐波段／分量可分性（ANOVA F，预处理后）',
 }
 
@@ -274,7 +274,10 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
         '</div>',
         f'<p>{escape(sg_text)}</p>',
     ]
-    if summary.get('sampled'):
+    if summary.get('target_distribution'):
+        if summary.get('sampled'):
+            parts.append(f'<p class="notice">整体光谱曲线抽样 {int(summary["cap_per_class"]):,} 条。</p>')
+    elif summary.get('sampled'):
         parts.append(
             f'<p class="notice">距离、曲线与 ANOVA F 值按类无放回抽样，每类最多 '
             f'{summary.get("cap_per_class", 0):,} 条，随机种子 {summary.get("seed", 42)}。</p>'

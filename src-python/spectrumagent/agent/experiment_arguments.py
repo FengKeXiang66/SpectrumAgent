@@ -31,6 +31,24 @@ def validate_result_topic(topic, experiment_id):
         raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT)
 
 
+def bind_revision(context, call):
+    """Supply an omitted lock from the same snapshot used to build this offer."""
+    raw = call.arguments_json
+    if call.name == 'experiments.draft_update' and context.initial_training:
+        record = context.initial_training['record']
+    elif call.name == 'experiments.inference_update':
+        record = context.projected or context.infer or {}
+    else:
+        return raw
+    try:
+        args = json.loads(raw)
+    except ValueError:
+        return raw  # Report malformed input through the strict registry adapter.
+    if not isinstance(args, dict) or 'expected_revision' in args:
+        return raw
+    return dict(args, expected_revision=record.get('revision', 0))
+
+
 def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.explain_result':
         validate_result_topic(arguments.get('topic'), arguments.get('experiment_id'))

@@ -37,7 +37,7 @@ function workbench({failSave=false}={}){
   const factory=new Function('React','failSave',`
     let hasSaved=false,busy=false,exportStale=true,path='',readOnly=false;
     let intent=null;
-    const busyRef={current:false},setIntent=v=>{intent=v},setReviewEpoch=()=>{};
+    const loadTicket={current:1},setResume=()=>{},busyRef={current:false},setIntent=v=>{intent=v},setReviewEpoch=()=>{};
     const awaitingReview=false,canAutoFinalize=false,draft=null,selectingBand=false,onSaved=undefined;
     const canNavigate=()=>false; // This fixture contains a single image.
     const events=[],errors=[],id='cube',hasLabels=true,ready=true,note='',exportFormat='npz';

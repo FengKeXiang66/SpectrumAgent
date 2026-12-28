@@ -176,7 +176,7 @@ export default function TrainingSelection({session,onClose}:{session:AssistantSe
   }
   return <dialog ref={dialog} className="training-selection" aria-label="选择训练数据" onCancel={onClose}>
     <h3>选择训练数据</h3>
-    <p>展开分组可逐张选择。只用已保存的标注，不改动原图和标注。</p>
+    <p>展开分组可逐张选择。直接用已保存区域建立方案，无需导出表格。核对方案后再开始训练。</p>
     {error?<p role="alert">{error}</p>:!images?<p role="status">正在核对标注…</p>:<>
       {excluded.length>0&&<details><summary>项目共 {records.length} 张 · 可用 {images.length} 张 · 查看排除的 {excluded.length} 张</summary>
         <div className="training-groups">{excluded.map(row=><p key={row.id}>{row.directory} / {row.name} · {row.reason}</p>)}</div>

@@ -15,6 +15,7 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         radius: Option<u8>,
     },
+    ExperimentEditConfirm { offer_id: String, revision: u64 },
     TaskStopConfirm { offer_id: String },
     TaskReconcileConfirm { offer_id: String },
     AnnotationTask { operation: AnnotationTaskOperation, control_ref: String },
@@ -170,8 +171,9 @@ pub enum UiAction {
     },
     CenterAction {
         action: CenterOperation,
+        preview_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        preview_id: Option<String>,
+        replay_id: Option<String>,
     },
     CsvImportUpdate {
         source_ref: String,
@@ -557,6 +559,10 @@ impl UiAction {
                 boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false))
                     && trim == radius.is_some() && radius.unwrap_or_default() <= 10)
             }
+            Self::ExperimentEditConfirm { offer_id, revision } => {
+                canonical_id(offer_id)?;
+                rev(*revision)
+            }
             Self::TaskStopConfirm { offer_id } | Self::TaskReconcileConfirm { offer_id } => canonical_id(offer_id),
             Self::AnnotationTask { control_ref, .. } => boundary(lower_hex(control_ref, 32)),
             Self::AnnotationRound { card_ref, code, .. } => boundary(lower_hex(card_ref, 32)
@@ -596,7 +602,12 @@ impl UiAction {
                 optional_id(review_token.as_deref())
             }
             Self::WavelengthAdopt { revision } => rev(*revision),
-            Self::PairingAction { preview_id, .. } | Self::CenterAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::PairingAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::CenterAction { action, preview_id, replay_id } => {
+                canonical_id(preview_id)?;
+                boundary(matches!(action, CenterOperation::Train) == replay_id.is_some())?;
+                optional_id(replay_id.as_deref())
+            }
             Self::ExperimentExplain { experiment_id } | Self::StudyFromArchive { experiment_id } => canonical_id(experiment_id),
             Self::StudyAutoStart { revision, folds } => {
                 rev(*revision)?;

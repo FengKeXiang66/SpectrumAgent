@@ -70,7 +70,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
         {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
       </>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>关闭方案</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>关闭推理方案</button>
     </>}
     details={<details className="draft-details">
       <summary>原始参数、校验值与科学声明 · 修订 {card.revision}</summary>

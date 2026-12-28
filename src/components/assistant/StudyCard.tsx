@@ -114,7 +114,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
   },[sessionId,id,enabled,revision,onStatus]);
   const resume=canResume&&state&&!['queued','running'].includes(state.status)&&<>
     <p>原训练方案已停用。恢复原方案或采用有效候选后，请核对输入与划分，再单独确认训练。</p>
-    <button disabled={!enabled} onClick={()=>send({kind:'experiment_resume',revision:revisionToResume})}>恢复原训练方案</button>
+    <button disabled={!enabled} onClick={()=>send({kind:'experiment_resume',revision:revisionToResume})}>恢复编辑原训练方案</button>
   </>;
   if(result?.task_type==='regression')return <section className="experiment-task-card">
     {resume}
@@ -142,7 +142,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
         if(!receipt.cancel_requested&&['running','queued'].includes(receipt.status))throw Error();
         setRevision(v=>v+1);
       }catch{setStopping(false);setError('停止回执尚未核实，请重新读取。');}
-    }}>{stopping?'正在请求停止…':'停止寻优'}</button>)}
+    }}>{stopping?'正在请求停止…':'请求停止寻优'}</button>)}
     {(state?.error||error)&&<p role="alert">{state?.error||error}</p>}
     {state?.status==='failed'&&!canResume&&<p>核对训练输入和候选范围后，可在原训练方案中重新配置寻优。</p>}
     {error&&<button disabled={!enabled} onClick={()=>setRevision(v=>v+1)}>重新读取</button>}

@@ -1,6 +1,7 @@
 import { ShellPanels } from '../shell/AppShell';
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useSampling} from '../components/assistant/SamplingCard';
+import {reviewLinks,type ReviewKind} from '../components/assistant/ProjectWelcome';
 import AssistantBar from '../components/assistant/AssistantBar';
 import type { AssistantSession } from '../components/assistant/useSession';
 import { displayName as datasetDisplayName } from '../components/datasets/types';
@@ -36,9 +37,9 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
   const tasks = taskStatuses.owner === sessionId ? taskStatuses.tasks : undefined;
   const sampling=useSampling(session);
-  function openSampling(){
+  function openSampling(mode:'open'|'resume'|'new'='open'){
     openTab('guide');
-    void sampling.act({kind:'sampling_open'});
+    void sampling.act(mode==='new'?{kind:'sampling_open'}:mode);
   }
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
     if(owner!==sessionId||!session.isCurrentEpoch(session.selectionEpoch))return;
@@ -79,6 +80,23 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
     setViewer({owner:sessionId,project:session.projectId,target});
     openTab('viewer');
   }
+  const [locate,setLocate]=useState<{kind:ReviewKind;epoch:number;before?:number|null}>();
+  useEffect(()=>{
+    if(!locate||tab!=='guide')return;
+    if(!session.isCurrentEpoch(locate.epoch)||!reviewLinks(session).includes(locate.kind)){
+      setLocate(undefined);
+      return;
+    }
+    const card=composerRef.current?.closest('.assistant-bar')?.querySelector<HTMLElement>('[data-current="'+locate.kind+'"]');
+    if(card){
+      card.focus({preventScroll:true});
+      card.scrollIntoView({block:'start'});
+      setLocate(undefined);
+    }else if(session.historyBefore!=null&&locate.before!==session.historyBefore&&!session.loading){
+      setLocate({...locate,before:session.historyBefore});
+      void session.loadOlder();
+    }
+  },[locate,tab,session.historyBefore,session.loading,state.entries,session.selectionEpoch]);
   function navigateGuide(target:import('../components/assistant/workflow-guide').Destination){
     const intake=session.active?.current_intake;
     if(target==='data')return onData();
@@ -96,14 +114,16 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
       if(target==='manual')return void session.openAnnotation(session.records.filter(row=>!('available' in row)||row.available).map(r=>r.id));
       return session.openAnnotationOverview?.(true);
     }
+    if(target==='training'||target==='inference'||target==='study'){
+      setLocate({kind:target,epoch:session.selectionEpoch});
+      return;
+    }
     const field=composerRef.current;
     requestAnimationFrame(()=>{
       if(!field||field!==composerRef.current||!session.isCurrentEpoch(session.selectionEpoch))return;
       const selector=target==='task'?'.auto-job-card':'[data-current="'+target+'"]';
       const node=field.closest('.assistant-bar')?.querySelector(selector);
       if(node)node.scrollIntoView({block:'center'});
-      else if(target==='training'&&session.active?.workflow_state?.training_draft)
-        void session.sendAction({kind:'experiment_resume',revision:session.active.workflow_state.training_draft.revision});
       else void session.refreshSession();
     });
   }
@@ -133,7 +153,10 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
     <div className="assistant-s01-mid">
       {tab!=='guide' && <header className="studio-subhead"><button onClick={()=>openTab('guide')}>← 返回对话</button>{tabs[tab]}</header>}
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
-        <AssistantBar session={session} onData={onData} onTables={()=>openTab('tables')} onResult={onResult} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
+        {locate&&locate.epoch===session.selectionEpoch&&<div role="status">
+          {session.historyBefore!=null?'正在查找本对话的方案…':'没有找到匹配当前修订的卡片，请在操作指引中核对方案状态。'}
+          <button onClick={()=>setLocate(undefined)}>关闭</button></div>}
+        <AssistantBar session={session} onReview={navigateGuide} onData={onData} onTables={()=>openTab('tables')} onResult={onResult} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
           sampling={sampling} onOpenExtraction={openSampling}/>
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">
@@ -144,7 +167,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
           <RegressionPlanCard key={sessionId+':'+session.selectionEpoch} session={session} onClose={()=>openTab('guide')}/>)}
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
           session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
-          onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
+          samplingStatus={sampling.status} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(historySession?<ExperimentHistory key={historySession} sessionId={historySession} enabled={enabled}
           bandsDisabled={!session.canSend||!!state.pending}
           onAction={sendFromTab}

@@ -19,7 +19,7 @@ def workspace_roi(book, snapshot, cube, evidence, roi, sha):
                 coverage='complete' if annotation.kind == 'annotation' else 'partial')
 
 
-def csv_snapshot(db, snapshot, manifest, fingerprints):
+def csv_snapshot(db, snapshot, manifest, fingerprints, selection):
     book = Sources(db)
     for side, entry in fingerprints.items():
         parent = manifest.get('test_source', manifest) if side == 'test' else manifest
@@ -27,8 +27,36 @@ def csv_snapshot(db, snapshot, manifest, fingerprints):
         metadata = book.identity(table).evidence
         matched = (metadata.get('sha256') == parent['data_csv_sha256'] and
                    metadata.get('metadata_sha256') == parent['metadata_sha256'])
-        book.record(ref('csv_snapshot', snapshot, side), dict(sha256=entry['sha256']),
+        book.record(ref('csv_snapshot', snapshot, side), dict(
+                        sha256=entry['sha256'], split_method=selection['split_method'],
+                        groups=selection['split_group_counts'].get(side)),
                     [Use('source_table', table)] if matched else [], coverage='complete' if matched else 'partial')
+
+
+def csv_partition(book, uses, test_usage):
+    """Use only this run's verified snapshot edges. Old snapshots may lack split statistics."""
+    facts = {}
+    for use in uses:
+        if use.source.kind != 'csv_snapshot' or use.role not in ('train', test_usage):
+            continue
+        side = 'train' if use.role == 'train' else 'test'
+        evidence = book.identity(use.source).evidence
+        if evidence.get('groups') is not None:
+            facts[side + '_groups'] = evidence['groups']
+        if evidence.get('split_method'):
+            facts['split_method'] = evidence['split_method']
+        for parent in book.upstream(use.source).items:
+            if parent.source.kind == 'csv_table':
+                facts[use.role + '_source_table_id'] = parent.source.object_id
+    train, test = facts.get('train_source_table_id'), facts.get(test_usage + '_source_table_id')
+    if test_usage == 'none':
+        facts['evaluation_scope'] = '仅训练拟合'
+    elif train and test:
+        facts['external_test'] = train != test
+        facts['evaluation_scope'] = '另一张表测试' if train != test else '同表留出测试'
+    else:
+        facts['evaluation_scope'] = '测试表来源无法核实'
+    return facts
 
 
 def inputs(paths, spec, manifest, role, member_data=()):
@@ -165,6 +193,9 @@ def training(database, identifier, config, members, claim):
             uses.insert(0, Use('reviewed_plan', plan))
         book.record(ref('experiment', identifier), dict(operators_sha256=internal, test_usage=document['test_usage']),
                     selection + uses, coverage='complete' if complete and known else 'partial')
+
+        if getattr(config.train, 'csv_group_kind', None):
+            return csv_partition(book, uses, config.test_usage)
 
 
 def published(db, result):

@@ -1,5 +1,6 @@
 """Display journal and finite request leases, separate from execution ledgers."""
 import json
+import sqlite3
 from threading import RLock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from .llm import sensitive, sensitive_input, sensitive_error
 MAX_EVENT_BYTES = 256 * 1024
 PAGE_BYTES = 1024 * 1024
 EVENTS = {'step','plan','human_check','workspace','clarify','done','error','progress'}
+EPHEMERAL_EVENTS = {'reply_delta', 'round_state'}
 
 
 class SessionHistory:
@@ -59,9 +61,17 @@ class SessionHistory:
                    (sid,seq,request,kind,text,_now(),origin,source_key))
 
     def append(self, sid, kind, payload, request, source_key):
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            self._append(db,sid,kind,payload,request,source_key=source_key)
+        # A concurrent reader can block COMMIT. Release the failed transaction
+        # before retrying only the keyed journal entry, never the tool call.
+        for attempt in range(2):
+            try:
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._append(db,sid,kind,payload,request,source_key=source_key)
+                return
+            except sqlite3.OperationalError as error:
+                if attempt or not source_key or getattr(error, 'sqlite_errorcode', None) != sqlite3.SQLITE_BUSY:
+                    raise
 
     def startup(self):
         """Old running requests are unknown, not rolled back or re-executed."""
@@ -265,7 +275,8 @@ class SessionHistory:
                     db.execute('BEGIN')
                     if receipt := training_receipt(db, sid, request, self.service):
                         return iter(receipt)
-                    if old['input_kind'] == 'content' and (receipt := interrupted_receipt(db,sid,request,self.service)):
+                    # UI edits commit the same scoped draft checkpoint as model edits.
+                    if receipt := interrupted_receipt(db, sid, request, self.service):
                         return iter([receipt])
             recovered = self.project_receipts(sid, request)
             if recovered:
@@ -351,11 +362,12 @@ class SessionHistory:
                                   'step_count':len(rows), 'request_status':'finished', 'reply_status':'replied'}))
         return events
 
-    def execute(self, sid, body, make_machine, request_id=None):
+    def execute(self, sid, body, make_machine, request_id=None, *, reply_stream=False):
         with self.lock:
             request,old=self.start(sid,body,request_id)
             if old:return self.replay(sid,request,old)
             control = RequestControl(request)
+            control.reply_stream = reply_stream
             self.controls[sid, request] = control
         try:
             # start() hashes the unmodified input for conflict detection. A
@@ -405,7 +417,15 @@ class SessionHistory:
             answered = False
             try:
                 control.check()
-                for index,(event,payload) in enumerate(events):
+                index = -1
+                for event,payload in events:
+                    if event in EPHEMERAL_EVENTS:
+                        # Only ReplyPreview emits text. A fragment alone is not
+                        # a record. Keep progress in the legacy numbering.
+                        if reply_stream:
+                            yield event, payload
+                        continue
+                    index += 1
                     if event not in EVENTS:raise _failure('SESSION_EVENT_INVALID','未知显示事件')
                     if sensitive(payload):
                         event, payload = sensitive_error()

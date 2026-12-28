@@ -2,7 +2,7 @@ import { manualRequest } from './chat-annotation';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
 import { extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
@@ -32,6 +32,7 @@ import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
 import SpatialSplitCard from './SpatialSplitCard';
+import {DraftChanges} from './DraftReview';
 import StudyPreview from './StudyPreview';
 import BandValidationCard from './BandValidationCard';
 import BandTrialCard, { BandEligibilityChoices } from './BandTrialCard';
@@ -46,7 +47,7 @@ import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
 import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
-import ProjectWelcome from './ProjectWelcome';
+import ProjectWelcome,{type ReviewKind} from './ProjectWelcome';
 import SidebarIcon from './SidebarIcon';
 import { annotationPreview, guideCards, isManualIntakeReply, unsavedWorkspacePrompt, type GuideTaskUpdate } from './workflow-guide';
 import PreprocessingEditorCard from './PreprocessingEditorCard';
@@ -89,6 +90,18 @@ function Chips({items,remove}:{items:Attachment[];remove?:(item:Attachment)=>voi
     </span>)}</div>;
 }
 
+function stepLabel(tool:string,summary:Scalars) {
+  const labels:Record<string,string>={
+    'experiments.tables_list':'查询项目光谱表','experiments.csv_training_prepare':'建立训练方案',
+    'experiments.draft_get':'读取训练方案','experiments.draft_update':'保存训练参数',
+    'experiments.draft_presentation':'核对训练方案','experiments.csv_training_created':'另建方案回执',
+    'experiments.inspect':'预检训练方案','workspace.annotation_check':'标注与建稿条件',
+    'tools.enable_kit':'展开工具目录',
+  };
+  const rev=summary.draft_revision??summary.revision;
+  return (labels[tool]??'执行记录')+(typeof rev==='number'?' · 修订 '+rev:'');
+}
+
 function UserText({value}:{value:string}){
   const {text,attachments}=extractDisplayAttachments(value);
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
@@ -116,28 +129,26 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
   const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
   const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
-  const heading = card.draft_changed ? '训练方案 · 已保存\n' : '当前训练方案\n';
-  const planStart = details.indexOf(heading);
-  const plan = planStart >= 0 ? details.slice(planStart + heading.length) : details;
-  const fullPlan = active ? plan : plan.split(/\n\n请核对以上方案/)[0];
-  return <section className="draft-review" aria-label="当前实验方案">
-    {card.task_type==='regression'&&<strong>连续目标回归 · R² / RMSE / MAE / RPD / Bias</strong>}
+  const plan=typeof card.draft_plan==='string'?card.draft_plan:undefined;
+  const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
+  return <section className="draft-review" aria-label="训练方案">
+    <strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
+      {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>
     {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
       <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
       <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
     </section>}
-    {typeof card.draft_todo==='string'&&<p className="draft-todo">{active
-      ? note??card.draft_todo : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
-    {changes.length>0&&<section className="draft-changes" aria-label="本次修改"><strong>本次修改</strong>
-      <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
-    </section>}
+    <p className="draft-todo">{active
+      ? canConfirm||card.draft_ready===true?note??todo:todo
+      : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>
+    <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
     {summary&&<p className="draft-summary">{summary}</p>}
     {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
       <ChangeTable key={revision} disabled={!canAct} training exclude={[card.csv_table_id,card.csv_test_table_id]}
         onSelect={test_table_id=>send({kind:'csv_start_training',revision,table_id:String(card.csv_table_id),test_table_id})}/>}
     {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
-    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
+    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note&&!details.includes(note)).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
     {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
     <div className="work-actions">
@@ -147,42 +158,43 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
       {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
       {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
         onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
-        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布与类间差异'}</button>}
+        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
       {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
         onClick={()=>send({kind:'study_auto_start',revision,folds})}>
         <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
     </div>
     {active&&<div className="work-actions">
       <button disabled={!useDraft} onClick={onPreprocess}>编辑预处理参数</button>
-      <button disabled={!useDraft} onClick={onEdit}>手动改参</button>
+      <button disabled={!useDraft} onClick={onEdit}>在对话中改参</button>
       {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
         onClick={onSelectTraining}>另选图片建新方案</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭方案</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭训练方案</button>
       {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!useDraft} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
         开始训练</button>}
     </div>}
     {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
       <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
-    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
+    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details"><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
     </details>}
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>
     </details>}
-    <details className="draft-details"><summary>当前参数 · 修订 {String(revision)}</summary>
-      <p>{changes.length ? fullPlan.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : fullPlan}</p>
-    </details>
+    {plan&&!details.includes(plan)&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
+      <pre>{plan}</pre>
+    </details>}
+    {details&&<RichMessage text={details}/>}
   </section>;
 }
 
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
 const ChatCanvas=lazy(()=>import('./AutoChatResults'));
-type AssistantBarProps={session:AssistantSession;onData():void;onTables():void;onResult(result:import('../project-results/api').ResultRef|null):void;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
+type AssistantBarProps={onReview(kind:ReviewKind):void;session:AssistantSession;onData():void;onTables():void;onResult(result:import('../project-results/api').ResultRef|null):void;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
   sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
+export default function AssistantBar({session,onReview,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -238,7 +250,13 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   },[input,replaceAttachments]);
   const scrollRoot=useRef<HTMLDivElement>(null);
   const pinned=useRef(true);
-  const returning=useRef(false);
+  const lastTop=useRef(0);
+  const follow=useCallback(()=>{
+    const root=scrollRoot.current;
+    if(!root||!pinned.current)return;
+    root.scrollTop=root.scrollHeight;
+    lastTop.current=root.scrollTop;
+  },[]);
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
@@ -251,21 +269,29 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   useLayoutEffect(()=>{
     setPickerError('');
     pinned.current=true;
-    returning.current=false;
     setAway(false);
   },[editorOwner]);
   useLayoutEffect(()=>{
     const root=scrollRoot.current;
     if(!active||!root||welcome)return;
     if(canvas && !root.querySelector('.chat-canvas'))pinned.current=true;
-    const follow=()=>{if(pinned.current)root.scrollTop=root.scrollHeight;};
     follow();
     if(typeof ResizeObserver==='undefined')return;
     const observer=new ResizeObserver(follow);
     observer.observe(root);
     for(const child of Array.from(root.children))observer.observe(child);
     return ()=>observer.disconnect();
-  },[active,editorOwner,state.entries,state.busy,welcome,canvas]);
+  },[active,editorOwner,state.entries,state.busy,welcome,canvas,follow]);
+  const located=useRef(0);
+  useLayoutEffect(()=>{
+    const request=sampling?.location;
+    if(!request){located.current=0;return;}
+    if(!active||!samplingTarget||located.current===request)return;
+    located.current=request;
+    pinned.current=false;
+    samplingTarget.focus({preventScroll:true});
+    samplingTarget.scrollIntoView({block:'start'});
+  },[active,samplingTarget,sampling?.location]);
   async function submit(){
     if(!session.canSend||state.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
@@ -293,6 +319,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       const shared = container.current.querySelectorAll<HTMLElement>('.welcome-brand, #assistant-compose-form, .welcome-keys');
       firstSend.current = Array.from(shared, element => ({element, before: element.getBoundingClientRect()}));
     }
+    pinned.current=true;
+    setAway(false);
     return session.submitComposer(content);
   }
   const [dragOver, setDragOver] = useState(false);
@@ -342,8 +370,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   };
   const view=session.active?.workflow_actions;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
-    <div ref={setSamplingTarget}>
-      <SamplingCard owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+    <div ref={setSamplingTarget} tabIndex={-1}>
+      <SamplingCard canTrain={canPrepareCsv(view)} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),'confirm')} send={sendAction}/>
     </div>
@@ -387,7 +415,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
   </section>;
   return <section className="assistant-bar assistant-conversation" ref={container} data-welcome={welcome || undefined} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
-    <ProjectWelcome key={editorOwner} session={session} pickerId={pickerId}
+    <ProjectWelcome key={editorOwner} onReview={onReview} session={session} pickerId={pickerId}
       onSelectTraining={()=>setTrainingPicker(true)}
       conversationTitle={welcome ? undefined : session.loading ? '正在加载…' : session.active?.title || '新对话'}
       onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onData={onData} onResult={onResult} onTables={onTables} onContinue={()=>input.current?.focus()}/>
@@ -395,13 +423,16 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
     {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
-      onWheel={()=>{returning.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
+      onWheel={event=>{if(event.deltaY<0)pinned.current=false;}} onScroll={event=>{
       const el=event.currentTarget;
       if(!el.clientHeight)return;
       const gap=el.scrollHeight-el.clientHeight-el.scrollTop;
-      pinned.current=gap<4;
-      if(gap<=120)returning.current=false;
-      setAway(!returning.current&&gap>120);
+      // Layout changes (notably the action dock) can increase the gap
+      // without scrolling up. Only an upward movement detaches the reader.
+      if(gap<4)pinned.current=true;
+      else if(el.scrollTop<lastTop.current-1)pinned.current=false;
+      lastTop.current=el.scrollTop;
+      setAway(!pinned.current&&gap>120);
     }}>
       {session.historyBefore!=null&&<button type="button" className="chat-older" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
@@ -438,6 +469,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
           row.data.result_summary.stage==='completed' &&
           ['labels','mapping','freeze','reuse'].includes(String(row.data.result_summary.kind))));
       const lastReply=state.entries.reduce((last,entry,index)=>entry.event==='done'?index:last,-1);
+      const lastResponse=state.entries.reduce((last,entry,index)=>entry.event==='done'||entry.event==='clarify'?index:last,-1);
       const taskOffers = logs.flatMap(entry => {
         if (entry.event !== 'step' || entry.data.tool !== 'tasks.observe' || entry.data.status !== 'ok') return [];
         const {control_offer, detail} = entry.data.result_summary;
@@ -445,6 +477,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
         return [{offer_id:control_offer, stop:detail==='propose_stop'}];
       });
       const taskOffer = taskOffers.length===1 ? taskOffers[0] : undefined;
+      const editStep = logs.find(row=>row.event==='step' && row.data.status==='ok' && row.data.tool==='experiment.edit_review');
+      const editOffer = editStep?.event==='step' ? editStep.data.result_summary : undefined;
       const showNext=!canvas && lastReply>=requestStart && nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
         !intake.annotation_retry && !['queued','running','canceling'].includes(facts?.task?.status??'');
       const manualOnly=nextAnnotation?.event==='step' && nextAnnotation.data.result_summary.kind==='manual';
@@ -476,15 +510,18 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
         labelCount={facts?.stage==='imported' ? facts.label_count : undefined}
         canPreview={!review && !showNext && !['queued','running','canceling'].includes(facts?.task?.status??'')}
         message={content=>void request({content})}
-        edit={editDraft} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
+        edit={editDraft} onSelectTraining={()=>setTrainingPicker(true)} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       let latestSpatial = -1;
       let latestImageSplit = -1;
       let latestAudit = -1;
       const latestCsvBySource = new Map<Scalars[string], number>();
+      const latestCreated = new Map<Scalars[string], number>();
       state.entries.forEach((entry, index) => {
         if (entry.event === 'step' && entry.data.status === 'ok') {
+          if (entry.data.tool==='experiments.csv_training_created')
+            latestCreated.set(entry.data.result_summary.target_session_id, index);
           if (entry.data.tool === 'experiments.workspace_split' && entry.data.result_summary.spatial_id) latestSpatial = index;
           if (entry.data.tool === 'experiments.workspace_split_preview') {
             const result = entry.data.result_summary;
@@ -517,7 +554,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       if(samplingItem){
         const after=sampling?.buttonAfter;
         if(after!==undefined){
-          samplingAnchor=state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
+          samplingAnchor=after==='latest'?state.entries.length-1:state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
         }else{
           let awaitingReply=false;
           state.entries.forEach((row,i)=>{
@@ -537,14 +574,27 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
       let inferCard: InferenceDraft|undefined;
       let studyPreview: Scalars|undefined;
       let draftIndex = -1, studyIndex = -1;
-      let pairedPreview: string|undefined;
+      let pairedPreview: {id:string;canTrain:boolean;verify:boolean;replay?:string}|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
+            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED'&&entry.stoppedText)
+              return <li key={index} className="agent-msg agent-msg-ai" data-event="stopped">
+                <div className="agent-bubble"><div className="agent-name">已停止 · 未完成部分未保存</div>
+                  <div className="reply-partial">{entry.stoppedText}</div></div>
+              </li>;
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
               const summary = entry.data.result_summary;
+              if (entry.data.tool==='experiments.csv_training_created' && typeof summary.target_session_id==='string') {
+                const target=summary.target_session_id;
+                if(latestCreated.get(target)!==index)return null;
+                return <li key={index}>原方案已保留。表 {String(summary.table_id).slice(0,8)} 的新方案已保存到独立对话。
+                  <button type="button" disabled={state.busy || session.loading}
+                    onClick={()=>void session.switchSession(target)}>打开新方案 · {target.slice(0,8)}（第 {summary.revision} 版）</button>
+                </li>;
+              }
               if (entry.data.tool === 'experiments.csv_import_presentation') csv = {card: summary, index};
               if(entry.data.tool==='experiments.draft_presentation'){
                 draftCard=summary;inferCard=undefined;draftIndex=index;
@@ -553,7 +603,10 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 inferCard=inferenceDraft(summary);draftCard=undefined;draftIndex=index;
               }
               if(entry.data.tool==='experiments.study_preview'){studyPreview=summary;studyIndex=index;}
-              if(typeof summary.pairing_preview_id==='string')pairedPreview=summary.pairing_preview_id;
+              if(typeof summary.pairing_preview_id==='string')pairedPreview={
+                id:summary.pairing_preview_id,canTrain:summary.paired_training_available===true,
+                verify:summary.center_action==='verify_centers',
+                replay:summary.center_action==='prepare_training'&&typeof summary.replay_id==='string'?summary.replay_id:undefined};
             }
             const reply = entry.event==='clarify'||entry.event==='done';
             const csvView = reply ? csv : undefined;
@@ -629,6 +682,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
             },!draftEnabled || !!(inference && edit) || !!(card && editorOpen===editorKey),view,access):null;
             if(candidate)dock=candidate;
             return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
+              tabIndex={currentDraft||studyActive?-1:undefined}
               data-current={currentDraft?(inference?'inference':'training'):studyActive?'study':undefined}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
@@ -674,6 +728,15 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
                 entry.data.data_intake.id===intake?.id && review?.kind!=='mapping' ? liveIntake :
                 entry.data.data_intake.imported_count>0 && entry.data.data_intake.id!==intake?.id &&
                   <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
+              {current && entry.event==='clarify' && editOffer && typeof editOffer.offer_id==='string'
+                && typeof editOffer.revision==='number' && typeof editOffer.expires==='number' &&
+                <div className="work-actions">
+                  <button type="button" disabled={nextDisabled || editOffer.expires*1000<=Date.now()}
+                    onClick={()=>void sendAction({kind:'experiment_edit_confirm',
+                      offer_id:String(editOffer.offer_id),revision:Number(editOffer.revision)})}>
+                    确认{String(editOffer.label)}
+                  </button>
+                </div>}
               {current && index===lastReply && entry.event==='done' && entry.data.topic==='task_query' && taskOffer &&
                 <div className="work-actions">
                   <button type="button" disabled={nextDisabled} onClick={()=>void sendAction({
@@ -683,7 +746,14 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               {index===lastReply && <BandEligibilityChoices session={session}/>}
               {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
-                <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
+                <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview.id,section:key as keyof typeof pairingSections})}>{title}</button>)}
+                {current && index===lastResponse && preview.verify && <button disabled={nextDisabled}
+                  onClick={()=>void sendAction({kind:'center_action',action:'verify',preview_id:preview.id})}>核验中心取谱</button>}
+                {current && index===lastResponse && preview.replay && <button disabled={nextDisabled}
+                  onClick={()=>preview.replay&&void sendAction({kind:'center_action',action:'train',preview_id:preview.id,replay_id:preview.replay})}>用核验光谱建立训练草稿</button>}
+                {current && index===lastResponse && preview.canTrain && <button disabled={nextDisabled}
+                  onClick={()=>void sendAction({kind:'pairing_action',action:'train',preview_id:preview.id})}>用配对结果建立训练草稿</button>}
+              </div>}
             </div>
           </li>,entry.event==='step'&&entry.data.status==='ok'&&
             ((entry.data.tool==='workspace.save_annotation' && entry.data.result_summary.status==='review_required') ||
@@ -817,7 +887,7 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
             </div>
           </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
-          {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
+          {samplingAnchor<0&&sampling?.buttonAfter!==''&&samplingItem}
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
           {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.batch??canvas.items[0].id)}>
@@ -842,8 +912,8 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
             <div className="agent-bubble">{adjustment}</div>
           </li>}
         </ol>
-        {!canvas && logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
-          <summary>执行日志（{logs.length}）</summary>
+        {!canvas && logs.length > 0 && <details key={state.busy?'running':'history'} open={state.busy} className="assistant-logs" aria-label="执行日志">
+          <summary>分析与执行过程 · {logs.length} 条记录</summary>
           <ol>{logs.map((entry, index) => {
             if (entry.event !== 'step') return null;
             const {tool, result_summary: summary} = entry.data;
@@ -851,17 +921,18 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
               ? '输入未识别' : entry.data.status === 'ok' && tool === 'experiments.draft_get' && summary.status === 'needs_input'
               ? '草稿待补充' : null;
             return <li key={index} className="agent-tool" data-event="step">
-            <span className="agent-tool-name">{tool==='workspace.annotation_check'?'标注与建稿条件':entry.data.tool}</span>
-            <span className="agent-tool-detail">{tool==='workspace.current' && typeof summary.sample_count==='number'
+            <span className="agent-tool-name">{stepLabel(tool,summary)}</span>
+            <details className="agent-tool-detail"><summary>{tool}</summary>{tool==='workspace.current' && typeof summary.sample_count==='number'
               ? `图片 ${summary.sample_count} 张${summary.truncated?'（分页）':''}`
               : typeof summary.study_grid_json==='string'&&typeof summary.study_overview==='string'
-                ? summary.study_overview : scalarText(summary) || '—'}</span>
+                ? summary.study_overview : scalarText(summary) || '—'}</details>
             <span className={`agent-tool-status ${(!inspection && (entry.data.tool === 'annotations.prepare_batch'
               ? entry.data.status === 'ok' && parseBatchSummary(entry.data.result_summary)?.status === 'ready'
               : entry.data.status === 'ok' && (!['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool) || preprocessingBusiness(entry.data.result_summary).complete))) ? 'is-ok' : 'is-other'}`}>
               {inspection ?? (entry.data.tool === 'annotations.prepare_batch'
                 ? entry.data.status === 'ok' && entry.data.result_summary.status === 'accepted' ? '已受理' : batchBusinessLabel(entry.data.status === 'ok' ? parseBatchSummary(entry.data.result_summary) : null)
-                : entry.data.status === 'ok' ? ['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool)?preprocessingBusiness(entry.data.result_summary).label:'✓ 完成' : entry.data.status)}
+                : entry.data.status === 'ok' ? ['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool)?preprocessingBusiness(entry.data.result_summary).label:'✓ 完成'
+                : entry.data.status==='error'?'执行失败':entry.data.status==='rejected'?'未通过校验':entry.data.status)}
             </span>
           </li>})}</ol>
         </details>}
@@ -871,12 +942,13 @@ export default function AssistantBar({session,onData,onTables,onResult,onHistory
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>
-    {state.error && <p role="alert" className="agent-error">{state.error}</p>}
+    {state.error && !session.stopped && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
     {away&&<button className="chat-bottom" aria-label="回到底部" onClick={()=>{
-      returning.current=true;
-      scrollRoot.current?.scrollTo({top:scrollRoot.current.scrollHeight,behavior:'smooth'});
+      // A smooth scroll targets an obsolete height while the reply grows.
+      pinned.current=true;
+      follow();
       setAway(false);
     }}>↓</button>}
     </div>

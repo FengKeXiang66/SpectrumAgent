@@ -67,6 +67,44 @@ def test_workspace_token_input_and_scope(saved):
     with pytest.raises(DataError):s.action(caller,confirm(updated))
 
 
+def test_current_preserves_exact_subset_until_explicit_new_sampling(saved, client):
+    from backend.database import connect_database
+    from test_spectral_extraction import document
+
+    app, service, caller, cube, version, data, folder = saved
+    other = folder / 'second.hdr'
+    envi.save_image(str(other), data + 100, dtype=np.float64, ext='.dat',
+                    metadata={'wavelength': [1000, 1010], 'reflectance scale factor': 100})
+    second = str(app.state.dataset_registry.import_path(str(other), raw=False).datasets[0].id)
+    doc = document(second, data.shape)
+    doc['classes'] = doc['classes'][:1]
+    doc['classes'][0]['code'] = app.state.test_extraction_label_code
+    app.state.annotation_sessions.import_external(second, doc)
+    sid = caller.session_id
+
+    def act(kind, **payload):
+        return call(client, 'prepare', dict(session_id=sid, ui_action=dict(kind=kind, **payload)))
+
+    initial = act('sampling_open')
+    assert initial['images'] == 2
+    card = act('sampling_update', review_token=initial['review_token'],
+               spec=dict(cube_ids=[cube], method='region_mean', target_kind='regression', name='subset'))
+    state = service.sampling.read(caller)
+    assert state['selected'] == [dict(cube_id=cube, annotation_version_id=version)]
+    assert [row['source_id'] for row in card['target_rows']] == [cube]
+    for _ in range(2):
+        assert call(client, 'current', dict(session_id=sid, sampling=True)) == {'card': card}
+        assert service.sampling.read(caller) == state
+    with connect_database(service.database) as db:
+        assert db.execute('SELECT COUNT(*) FROM spectral_table').fetchone()[0] == 0
+    replacement = act('sampling_open')
+    assert replacement['images'] == 2 and replacement['review_token'] != card['review_token']
+    assert replacement['spec']['cube_ids'] is None and replacement['spec']['target_kind'] == 'classification'
+    with pytest.raises(DataError) as stale:
+        service.sampling.action(caller, confirm(card))
+    assert stale.value.code == 'CSV_REVIEW_STALE'
+
+
 def test_blank_session_does_not_load_sampling(application):
     from test_single_loop_agent import owner, say
     from spectrumagent.agent.tool_policy import CORE_TOOLS
@@ -74,8 +112,9 @@ def test_blank_session_does_not_load_sampling(application):
     model = ScriptedModel(say('你好。'))
     list(machine_for(application, owner(application), model).message(content='你好'))
     names = {t['function']['name'] for t in model.requests[0][1]}
-    from spectrumagent.agent import observations
-    assert names == CORE_TOOLS | observations.READS | {'experiments.data_profile'}
+    from spectrumagent.agent import observations, tool_catalog
+    unavailable = {'preprocess.preview', 'experiments.input_inspect', 'experiments.workspace_training_prepare'}
+    assert names == CORE_TOOLS | observations.READS | (tool_catalog.ORCHESTRATION - unavailable) | {'steps.change'}
     discovery = next(t['function'] for t in model.requests[0][1] if t['function']['name'] == 'tools.enable_kit')
     assert 'sampling' in discovery['parameters']['properties']['group']['enum']
     assert 'experiments.sampling_draft' not in names
@@ -198,7 +237,7 @@ def test_empty_sampling_form_preserves_training_draft(saved):
 
 
 @pytest.mark.parametrize('measured', [False, True])
-def test_native_external_roundtrip(saved,tmp_path,measured):
+def test_native_external_roundtrip(saved,tmp_path,measured,client):
     app,service,caller,*_=saved
     s=service.sampling
     folder=tmp_path/'private-set'
@@ -217,6 +256,9 @@ def test_native_external_roundtrip(saved,tmp_path,measured):
     events=list(machine_for(app,caller.session_id,model).message(content=f'采样提取光谱 "{hdr}" 和标注 "{ann}"'))
     card=s.read(caller)['card']
     assert card['status']=='review' and card['images']==1 and card['regions']==2
+    before=s.read(caller)
+    assert call(client,'current',dict(session_id=caller.session_id,sampling=True))=={'card':card}
+    assert s.read(caller)==before and before['external']
     assert any(d.get('tool')=='experiments.sampling_presentation' for _,d in events)
     for secret in (str(folder),hdr.name,ann.name,str(a[0,0,0]),card['review_token']):
         assert secret not in str(model.requests)

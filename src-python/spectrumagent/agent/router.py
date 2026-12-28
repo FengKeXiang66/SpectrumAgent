@@ -49,11 +49,6 @@ def _answer(machine, content, note, *, clarify=True):
         'task_result': 'needs_input' if clarify else 'succeeded'}
 
 
-def inquiry(content, machine=None):
-    """Natural-language queries stay in the main loop instead of regex pre-hijacking."""
-    return None
-
-
 def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
     """Resolve once before streaming. Explicit requests retain the original receipt path."""
     from .foreground_intent import pending_review
@@ -119,8 +114,7 @@ def direct(machine, dialogue, content):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
-    from .annotation_planner import enabled
-    local = not enabled(getattr(machine, 'llm', None))
+    local = not machine.tools.online
     if local and re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
         from backend.database import connect_database
         from .rebuild import link
@@ -150,11 +144,11 @@ def direct(machine, dialogue, content):
         return experiment(machine,content,wavelength_action=True)
     if local and study.CONFIRM.fullmatch(text):
         return confirmation_route(machine, dialogue, content, 'study')
-    if bare == pairing.TRAIN_COMMAND:
+    if local and bare == pairing.TRAIN_COMMAND:
         return experiment(machine,content,paired_training='load')
     train_confirmation = local and CONFIRM.fullmatch(text)
     infer_confirmation = local and infer.CONFIRM.fullmatch(text)
-    if (train_confirmation and infer_confirmation) or bare == '确认':
+    if local and (train_confirmation and infer_confirmation or bare == '确认'):
         if bare == '确认':
             from .workflow_display import choice_note
             from .workflow_rules import decide
@@ -193,9 +187,9 @@ def direct(machine, dialogue, content):
     if local and not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'study_cancel' if '寻优' in bare else 'experiment_cancel'})
-    if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:
+    if pairing.PAGE.fullmatch(text) or local and (pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY):
         return experiment(machine,content,pairing=True)
-    if bare.startswith('配对预览') and PATHS.search(text):
+    if local and bare.startswith('配对预览') and PATHS.search(text):
         pairing_intake.save(dialogue.database,owner,{})
         return experiment(machine,content,pairing=True)
     if bare == group_split.CONFIRM or group_split.INDIVIDUAL.fullmatch(bare):
@@ -210,7 +204,7 @@ def direct(machine, dialogue, content):
                 or bare in {'查看划分方案','按实物划分','按批次划分','自动选择测试组'}
                 or group_split.HOLD.fullmatch(bare) or re.fullmatch(r'(?:提供分组表|调整划分[，, ].+)', semantic)):
             return experiment(machine,content,group_split=True)
-    if (bare in {pairing.APPROVE,pairing.EDIT,'配对预览'}
+    if local and (bare in {pairing.APPROVE,pairing.EDIT,'配对预览'}
             or len(bare) > 2 and (pairing.ACCEPT.fullmatch(bare) or pairing.DISMISS.fullmatch(bare))):
         action = pairing_intake.route(dialogue,owner,content)
         if action:

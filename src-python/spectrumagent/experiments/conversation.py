@@ -15,7 +15,7 @@ from .confirmation import command as confirmation_command
 from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
+from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
 from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
@@ -441,7 +441,6 @@ def describe(document, *, wavelengths_nm=None):
         uncovered = document.get('split_test_uncovered', [])
         if uncovered:
             lines.append('划分清单的测试侧未覆盖：' + '、'.join(uncovered) + '。')
-    unit_names = {'spectrum': '光谱样本', 'center_pixel': '中心像元', 'region':'标注区域'}
     for role, title in (('train', '训练数据'), ('test', '测试数据')):
         spec = document.get(role)
         if not spec:
@@ -481,7 +480,7 @@ def describe(document, *, wavelengths_nm=None):
                 spatial = '单像元取谱'
             elif neighborhood and neighborhood > 1 and spec.get('non_overlapping'):
                 spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
-        lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
+        lines.append('  ' + spatial + '；评价单位：' + EVALUATION_UNITS.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     if document.get('csv_selection'):
         from .csv_training import training_spectra
@@ -520,6 +519,10 @@ def describe(document, *, wavelengths_nm=None):
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
     model = document.get('model', {})
     kind = model.get('kind', 'plsda')
+    for operation in (document.get('csv_selection') or {}).get('axis_operations', []):
+        if operation['kind'] == 'resample':
+            method = '线性' if operation['method'] == 'linear' else '样条'
+            lines.append(f"CSV {method}重采样：{operation['start_nm']:g}–{operation['stop_nm']:g} nm，步长 {operation['step_nm']:.8g} nm")
     if grid := document.get('comparison'):
         from .classifiers import MODEL_NAMES
         labels = {'sg1': 'SG 一阶导', 'sg2': 'SG 二阶导', 'snv': 'SNV', 'msc': 'MSC', 'raw': '原谱'}
@@ -730,56 +733,50 @@ class ExperimentDialogue:
                          'previous_document_json', 'base_experiment_id'),
                         (row[0], json.loads(row[1]), json.loads(row[2]), *row[3:])))
 
-    def pairing_answer(self, session_id, content, check=lambda: None, *, fields=None, verify_centers=False, preview_id=None):
-        from .pairing import PAGE, PREPARE_REPLAY, REPLAY, details, directories, inventory, overview
-        page = PAGE.fullmatch(content.strip()) if not verify_centers and fields is None else None
-        if page or verify_centers or fields is None and REPLAY.match(content):
-            with connect_database(self.database) as db:
-                row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?', (session_id,)).fetchone()
-            if row is None:
-                return '当前会话还没有配对预览。'
-            report = json.loads(row[0])
-            if page:
-                return details(report, page[1], int(page[2] or 1))
-            if preview_id and self._pairing_id(report) != preview_id:
-                raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
-            from .center_replay import replay
-            tail = '' if verify_centers else content[REPLAY.match(content).end():].strip(' ，,：:；;。！!\n\t')
-            location = PATHS.fullmatch(tail) if tail else None
-            if tail and not location:
-                return '请发送“核验中心取谱”，或在其后加一个用双引号括起的发布目录。'
-            if not location and not report.get('manifest_path'):
-                return '请在“核验中心取谱”后提供发布目录，或附来源清单重新进行配对预览。'
-            release = Path(location['quoted'] or location['bare']) if location else Path(report['manifest_path']).parent
-            if not self.service.lock.acquire(blocking=False):
-                return '已有数值任务运行，请在结束后再核验中心取谱。'
-            try:
-                with connect_database(self.database) as db:
-                    db.execute('UPDATE experiment_pairing SET replay_id=NULL WHERE session_id=?', (session_id,))
-                run,stats = replay(report,release,self.service.paths.exports/'center-replays',check)
-                with connect_database(self.database) as db:
-                    changed = db.execute('UPDATE experiment_pairing SET replay_id=? WHERE session_id=? AND report_json=?',
-                                         (run.name, session_id, row[0])).rowcount
-                return ('中心取谱核验通过。\n' + '\n'.join(
-                    f"{role}：{s['images']} 幅，{s['exact']}/{s['centers']} 条 X3 逐值一致，标签、波长轴一致。"
-                    for role,s in stats.items()) + f'\n新光谱与核验记录：{run}\n' +
-                    (f'如需按归档参数拟合，可发送“{PREPARE_REPLAY}”，审阅后确认执行。' if changed else '会话配对清单已更新。'))
-            except (OSError, KeyError, ValueError, DataError) as error:
-                detail = error.payload.detail if isinstance(error, DataError) else str(error)
-                return '中心取谱核验未完成：' + detail
-            finally:
-                self.service.lock.release()
+    def verify_centers(self, session_id, preview_id, check, release=None):
+        from .center_replay import replay
+        with connect_database(self.database) as db:
+            row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?', (session_id,)).fetchone()
+        if not row:
+            raise DataError('CENTER_REPLAY_REQUIRED', '当前会话还没有配对预览。')
+        report = json.loads(row[0])
+        if self._pairing_id(report) != preview_id:
+            raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
+        if release is None:
+            if not report.get('manifest_path'):
+                raise DataError('CENTER_REPLAY_REQUIRED', '请提供发布目录或附来源清单重新进行配对预览。')
+            release = Path(report['manifest_path']).parent
+        if not self.service.lock.acquire(blocking=False):
+            raise DataError('EXPERIMENT_BUSY', '已有数值任务运行，请在结束后再核验中心取谱。')
         try:
-            from .pairing import validate_directories
-            report = inventory(validate_directories(fields) if fields is not None else directories(content, PATHS))
-        except (OSError, ValueError) as error:
-            return '未生成新的配对预览。' + str(error)
+            with connect_database(self.database) as db:
+                db.execute('UPDATE experiment_pairing SET replay_id=NULL WHERE session_id=? AND report_json=?',
+                           (session_id, row[0]))
+            run, stats = replay(report, release, self.service.paths.exports/'center-replays', check)
+            with connect_database(self.database) as db:
+                if not db.execute('UPDATE experiment_pairing SET replay_id=? WHERE session_id=? AND report_json=?',
+                                  (run.name, session_id, row[0])).rowcount:
+                    raise DataError('PAIRING_PREVIEW_STALE', '核验期间配对预览已更新，请重新核对。')
+        except (OSError, KeyError, ValueError) as error:
+            raise DataError('CENTER_REPLAY_FAILED', '中心取谱核验未完成：' + self.redact(session_id, str(error))) from None
+        finally:
+            self.service.lock.release()
+        answer = '中心取谱核验通过。\n' + '\n'.join(
+            f"{role}：{s['images']} 幅，{s['exact']}/{s['centers']} 条 X3 逐值一致，标签、波长轴一致。"
+            for role, s in stats.items())
+        return dict(answer=answer, pairing_preview_id=preview_id, replay_id=run.name, center_action='prepare_training')
+
+    def preview_pairs(self, session_id, fields):
         from uuid import uuid4
+        from .pairing import inventory
+        report = inventory(fields)
         report['preview_id'] = str(uuid4())
         with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            report['draft_revision'] = (self._read(session_id, db) or {}).get('revision', 0)
             db.execute('INSERT INTO experiment_pairing(session_id,report_json) VALUES (?,?) ON CONFLICT(session_id) DO UPDATE '
                        'SET report_json=excluded.report_json,replay_id=NULL', (session_id, json.dumps(report, ensure_ascii=False)))
-        return overview(report)
+        return report
 
     @staticmethod
     def _pairing_id(report):
@@ -803,21 +800,26 @@ class ExperimentDialogue:
         report = self.pairing_report(session_id)
         return report['preview_id'] if report else None
 
-    def prepare_replay(self, session_id):
-        from .center_replay import CLASSES
+    def prepare_replay(self, session_id, *, edit=None, preview_id=None, replay_id=None):
+        from .center_replay import CLASSES, verified_output
         from spectrumagent.agent.tools.experiments import DraftUpdate
+        def binding(db):
+            return db.execute('SELECT replay_id,report_json FROM experiment_pairing WHERE session_id=?',
+                              (session_id,)).fetchone()
         with connect_database(self.database) as db:
-            row = db.execute('SELECT replay_id FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
+            row = binding(db)
         if not row or not row[0]:
             raise DataError('CENTER_REPLAY_REQUIRED','请先在本会话完成中心取谱核验')
+        report = json.loads(row[1])
+        if edit and (row[0] != replay_id or self._pairing_id(report) != preview_id
+                     or report.get('draft_revision', 0) != edit.revision):
+            raise DataError('PAIRING_PREVIEW_STALE', '配对、核验结果或训练草稿已变化，请重新核对。')
         run = self.service.paths.exports/'center-replays'/row[0]
-        summary = json.loads((run/'核验.json').read_text('utf-8'))
         specs = {}
         for role,title,filename in [('train','训练','训练光谱.npz'),('test','测试','测试V2光谱.npz')]:
             path = run/filename
-            if sha256(path) != summary['splits'][title]['output_sha256']:
-                raise DataError('CENTER_REPLAY_CHANGED','重新生成的光谱文件发生变化，请重新核验')
-            self.capture(session_id, f'"{path}"')
+            verified_output(path, sha256(path))
+            self.capture(session_id, f'"{path}"', edit=edit)
             record = self._read(session_id)
             reference = next(ref for ref,value in record['sources'].items() if value == str(path))
             specs[role] = dict(kind='npz',source_refs=[reference],spectra_key='X3',labels_key='y',
@@ -833,10 +835,13 @@ class ExperimentDialogue:
             model=dict(n_components=12,scale=False,max_iter=1000),additional_metrics=['kappa'])
         # A verified replay seeds a fixed local baseline as one revision. Model
         # tool calls still cannot combine reset with a preprocessing edit.
-        self.update(session_id,draft.model_copy(update={'preprocessing':preprocessing}))
-        # A separate confirmation now belongs to the new training draft.
-        with connect_database(self.database) as db:
-            self.clear_confirmation(db, session_id, ('experiment', 'study'))
+        def verify(db, document):
+            if edit:
+                edit.verify_update(db, document)
+            if binding(db) != row:
+                raise DataError('PAIRING_PREVIEW_STALE', '中心取谱核验已更新，请重新核对。')
+        return self.update(session_id, draft.model_copy(update={'preprocessing': preprocessing}),
+                           verify=verify, checkpoint=edit.checkpoint_draft if edit else None)['revision']
 
     def handles(self, session_id, content):
         if HISTORY.search(content):
@@ -875,9 +880,10 @@ class ExperimentDialogue:
                 binding.sources_bound(db)
         return self.redact(session_id, content)
 
-    def redact(self, session_id, content):
-        record = self._read(session_id)
-        for reference, value in sorted((record or {}).get('sources', {}).items(), key=lambda pair: -len(pair[1])):
+    def redact(self, session_id, content, *, sources=None):
+        if sources is None:
+            sources = (self._read(session_id) or {}).get('sources', {})
+        for reference, value in sorted(sources.items(), key=lambda pair: -len(pair[1])):
             content = content.replace(json.dumps(value, ensure_ascii=False)[1:-1], reference).replace(value, reference)
         return PATHS.sub('本地输入源', content)
 
@@ -1203,13 +1209,7 @@ class ExperimentDialogue:
                 ExperimentConfig.model_validate({**document, **candidate})
         return normalize_config(config, training_only=no_test) if normalize_evaluation else config
 
-    def has_paired_inputs(self, session_id):
-        from .pairing import can_train
-        with connect_database(self.database) as db:
-            row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',(session_id,)).fetchone()
-        return bool(row and can_train(json.loads(row[0])))
-
-    def prepare_paired_baseline(self, session_id, check=None, *, edit=None):
+    def prepare_paired_baseline(self, session_id, check=None, *, edit=None, preview_id=None):
         from uuid import uuid4
         from spectrumagent.storage import guard
         from .group_split import manifest_path
@@ -1221,6 +1221,9 @@ class ExperimentDialogue:
         if not saved:
             raise DraftIssue('请先核对训练、测试原图与外部标注目录。')
         report = json.loads(saved[0])
+        if preview_id and (self._pairing_id(report) != preview_id or not edit
+                           or report.get('draft_revision') != edit.revision):
+            raise DataError('PAIRING_PREVIEW_STALE', '配对预览或训练草稿已更新，请重新核对。')
         if not can_train(report):
             raise DraftIssue('需要训练和测试均有成功配对且无异常的预览，请先核对配对异常。')
         identifier = report.get('training_split_id')
@@ -1506,7 +1509,7 @@ class ExperimentDialogue:
     @staticmethod
     def _check_training_change(db, session_id):
         from .admission import Submission
-        Submission.capture(db, session_id, 'experiment').check_session(db)
+        Submission.capture(db, session_id, 'experiment', draft=True).check_session(db)
         if db.execute("""SELECT 1 FROM experiment_task WHERE session_id=? AND status IN ('queued','running')
                          UNION ALL SELECT 1 FROM study_task WHERE session_id=? AND status IN ('queued','running')""",
                       (session_id, session_id)).fetchone():
@@ -1725,10 +1728,24 @@ class ExperimentDialogue:
         csv = document.get('csv_selection')
         if csv:
             sizes = csv['split_counts']
-            summary.append(f"项目 CSV：{csv['table_name']} · 训练 {sizes['train']} 行 · "+
-                           (f"测试 {sizes['test']} 行" if 'test' in sizes else '不设测试集' if document.get('test_usage') == 'none' else '测试待划分'))
+            groups = csv.get('split_group_counts') or {}
+            def size(role):
+                return f"{sizes[role]} 行" + (f" · {groups[role]} 组" if role in groups else '')
+            summary.append(f"训练表：{csv['table_name']} · {size('train')} · {csv['table_id'][:8]}")
+            if 'test' in sizes:
+                method = {'external_table': '另一张表', 'specified_groups': '同表指定分组留出',
+                          'class_tail': '同表按类尾部留出', 'stratified': '同表分层随机留出',
+                          'random': '同表随机留出'}.get(csv.get('split_method'))
+                source = csv.get('test_table_name') or csv.get('test_table_id') or ''
+                summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test'),
+                                                           (csv.get('test_table_id') or '')[:8]))))
+            else:
+                summary.append('不设测试集' if document.get('test_usage') == 'none' else '测试待划分')
             from .csv_training import training_spectra
-            summary.extend(training_spectra(document))
+            spectra = training_spectra(document)
+            if len(spectra) == 2 and spectra[0][2:] == spectra[1][2:]:
+                spectra = ['训练与' + spectra[1]]
+            summary.extend(spectra)
             summary.append(document['notes'])
             if document.get('task_type') != 'regression':
                 summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
@@ -1800,7 +1817,8 @@ class ExperimentDialogue:
                     pass  # A missing manifest is reported by the draft validation.
             if detail:
                 split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
-                summary.append(split_line)
+                if not csv:
+                    summary.append(split_line)
         usage = document.get('test_usage')
         warnings = []
         independence_text = ''
@@ -1841,27 +1859,26 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
                                                 for text in details))
-        summary.extend(line for line in plan_lines if line.startswith(('预处理候选 ', '收缩 LDA ·')))
+        summary.extend(line for line in plan_lines if line.startswith(('收缩 LDA ·', 'CSV 线性重采样：', 'CSV 样条重采样：')))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
+        for line in plan_lines:
+            if line.startswith('预处理候选 '):
+                summary.append('比较候选（单次训练仅用首个组合）：' + line.removeprefix('预处理候选 '))
         checks = view.get('split_checks')
         if checks and checks['conflicts'] and not partitions:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
         if checks and checks['physical_sample_independence'] == 'unknown' and not any('实物编号' in w for w in warnings):
             summary.append('实物独立性未知。')
         todo = '方案已就绪。可确认训练，或修改当前方案。' if ready else view['question']
-        if todo.startswith('请补充或修正：\n'):
-            lines = todo.splitlines()
-            todo = '\n'.join(lines[:3])
-            if len(lines)>3:
-                todo += '\n其余待补项见完整配置。'
         previous = record['previous_document_json']
         awaiting_edit = document.get('resume_pending_revision') == record['revision']
         changes = [] if awaiting_edit else draft_changes(json.loads(previous) if previous else None, document)
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
-        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary),
+        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'],
+                      draft_plan=view['plan'], draft_summary='\n'.join(summary),
                       draft_active=bool(record['active']), draft_ready=ready,
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
@@ -2596,11 +2613,12 @@ class ExperimentDialogue:
         return {'archived_experiment_id': identifier, **{key: value for key, value in item.items() if key != 'experiment_id'}}
 
     def history_list(self, offset=0, limit=10):
-        page = self.service.archive.list(offset=offset, limit=limit)
+        page = self.service.archive.list(offset=offset, limit=limit, include_input=True)
         summary = {'total': page['total'], 'offset': offset, 'count': len(page['items'])}
         for index, row in enumerate(page['items'], 1):
-            for key, value in row.items():
-                summary[f'item_{index}_{key}'] = value
+            summary.update({f'item_{index}_{key}': value for key, value in row.items() if value is not None})
+        if page['items']:
+            summary['scope'] = '归档成绩仅属各自实验。测试用途不证明实物独立，缺失来源不可推断。波段范围相同不证明兼容，逐表核对用 tables_list(model_id)。'
         return summary
 
     def compare(self, first, second):

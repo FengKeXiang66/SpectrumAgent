@@ -19,8 +19,9 @@ from test_project_storage import make_project
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    from spectrumagent.agent.open_access import OPEN_ACCESS
-    assert OPEN_ACCESS == workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    from spectrumagent.agent.open_access import MAX_TOOL_CALLS, OPEN_ACCESS
+    assert OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    assert workflow.MAX_TOOL_CALLS == MAX_TOOL_CALLS == (256 if OPEN_ACCESS else 32)
     monkeypatch.setenv("SPECTRUMAGENT_PERMANENT_ROOT", str(tmp_path / "settings"))
     monkeypatch.setattr(llm, "_credentials", llm._Credentials())
 
@@ -181,7 +182,8 @@ def test_raw_structures_all_roles_and_limits(application, mode):
         cases.append(([history(args)], []))
     for role in ("assistant", "user"):
         cases.append(([dict(role=role, content=path + " [[1, 2]]")], []))
-    for text in [path, escaped, auth, "Bearer " + token]:
+    # A drive path is masked before transport (checked below). Unresolved paths must fail closed.
+    for text in [r"\\server\share" + "\\" + token, "/tmp/" + token, escaped, auth, "Bearer " + token]:
         cases.append(([dict(history({}), reasoning_content=text)], []))
     for field, value in [("description", path), ("description", escaped), ("default", token),
                          ("examples", [token]), ("example", token)]:
@@ -237,7 +239,9 @@ def test_real_kits_preserve_schema_and_references(application, monkeypatch):
         assert len(native) == len(calls)
         expected = native[-1]
         if kit:
-            assert {t["function"]["name"] for t in expected} & KIT_MEMBERS[kit]
+            # The steps control is request-scoped, not a registry tool.
+            members = {"steps.change"} if kit == "steps" else KIT_MEMBERS[kit]
+            assert {t["function"]["name"] for t in expected} & members
         actual = calls[-1]["tools"]
         assert len(actual) == len(expected) > 0
         for original, mapped in zip(expected, actual):
@@ -300,7 +304,7 @@ def test_user_paths_and_reasoning_copy_only(application):
     configure(db)
     token = marker()
     path = "D:\\some folder\\" + token + ".npz"
-    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path)]
+    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path, reasoning_content=path)]
     original = copy.deepcopy(messages)
     calls = []
 
@@ -314,6 +318,8 @@ def test_user_paths_and_reasoning_copy_only(application):
     result = client.chat(messages, [])
     assert messages == original and len(calls) == 1
     assert "S1" in calls[0]["messages"][0]["content"]
+    assert calls[0]["messages"][1]["reasoning_content"] == "本地输入源"
+    assert calls[0]["messages"][1]["content"] == "本地输入源"
     assert result.reasoning_content and "隐藏" in result.reasoning_content
     assert_private(result.reasoning_content, token)
     assert llm.redact_reasoning("API Key 字段与 S/I") == "API Key 字段与 S/I"
@@ -451,10 +457,15 @@ def test_legacy_replay_goes_through_gateway(application):
                      "VALUES (?,1,'user',?,'2026-01-01','legacy_projection','legacy:input')",
                      (sid, json.dumps({"content": json.dumps({"api_key": token})})))
     sent = []
-    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(lambda r: sent.append(1)))
+    def respond(request):
+        assert_private(request.content, token)
+        sent.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [dict(message=dict(content="你好"), finish_reason="stop")]})
+
+    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(respond))
     events = list(machine_for(application, sid, client).message(content="你好"))
-    assert events[-1][0] == "error"
-    assert events[-1][1]["code"] == "EGRESS_BLOCKED"
-    assert not sent
-    last_call(client, "blocked", "EGRESS_BLOCKED")
-    assert_private(events, token)
+    # The journal replaces unsafe history before the gateway inspects the new turn.
+    assert events[-1][0] == "done" and len(sent) == 1
+    assert any("该条历史消息含未外发内容" in m.get("content", "") for m in sent[0])
+    last_call(client, "ok", None, 200)
+    assert_private((events, sent), token)

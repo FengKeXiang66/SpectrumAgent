@@ -34,7 +34,12 @@ function compareFields(label, schema, body, types, tag) {
     for (const p of type.getProperties()) {
       // The UI supplies both defaults explicitly, even though the wire allows omission.
       const supplied = label==='sample_evaluation_submit' && ['minimum_valid','mapping'].includes(p.name);
-      assert.equal(!(p.flags & ts.SymbolFlags.Optional), supplied || !!schema.required?.includes(p.name), label+'.'+p.name);
+      // Replacing a test table binds both fields. Creating a new draft forbids a revision.
+      const csv = label==='csv_start_training';
+      const replace = csv && !(type.getProperty('revision').flags & ts.SymbolFlags.Optional);
+      if (csv && !replace && p.name==='revision') assert.ok(property(type,'revision').flags & ts.TypeFlags.Never);
+      const bound = replace && ['test_table_id','revision'].includes(p.name);
+      assert.equal(!(p.flags & ts.SymbolFlags.Optional), supplied || bound || !!schema.required?.includes(p.name), label+'.'+p.name);
     }
   }
   for (const [name, field] of fields) {
@@ -70,6 +75,7 @@ function compareUnion(name, union, type) {
 
 test('desktop UI actions match Python for every variant, field and enum including nested inputs', () => {
   const actions = compareUnion('UiAction',schemas.ActionMessage.properties.ui_action,action);
+  assert.deepEqual(actions.csv_start_training.map(t=>!!(t.getProperty('revision').flags & ts.SymbolFlags.Optional)).sort(), [false,true]);
   const adjust = actions.inference_adjust[0];
   const {quality, foreground} = schemas.InferenceAdjustment.properties;
   compareUnion('ForegroundAdjustment',foreground.anyOf.find(f=>f.discriminator),property(adjust,'foreground'));

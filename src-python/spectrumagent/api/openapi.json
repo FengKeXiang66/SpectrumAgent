@@ -6631,7 +6631,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PrepareRead"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PrepareOne"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PrepareRead"
+                  }
+                ],
+                "title": "Request"
               }
             }
           }
@@ -17067,6 +17075,7 @@
                     "type": "null"
                   }
                 ],
+                "description": "普通分类表按行分层随机，已确认分组的表按组防泄漏。",
                 "title": "Test Fraction"
               },
               "seed": {
@@ -18026,6 +18035,9 @@
                 "$ref": "#/components/schemas/TaskConfirmation"
               },
               {
+                "$ref": "#/components/schemas/EditConfirmation"
+              },
+              {
                 "$ref": "#/components/schemas/ExperimentCancel"
               },
               {
@@ -18159,6 +18171,7 @@
                 "data_profile_run": "#/components/schemas/DataProfileRunAction",
                 "experiment_cancel": "#/components/schemas/ExperimentCancel",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
+                "experiment_edit_confirm": "#/components/schemas/EditConfirmation",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
                 "experiment_resume": "#/components/schemas/ExperimentResume",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
@@ -21789,6 +21802,11 @@
             "title": "Action"
           },
           "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "replay_id": {
             "anyOf": [
               {
                 "type": "string",
@@ -21798,14 +21816,15 @@
                 "type": "null"
               }
             ],
-            "title": "Preview Id"
+            "title": "Replay Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
-          "action"
+          "action",
+          "preview_id"
         ],
         "title": "CenterAction"
       },
@@ -24131,6 +24150,34 @@
           "expected_revision"
         ],
         "title": "DraftUpdate"
+      },
+      "EditConfirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "experiment_edit_confirm",
+            "title": "Kind"
+          },
+          "offer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Offer Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "offer_id",
+          "revision"
+        ],
+        "title": "EditConfirmation"
       },
       "EmptyTrainingAction": {
         "properties": {},
@@ -28637,6 +28684,33 @@
           "seed"
         ],
         "title": "PreflightRequest"
+      },
+      "PrepareOne": {
+        "properties": {
+          "job_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^p-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ref"
+          },
+          "target_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+            "title": "Target Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id"
+        ],
+        "title": "PrepareOne"
       },
       "PrepareRead": {
         "properties": {

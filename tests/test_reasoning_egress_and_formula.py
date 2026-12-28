@@ -1,0 +1,123 @@
+"""Regression tests for reasoning egress false positives and LaTeX final-answer erasure."""
+import json
+
+import httpx
+import pytest
+
+from spectrumagent.agent import llm
+from spectrumagent.agent.workflow_messages import CORE_PROMPT
+from test_experiment_conversation import application, workspace  # noqa: F401 (pytest fixtures)
+from test_model_planning import ScriptedModel, stream, owner  # noqa: F401 (pytest fixture)
+
+
+def _sse_response(text):
+    chunks = []
+    for ch in text:
+        chunks.append(b'data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'content': ch}}]}).encode() + b'\n\n')
+    chunks.append(b'data: ' + json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}).encode() + b'\n\n')
+    chunks.append(b'data: ' + json.dumps({'choices': [], 'usage': {'prompt_tokens': 20, 'completion_tokens': len(text), 'total_tokens': 20 + len(text)}}).encode() + b'\n\n')
+    chunks.append(b'data: [DONE]\n\n')
+    return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, content=b''.join(chunks))
+
+
+def test_reasoning_latex_backslash_does_not_block_next_http_call(application, monkeypatch):
+    db = application.state.experiments.paths.database
+    llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
+    key = 'sk-testsecret1234567890abcdef'
+    monkeypatch.setattr(llm, '_credentials', llm._Credentials(key=key))
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        return _sse_response('下一条正常回答')
+
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(handler))
+    client.chat([{'role': 'user', 'content': '先算一下'}], [], stream=True)
+    reasoning = 'SNV 公式为 z = \\frac{x - \\bar{x}}{\\sigma}，其中 \\sigma 是标准差。'
+    messages = [
+        {'role': 'user', 'content': 'SNV 公式是什么'},
+        {'role': 'assistant', 'content': None, 'reasoning_content': reasoning,
+         'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'sa_tools__enable_kit', 'arguments': '{"kit":"experiment"}'}}]},
+        {'role': 'tool', 'tool_call_id': 'c1', 'content': '{"kit":"experiment"}'},
+    ]
+    result = client.chat(messages, [], stream=True)
+    assert result.content == '下一条正常回答'
+    assert len(calls) == 2
+    sent_assistant = [m for m in calls[1]['messages'] if m['role'] == 'assistant'][-1]
+    assert sent_assistant['reasoning_content'] == reasoning
+    assert llm.redact_reasoning(reasoning) == reasoning
+    assert key not in json.dumps(calls[1])
+
+
+def test_reasoning_secret_key_still_blocked_and_drive_path_masked(application, monkeypatch):
+    db = application.state.experiments.paths.database
+    llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
+    key = 'sk-real-secret-key-987654321'
+    monkeypatch.setattr(llm, '_credentials', llm._Credentials(key=key))
+    bodies = []
+
+    def handler(request):
+        bodies.append(request.content.decode())
+        return _sse_response('ok')
+
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(handler))
+    bad_secret = [{'role': 'assistant', 'reasoning_content': f'密钥是 {key}，复述一下'}]
+    with pytest.raises(llm.LLMError):
+        client.chat(bad_secret, [], stream=True)
+    assert not bodies, 'real API key must never leave the process'
+
+    path_msg = [{'role': 'assistant', 'reasoning_content': r'用户提到了文件 D:\SecretLab\黄芪样本.csv，需要分析'}]
+    client.chat(path_msg, [], stream=True)
+    assert len(bodies) == 1
+    assert 'SecretLab' not in bodies[0] and 'sample.csv' not in bodies[0] and 'D:\\SecretLab' not in bodies[0]
+
+
+def test_main_loop_latex_formula_final_answer_kept_intact(application, owner):
+    formula = r'z_i = \frac{x_i - \bar{x}}{\sigma}'
+    answer_text = (
+        'SNV 的标准做法是对每条光谱独立计算。'
+        + formula
+        + '，其中分子是减去本条光谱自身均值，分母是本条光谱自身的标准差。'
+        + '它的好处是削弱颗粒散射与光程差带来的整体偏移和缩放差异；'
+        + '代价是样品之间原本有意义的绝对吸光强度差异会被压缩，因此若成分含量本身与峰高绝对强度相关，就要保留原始光谱作对照。'
+        + '在当前方案里同时保留 raw 与 SNV 候选并做分组比较，是更稳妥的选择。'
+    )
+    assert len(answer_text) > 150 and '\\frac' in answer_text
+    model = ScriptedModel(llm.ChatResult(content=answer_text, finish_reason='stop'))
+    events = list(stream(application, owner, {'content': '解释一下 SNV 的计算方式与代价'}, model, __import__('uuid').uuid4().__str__(), reply_stream=True))
+    done = [p for a, p in events if a == 'done'][-1]
+    assert '本次回复包含内部状态' not in done['content']
+    assert formula in done['content']
+    assert done['content'].strip() == answer_text.strip()
+
+
+def test_assistant_formula_note_in_multiturn_does_not_block_but_tool_path_does(application, monkeypatch):
+    db = application.state.experiments.paths.database
+    llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
+    key = 'sk-multiturn-secret-abcdef12345'
+    monkeypatch.setattr(llm, '_credentials', llm._Credentials(key=key))
+    bodies = []
+
+    def handler(request):
+        bodies.append(request.content.decode())
+        return _sse_response('收到，下一步已完成。')
+
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(handler))
+    msgs = [
+        {'role': 'user', 'content': '先查一下方案摘要'},
+        {'role': 'assistant', 'content': r'方案里涉及 z=\frac{x-\bar{x}}{\sigma}，先核对摘要。',
+         'reasoning_content': r'先想公式 \sigma 与 \alpha',
+         'tool_calls': [{'id': 'c9', 'type': 'function', 'function': {'name': 'sa_experiments__session_summary', 'arguments': '{}'}}]},
+        {'role': 'tool', 'tool_call_id': 'c9', 'content': '{"pending_count":1}'},
+    ]
+    result = client.chat(msgs, [], stream=True)
+    assert result.content == '收到，下一步已完成。' and len(bodies) == 1
+
+    # User and tool messages keep strict path scanning unchanged.
+    for role, extra in (('user', {}), ('tool', {'tool_call_id': 'c1'})):
+        leak = {'role': role, 'content': r'本机路径在 D:\SecretFolder\data.csv', **extra}
+        assert llm.blocked({'messages': [leak], 'tools': []}, key, request=True), f'{role} path must stay blocked'
+
+
+def test_core_prompt_forbids_unreceipted_modification_claims():
+    assert '回执' in CORE_PROMPT and '修订' in CORE_PROMPT

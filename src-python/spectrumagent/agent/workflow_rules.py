@@ -184,23 +184,6 @@ def task_phase(status, cancel_requested=False):
     return 'needs_reconciliation'
 
 
-def workspace_stage_block(state, name):
-    """Check requested and completed stages, independent of user consent and access mode."""
-    requested = set(state.get('requested_stages') or ())
-    manual_missing = (requested & {'annotation', 'save'}) - set(state.get('stages_done') or ())
-    if name in {'workspace.preprocess', 'preprocess.run', 'preprocess.run_default', 'preprocess.run_batch'}:
-        if manual_missing and 'modeling' in requested:
-            return 'manual_required'
-        if requested and 'preprocess' not in requested:
-            return 'outside_preprocess'
-    if name in {'modeling.classify', 'modeling.preflight'}:
-        if manual_missing:
-            return 'manual_required'
-        if state.get('intent') == 'modeling_query' or state.get('modeling_denied') or 'modeling' not in requested:
-            return 'modeling_not_requested'
-    return None
-
-
 def receipt_outcome(status, cancel_requested=False):
     phase = task_phase(status, cancel_requested)
     if phase in (*_LIVE, 'cancel_requested'):

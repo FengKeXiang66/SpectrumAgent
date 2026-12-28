@@ -370,10 +370,12 @@ export default function AnnotationOverview({autoSetup,records, datasets, detail,
       initialIds={saveScope.images.slice(0,1000).map(image=>image.id)} batchRef={saveScope.batchRef}
       note="" includeContours disabled={disabled} cancel={()=>setSaveScope(undefined)}
       complete={async (results, done)=>{
-        const saved = results.filter(row=>row.saved?.export.ok).map(row=>row.cube_id);
+        const saved = results.filter(row=>row.saved).map(row=>row.cube_id);
         onSaved(saved);
         savedCount.current += saved.length;
-        setSaveNotice('本次已保存 '+savedCount.current+' 张'+(done ? '。' : '，另有 '+(results.length-saved.length)+' 张保存失败。'));
+        const exportFailed=results.filter(row=>row.saved && !row.saved.export.ok).length;
+        setSaveNotice('本次已保存 '+savedCount.current+' 张'+(exportFailed?'，其中 '+exportFailed+' 张导出失败':'')+
+          (results.length>saved.length?'，另有 '+(results.length-saved.length)+' 张保存失败。':'。'));
         if (done) setSaveScope(undefined);
       }}/>}
     {batch && !detail && <PreparationSheet records={batch} loader={loader} projectId={projectId} onGuard={onGuard}

@@ -343,14 +343,10 @@ class AgentStore:
             actions = db.execute("SELECT session_id,action,seq_ref FROM agent_plan_action WHERE round_id=?",
                                  (row['id'],)).fetchall()
             if pending:
-                from .authorization import plan_required
-                from .open_access import OPEN_ACCESS
                 if len(actions) > 1 or actions and (
                         actions[0][0] != session_id or actions[0][1] not in {'approve', 'skip', 'rollback'}
                         or actions[0][1] != 'approve' and not 1 <= (actions[0][2] or 0) <= len(original)):
                     raise _failure('INVALID_REQUEST', '原计划的处理记录异常，请拒绝后重新审阅。')
-                if not actions and plan_required(group, open_access=OPEN_ACCESS):
-                    raise _failure('PROJECT_RECONFIRM_REQUIRED', '缺少原计划批准记录，请拒绝旧卡并重新审阅。', 409)
             elif actions or row['status'] != 'plan_check':
                 raise _failure('INVALID_REQUEST', '该计划无法继续，请拒绝后重新审阅。')
             calls, info = self.effective_calls_in(db, row['id'], original, plan=plan)
@@ -506,6 +502,9 @@ class StateMachine:
         project = session_project(self.store.database, self.session_id)
         from . import step_plan
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
+        from .annotation_planner import enabled
+        self.tools.online = bool(dialogue and enabled(self.llm))
+        online = self.tools.online and bool(kwargs.get('content'))
         selected = binding = None
         inference_review = inference_plan = None
         if dialogue:
@@ -516,7 +515,7 @@ class StateMachine:
                 selected = admission.desktop(db)
                 binding = admission.scope(db, self.session_id)
                 if ((kwargs.get('ui_action') or {}).get('kind') == 'inference_confirm'
-                        or infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
+                        or not online and infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
                     inference_review = dialogue.inference.review_snapshot(db, self.session_id)
                     inference_plan = step_plan.read_in(db, self.session_id)
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
@@ -532,12 +531,8 @@ class StateMachine:
             text = (original or '').strip().strip("。！! ")
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
-            from .experiment_authorization import confirmation as edit_confirmation
-            edit_reply = bool(dialogue and original and edit_confirmation(original))
             from .training_handoff import intent as handoff_intent
-            from .annotation_planner import enabled
-            online = bool(dialogue and original and enabled(self.llm))
-            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake and not edit_reply else None
+            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake else None
             if handoff:
                 from .training_handoff import respond
                 from .request_recovery import bound_stream
@@ -548,16 +543,16 @@ class StateMachine:
             # Explicit local ENVI imports must not be consumed by an incidental
             # query signal in a filename or in the word “已有标注”.
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(original and PATHS.search(original) and
+            local_import = bool(not online and original and PATHS.search(original) and
                                 IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
-            task_read = (command(original, self) if not online and original and not local_import and not edit_reply and not bound_reply(original)
+            task_read = (command(original, self) if not online and original and not local_import and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
                 route_trace.decision('stop_command' if task_read.action == 'stop' else 'reconcile_command')
                 task_read = pin(self,original,task_read)
             from . import foreground_intent
-            foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
+            foreground = not task_read and not kwargs.get('ui_action') and (
                 foreground_intent.bound_control(self, original) if online else
                 foreground_intent.admit(self, original) or foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
@@ -578,7 +573,10 @@ class StateMachine:
             if not online and pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
                 return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
                     task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
-            approve = _APPROVE.fullmatch(text)
+            # A bare confirmation cannot choose between multiple pending approvals.
+            if online and busy and text == '确认' and len(self.store.pending_candidates(self.session_id)) > 1:
+                return _choose_card()
+            approve = not online and _APPROVE.fullmatch(text)
             from .band_trials import restricted
             if not online and not foreground and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
                 from .band_eligibility import previous
@@ -645,7 +643,7 @@ class StateMachine:
                 annotation = control_events(self,original.strip(),auto_control)
                 trial,query = False,None
             else:
-                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(
+                annotation = None if bound or query or eligibility or sam or image else annotation_route(
                     self, kwargs.get('content'), online=online)
             configuration = None if query else active_configuration(self)[1]
             # A CSV import can leave a configuration open. Only a reply bound
@@ -680,11 +678,7 @@ class StateMachine:
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
-            if online and not direct_turn and step_plan.numbered(content):
-                from .workflow import generate
-                self.store.preflight(self.session_id)
-                events = generate(self, content=content, workspace=kwargs.get('workspace'))
-            elif annotation is not None:
+            if annotation is not None:
                 route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
                 events = annotation
@@ -724,6 +718,16 @@ class StateMachine:
                         item = next(events)
                     except StopIteration:
                         return
+                # Model prefixes have already passed ReplyPreview across chunks.
+                # They are never inputs to plan advancement or receipt detection.
+                if item[0] in ('reply_delta', 'round_state'):
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        with bind(project), request.bind():
+                            events.close()
+                        raise
+                    continue
                 if sensitive(item[1]):
                     events.close()
                     yield sensitive_error()
@@ -808,11 +812,6 @@ class StateMachine:
                 raise _failure(code, describe(gate), 409)
 
         if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
-            from .experiment_authorization import confirmation
-            if confirmation(content):
-                self.store.preflight(self.session_id)
-                from .workflow import generate
-                return generate(self, content=content, workspace=workspace)
             from .clarification_flow import bound_reply
             if query := admitted_query:
                 self.store.preflight(self.session_id)
@@ -822,7 +821,7 @@ class StateMachine:
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
+            local_import = bool(trial_topic and PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
             plain = content.removeprefix('切换到普通对话：')
             if trial_topic and not local_import and not bound_reply(content) and plain == self.tools.annotation_original:
                 self.store.preflight(self.session_id)
@@ -869,7 +868,7 @@ class StateMachine:
             ordinary = content.startswith('切换到普通对话：')
             if ordinary:
                 content = content.removeprefix('切换到普通对话：')
-            else:
+            elif not self.tools.online or bound_reply(content):
                 routed = route(self, content)
                 if routed is not None:
                     route_trace.mark("clarification")
@@ -966,9 +965,17 @@ class StateMachine:
         messages = []
         if pairs:
             messages.append(self._assistant_tool_message((call for call, _ in pairs), reasoning_content))
-            messages.extend({"role": "tool", "tool_call_id": call["id"],
-                             "content": model_tool_content(call["name"], step["result_summary"])}
-                            for call, step in pairs)
+            # Only a published review for this exact revision proves readiness.
+            reviews = {card.get('draft_revision', card.get('revision')): card['draft_ready'] for step in remaining
+                       if step['tool'] in {'experiments.draft_presentation', 'experiments.csv_training_created'}
+                       and step['status'] == 'ok' and 'draft_ready' in (card := json.loads(step['result_summary']))}
+            for call, step in pairs:
+                content = model_tool_content(call["name"], step["result_summary"])
+                if reviews and step['status'] == 'ok':
+                    result = json.loads(content)
+                    if ('draft_changed' in result or call['name'] == 'experiments.inspect') and result.get('revision') in reviews:
+                        content = _json(dict(result, can_run=reviews[result['revision']], submitted=False))
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
         rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
         if rejected:
             messages.append({"role": "system", "content": _json({"rejected": rejected})})
@@ -983,8 +990,6 @@ class StateMachine:
         if journal is not None:
             return self._pairing_history(journal)
         prior = self.store.rounds(self.session_id, exclude_round_id=exclude_round_id, limit=limit, include_incomplete=True)
-        from .step_plan import current_request, numbered
-        request = current_request(self.session_id)
         messages = []
         seen_turns = set()
         for prior_round in prior:
@@ -992,9 +997,7 @@ class StateMachine:
             if turn_id == exclude_turn_id:
                 continue
             if turn_id not in seen_turns:
-                source = prior_round["user_message"]
-                messages.append({"role": "user", "content": '此前提供过编号段落。' if request and request.record and numbered(source)
-                                 else reference_message(source)})
+                messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
             if prior_round.get("assistant_content") and not any(
@@ -1046,7 +1049,7 @@ class StateMachine:
                 message['content'] = safe
         return messages
 
-    def _chat(self, messages, tools, *, available_names=()):
+    def _chat(self, messages, tools, *, available_names=(), filenames=()):
         # Injected clients also see replayed history. The HTTP client applies
         # its own audited checks after the egress switch.
         if not isinstance(self.llm, OpenAICompatibleClient):
@@ -1055,11 +1058,20 @@ class StateMachine:
         control = getattr(self, 'control', None)
         if control is not None:
             control.begin('model')
+            control.model_seq += 1
+            if self.streaming:
+                return (yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
+                    messages, tools, control, on_delta=emit, filenames=filenames, **options)))
             cancellable = getattr(self.llm, 'chat_cancellable', None)
             result = cancellable(messages, tools, control, **options) if callable(cancellable) else self.llm.chat(messages, tools, **options)
             control.check()
             return result
         return self.llm.chat(messages, tools, **options)
+
+    @property
+    def streaming(self):
+        return (isinstance(self.llm, OpenAICompatibleClient)
+                and getattr(getattr(self, 'control', None), 'reply_stream', False))
 
     def _execute(self, round_, call, pending=None, *, binding=None, draft_context=None):
         if getattr(self, 'control', None) is not None:
@@ -1074,12 +1086,13 @@ class StateMachine:
                 summary = self.tools.invoke(call["name"], call["arguments"])
                 if draft_context and 'revision' in summary and not summary.get('spatial_id'):
                     from .experiment_receipts import saved_configuration
-                    record = draft_context.dialogue._read(draft_context.owner)
+                    record = draft_context.dialogue._read(draft_context.edit.owner)
                     if record and record['revision'] == summary['revision']:
                         summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
                         if summary.get('can_review'):
                             summary.pop('question', None)
-                        summary.update(saved_configuration(record))
+                        previous = {} if draft_context.edit.branch else draft_context.initial_training['record'].get('document') or {}
+                        summary.update(saved_configuration(record, previous))
                         summary.setdefault('draft_changed', True)
             finally:
                 draft_binding.reset(token)
@@ -1096,6 +1109,14 @@ class StateMachine:
             if error.code == "DRAFT_BINDING_CHANGED":
                 error = DataError(error.code, "当前草稿或来源已变化，请重新核对方案")
             status, summary = "error", safe_error(error)
+            if (draft_context and call['name'] == 'experiments.draft_update'
+                    and error.code == 'EXPERIMENT_CONFIG_INVALID'):
+                # A failed validation can follow an earlier successful write in
+                # this turn. Only attest to the draft we can still verify.
+                from .experiment_authorization import pin
+                current = pin(draft_context)
+                if current == draft_context.initial_training:
+                    summary.update(latest_revision=current['record'].get('revision', 0), draft_changed=False)
             if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000

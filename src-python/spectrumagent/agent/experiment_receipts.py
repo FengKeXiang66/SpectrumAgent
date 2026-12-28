@@ -7,7 +7,28 @@ from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
 
-def saved_configuration(record):
+def partition_facts(document):
+    """The grouping key and the origin of the test rows are independent facts."""
+    from spectrumagent.experiments.csv_training import GROUP_NAMES
+    csv = document['csv_selection']
+    kind = csv.get('group_kind')
+    rows = csv.get('split_counts') or {}
+    external = bool(csv.get('test_table_id'))
+    method = 'external_table' if external else 'same_table' if rows.get('test') else 'train_only'
+    facts = dict(external_test=external, group_kind=kind, split_basis=GROUP_NAMES.get(kind),
+                 train_rows=rows.get('train'), test_rows=rows.get('test'),
+                 split_method=csv.get('split_method', method))
+    for side, count in csv.get('split_group_counts', {}).items():
+        facts[side + '_groups'] = count
+    if external:
+        facts['evaluation_scope'] = '另一张表，未重划训练行。分组编号或表不同本身不能证明实物独立。'
+    elif rows.get('test') and kind == 'row':
+        from .experiment_context import ROW_HOLDOUT
+        facts['evaluation_scope'] = ROW_HOLDOUT
+    return facts
+
+
+def saved_configuration(record, previous=None):
     """Project saved parameters without source paths, review tickets or member lists."""
     doc = record.get('document') or {}
     split = (doc.get('csv_selection') or {}).get('split_counts')
@@ -16,9 +37,19 @@ def saved_configuration(record):
         for side in ('train', 'test'):
             spec = doc.get(side) or {}
             split[side] = len(spec['members']) if spec.get('members') else bool(spec)
-    return dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
-                model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
-                split_counts=_json(split), test_usage=doc.get('test_usage'))
+    result = dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
+                  model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
+                  split_counts=_json(split), test_usage=doc.get('test_usage'))
+    if selection := doc.get('csv_selection'):
+        result.update(partition_facts(doc))
+        for key in ('table_id', 'test_table_id'):
+            if selection.get(key):
+                result[key] = selection[key]
+    if previous is not None:
+        fields = ('name', 'csv_selection', 'train', 'test', 'axis', 'preprocessing', 'model',
+                  'comparison', 'additional_metrics', 'test_usage', 'sample_evaluation')
+        result['changed_fields'] = _json([k for k in fields if previous.get(k) != doc.get(k)])
+    return result
 
 
 @dataclass(frozen=True)
@@ -59,6 +90,27 @@ def observation_reply(name, result):
     text, outcome = observation_answer(result)
     conclusion = 'result_invalid' if result.get('result_verified') is False else result.get('status', result['target'])
     return text, outcome, conclusion
+
+
+def publish_csv_card(tools, card):
+    """Only the owning session gets an actionable card. The source records a navigation receipt."""
+    from backend.database import connect_database
+    from .experiment_authorization import require, verify_csv_target
+    from .session_history import SessionHistory
+    target, revision = tools.training_target, card['draft_revision']
+    with connect_database(tools.service.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        verify_csv_target(db, tools, target, revision)
+        row = db.execute("""SELECT json_extract(document_json,'$.csv_selection.table_id')
+            FROM experiment_dialogue WHERE session_id=? AND revision=?""", (target, revision)).fetchone()
+        require(row and row[0])
+        key = f'csv:{tools.request_id}:{revision}'
+        SessionHistory._append(db, target, 'step', dict(seq=revision, tool='experiments.draft_presentation',
+            status='ok', result_summary=card), origin='business_receipt', source_key=key)
+        SessionHistory._append(db, target, 'done', dict(content='已在新对话保存训练方案，原方案已保留。',
+            step_count=1, task_result='succeeded'), origin='business_receipt', source_key=key+':done')
+    return DisplayStep('experiments.csv_training_created', dict(target_session_id=target,
+                       revision=revision, table_id=row[0], draft_ready=card['draft_ready']))
 
 
 class ExperimentReceipts:
@@ -199,10 +251,8 @@ class ExperimentReceipts:
             if not (record and training_editable(record) and record['document']):
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
-        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
-                    'experiments.paired_training_prepare',
-                    'experiments.workspace_training_prepare', 'experiments.csv_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
-                    'experiments.study_adopt', 'experiments.reuse_bands'}:
+        from .experiment_authorization import TRAINING_WRITES
+        if name in TRAINING_WRITES or name == 'experiments.study_cancel':
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
                                     redact=self.context.redact, note=note)
         if name == 'experiments.sampling_draft':
@@ -236,14 +286,15 @@ class ExperimentReceipts:
             card = {'inference_card_json': _json(presentation)}
             if view.get('probe'):
                 card['foreground_probe'] = True
-            answer = '\n\n'.join(filter(None, (presentation.get('advice'), presentation.get('notes'), view['plan'], view['question'])))
+            # The tool round's progress note already belongs to the card.
+            answer = '\n\n'.join(filter(None, (presentation.get('advice'), view['plan'], view['question'])))
             return 'experiments.inference_presentation', card, answer, True
         if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
             from .sample_evaluation import report_reply
             return None, {}, report_reply(summary, saved=name == 'experiments.sample_evaluation_update'), False
         if name == 'experiments.history_select':
             from .experiment_flow import archive_summary
-            result = self.dialogue.result(self.owner)
+            result = self.dialogue.service.get(summary['archived_experiment_id'])
             return None, {}, archive_summary(result), result['status'] != 'succeeded'
         if name == 'experiments.history_compare':
             from .experiment_flow import comparison_answer

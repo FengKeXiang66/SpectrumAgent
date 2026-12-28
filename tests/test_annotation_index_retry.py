@@ -125,3 +125,104 @@ def test_mask_limit_validation(value):
     with pytest.raises(DataError) as error:
         schemes.freeze(plan, 'folder')
     assert error.value.code == 'SCHEME_INVALID'
+
+
+def test_workbench_single_retry_is_bound_to_latest_target(auto, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_annotation_publication import act, submit, ticket, files, edit
+
+    service, app, identity, outside, label, _ = auto
+    prep = app.state.annotation_preparation
+    data = np.full((12, 18, 8), 0.1, np.float32)
+    data[3:9, 5:13, 0] = .9
+    ids = [add(service, tmp_path/'source', name, data)
+           for name in ('PP/a.hdr','PP/dup.hdr','PE/dup.hdr','PP/b.hdr','PP/c.hdr')]
+    ready, target, failed, saved, manual = ids
+    start = service.start
+    calls = []
+
+    def inject(cube, *args, **kwargs):
+        if cube in (target, failed):
+            raise DataError('PREPARE_FAILED', 'once')
+        return start(cube, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, 'start', inject)
+        first = folder_run(auto, ids, 0, .5)
+    assert first['failed_count'] == 2 and first['ready_count'] == 3, first
+    act(service, saved, 'finalize')
+    assert submit(service, saved, ticket(service, saved))['results'][0]['saved']
+    act(service, manual, 'reject', 0)
+    before = {c: service._load(c) for c in ids if c != target}
+    published = files(service)
+    original = schemes.generate
+
+    def generate(*args, **kwargs):
+        calls.append(args[2])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(schemes, 'generate', generate)
+    ref = first['job_ref']
+    with TestClient(app, headers={'Authorization':'Bearer '+identity.token}) as client:
+        def retry(cube, **body):
+            return client.post(f'/api/v1/datasets/{cube}/annotations/preparation/retry',
+                               json=dict(job_ref=ref, **body))
+        for cube, other in ((outside,outside), (target,None), (target,''), (target,failed), (ready,ready)):
+            assert not retry(cube, target_id=other).is_success
+        assert not retry(target, member_ids=[target]).is_success
+        assert prep.read(target)['job_ref'] == ref
+        result = retry(target, target_id=target)
+        assert result.is_success, result.text
+        assert not retry(target, target_id=target).is_success
+        done = wait(prep, target, result.json()['job_ref'])
+        assert done['retry_of']==ref and done['attempt_count']==1 and done['ready_count']==4, done
+        assert calls == [[0]] and files(service)==published
+        assert all(service._load(c)==job for c, job in before.items())
+        ref = done['job_ref']
+        edit(service, failed, {'id':first['items'][2]['image_label_id']})
+        assert not retry(failed, target_id=failed).is_success
+        assert prep.read(target)['job_ref']==ref
+
+
+def test_workbench_continue_only_one_unattempted_image(auto, tmp_path, monkeypatch):
+    service, app, _, _, label, data = auto
+    prep = app.state.annotation_preparation
+    ids = [add(service, tmp_path/'source', f'PP/{i}.hdr', data) for i in range(3)]
+    with monkeypatch.context() as patch:
+        patch.setattr(prep, '_submit', lambda *_: None)
+        receipt = prep.start(ids[0], request(ids, image_label_id=label['id']))
+        prep.cancel(ids[0], receipt['job_ref'])
+        prep._execute(label['project_id'], receipt['job_ref'])
+    first = prep.read(ids[0])
+    assert [r['status'] for r in first['items']] == ['not_attempted']*3
+    retry = prep.retry(ids[1], first['job_ref'], target_id=ids[1])
+    done = wait(prep, ids[1], retry['job_ref'])
+    assert [r['status'] for r in done['items']] == ['not_attempted','ready','not_attempted'], done
+    assert service._load(ids[0]) is None and service._load(ids[2]) is None
+
+
+def test_missing_spectral_cache_requires_bound_index_recovery(auto, tmp_path, monkeypatch):
+    service, app, *_ = auto
+    prep = app.state.annotation_preparation
+    data = np.full((12, 18, 8), .1, np.float32)
+    data[3:9, 5:13, 1] = .9
+    ids = [add(service, tmp_path/'source', f'PP/{i}.hdr', data) for i in range(2)]
+    assert folder_run(auto, ids, 1, .5)['ready_count'] == 2
+    a, b = ids
+    original, sibling = map(service._load, ids)
+    with connect_database(service.paths.database) as db:
+        db.execute('DELETE FROM annotation_contour_cache WHERE cube_id=?', (a,))
+    target = scan(service, ids)['rescans'][a]
+    assert target['index_scheme']==original['scheme']
+    req = request([a], resegment=True)
+    req.folder_batch = target['folder_batch']
+    req.resegment_from = target['token']
+    with pytest.raises(DataError):
+        prep.start(a, req)
+    monkeypatch.setattr(service, '_masks', lambda *_: pytest.fail('SAM not requested'))
+    req.scheme = target['index_scheme']
+    result = wait(prep, a, prep.start(a, req)['job_ref'])
+    assert result['ready_count']==1 and not result['items'][0]['reused_contours'], result
+    restored = service._load(a)
+    assert restored['scheme']==original['scheme'] and restored['candidates'][0]['pixel_count']==48
+    assert not service.read(a).get('needs_refresh') and service._load(b)==sibling

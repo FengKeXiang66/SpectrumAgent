@@ -97,6 +97,21 @@ def model_conflict(model, current):
     return ''
 
 
+def metadata_match(model, metadata, axis):
+    """Screen declarations only. Full matrix and truth checks stay in values()."""
+    if metadata.fitting.scope != 'none' or metadata.processing.state != 'known':
+        return None, '该表已拟合或处理历史未知'
+    if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
+        return None, '输入组织方式或邻域不符'
+    current = spectrum(metadata)
+    if duplicate := model_conflict(model, current):
+        return None, duplicate
+    if mismatch := spectrum_conflict(model['spectrum'], current):
+        return None, mismatch + '不一致（模型 ' + spectrum_label(model['spectrum']) + '）'
+    columns = alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
+    return model['resample_method'] if columns is None else 'exact_bands', ''
+
+
 def candidates(archive, data, axis, check):
     current = spectrum(data.metadata)
     options, reasons = [], set()
@@ -109,10 +124,10 @@ def candidates(archive, data, axis, check):
             model = archive.model_metadata(folder.name, check=check)
             if model['model_id'] != folder.name:
                 continue
-            if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
-                reasons.add('输入组织方式或邻域不符')
+            _, issue = metadata_match(model, data.metadata, axis)
+            if issue:
+                reasons.add(issue)
                 continue
-            alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
         except DataError as error:
             if error.code == 'INFERENCE_AXIS_MISMATCH':
                 reasons.add('波长不匹配')
@@ -123,12 +138,6 @@ def candidates(archive, data, axis, check):
             continue
         except (OSError, ValueError, KeyError):
             reasons.add('归档不可读')
-            continue
-        if duplicate := model_conflict(model, current):
-            reasons.add(duplicate)
-            continue
-        if mismatch := spectrum_conflict(model['spectrum'], current):
-            reasons.add(mismatch + '不一致（模型 ' + spectrum_label(model['spectrum']) + '）')
             continue
         kind = model['parameters'].get('kind', 'plsda')
         options.append(dict(model_id=model['model_id'], goal=model['goal'], name=model['name'],
@@ -162,7 +171,16 @@ def matching_truth(data, model):
     return np.asarray([labels[str(v)] for v in data.table.y])
 
 
-def values(paths, path, table_id, spec, model, check=None, *, applied=None):
+def counts_text(counts):
+    units = {'spectrum_rows': '行光谱', 'distinct_sample_ids': '个不同样品编号', 'source_count': '个来源编号',
+             'batch_count': '个批次', 'region_count': '个区域', 'matched_truth_rows': '行匹配真值'}
+    fields = [f'{counts[key]} {label}' for key, label in units.items() if counts.get(key) is not None]
+    if fields:
+        fields.append('独立实物数量未知')
+    return ' · '.join(fields)
+
+
+def values(paths, path, table_id, spec, model, check=None, *, applied=None, counts=None):
     target, method = model['wavelengths_nm'], model.get('resample_method')
     truth = None
     if table_id:
@@ -179,6 +197,9 @@ def values(paths, path, table_id, spec, model, check=None, *, applied=None):
         return _aligned(X, axis, target, method, applied), rows, identifiers, name, None, None
     if doc.fitting.scope != 'none' or doc.processing.state != 'known':
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 已经过拟合或处理历史未知，请提供与归档模型入口一致的光谱。')
+    if counts is not None:
+        from .csv_training import row_counts
+        counts.update(row_counts(doc.rows))
     current = spectrum(doc)
     if duplicate := model_conflict(model, current):
         raise DataError('INFERENCE_STAGE_MISMATCH', duplicate)

@@ -69,7 +69,7 @@ def test_online_inference_uses_scoped_model_and_project_table(csv_env, tmp_path,
         tables = json.loads(json.loads(messages[-1]['content'])['tables_json'])
         selected, = [item['table_id'] for item in tables if not item['has_target']]
         assert selected == table
-        return tool('experiments.inference_update', dict(expected_revision=0, model_id=model_id,
+        return tool('experiments.inference_update', dict(model_id=model_id,
                     input=dict(kind='csv', table_ids=[selected])))
 
     before = base._read(owner)
@@ -210,7 +210,8 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         sg, snv = record['document']['preprocessing']
         assert (sg['window'], sg['polyorder'], sg['derivative'], snv['ddof']) == (5, 2, 0, 1)
     if next_step == 'fabricated':
-        assert '已完成训练' not in str(events) and '已配置好' not in str(events)
+        assert 'experiments.run' not in steps(events) and 'experiments.draft_update' not in steps(events)
+        assert not base.study.latest(sid) and not record.get('experiment_id')
         assert not base.confirmation(sid, 'study')
     assert not base.tasks.latest(sid)
     replay = ScriptedModel()
@@ -337,8 +338,12 @@ def test_agent_table_to_archived_prediction(csv_env, tmp_path, kind):
         assert archive.read('0.csv') == service.artifact(identifier, run_id, '0.csv').read_bytes()
         result = json.loads(archive.read('result.json'))
         assert result['run_id'] == run_id and 'metrics' not in result
+        counts = result['files'][0]['row_counts']
+        assert counts['spectrum_rows'] == result['files'][0]['classified'] == 48
+        assert counts['matched_truth_rows'] == 0
         assert result['task_type'] == kind
         html = archive.read('report.html').decode()
+        assert '48 行光谱' in html and '0 行匹配真值' in html
         assert '无匹配真值' in html and all(t not in html for t in ('准确率','RMSE','R²','混淆矩阵'))
         assert ('连续回归' in html) == (kind=='regression')
 
@@ -366,6 +371,8 @@ def test_archived_chat_prediction_and_exports_use_the_selected_model(csv_env, tm
     html = api.get(root+'/export/report')
     bundle = api.get(root+'/export/bundle')
     assert html.status_code == bundle.status_code == 200
+    assert saved['model']['csv_partition']['evaluation_scope'] == '同表留出测试'
+    assert '同表留出测试' in html.content.decode()
     with ZipFile(BytesIO(bundle.content)) as z:
         assert z.read('report.html') == html.content
         assert json.loads(z.read('result.json'))['experiment_id'] == model
@@ -449,7 +456,7 @@ def test_table_choice_and_truth(csv_env, tmp_path, first):
     choices = card['csv_input']['choices']['options']
     assert [c['goal'] for c in choices] == ['判断样品类别','预测y（g）']
     assert {c['model_id'] for c in choices} == {model, other}
-    assert all(c['score'].startswith('独立测试') for c in choices)
+    assert all(c['score'].startswith('同表留出测试') for c in choices)
     chosen = choose(table, model_id=model)
     assert chosen['ready'] and chosen['csv_input']['model_id'] == model
     wrong = publish(csv_env, tmp_path, seed=43, kind='none', quantity='absorbance')
@@ -488,6 +495,61 @@ def test_table_choice_and_truth(csv_env, tmp_path, first):
             assert all(r['true_class']==result['classes'][str(truth[i])] for i,r in enumerate(rows))
 
 
+def test_csv_new_chat_disconnect_keeps_study_and_replays_once(csv_env, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments.csv_training import prepare_from_csv
+
+    app, worker, caller = csv_env
+    sessions = app.state.agent_sessions
+    base = app.state.agent_tools.experiment_dialogue
+    source = caller.session_id
+    sessions.activate(source)
+    table = publish(csv_env, tmp_path, kind='regression', target_unit='%', group='source')
+    prepare_from_csv(base, worker.paths, source, table, test_fraction=1/3)
+    _, preview = base.study.prepare_structured(source, str(uuid4()), dict(
+        folds=2, profiles=['raw'], normalizations=['none'], model_kinds=['plsr'],
+        components_min=1, components_max=2), structured=True)
+    original = base._read(source)
+    key = str(uuid4())
+    target = sessions.create(request_id=key, project_id=caller.project_id)['id']
+    assert sessions.create(request_id=key, project_id=caller.project_id)['id'] == target != source
+    sessions.activate(target)
+    body = dict(ui_action=dict(kind='csv_start_training', table_id=table))
+    model, rid = ScriptedModel(), str(uuid4())
+    events = stream(app, target, body, model, rid)
+    card = next(v['result_summary'] for k, v in events if k == 'step' and v['tool'] == 'experiments.draft_presentation')
+    events.close()
+    saved = base._read(target)
+    assert saved['revision'] == 1 and 'test' not in saved['document']
+    assert saved['document']['csv_selection']['table_id'] == table and table[:8] in card['draft_summary']
+    assert 'PLSR' in card['draft_summary'] and '%' in card['draft_summary']
+    list(stream(app, target, body, model, rid))
+    assert base._read(target) == saved and base._read(source) == original
+    with connect_database(base.database) as db:
+        assert base.study._active_preview(source, db)['id'] == preview['study_preview_id']
+        assert not base.confirmations(target, db) and not base.study._active_preview(target, db)
+    assert not model.requests and not base.tasks.latest(target) and not base.study.latest(target)
+
+
+def test_csv_button_cannot_use_a_table_from_another_project(csv_env, tmp_path):
+    from spectrumagent.projects import Projects
+
+    app, worker, caller = csv_env
+    table = publish(csv_env, tmp_path, group='source')
+    projects = Projects(worker.database)
+    other = projects.create('other')['id']
+    projects.select(other)
+    sessions = app.state.agent_sessions
+    owner = sessions.create(project_id=other)['id']
+    sessions.activate(owner)
+    model = ScriptedModel()
+    body = dict(ui_action=dict(kind='csv_start_training', table_id=table))
+    events = list(stream(app, owner, body, model, str(uuid4())))
+    base = app.state.agent_tools.experiment_dialogue
+    assert events[-1][0] in ('error','clarify') and not model.requests
+    assert not base._read(owner) and not base._read(caller.session_id)
+
+
 def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     from spectrumagent.experiments.csv_training import prepare_from_csv
     app, worker, caller = csv_env
@@ -496,7 +558,9 @@ def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     base = app.state.agent_tools.experiment_dialogue
     train = publish(csv_env, tmp_path, group='source', unit='um')
     test = publish(csv_env, tmp_path, group='source', seed=29, quantity='absorbance')
-    prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    revision = prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    base.update(owner, DraftUpdate(expected_revision=revision, preprocessing=[dict(op='snv')]))
     old = base._read(owner)
     view = base.presented(owner,str(uuid4()))
     assert all(word in str(view) for word in ('反射率','吸光度','不一致','更换测试表'))
@@ -510,6 +574,9 @@ def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     assert current['revision']==old['revision']+1, events[-1]
     assert current['document']['csv_selection']['test_table_id']==good
     assert current['document']['model']==old['document']['model']
+    assert current['document']['preprocessing']==old['document']['preprocessing']
+    assert current['document']['preprocessing'][0]['op']=='snv'
+    assert current['document']['csv_selection']['table_id']==train
     assert current['document']['train']['spectrum']['wavelength_unit']=='um'
     assert '不一致' not in step(events,'experiments.draft_presentation')['draft_summary']
     list(stream(app,owner,{'ui_action':action},ScriptedModel(),str(uuid4())))
@@ -544,3 +611,40 @@ def test_same_goal_models_and_spectral_evidence(csv_env,tmp_path):
         ExperimentConfig.model_validate_json(json.dumps(cfg))
     assert [training_name(dict(task_type=k)) for k in ('classification','regression',None)] == [
         '分类训练任务','回归训练任务','训练任务']
+
+
+def test_archived_result_then_lookup_without_prediction(csv_env, tmp_path):
+    from test_single_loop_agent import say
+    app, owner, base, model_id, table = inference_project(csv_env, tmp_path, 'classification')
+    before = base._read(owner)
+    model = ScriptedModel(tool('experiments.explain_result', dict(experiment_id=model_id, topic='result')),
+                          tool('experiments.tables_list', {}),
+                          tool('experiments.inference_inspect', dict(source_ref=table)),
+                          say('已核对输入，未执行预测。'))
+    events = run(app, owner, '查看刚才训练的模型效果，再看看哪些数据可以用来预测，先不要执行。', model)
+    assert steps(events) == ['experiments.explain_result', 'experiments.tables_list', 'experiments.inference_inspect']
+    facts = json.loads(step(events, 'experiments.explain_result')['facts_json'])
+    assert facts['experiment_id'] == model_id and facts['task_type'] == 'classification'
+    assert {'accuracy', 'macro_f1'} <= facts['metrics']['test'].keys()
+    assert facts['metrics']['test']['csv_group_kind'] == 'source'
+    assert step(events, 'experiments.inference_inspect')['source_ref'] == table
+    wire = json.loads(model.requests[-1][0][-1]['content'])
+    assert wire['source_ref'] == table and wire['csv_column_count'] == 98
+    assert 'csv_columns_json' not in wire
+    assert table in step(events, 'experiments.tables_list')['tables_json']
+    assert base._read(owner) == before and base.inference.read(owner) is None
+    assert not base.inference.service.has_active(owner)
+    from backend.database import connect_database
+    with connect_database(base.database) as db:
+        assert not db.execute('SELECT 1 FROM experiment_inference_task WHERE session_id=?', (owner,)).fetchone()
+        assert db.execute('SELECT count(*) FROM experiment_task WHERE session_id=?', (owner,)).fetchone()[0] == 1
+
+    def use_archive(messages):
+        archive = json.loads(messages[-1]['content'])['item_1_experiment_id']
+        assert archive == model_id
+        return tool('experiments.inference_update', dict(model_id=archive, input=dict(kind='csv', table_ids=[table])))
+
+    followup = ScriptedModel(tool('experiments.history_list', {}), use_archive)
+    events = run(app, owner, '核对归档后就用这个模型和刚才那张表配好预测，先不要跑。', followup)
+    verify_inference_review(events, owner, base, model_id, table)
+    assert base._read(owner) == before

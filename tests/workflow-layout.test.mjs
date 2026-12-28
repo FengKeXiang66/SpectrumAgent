@@ -29,6 +29,13 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const session={...base,projectId:'project',canSend:true,projects:[{id:'project',name:'测试'}]};
     const render=(patch={})=>renderToStaticMarkup(h(AssistantBar,{session:{...session,...patch},
       onHistory(){},onViewer(){},onOpenExtraction(){}}));
+    const created=revision=>({event:'step',data:{status:'ok',tool:'experiments.csv_training_created',
+      result_summary:{target_session_id:'other-chat',revision,table_id:'abc12345-xyz'}}});
+    const linked=render({state:{...base.state,entries:[{event:'user',data:{content:'另建'}},created(1),created(2),
+      {event:'done',data:{content:'已核对'}}]}});
+    assert.equal(linked.match(/打开新方案/g)?.length,1);
+    assert.match(linked,/表 abc12345.*打开新方案.*第 2 版/);
+    assert.doesNotMatch(linked,/开始训练|确认训练|编辑预处理参数/);
     const welcome=render();
     assert.match(welcome,/今天想分析什么数据？.*项目 · 测试/s);
     assert.match(welcome,/<button[^>]*>选择目录导入数据<\/button>/);
@@ -57,7 +64,7 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const html=render({state:{...base.state,entries:cards},activeSessionId:'chat',
       active:{id:'chat',project_id:'project',current_intake:intake,workflow_state}});
     assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
-    assert.match(html,/采样提取为轻数据（CSV \/ NPZ）/);
+    assert.match(html,/<button(?![^>]*disabled)[^>]*>打开采样卡<\/button>/);
     assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);
     assert.match(html,/改为实物评分（需已声明定义）/);
     assert.match(html,/改为观测评分/);
@@ -113,9 +120,10 @@ test('CSV preview keeps statistics and row identifiers readable',async()=>{
     const source='486a7698-0090-4a6c-b8a1-30153ce87251';
     const rowId='1f3a7a5b-b21d-4488-be65-31900a973127';
     const missing={rows_with_missing:0,all_missing_columns:[],infinity_count:0,missing_per_column:Array(200).fill(0)};
-    const data={metadata:{missing,csv:{feature_columns:['1120 nm']}},preview:[{
+    const data={metadata:{missing,targets:{kind:'regression',unit:'%'},rows:{sample_ids:['01','01',null],source_ids:['a','a','b']},csv:{feature_columns:['1120 nm']}},preview:[{
       info:{row_id:rowId,region_id:'ROI-1',source_id:source,y:'PE'},features:['0.123']}]};
     const preview=renderToStaticMarkup(h(CsvDatasetPreview,{data,sourceNames:new Map([[source,'PE_01']])}));
+    assert.match(preview,/连续目标回归 · % · 1 个不同样品编号 · 2 个来源/);
     assert.match(preview,/<p>缺失与异常统计：无缺失值（0 行缺失，0 列全缺失）<\/p>/);
     assert.match(preview,/<details class="csv-missing-detail"><summary>查看原始缺失统计明细<\/summary><pre>.*0,\s+0,\s+0,/s);
     assert.match(preview,/<th>来源<\/th><th>目标（y）<\/th><th>区域<\/th><th>1120 nm<\/th>/);

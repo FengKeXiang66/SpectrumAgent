@@ -34,6 +34,21 @@ def train(app, path):
     return sid, done['experiment_id']
 
 
+def test_activity_identifies_a_single_task_beyond_page_and_lists_each_live_status():
+    from spectrumagent.project_results import ProjectResults
+    from types import SimpleNamespace
+    rows = [dict(kind='experiment', category='training', status='succeeded', id=str(i)) for i in range(50)]
+    rows.append(dict(kind='experiment_task', category='training', status='registered', id='later'))
+    service = SimpleNamespace(items=lambda _: rows)
+    page = ProjectResults.listing(service, 'p', limit=50)
+    assert page['single_active'] == dict(kind='experiment_task', id='later')
+    assert page['model_count'] == 50 and len(page['items']) == 50
+    rows.extend(dict(rows[-1], status=s, id=s) for s in ('queued','running'))
+    page = ProjectResults.listing(service, 'p', status='registered')
+    assert page['single_active'] is None and page['active_statuses'] == dict(queued=1, registered=1, running=1)
+    assert [item['id'] for item in page['items']] == ['later']
+
+
 def test_empty_project_listing_never_creates_a_chat_or_executes(application, monkeypatch):
     app=application; project=current(app)
     def forbidden(*_args,**_kwargs):raise AssertionError('Result browsing attempted execution')

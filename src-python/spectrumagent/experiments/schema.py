@@ -7,6 +7,9 @@ import numpy as np
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
+EVALUATION_UNITS = {'spectrum': '光谱记录', 'center_pixel': '中心像元', 'region': '标注区域'}
+
+
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
 

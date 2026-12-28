@@ -72,7 +72,7 @@ test('sidebar and number keys can only request a confirmed whole-image change',(
 });
 
 
-test('batch summary revokes stale scope, ignores keyboard clicks, retries only failures',async()=>{
+test('batch summary rejects untrusted clicks, supports focused keys and retries only failures',async()=>{
   const revoked=[],submitted=[],completed=[],previews=[];
   const api={
     summary:async(id,ids)=>{
@@ -101,7 +101,14 @@ test('batch summary revokes stale scope, ignores keyboard clicks, retries only f
     assert.match(ui.text,/新建 1 张 · 覆盖 1 张/);
     const click=ui.button('确认保存所选 2 张').props.onClick;
     click({detail:0});await ui.flush();assert.deepEqual(submitted,[]);
-    click({detail:1});click({detail:2});await ui.flush();
+    const button={ownerDocument:{activeElement:null}};
+    click({detail:0,isTrusted:true,currentTarget:button});
+    click({detail:2});await ui.flush();assert.deepEqual(submitted,[]);
+    let prevented=0;
+    for(const key of ['Enter',' '])ui.button('确认保存所选 2 张').props.onKeyDown({key,repeat:true,preventDefault:()=>prevented++});
+    assert.equal(prevented,2);
+    button.ownerDocument.activeElement=button;
+    click({detail:0,isTrusted:true,currentTarget:button});click({detail:1});click({detail:2});await ui.flush();
     assert.deepEqual(submitted,['A,B']);assert.deepEqual(completed,[false]);
     assert.deepEqual(previews,[['A'],['A','B'],['B']]);
     assert.match(ui.text,/磁盘满/);
@@ -136,6 +143,31 @@ test('the inspector previews and submits only this image, even with a preparatio
       assert.doesNotMatch(ui.text,/保存未完成/);
     }finally{ui.close();}
   }
+});
+
+test('batch fallback rechecks only eligible members and rejects a callback from a previous scope',async()=>{
+  const previews=[],submitted=[];
+  const images=['A','B'].map(id=>({id,name:id}));
+  const ui=panel({id:'A',intent:'batch',images,initialIds:['A','B'],batchRef:'batch',includeContours:true,
+    note:'',cancel(){},complete:async()=>{}},0,{
+    summary:async(id,ids,note,include,ref,defaults)=>{
+      previews.push([ids,defaults]);
+      return {operation:defaults?null:'narrow',items:ids.map(cube_id=>({
+        cube_id,filename:cube_id,regions:1,issues:cube_id==='B'?['未就绪']:[]
+      }))};
+    },
+    cancel:async()=>{},submit:async(id,summary)=>submitted.push(summary)
+  });
+  try{
+    await ui.flush();
+    assert.deepEqual(previews,[[['A','B'],true],[['A'],false]]);
+    const old=ui.button('确认保存所选 1 张').props;
+    assert.equal(old.disabled,false);
+    ui.update({images:images.slice(1)});await ui.flush();
+    old.onClick({detail:1});await ui.flush();
+    assert.deepEqual(submitted,[]);
+    assert.match(ui.text,/范围已变化/);
+  }finally{ui.close();}
 });
 
 test('an uncertain IPC receipt reuses the same operation',async()=>{

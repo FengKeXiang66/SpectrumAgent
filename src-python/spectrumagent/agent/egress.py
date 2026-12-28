@@ -10,14 +10,16 @@ import re
 # A slash between words, a ratio, a numeric list (e.g. 3\5\7 from Chinese IME)
 # and a field followed by ':' are ordinary prose. A drive needs a separator.
 # Match POSIX roots after punctuation too; block any non-numeric backslash.
+_LOCATION = r"(?:路径|目录|文件夹|文件名|位置|读取|打开|导入|保存|[是为在从到])/"
+_PART = r"[^/，。；、\r\n]+"
+_HAN_PART = r"(?<=[\u4e00-\u9fff])/[a-z0-9_.-]+"
 DENY_TEXT = re.compile(
     r"(?<![a-z0-9_])[a-z]:[\\/]|(?<!\d)\\|\\(?!\d)|(?<![\w/])/(?=[^\s/])|(?<![\w:/])//(?=\S)|(?:^|[^\w])(?:~|\.{1,2})/"
     # A Han character is a word character too. In location phrases the
     # slash starts a root, regardless of the alphabet or suffix of its tail.
     r"|(?:路径|目录|文件夹|文件名|位置)\s*(?:是|为|在|位于)/(?=\S)"
     r"|(?:本地(?:路径|目录|文件夹)|位于|来自)/(?=\S)"
-    r"|(?:路径|目录|文件夹|文件名|位置|读取|打开|导入|保存|[是为在从到])/(?=[^/，。；、\r\n]+/)"
-    r"|(?<=[\u4e00-\u9fff])/[a-z0-9_.-]+/(?=[a-z0-9_.-])"
+    rf"|{_LOCATION}(?={_PART}/)|{_HAN_PART}/(?=[a-z0-9_.-])"
     r"|\.(?:img|hdr|mat)(?![a-z0-9_])"
     r"|[\w-]\.(?:npz|npy|csv|xlsx?|json|ya?ml|dat|raw|tiff?|txt|h5|bin)(?![a-z0-9_])"
     r"|(?<![a-z0-9_])label_map(?![a-z0-9_])", re.I)
@@ -98,7 +100,7 @@ class _Inspection:
     def __init__(self, key, paths, arrays):
         self.key, self.paths, self.arrays = key, paths, arrays
 
-    def text(self, text, depth, *, pattern=False):
+    def text(self, text, depth, *, pattern=False, reasoning=False):
         self.chars -= len(text)
         if self.chars < 0 or depth > 48 or self.key and self.key in text:
             return True
@@ -133,6 +135,11 @@ class _Inspection:
             else:
                 if self.visit(decoded, depth + 1):
                     return True
+        if reasoning:
+            # Ignore TeX control sequences only in the path check. Raw separators,
+            # network paths, absolute paths and file names still require protection.
+            literal = re.sub(r"(?<![\\\w])\\(?:[A-Za-z]+|[()[\]{}%,;! ])", " ", text)
+            return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
             # credentials, examples and path literals.
@@ -150,7 +157,7 @@ class _Inspection:
         if self.nodes < 0 or depth > 48:
             return True
         if isinstance(data, str):
-            return self.text(data, depth, pattern=kind == "pattern")
+            return self.text(data, depth, pattern=kind == "pattern", reasoning=kind == "reasoning")
         if isinstance(data, (list, tuple)):
             child = {"tools": "tool", "branches": "schema", "messages": "message",
                      "calls": "call_item"}.get(kind, "")
@@ -174,6 +181,11 @@ class _Inspection:
                 # A saved tool argument string must decode unambiguously.
                 if len(value) > self.chars or not isinstance(_DECODER.decode(value), dict):
                     return True
+            elif (kind == "message" and data.get("role") == "assistant"
+                  and name in ("content", "reasoning_content") and isinstance(value, str)):
+                # Assistant-authored natural language (may contain LaTeX formulas)
+                # is replayed to the model; keys, matrices and drive paths stay checked.
+                child = "reasoning"
             elif kind == "tool" and name == "function":
                 child = "function"
             elif kind == "function" and name == "parameters":
@@ -216,3 +228,63 @@ def blocked(value, key, *, paths=True, arrays=True, request=False):
         return _Inspection(key, paths, arrays).visit(value, kind="request" if request else "")
     except (RecursionError, ValueError, OverflowError):
         return True
+
+
+# A completed record can be inspected recursively. A prefix cannot. Defer
+# structural data, paths, credential fields and provider markup to final
+# validation. Never resume inside the value of a suspected private field.
+_DEFER = re.compile(
+    r"[\\{]|(?<![a-z0-9_])(?:bearer|sk-|https?:)|[0-9a-f]{8}-"
+    r"|<\s*[^\s\d.=+\-\u4e00-\u9fff]|\[(?![\s\w.,，、+-]*(?:\]|\Z))", re.I)
+# Hold plain bracketed labels until closed. Quotes, nested structures and
+# path delimiters still defer the entire value to full response validation.
+# Use the same left context as DENY_TEXT, even when it was already displayed.
+_OPEN = re.compile(
+    rf"(?:{_LOCATION}{_PART}|{_HAN_PART}/?|/|<\s*|\[[^\]]*|(?<![a-z0-9_])[a-z]:"
+    r"|(?<![a-z0-9_.~-])[a-z0-9_.~-]+)\Z", re.I)
+
+
+class ReplyPreview:
+    def __init__(self, emit, key, filenames=()):
+        self.emit = emit
+        self.private = tuple(s.casefold() for s in (key, *filenames) if s)
+        self.key = key
+        self.pending = ''
+        self.context = ''
+
+    def finish(self):
+        # The last open word is releasable only after full response validation.
+        if self.emit and self.pending:
+            self.emit(self.pending)
+            self.pending = ''
+
+    def feed(self, text):
+        # A provider may deliver an entire answer in a single network read.
+        for start in range(0, len(text), 200):
+            if not self.emit:
+                break
+            self._append(text[start:start+200])
+
+    def _append(self, text):
+        self.pending += text
+        sample = self.context + self.pending
+        folded = sample.casefold()
+        if (len(self.pending) > 8192 or _DEFER.search(sample) or _SECRET_FIELD.search(sample)
+                or blocked(sample, self.key) or any(s in folded for s in self.private)):
+            self.emit = None
+            return
+        # Keep open identifiers (including drive letters and sk- prefixes)
+        # and every possible prefix of the actual credential / source names.
+        tail = _OPEN.search(sample)
+        end = max(0, tail.start()-len(self.context)) if tail else len(self.pending)
+        for value in self.private:
+            for size in range(min(len(self.pending), len(value)-1), 0, -1):
+                if value.startswith(self.pending[-size:].casefold()):
+                    end = min(end, len(self.pending)-size)
+                    break
+        if end:
+            visible, self.pending = self.pending[:end], self.pending[end:]
+            # A rolling window can cut 136/161 at the slash. Never reclassify
+            # an already checked separator as a new absolute root.
+            self.context = (self.context + visible)[-128:].lstrip('/')
+            self.emit(visible)

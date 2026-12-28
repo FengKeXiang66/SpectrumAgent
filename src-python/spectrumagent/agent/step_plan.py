@@ -32,6 +32,7 @@ class StepRequest:
     online: bool = False
     answered: bool = False
     draft_revision: int | None = None
+    draft_target: str | None = None
 
     @contextmanager
     def bind(self):
@@ -46,9 +47,9 @@ class StepRequest:
 _request = ContextVar('step_request', default=None)
 
 
-def current_request(sid):
+def current_request(sid, *, draft=False):
     request = _request.get()
-    if request is not None and request.session_id != sid:
+    if request is not None and request.session_id != sid and not (draft and sid == request.draft_target):
         raise DataError('PLAN_STEP_BOUNDARY', '逐步计划不属于当前会话。')
     return request
 
@@ -105,7 +106,7 @@ def editable(record):
     return []
 
 
-def definition(record, paragraphs, *, expanded=False, content='', edit_target=None):
+def definition(record, *, expanded=False, edit_target=None):
     actions = []
     props = dict(action=dict(type='string', enum=actions))
     required = ['action']
@@ -115,22 +116,14 @@ def definition(record, paragraphs, *, expanded=False, content='', edit_target=No
         props['step'] = dict(type='integer', enum=[edit_target])
         required.extend(['step', 'future_task'])
         purpose = f"第{edit_target}步 {record['document']['kinds'][edit_target-1]}。只读则结束，修改直接保存。"
-    elif paragraphs or expanded:
-        actions.append('replace' if record else 'create')
-        if paragraphs:
-            count = len(paragraphs['steps'])
-            bounds = dict(minItems=count, maxItems=count)
-            actions.append('together')
-            if record:
-                purpose += '讨论直接答。整体替换用 replace(kinds)，整单立即写入才单传 together。'
-        else:
-            bounds = dict(minItems=2)
-            purpose += '按 first、later 顺序传 kinds，保存后只办首项。'
-            required.extend(['first', 'later', 'kinds'])
-            props['first'] = dict(type='string', maxLength=8000, description='首个任务')
-            props['later'] = dict(type='array', minItems=1, items=dict(type='string'),
-                                  description='后续任务，按顺序概括')
-        props.update(kinds=dict(type='array', **bounds,
+    else:
+        actions.extend(['replace' if record else 'create', 'together'])
+        purpose += '编号任务按原顺序传 kinds。'
+        if expanded:
+            purpose += '无编号时传 first、later。'
+            props['first'] = dict(type='string', maxLength=8000)
+            props['later'] = dict(type='array', minItems=1, items=dict(type='string'))
+        props.update(kinds=dict(type='array', minItems=2,
                                items=dict(type='string', enum=list(KINDS)),
                                description='answer 讲解，query 只读查询，draft 新建或修改方案，experiment 正式训练，regression 旧回归，study 寻优，inference 推理'),
                      no_defaults=dict(type='boolean', description='要求不填默认值'))
@@ -217,7 +210,7 @@ def mixed_feedback(calls, paragraphs):
     return notice
 
 
-def transition(record, content, args, request_id, *, expanded=False):
+def transition(record, content, args, request_id):
     """Validate the board operation against the persisted snapshot."""
     action = args.get('action')
     paragraphs = numbered(content)
@@ -294,7 +287,7 @@ def edit_note(result):
     return f"{verb}，第{result['step']}步，计划版本 {result['plan']['revision']}。进度不变，未执行该步骤。"
 
 
-def commit(machine, content, call, *, expanded=False, edit_target=None):
+def commit(machine, content, call, *, edit_target=None):
     from .task_control_service import check_input
     from .session_facts import read_session_in
     from .workflow_rules import _busy
@@ -313,7 +306,7 @@ def commit(machine, content, call, *, expanded=False, edit_target=None):
             raise PlanInputError('PLAN_SCOPE_REQUIRED', '未执行。若是讨论，请直接给出问题的答案。只有整份列表立即写入才单传 together。')
         record = request.record
     else:
-        record = transition(request.record, content, args, tools.request_id, expanded=expanded)
+        record = transition(request.record, content, args, tools.request_id)
     result = dict(action=action, plan=summary(record))
     with connect_database(machine.store.database) as db:
         db.execute('BEGIN IMMEDIATE')

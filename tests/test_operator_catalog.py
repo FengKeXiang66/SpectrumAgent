@@ -129,6 +129,13 @@ def test_snv_ddof_and_sg_delta_really_differ_by_adapter():
     img=builtin_registry().run(x,{'steps':[dict(op='sg_derivative',version=1,params=params)]}).spectra
     exp=SpectralPipeline([experiment.SG(op='savgol',window=5,polyorder=2,derivative=1,delta_nm=10.)]).fit_transform(x)
     np.testing.assert_allclose(img,exp*10,rtol=1e-12,atol=1e-12)
+    assert '尺度差异' in describe('experiments.pipeline', 'snv')['semantics']['mathematics']
+    meaning = describe('experiments.pipeline', 'savgol', dict(window=5, polyorder=2, derivative=1, delta_nm=10.))['semantics']['mathematics']
+    assert '线性漂移变为常量' in meaning and '二阶导可消除理想线性基线' in meaning
+    baseline = np.array([3.0 + 2.0 * np.arange(9)])
+    for order, expected in ((1, .2), (2, 0.)):
+        step = experiment.SG(op='savgol', window=5, polyorder=2, derivative=order, delta_nm=10.)
+        np.testing.assert_allclose(SpectralPipeline([step]).fit_transform(baseline)[:, 2:-2], expected, atol=1e-12)
     assert identity('sg_derivative',1) != identity('savgol',1,{'derivative':1},adapter='experiments.pipeline')
     # Preserve the older image model's permissive derivative/polyorder relation.
     builtin_registry().run(x,{'steps':[dict(op='sg_derivative',version=1,params=dict(window=5,polyorder=1,order=2))]})

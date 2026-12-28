@@ -15,21 +15,14 @@ def workflow_facts(dialogue, owner, *, include_document=False):
         return read_workflow_in(db, owner, include_document=include_document)
 
 
-def workflow_state(dialogue, owner, *, facts=None):
-    return project_workflow(facts or workflow_facts(dialogue, owner)).model_dump()
-
-
 def draft_status(draft):
     if not draft:
         return 'absent'
-    status, active, ready = ((draft['run_status'], draft['active'], draft['ready'])
-                             if isinstance(draft, dict) else (draft.run_status, draft.active, draft.ready))
-    if status != 'idle':
-        return status
-    if not active:
+    if draft.run_status != 'idle':
+        return draft.run_status
+    if not draft.active:
         return 'closed'
-    return 'awaiting_confirmation' if ready else 'editing'
-
+    return 'awaiting_confirmation' if draft.ready else 'editing'
 
 
 _LABELS = dict(training='训练', classification='分类训练', inference='推理', study='寻优', sampling='采样', csv='CSV 导入',
@@ -71,6 +64,30 @@ def _suggestions(rows):
         elif state in _ACTIONS:
             label += ' · ' + _ACTIONS[state]
         yield label + ' · ' + note
+
+
+def business_line(facts):
+    """Only session-scoped status, counts and validated operator names. No card tokens."""
+    w = facts.workflow
+    train = w.training
+    draft = '未创建'
+    if train:
+        draft = f'revision={train.revision}'
+        if not train.active:
+            draft += '（已关闭）'
+        elif doc := w.training_document:
+            grid = doc.get('comparison') or {}
+            ops = grid.get('preprocessing') or [step.get('op') for step in doc.get('preprocessing') or []]
+            models = grid.get('models') or [(doc.get('model') or {}).get('kind')]
+            for name, values in [('预处理', ops), ('模型', models)]:
+                kinds = [v for v in values if isinstance(v, str) and re.fullmatch('[a-z0-9_]{1,24}', v)]
+                if kinds:
+                    draft += f'，{name}=' + '/'.join(kinds[:3]) + ('…' if len(kinds) > 3 else '')
+            if grid:
+                draft += f'，候选数={len(ops)*len(models)}'
+    confirmations = sum(bool(slot and slot.ready) for slot in (train, w.inference)) + int(bool(w.preview))
+    _, running = work_items(facts)
+    return f'当前训练草稿：{draft}｜待确认训练/寻优/推理：{confirmations}｜运行中任务：{len(running)}'
 
 
 def summary_from_facts(facts):

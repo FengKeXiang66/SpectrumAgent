@@ -242,7 +242,7 @@ def test_apply_bands_review_and_replace(application, client, tmp_path, monkeypat
         events = action(client, sid, 'apply_explicit_bands', wavelengths_nm=waves, source_label='diff_bands')
         assert step(events, 'experiments.draft_presentation')['draft_ready'], events
         record = dialogue._read(sid)
-        assert record['document']['preprocessing'] == steps[:2] + [
+        assert record['document']['preprocessing'] == [dict(steps[0], ddof=1), steps[1]] + [
             dict(op='band_select', method='explicit', wavelengths_nm=waves, tolerance_nm=1)] + steps[2:]
         assert record['run_status'] == 'idle' and dialogue.confirmation(sid)[0] == 'experiment'
 

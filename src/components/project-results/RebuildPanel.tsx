@@ -99,7 +99,7 @@ export default function RebuildPanel({session,item,task,onEdit,onAssistant}:Prop
       {newSession}{copied&&<p>已建立归档副本。<button disabled={disabled} onClick={()=>{
         onAssistant();const draft=active.workflow_state?.training_draft;
         if(draft)void session.sendAction({kind:'experiment_resume',revision:draft.revision});
-      }}>在助手查看训练草稿</button></p>}</>:<>
+      }}>在助手继续编辑训练方案</button></p>}</>:<>
       <p>只定位当前样品。历史摘要无法还原标注文件，返回编辑不会覆盖或自动保存标注。</p>
       {!assembled&&<button disabled={busy} onClick={()=>void run('preview')}>{origin?.source===item.id?'继续重建并核对范围':'只读核对原方案和当前输入'}</button>}
       {view?.conflict&&<p>当前会话已有其他方案。请切换会话或另建会话后重新核对。</p>}

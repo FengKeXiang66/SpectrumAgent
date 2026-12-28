@@ -114,6 +114,8 @@ def named_selection(db, project, *, class_names=None, folder_names=None):
 def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None, all_project=False, saved_images=False):
     from spectrumagent.experiments.session_state import _intake_document
     from .experiment_authorization import snapshot
+    if getattr(tools, 'online', False):
+        text = ''  # Model-selected scope fields and real session objects only.
     sid = tools.session_id
     existing = {} if tools.work else snapshot(db,tools.experiment_dialogue,sid)
     record = existing.get('record') or {}

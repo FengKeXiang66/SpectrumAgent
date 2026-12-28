@@ -1,4 +1,7 @@
 """Local presentation of inference settings. These fields never drive execution."""
+from .schema import EVALUATION_UNITS
+
+
 def number(value):
     return f'{value:.6g}'
 
@@ -131,13 +134,12 @@ def display_groups(document, model, waiting=False):
         field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))
     else:
         field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
-    unit = {'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
     common = {**model, **spec}
     field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
     field('模型与输入','评价单位',common,'evaluation_unit',
           lambda value: ('标注区域（训练）→ 单像元染色（推理）'
                          if spec.get('kind') == 'envi' and value == 'region' and model.get('input_stage') == 'roi_images'
-                         else unit.get(value, value)))
+                         else EVALUATION_UNITS.get(value, value)))
     field('模型与输入','光谱字段',spec,'spectra_key')
     field('模型与输入','波长字段',spec,'wavelengths_key')
     field('模型与输入','输入阶段',spec,'input_stage',lambda value:{

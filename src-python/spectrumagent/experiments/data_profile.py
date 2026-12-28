@@ -504,8 +504,11 @@ class DataProfiles:
         waves = wavelength_axis(axis.wavelengths, axis.wavelength_unit, features) if axis.axis_kind == 'wavelength' else None
         labels = dataset.table.y if dataset.metadata.targets.kind == 'classification' else None
         labels = [None if value is None else str(value) for value in labels] if labels is not None else None
+        note = '校验 SA-CSV-3 原表，保留其声明的数值阶段。'
+        if dataset.metadata.targets.unit:
+            note += '连续目标单位 ' + public_name(dataset.metadata.targets.unit, '未显示')
         return ProfileInput(public_name(dataset.record['name'], '项目 CSV'), features, waves,
-                            blocks(dataset.X, labels), '校验 SA-CSV-3 原表，保留其声明的数值阶段。',
+                            blocks(dataset.X, labels), note,
                             dataset.table.y if dataset.metadata.targets.kind == 'regression' else None)
 
     def _draft(self, record, check):
@@ -519,8 +522,11 @@ class DataProfiles:
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
+        note = '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。'
+        if config.target_unit:
+            note += '连续目标单位 ' + public_name(config.target_unit, '未显示')
         data = ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
-                            '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。', None if config.classes else samples.y)
+                            note, None if config.classes else samples.y)
         return data, config, samples
 
     def _draft_annotation_previews(self, record, config, check):

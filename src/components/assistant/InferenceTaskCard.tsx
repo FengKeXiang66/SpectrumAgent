@@ -52,13 +52,13 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         if(!receipt.cancel_requested&&['running','queued'].includes(receipt.status))throw Error();
         setRefresh(x=>x+1);
       }catch{setStopping(false);setError('停止请求未确认，请重新查询。');}
-    }}>{stopping?'正在请求停止…':'停止推理'}</button>}
+    }}>{stopping?'正在请求停止…':'请求停止推理'}</button>}
     {result&&<>
       {Boolean(result.excluded_files?.length)&&<details><summary>按范围排除 {result.excluded_files?.length} 幅原图</summary>
         <ul>{result.excluded_files?.map((item,index)=><li key={index}>{item.file} · {item.reason}</li>)}</ul>
       </details>}
       {result.task_type==='regression'&&<p>导出包中的 predictions.csv 包含每条光谱的连续预测值。</p>}
-      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱样本'}</p>
+      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱记录'}</p>
       <details><summary>模型校验值</summary><code>{result.model_sha256}</code></details>
       <InferenceSummary result={result}/>
       <InferenceFileTable result={result} rows={result.files.slice(0,10)}
@@ -130,7 +130,7 @@ export function InferenceHistory({sessionId,modelId,enabled,onView}:{sessionId:s
   return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary>该模型的推理记录（最近20条）</summary>
     {open&&<><button disabled={!enabled} onClick={()=>setRefresh(x=>x+1)}>刷新推理记录</button>{error&&<p role="alert">{error}</p>}
       {!rows.length&&<p>暂无推理记录。</p>}{rows.map(row=><button key={row.run_id} disabled={!enabled||selecting}
-        aria-pressed={selected===row.run_id} onClick={()=>void focus(row.run_id)}>{row.run_id.slice(0,8)} · {row.cancel_requested?'已请求取消':labels[row.status]}{row.error==='INFERENCE_RESULT_NEEDS_REVIEW'?' · 待核对':''}</button>)}
+        aria-pressed={selected===row.run_id} onClick={()=>void focus(row.run_id)}>{row.run_id.slice(0,8)} · {row.cancel_requested&&!terminal.has(row.status)?'已请求停止':labels[row.status]}{row.error==='INFERENCE_RESULT_NEEDS_REVIEW'?' · 待核对':''}</button>)}
       {selected&&<InferenceTaskCard key={selected} sessionId={sessionId} modelId={modelId} runId={selected} enabled={enabled} onView={onView}/>}</>}
   </details>;
 }

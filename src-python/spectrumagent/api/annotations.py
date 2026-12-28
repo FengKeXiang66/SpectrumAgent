@@ -481,12 +481,15 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
                 from spectrumagent.annotation.image_class import inspect
                 from spectrumagent.annotation.review import latest
                 project_id = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (str(identifier),)).fetchone()[0]
+                confirmed = db.execute('SELECT draft_revision FROM annotation_confirmation_state WHERE cube_id=?',
+                                       (str(identifier),)).fetchone()
                 target = inspect(db, identifier)
                 job = latest(db, identifier)
                 if job and job.get('image_label_id') and not target['read_only']:
                     target['label_id'] = job['image_label_id']
             context = {"project_id": project_id, "queue": deepcopy(state.candidates), "image_class": target}
             context['draft_revision'] = state.revision
+            context['dirty'] = state.revision != (confirmed[0] if confirmed else 0)
             sam = getattr(sessions, 'sam_engine', None)
             if sam is not None:
                 context['queue'].extend(sam.pending(identifier, state.revision))

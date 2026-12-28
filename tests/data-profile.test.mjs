@@ -34,6 +34,11 @@ test('profile renders matrices, switches selected metric, and gracefully handles
       quality:{nan_rows:4,inf_rows:0,zero_variance_rows:0,all_zero_rows:0,small_norm_rows:0},
       distances:{sam_deg:stat,euclidean:{...stat,explanation:'受亮度影响'},cosine:stat},distance_note:null,band_note:null,
       top_bands:[{band:1,position:1100,score:83}],high_score_ranges:[],plots:['mean_curves.png','band_separability.png']};
+    const regression=renderToStaticMarkup(createElement(ProfileDetails,{metric:'sam_deg',
+      profile:{...profile,target_distribution:{n:31},distances:{},imbalanced:false,top_bands:[],
+        source_table_id:'a1234567-89ab',source_note:'连续目标单位 %'}}));
+    assert.match(regression,/a1234567.*连续目标单位 %.*连续目标分布.*整体光谱曲线/s);
+    assert.doesNotMatch(regression,/每类|按类|类间/);
     const full = renderToStaticMarkup(createElement(ProfileDetails,{
       profile:{...profile,sampled:false,cap_per_class:100000},metric:'sam_deg'}));
     assert.match(full,/每类上限 100,?000 条.*使用全部有效观测/);

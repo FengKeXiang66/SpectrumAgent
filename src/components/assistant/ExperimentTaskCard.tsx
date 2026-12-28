@@ -38,7 +38,7 @@ export default function ExperimentTaskCard({taskId,sessionId,enabled,bandsDisabl
   },[taskId,sessionId,enabled,refresh,onStatus]);
   return <section className="experiment-task-card" aria-label="实验任务">
     <h3>{task?.task_type==='regression'?'回归':task?.task_type==='classification'?'分类':''}训练任务 · {task?labels[task.status]:'正在查询'}</h3>
-    <p>已用时 {Math.floor(task?.elapsed_seconds??0)} 秒 · 已完成 {task?.completed_phases.length??0}/5 个阶段</p>
+    <p>任务 {taskId.slice(0,8)} · 已用时 {Math.floor(task?.elapsed_seconds??0)} 秒 · 已完成 {task?.completed_phases.length??0}/5 个阶段</p>
     <ol>{phases.map(([id,label])=><li key={id}>
       {task?.completed_phases.includes(id)?'✓ ':task?.phase===id&&!terminal.has(task.status)?'● ':'○ '}{label}
       {task?.phase===id&&task.status==='running'?'（进行中）':''}
@@ -65,6 +65,6 @@ export default function ExperimentTaskCard({taskId,sessionId,enabled,bandsDisabl
         if(!receipt.cancel_requested&&['running','queued'].includes(receipt.status))throw Error();
         setRefresh(x=>x+1);}
       catch {setCanceling(false);setError('停止请求未能确认，请重新查询任务状态。');}
-    }}>{canceling?'正在请求停止…':'停止训练'}</button>}
+    }}>{canceling?'正在请求停止…':'请求停止训练'}</button>}
   </section>;
 }

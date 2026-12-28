@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Quote paths containing spaces. Bare paths terminate at Chinese punctuation.
 PATHS = re.compile(r'''["“‘'](?P<quoted>(?:[A-Za-z]:[\\/]|/)[^"”’'\r\n]+)["”’']|(?P<bare>[A-Za-z]:[\\/][^\s,，。；;、"“”‘’'<>]+|(?<![\w:/])/(?:[^\s,，。；;、"“”‘’'<>]+))''')
-INFERENCE_INTENT = re.compile(r'推理|\binfer(?:ence)?\b|(?:用|使用|拿).{0,60}(?:模型|归档).{0,60}预测|(?:预测|判别)(?:这些|这批|下列|该目录)', re.I)
+
 
 CAPABILITY = ('本机实验流程支持已有 ENVI 原图和外部 ROI 标注 JSON，也支持已整理好的训练和测试 NPZ。'
               '原图与标注优先按 source_hdr 只读配对。标准 LabelMe 标注或路径迁移时可在指定原图目录用 imagePath 匹配。'

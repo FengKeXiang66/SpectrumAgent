@@ -36,7 +36,7 @@ async function loadImage(item:ChatImage, project:string, previous?:FrameBase) {
   const evidence=job.candidates.find(c=>c.segmentation_evidence)?.segmentation_evidence;
   const risks=new Set(job.candidates.flatMap(c=>c.risk && c.risk!=='normal' &&
     !['rejected','non_target','exclude'].includes(c.status)?[riskNames[c.risk]]:[]));
-  return {base,working,job,revision,overlay,labels,label,evidence,risks:[...risks].join('、')};
+  return {base,savedId:listing.current?.id,working,job,revision,overlay,labels,label,evidence,risks:[...risks].join('、')};
 }
 
 type FrameBase=Awaited<ReturnType<typeof datasets.preview>>;
@@ -66,7 +66,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
   const [radius,setRadius]=useState(5);
   const [selected,setSelected]=useState('');
   const [pending,setPending]=useState<Pending>();
-  const [save,setSave]=useState<'single'|'batch'>();
+  const [save,showSave]=useState<'single'|'batch'>();
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -76,6 +76,11 @@ export default function AutoChatResults({scope,session,command}:Props) {
   const {saved,remaining,review:toReview,failed,changed}=reviewScope(items,rows??[]);
   const savedIds=new Set(saved.map(row=>row.cube_id));
   const unsaved=items.filter(i=>!savedIds.has(i.id));
+  const batchImages=useRef<ChatImage[]>([]);
+  const setSave=(next?:'single'|'batch')=>{
+    if(next==='batch') batchImages.current=unsaved;
+    showSave(next);
+  };
   const refreshScope=()=>{setRows(undefined);setRefresh(v=>v+1);};
   useEffect(()=>{
     const controller=new AbortController();
@@ -220,7 +225,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
     setPosition(index);
   }
   function review(kind:'single'|'batch'){
-    if(!current)return;
+    if(!current || !rows)return;
     if(kind==='batch'&&!remaining.length){setNotice('没有待保存的图片。');return;}
     setOriginal(false);setError('');setNotice('');
     const next=kind==='batch' && items.length>1 && remaining.length ? 'batch':'single';
@@ -353,16 +358,17 @@ export default function AutoChatResults({scope,session,command}:Props) {
         <small>{current.overlay?.legend?.map(l=>l.name+' × '+l.count).join('，')}
           {evidence?.indices.length===1 && ' · 第 '+(evidence.indices[0]+1)+' 波段 · 阈值 '+Number(evidence.threshold.toPrecision(5))}</small>
         {needsCheck && <button disabled={locked || readOnly} onClick={()=>{setOriginal(false);setPending({kind:'review'});}}>核查本图</button>}
-        <button className="cc-end" disabled={locked || readOnly || savedIds.has(item.id)} onClick={()=>review('single')}>保存本图</button>
+        <button className="cc-end" disabled={locked || !rows || readOnly || savedIds.has(item.id)} onClick={()=>review('single')}>保存本图</button>
         {items.length>1 && !!remaining.length && <button className="draft-primary" disabled={locked} onClick={()=>review('batch')}>核对并保存本批</button>}
       </div>}
       {save && <>
         <SaveDialog chat={save==='batch'} inline={save==='single'} intent={save}
-          id={save==='batch'?unsaved[0]?.id??item.id:item.id} note="" images={save==='batch'?unsaved:[item]} initialIds={unsaved.map(i=>i.id)}
+          id={save==='batch'?batchImages.current[0].id:item.id} note="" images={save==='batch'?batchImages.current:[item]}
+          initialIds={batchImages.current.map(i=>i.id)}
           batchRef={save==='batch'?batch:undefined} includeContours disabled={disabled}
           onPublishing={setBusy} cancel={()=>setSave(undefined)} complete={async (results,done)=>{
             if(!live())return;
-            const ids=results.filter(r=>r.saved?.export.ok).map(r=>r.cube_id);
+            const ids=results.filter(r=>r.saved).map(r=>r.cube_id);
             if(ids.length){
               refreshScope();
               await session.annotationSaved(ids).catch(()=>{if(live())setError('已保存，刷新项目状态失败。');});
@@ -370,11 +376,12 @@ export default function AutoChatResults({scope,session,command}:Props) {
             if(!live())return;
             if(done){
               setSave(undefined);
-              setNotice('已保存并导出 '+ids.length+' 张。');
+              const version=results.find(r=>r.cube_id===item.id)?.saved?.id;
               setBusy(true);
               try {
                 const next=await loadImage(item,project,current.base);
-                if(live())setFrame(next);
+                if(version && (next.savedId!==version || next.working.dirty))throw Error('标注版本已变化');
+                if(live()){setFrame(next);setNotice('已保存并导出 '+ids.length+' 张。');}
               } catch {if(live())setError('已写入，刷新失败，请重新加载。');}
               finally {if(live())setBusy(false);}
             }
