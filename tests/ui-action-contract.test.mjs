@@ -33,7 +33,12 @@ function compareFields(label, schema, body, types, tag) {
     assert.deepEqual(names.sort(), keys, label+' TS fields');
     for (const p of type.getProperties()) {
       // The UI supplies both defaults explicitly, even though the wire allows omission.
-      const supplied = label==='sample_evaluation_submit' && ['minimum_valid','mapping'].includes(p.name);
+      // Python's replace_test validator requires the test table only when
+      // a revision is supplied. The desktop models this as two variants.
+      const replaceTest = label==='csv_start_training' &&
+        !(type.getProperty('revision').flags & ts.SymbolFlags.Optional);
+      const supplied = (label==='sample_evaluation_submit' && ['minimum_valid','mapping'].includes(p.name)) ||
+        (replaceTest && ['revision','test_table_id'].includes(p.name));
       assert.equal(!(p.flags & ts.SymbolFlags.Optional), supplied || !!schema.required?.includes(p.name), label+'.'+p.name);
     }
   }
@@ -70,6 +75,8 @@ function compareUnion(name, union, type) {
 
 test('desktop UI actions match Python for every variant, field and enum including nested inputs', () => {
   const actions = compareUnion('UiAction',schemas.ActionMessage.properties.ui_action,action);
+  assert.equal(actions.csv_start_training.length, 2);
+  assert.equal(actions.csv_start_training.filter(t=>t.getProperty('revision').flags & ts.SymbolFlags.Optional).length,1);
   const adjust = actions.inference_adjust[0];
   const {quality, foreground} = schemas.InferenceAdjustment.properties;
   compareUnion('ForegroundAdjustment',foreground.anyOf.find(f=>f.discriminator),property(adjust,'foreground'));
