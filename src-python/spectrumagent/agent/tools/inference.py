@@ -1,7 +1,7 @@
 from typing import Annotated, Literal, Union
 from pydantic import Field, FiniteFloat, model_validator
 from . import ToolInput, Reference
-from .experiments import AdviceOnly, QualityDraft, InspectInput
+from .experiments import AdviceOnly, QualityDraft, InspectInput, Neighborhood, MappingWindow, NearestTolerance
 from ..tool_context import owner_session
 from spectrumagent.experiments.inference import ENVIInferenceRegion, NoForeground
 from spectrumagent.experiments.schema import DraftAdvice
@@ -9,12 +9,12 @@ from spectrumagent.experiments.schema import DraftAdvice
 
 class BrightnessDraft(ToolInput):
     mode: Literal['brightness_edges']
-    wavelengths_nm: list[float] | None = None
+    wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=1)] | None = None
     threshold: float | None = None
-    left_min: int | None = None
-    right_min: int | None = None
-    edge_search_columns: int | None = None
-    edge_bad_fraction: float | None = None
+    left_min: Annotated[int, Field(ge=0)] | None = None
+    right_min: Annotated[int, Field(ge=0)] | None = None
+    edge_search_columns: Annotated[int, Field(ge=0)] | None = None
+    edge_bad_fraction: Annotated[FiniteFloat, Field(gt=0, le=1)] | None = None
     edge_low: float | None = None
     edge_high: float | None = None
 
@@ -26,7 +26,7 @@ class NPZDraft(ToolInput):
     wavelengths_key: str | None = None
     wavelength_unit: Literal['nm', 'um'] | None = None
     input_stage: Literal['spectra','neighborhood_mean'] | None = None
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     evaluation_unit: Literal['spectrum','center_pixel'] | None = None
 
 
@@ -38,7 +38,7 @@ class CsvDraft(ToolInput):
     wavelengths_nm: list[FiniteFloat] | None = None
     encoding: Literal['utf-8-sig','gb18030'] | None = None
     input_stage: Literal['spectra','neighborhood_mean'] | None = None
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     evaluation_unit: Literal['spectrum','center_pixel'] | None = None
 
     @model_validator(mode='after')
@@ -57,8 +57,8 @@ class ENVIDraft(ToolInput):
     kind: Literal['envi']
     source_refs: list[Reference] | None = None
     wavelength_unit: Literal['nm','um'] | None = None
-    mapping_window_nm: float | None = None
-    nearest_tolerance_nm: float | None = None
+    mapping_window_nm: MappingWindow | None = None
+    nearest_tolerance_nm: NearestTolerance | None = None
     quality: QualityDraft | None = None
     foreground: Annotated[Union[NoForeground,BrightnessDraft],Field(discriminator='mode')] | None = None
     exclusions: ExclusionDraft | None = None

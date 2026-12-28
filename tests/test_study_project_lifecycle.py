@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from test_experiment_conversation import application, enable_kit, tool, workspace, wait_task
+from test_experiment_conversation import application, confirm_current, enable_kit, tool, workspace, wait_task
 from test_experiment_study import chat, until
 from test_study_sample_scoring import image_draft
 from backend.database import connect_database
@@ -166,7 +166,7 @@ def test_existing_pending_draft_recovers_from_session_on_restart(application, tm
         assert json.loads(db.execute('SELECT document FROM study_draft WHERE session_id=?', (owner,)).fetchone()[0]) == draft
     assert restored.confirmation(owner) == expected_confirmation
     projects.Projects(dialogue.database).select(project)
-    events = chat(fresh, owner, '确认探索性寻优')
+    events = confirm_current(fresh, owner, 'study')
     with projects.bind(project):
         completed = until(restored.study, owner, draft['id'])
         assert completed['status'] == 'succeeded', (events, completed)

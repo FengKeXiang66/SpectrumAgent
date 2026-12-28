@@ -1045,7 +1045,7 @@ class ExperimentDialogue:
             raise DraftIssue(error.payload.detail) from None
         if document.get('workspace_selection'):
             from . import workspace_evidence
-            document = workspace_evidence.legacy_sources(document, record['sources'])
+            document = workspace_evidence.legacy_sources(document, record['sources'], training_only=training_only)
             try:
                 workspace_evidence.check_stamps(record)
                 with connect_database(self.database) as db:
@@ -1597,6 +1597,9 @@ class ExperimentDialogue:
         try:
             train_config = self._config(record, training_only=True)
             can_study = editable or (awaiting_edit and training_editable(record))
+        except DataError as error:
+            if error.code != 'INVALID_SPLIT':
+                raise
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])
@@ -2290,17 +2293,19 @@ class ExperimentDialogue:
             candidate, details, reason = workspace_training.image_plan(
                 source_doc, set(test_numbers), goal=isolation_goal, exposed=used)
             if reason:
-                raise DataError('INVALID_SPLIT', reason)
+                raise workspace_training.image_split_error(reason, details)
             if details['audit']['band_tuned'] and patch.get('test_usage') == 'independent_test':
                 raise DataError('INVALID_SPLIT',
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + details['audit']['summary']
-                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
+                                split_reason='not_independent')
             if (source_doc.get('test_usage') == 'independent_test'
                     and details['audit']['band_tuned']
                     and patch.get('test_usage') != 'development_regression'
                     and not source_doc.get('development_only')):
-                raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
+                raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。',
+                                split_reason='downgrade')
             base = candidate
         if not reset and patch.get('test_usage') == 'none':
             if patch.get('test'):
@@ -2333,7 +2338,8 @@ class ExperimentDialogue:
                 raise DataError('INVALID_SPLIT',
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + report['summary']
-                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
+                                split_reason='not_independent')
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)

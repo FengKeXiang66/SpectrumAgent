@@ -143,8 +143,8 @@ def version(machine, q, facts):
         # Catalogue membership may change independently of the active draft.
         return getattr(machine.tools, 'request_id', None)
     if q.topic == 'workspace':
-        from .task_index import reading
-        with reading(machine.tools) as (db,project):
+        from .task_index import session_reading
+        with session_reading(machine.tools) as (db,project):
             return db.execute("""SELECT d.id,a.revision,c.annotation_version_id,c.document_sha256,o.cube_id,
                 (SELECT id FROM preprocess_run WHERE cube_id=d.id AND status='succeeded'
                  ORDER BY created_at DESC,rowid DESC LIMIT 1)

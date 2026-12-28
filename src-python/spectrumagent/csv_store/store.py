@@ -3,7 +3,9 @@
 CSV + metadata are authoritative. The publication journal is resource evidence,
 not another task/status ledger; all execution remains in business_operation.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from functools import cached_property
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, StringIO
@@ -25,7 +27,7 @@ from spectrumagent.contracts.schema_v2 import canonical_json, decimal_text, fing
 from spectrumagent.contracts.schema_v3 import DataModelV3, verify_batch_declaration, verify_support, verify_protocol_reference
 from spectrumagent.contracts.csv_v3 import CsvTable, decode_csv, number_text, target_text
 from spectrumagent.data import DataError
-from spectrumagent.exports.common import safe_path, export_file
+from spectrumagent.exports.common import safe_path, export_file, digest as file_digest
 from spectrumagent.preprocess import submissions
 from spectrumagent.storage import guard
 from spectrumagent.tasks import Result, Output
@@ -86,7 +88,26 @@ class Dataset:
     table: CsvTable
     X: np.ndarray
     cache_status: str
-    evidence: dict
+    _evidence: bytes | dict
+
+    @cached_property
+    def evidence(self):
+        # Pixel coordinates may dwarf the table. Viewers and ordinary copies
+        # only need the verified bytes, unless a source name is missing.
+        return json_value(self._evidence) if isinstance(self._evidence,bytes) else self._evidence
+
+
+_verified_support = ContextVar('verified_sampling_support', default=None)
+
+
+@contextmanager
+def sampling_publication():
+    """Reuse only the pure coordinate check for identical bytes in one worker."""
+    token = _verified_support.set({})
+    try:
+        yield
+    finally:
+        _verified_support.reset(token)
 
 
 class CsvStore:
@@ -151,20 +172,37 @@ class CsvStore:
                 for item in read_manifest(self.paths,self.database,parent.artifact_id)['files']:
                     export_file(self.paths,self.database,parent.artifact_id,item['filename'])
 
-    def validate(self, bundle, *, project=None, seen=()):
+    def _decode(self, bundle, project=None):
         document=parse_data_document(bundle.metadata)
         if not isinstance(document,DataModelV3):fail('新数据集必须是 v3')
         with connect_database(self.database) as db:
             actual_project=projects.require_project(db,projects.current(db))
         if document.identity.project_id!=(project or actual_project) or actual_project!=(project or actual_project):
             fail('CSV 数据集不属于当前可信项目','CSV_SCOPE_MISMATCH')
-        table=decode_csv(bundle.csv,document)
+        return document, decode_csv(bundle.csv,document)
+
+    def _support_evidence(self, bundle, document):
+        verified = _verified_support.get() if document.extraction is not None else None
+        if verified is not None:
+            key = sha(bundle.metadata),sha(bundle.evidence)
+            if key in verified:
+                return verified[key]
         evidence=json_value(bundle.evidence)
         if not {'batch','support','protocol','sources','provenance'}<=set(evidence) or set(evidence)-{'batch','support','protocol','sources','provenance','states'}:
             fail('CSV 证据结构不符')
-        verify_batch_declaration(document,evidence['batch'])
-        if document.extraction is not None:verify_support(document,evidence['support'])
+        if document.extraction is not None:
+            verify_support(document,evidence['support'])
+            if verified is not None:
+                # Do not keep millions of pixel coordinates in memory. All live
+                # source, parent and project checks still run on each pass.
+                verified[key] = {k:v for k,v in evidence.items() if k!='support'}
         elif evidence['support'] is not None:fail('无提取声明不能携带伪造支持证据')
+        return evidence
+
+    def validate(self, bundle, *, project=None, seen=()):
+        document,table=self._decode(bundle,project)
+        evidence=self._support_evidence(bundle,document)
+        verify_batch_declaration(document,evidence['batch'])
         if document.protocol_ref:verify_protocol_reference(document.protocol_ref,evidence['protocol'])
         elif evidence['protocol'] is not None:fail('未引用协议不能隐含执行协议')
         states=evidence.get('states',{})
@@ -195,10 +233,7 @@ class CsvStore:
                 p=Path(item['path'])
                 if not p.is_absolute() or not p.is_file():fail('原始来源文件不可用','CSV_SOURCE_CHANGED')
                 if p not in verified_files:
-                    h=sha256()
-                    with p.open('rb') as stream:
-                        for block in iter(lambda:stream.read(1024*1024),b''):h.update(block)
-                    verified_files[p]=h.hexdigest()
+                    verified_files[p]=file_digest(p)
                 digest=verified_files[p]
             else:fail('来源证据摘要协议不符')
             observed[key]=digest
@@ -319,6 +354,13 @@ class CsvStore:
             summary=dict(dataset_id=context['task_id'],data_fingerprint=loaded.metadata.identity.data_fingerprint))
 
     def read(self, identifier, *, cache=True, _seen=()):
+        return self._read(identifier,cache=cache,_seen=_seen,snapshot=False)
+
+    def read_snapshot(self, identifier):
+        """Viewer and format copies use the published table, never as execution authority."""
+        return self._read(identifier,cache=False,_seen=(),snapshot=True)
+
+    def _read(self, identifier, *, cache, _seen, snapshot):
         if identifier in _seen:fail('父引用循环','CSV_PARENT_CHANGED')
         record=self.record(identifier)
         if record.get('storage_kind')!='csv_v3':fail('历史 NPZ 只能只读检查或明确另存 CSV','CSV_LEGACY_READONLY')
@@ -326,14 +368,19 @@ class CsvStore:
         if plan is None or plan['record']!=record:fail('登记与原发布凭据不符','CSV_AUTHORITY_CHANGED')
         folder=safe_path(self.root(),f'spectra/{identifier}')
         bundle=self._bundle(folder,plan)
-        doc,table=self.validate(bundle,seen=(*_seen,identifier))
+        # _bundle verified the exact CSV, metadata and evidence hashes against the
+        # project publication. Browsing this snapshot needs no access to live rasters.
+        if snapshot:
+            doc,table=self._decode(bundle)
+        else:
+            doc,table=self.validate(bundle,seen=(*_seen,identifier))
         if doc.identity.artifact_id!=identifier or doc.identity.snapshot_id!=record['snapshot_id'] or doc.identity.data_fingerprint!=record['data_fingerprint']:
             fail('元数据、身份与登记关联不符','CSV_AUTHORITY_CHANGED')
         array=np.asarray(table.X,dtype=doc.matrix.storage_dtype)
         status='disabled'
         if cache:array,status=self._cache(record,array)
         array.setflags(write=False)
-        return Dataset(record,doc,table,array,status,json_value(bundle.evidence))
+        return Dataset(record,doc,table,array,status,bundle.evidence)
 
     def _cache(self, record, expected):
         folder=safe_path(self.root(),f"cache/csv-v3/{record['id']}")
@@ -374,7 +421,11 @@ class CsvStore:
         return record,arrays
 
     def export_npz(self,identifier):
-        data=self.read(identifier,cache=False)
+        stream=BytesIO()
+        self.write_npz(self.read_snapshot(identifier),stream)
+        return stream.getvalue()
+
+    def write_npz(self,data,stream):
         doc=data.metadata
         arrays={'X':data.X.astype(np.float64,copy=False)}
         if doc.axis.axis_kind=='wavelength':
@@ -389,16 +440,15 @@ class CsvStore:
         if doc.extraction and doc.extraction.method=='region_cluster':
             for field in ('cluster_id','cluster_size'):
                 arrays[field]=np.asarray([getattr(v,field) for v in doc.support],dtype=np.int64)
-        stream=BytesIO()
         np.savez_compressed(stream,**arrays)
-        return stream.getvalue()
 
     def export_readable_csv(self, identifier):
         if self.record(identifier).get('storage_kind') != 'csv_v3':
             fail('通用 CSV 导出仅支持 SA-CSV-3 光谱表。','CSV_DOWNLOAD_INVALID')
-        dataset = self.read(identifier, cache=False)
-        doc = dataset.metadata
-        return self._readable(dataset,doc)
+        dataset = self.read_snapshot(identifier)
+        stream = StringIO(newline='')
+        self.write_readable_csv(dataset,stream)
+        return stream.getvalue().encode('utf-8-sig')
 
     def _source_names(self,dataset):
         sources = dataset.metadata.rows.source_ids
@@ -409,12 +459,14 @@ class CsvStore:
                 registered = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid',
                                         (projects.current(db),))
                 names = display_names((key, json.loads(payload).get('name'), raw) for key,payload,raw in registered)
-            for item in dataset.evidence['sources']:
-                if item['part']=='part:source/header' and item.get('path'):
-                    names.setdefault(item['source_id'],Path(item['path']).stem)
+            if any(source and source not in names for source in sources):
+                for item in dataset.evidence['sources']:
+                    if item['part']=='part:source/header' and item.get('path'):
+                        names.setdefault(item['source_id'],Path(item['path']).stem)
         return [names.get(source,source) for source in sources]
 
-    def _readable(self,dataset,doc):
+    def write_readable_csv(self,dataset,stream):
+        doc = dataset.metadata
         identifiers = [(name, values) for name, values in (
             ('source', self._source_names(dataset)),
             ('sample_id', doc.rows.sample_ids), ('batch_id', doc.rows.batch_ids),
@@ -427,7 +479,6 @@ class CsvStore:
         prefix = [name for name, _ in identifiers] + ([target] if target else [])
         if set(prefix) & set(features):
             features = doc.csv.feature_columns
-        stream = StringIO(newline='')
         writer = csv.writer(stream, lineterminator='\r\n')
         writer.writerow([*prefix, *features])
         for i, row in enumerate(dataset.table.X):
@@ -436,7 +487,6 @@ class CsvStore:
                 fields.append(target_text(dataset.table.y[i], doc.targets))
             writer.writerow(fields + ['' if type(value) is float and math.isnan(value)
                                       else number_text(value, doc.matrix.storage_dtype) for value in row])
-        return stream.getvalue().encode('utf-8-sig')
 
     def download(self, identifier, filename):
         record=self.record(identifier)

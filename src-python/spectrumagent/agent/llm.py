@@ -231,8 +231,6 @@ def _hide_user_paths(messages):
     ]
 
 
-
-
 def _mask_drive_paths(text):
     """Mask explicit drive-letter and UNC absolute paths (including spaces) without erasing LaTeX formulas."""
     return ABSOLUTE_FRAGMENT.sub("本地输入源", text)

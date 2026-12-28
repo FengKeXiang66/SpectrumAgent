@@ -342,6 +342,30 @@ def test_preview_with_pending_reviews_keeps_both_targets(application, tmp_path):
     assert base.confirmation(sid, 'experiment') == token and service.store.pending(sid)[1] == check
 
 
+@pytest.mark.parametrize('existing', [False, True])
+def test_numeric_parameters_survive_history_without_becoming_steps(chat, existing):
+    before = chat(PLAN, create(), say('先介绍早停。'))[0] if existing else None
+    text = '图片 #6、#12、#18；窗口 5、 7、 9。'
+    for example in (text, '窗口 5、 7、 9', '编号 1、 2、 3', '图片 #1、#2、#3', '步长 1.5、2.0'):
+        assert step_plan.numbered(example) is None
+    after, calls, events = chat(text, say('已了解范围。'))
+    assert after == before
+    # A plan tool may be offered on any turn. Numeric parameters must not invoke it.
+    assert len(calls) == 1 and not any(kind == 'step' for kind, _ in events)
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
+    after, calls, _ = chat('刚才这组值有哪些？', say('仅核对，不执行。'))
+    assert after == before
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
+
+
+def test_numbered_discussion_without_a_plan_keeps_original_message(chat):
+    text = '1. 解释平滑。2. 说明求导。'
+    assert chat(text, say('可以分别讨论。'))[0] is None
+    record, calls, _ = chat('上面第二项是什么？', say('求导。'))
+    assert record is None
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
+
+
 def test_released_instruction_excludes_discussion_answers(chat):
     first, _, _ = chat(PLAN, create(), say('早停用于避免过拟合。'))
     question = '评价这个例子。' + EXAMPLE
@@ -350,7 +374,8 @@ def test_released_instruction_excludes_discussion_answers(chat):
     record, calls, events = chat('接下来请讲第二步吧', tool('steps.change', dict(action='advance', step=2)),
                                  say('平滑能降低随机噪声。'))
     assert record == dict(first, step=1, revision=2), events
-    assert '留出法' not in str(calls[0][0])
+    # The general turn retains discussion. Only a released step receives isolated instructions.
+    assert question in [m['content'] for m in calls[0][0] if m['role']=='user']
     assert '说明光谱平滑的作用' in str(calls[1][0])
     assert '留出法' not in str(calls[1][0]) and '波长选择' not in str(calls[1][0])
 

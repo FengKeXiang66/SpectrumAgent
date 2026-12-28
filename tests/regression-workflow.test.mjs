@@ -42,6 +42,9 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     for(const [purpose,label] of [['independent_test','独立测试'],['development_regression','开发复现核验']]){
       assert.ok(render(RegressionScores,{metrics:{train:score,test:{...score,purpose}}}).includes(label));
     }
+    const sameTable=render(RegressionScores,{metrics:{train:score,test:{...score,purpose:'independent_test'}},evaluationScope:'同表留出测试'});
+    assert.match(sameTable,/<th>同表留出测试<\/th>/);
+    assert.doesNotMatch(sameTable,/独立测试/);
     // ENVI sub-region inference viewer renders crop bounds and training-overlap audit.
     const {default:InferenceViewer}=await load('InferenceResultsView.tsx');
     const subRegionResult={

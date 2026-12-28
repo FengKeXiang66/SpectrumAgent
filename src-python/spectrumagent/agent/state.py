@@ -585,6 +585,9 @@ class StateMachine:
             if not online and pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
                 return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
                     task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
+            # A bare confirmation cannot choose between multiple pending approvals.
+            if online and busy and text == '确认' and len(self.store.pending_candidates(self.session_id)) > 1:
+                return _choose_card()
             approve = not online and _APPROVE.fullmatch(text)
             from .band_trials import restricted
             if not online and not foreground and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
@@ -641,7 +644,7 @@ class StateMachine:
             # Only a bound trial control or offline fallback can preselect a tool.
             local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
             image = foreground or local_trial and image_read(original, self.tools)
-            transfer = not online and not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
+            transfer = local_trial and not image and requested(original, self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
             eligibility = local_trial and not sam and not transfer and relevant(original, self)
             query = task_read

@@ -95,7 +95,7 @@ class ContinueEdit(AdviceOnly):
 
 
 class StudyAdoptDraft(ContinueEdit):
-    study_id: ExperimentId | None = None
+    study_id: ExperimentId
     candidate_id: Annotated[int, Field(ge=1, strict=True)] | None = None
     rank: Annotated[int, Field(ge=1, strict=True)] | None = None
     rank_by: Literal['archive', 'precision', 'recall'] | None = None
@@ -115,6 +115,11 @@ class ReuseBands(ToolInput):
         return self
 
 
+Neighborhood = Annotated[int, Field(ge=1, description='取谱邻域边长（正奇数）')]
+MappingWindow = Annotated[FiniteFloat, Field(gt=0)]
+NearestTolerance = Annotated[FiniteFloat, Field(ge=0)]
+
+
 class ArchiveDraft(ToolInput):
     kind: Literal['npz']
     source_refs: list[Reference] | None = None
@@ -124,7 +129,7 @@ class ArchiveDraft(ToolInput):
     wavelength_unit: Literal['nm', 'um'] | None = None
     groups_key: str | None = None
     input_stage: Literal['spectra', 'neighborhood_mean'] | None = None
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     evaluation_unit: Literal['spectrum', 'center_pixel'] | None = None
 
 
@@ -139,20 +144,20 @@ class ImageReference(ToolInput):
 
 class QualityDraft(ToolInput):
     min_mean: FiniteFloat | None = None
-    min_std: FiniteFloat | None = None
-    max_zero_fraction: FiniteFloat | None = None
+    min_std: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    max_zero_fraction: Annotated[FiniteFloat, Field(ge=0, le=1)] | None = None
     saturation: FiniteFloat | None = None
 
 
 class ImageExtraction(ToolInput):
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     sampling_stride: Annotated[int, Field(ge=1)] | None = None
     non_overlapping: bool | None = None
     max_per_class: Annotated[int, Field(ge=1)] | None = None
     sampling_seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
     wavelength_unit: Literal['nm', 'um'] | None = None
-    mapping_window_nm: FiniteFloat | None = None
-    nearest_tolerance_nm: FiniteFloat | None = None
+    mapping_window_nm: MappingWindow | None = None
+    nearest_tolerance_nm: NearestTolerance | None = None
     quality: QualityDraft | None = None
     region_method: RegionMethod | None = None
     erosion_radius: Annotated[int, Field(ge=1)] | None = None
@@ -493,9 +498,10 @@ class WorkspaceIdentity(ToolInput):
 
 class ParameterQuery(ToolInput):
     topic: Literal['model', 'preprocessing', 'extraction']
-    model: Literal['rf', 'svm', 'plsda', 'cnn1d'] | None = None
+    model: Literal['rf', 'svm', 'plsda', 'lda', 'cnn1d'] | None = None
     step: int | None = Field(default=None, ge=1, description='当前方案步骤，从1起。')
-    op: Literal['savgol', 'pca', 'band_select', 'band_aggregate'] | None = None
+    op: Literal['savgol', 'l2', 'center', 'standard_scale', 'snv', 'pca', 'absorbance', 'msc',
+                'continuum', 'band_select', 'band_aggregate'] | None = None
     field: str | None = Field(default=None, pattern=r'^[A-Za-z][A-Za-z_0-9]{0,39}$')
     target: Literal['draft', 'candidate'] = 'draft'
     plan_ref: str | None = Field(default=None, pattern=r'^P[0-9a-f]{12}$')
@@ -1025,7 +1031,7 @@ def register_experiments(registry, dialogue):
                       '在训练侧准备寻优预览。仅续改寻优预览用 edit_study。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
+    registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。缺方式、块边长或簇数时只传已知字段，系统会追问。可加存 export_npz。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
                       lambda args: dialogue.sampling.draft(owner_session.get(), args,
                           request_id=getattr(request_control.get(), 'request_id', None)))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',

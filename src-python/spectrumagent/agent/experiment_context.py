@@ -647,6 +647,11 @@ class ExperimentContext:
                              'metric', 'representative', 'image_refs', 'annotation_refs')
                 if spec.get('cube_ids'):
                     plan['cube_count'] = len(spec['cube_ids'])
+                if spec.get('export_npz'):
+                    plan['export_npz']=True
+                if facts.sampling_missing:
+                    plan.pop(facts.sampling_missing,None)
+                    data['sampling_state']['missing']=facts.sampling_missing
                 data['sampling_state']['plan'] = plan
             if facts.sampling_draft:
                 data['sampling_state']['revision'] = facts.sampling_draft[1]

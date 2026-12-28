@@ -14,9 +14,12 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.agent.workflow_rules import check_inputs, review_issue
 from spectrumagent.csv_store.models import Closed
+from spectrumagent.csv_store.progress import stage, tracking
+from spectrumagent.csv_store.store import sampling_publication
 from spectrumagent.data import DataError
 from spectrumagent.tasks import Caller
 from spectrumagent.exports import region_map
+from spectrumagent.exports.common import pinned_source_digests
 from .inputs import frozen, external_frozen
 from .kernel import fail
 from .models import Prepare
@@ -63,6 +66,7 @@ class SamplingDraft(Closed):
     annotation_refs: list[Ref] | None = None
     name: str = Field(default='标注光谱', min_length=1, max_length=100)
     method: Literal['stride','patch_mean','region_mean','region_median','eroded_mean','region_cluster']='stride'
+    export_npz: bool = Field(default=False, description='始终保存 CSV。明确需要 NPZ 时再额外导出。')
     step: int = Field(default=1,ge=1)
     patch_size: int = Field(default=3,ge=3)
     max_per_class: int | None = Field(default=None,ge=1)
@@ -102,6 +106,11 @@ class Update(Closed):
     spec: SamplingDraft
 
 
+class Cancel(Closed):
+    kind: Literal['sampling_cancel']
+    review_token: str
+
+
 class Confirm(Closed):
     kind: Literal['sampling_confirm']
     review_token: str
@@ -114,12 +123,26 @@ class Confirm(Closed):
 
 class SamplingAction(Closed):
     session_id: str
-    ui_action: Annotated[Open | Update | Confirm,Field(discriminator='kind')]
+    ui_action: Annotated[Open | Update | Confirm | Cancel,Field(discriminator='kind')]
 
 
 class SamplingQuery(Closed):
     session_id: str
     sampling: Literal[True]
+
+
+QUESTIONS = {
+    'method': '请选择取谱方式。单像元可指定步长（默认 1），无重叠块均值请说明奇数边长（如 5×5，可限制每类或每区域条数），每区域一条可选均值、中位数或腐蚀后均值，聚类请说明每区域 K 条（K ≥ 2）。默认保存 CSV，可加存 NPZ。',
+    'patch_size': '请说明无重叠块的边长，例如 3×3 或 5×5（奇数且至少 3）。可选每类或每区域上限，默认不限。',
+    'n_clusters': '每个标注区域要聚为几簇？请指定整数 K ≥ 2。距离可选余弦或欧氏，代表谱可选均值或中位数，默认余弦和均值。',
+}
+
+
+def missing_parameter(spec, supplied):
+    if 'method' not in supplied:
+        return 'method'
+    required = {'patch_mean': 'patch_size', 'region_cluster': 'n_clusters'}.get(spec.method)
+    return required if required not in supplied else None
 
 
 class Sampling:
@@ -128,6 +151,7 @@ class Sampling:
         self.service=service
         self.database=service.database
         self.lock=RLock()
+        self.progress={}
         with connect_database(self.database) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sampling_review(
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id), state_json TEXT NOT NULL)""")
@@ -145,6 +169,14 @@ class Sampling:
                 fail('仅项目全局对话支持采样')
             row=db.execute('SELECT state_json FROM sampling_review WHERE session_id=?',(caller.session_id,)).fetchone()
         return json.loads(row[0]) if row else {}
+
+    def current_card(self,caller):
+        card=self.read(caller).get('card')
+        if card and card['status'] in ('review','running'):
+            progress=self.progress.get((caller.session_id,card['review_token']))
+            if progress:
+                return dict(card,progress=progress)
+        return card
 
     def save(self,caller,state,*,request_id=None):
         with connect_database(self.database) as db:
@@ -185,15 +217,36 @@ class Sampling:
         with self.lock:
             old=self.read(caller).get('card',{})
             patch=args.model_dump(exclude_unset=True)
-            if old.get('status')=='review' and not patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
-                args=SamplingDraft.model_validate({**old['spec'],**patch})
-            card=self.prepare(caller,args,request_id=request_id)
-            summary=dict(status='review',method=args.method,images=card['images'],regions=card['regions'])
+            # Only inherit explicitly supplied fields. Schema defaults must not
+            # turn an unanswered question into a confirmed sampling method.
+            if old.get('status')=='review':
+                previous=old['spec']
+                inherited={k:previous[k] for k in old.get('supplied',previous) if k in previous}
+                if patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
+                    for key in ('cube_ids','image_refs','annotation_refs'):
+                        inherited.pop(key,None)
+                if 'method' in patch and patch['method']!=previous['method'] and old.get('missing')!='method':
+                    from .service import PARAMS
+                    for key in PARAMS[previous['method']]:
+                        inherited.pop(key,None)
+                    inherited.pop('finite_spectrum',None)
+                args=SamplingDraft.model_validate({**inherited,**patch})
+            supplied=args.model_fields_set
+            missing=missing_parameter(args,supplied)
+            if not missing and args.method!='patch_mean' and (args.max_per_class or args.max_per_region):
+                fail('每类或每区域上限仅适用于无重叠块均值，请调整采样方式或取消上限。')
+            card=self.prepare(caller,args,request_id=request_id,missing=missing)
+            summary=dict(status='review',images=card['images'],regions=card['regions'])
+            if missing:
+                summary['missing']=missing
+            else:
+                summary['method']=args.method
             if args.target_kind=='regression':
                 summary['target_kind']='regression'
             return summary
 
-    def prepare(self,caller,spec,*,request_id=None):
+    @pinned_source_digests()
+    def prepare(self,caller,spec,*,request_id=None,missing=None):
         if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
         selected,pairs=self.select(caller,spec)
         targets=[]
@@ -223,6 +276,9 @@ class Sampling:
             if not regions:fail('没有已标注区域')
         card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
                   regions=regions,classes=sorted(classes),external=bool(pairs))
+        card['supplied']=sorted(spec.model_fields_set)
+        if missing:
+            card.update(missing=missing,question=QUESTIONS[missing])
         if targets:
             if len({row['key'] for row in targets}) != regions:
                 fail('区域标识重复，请先核对原图和标注配对。')
@@ -233,12 +289,16 @@ class Sampling:
     def action(self,caller,action):
         with self.lock:
             state=self.read(caller)
-            if isinstance(action,Open):return self.prepare(caller,SamplingDraft())
+            if isinstance(action,Open):return self.prepare(caller,SamplingDraft(),missing='method')
             card=state.get('card',{})
             if review_issue(action.review_token, card.get('review_token'), active=card.get('status')=='review'):
                 fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
+            if isinstance(action,Cancel):
+                self.save(caller,{})
+                return {'status':'cancelled'}
             if isinstance(action,Update):return self.prepare(caller,action.spec)
             if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')
+            if card.get('missing'):fail(QUESTIONS[card['missing']])
             spec=SamplingDraft.model_validate(card['spec'])
             target=dict(target_kind=spec.target_kind)
             if spec.target_kind=='regression':
@@ -254,7 +314,9 @@ class Sampling:
                 inputs=state['selected'],name=spec.name,method=spec.method,standalone=True,new_import_intent=True,
                 ordinary_without_complete_batches=True,parameters=dict(**target,grouping_basis='source',
                     grouping_scope_id=caller.project_id,**spec.params()))
-            review=self.service.prepare(caller,body,external=state['external'],expected=state['fixed'])
+            with (tracking(self.progress,(caller.session_id,action.review_token),'检查采样方案',
+                           input_label='核对确认时的原图与标注'), pinned_source_digests()):
+                review=self.service.prepare(caller,body,external=state['external'],expected=state['fixed'])
             if not review.get('review_token'):fail('采样参数未齐备，请重新核对方案')
             card.update(status='running')
             self.save(caller,state)
@@ -265,7 +327,9 @@ class Sampling:
     def run(self,caller,state,review):
         card=state['card']
         try:
-            with projects.activity(self.database,caller.project_id):
+            with (tracking(self.progress,(caller.session_id,card['review_token']),'核对任务与输入',
+                           input_label='锁定本次采样输入'),
+                  projects.activity(self.database,caller.project_id), pinned_source_digests(), sampling_publication()):
                 result=self.service.commit(caller,review['operation_ref'],review['review_token'])
                 if not result['dataset']:
                     task=self.service.query(caller,review['operation_ref'])['task']
@@ -280,6 +344,36 @@ class Sampling:
                     counts=Counter(doc.targets.classes.get(y,y) for y in data.table.y) if doc.targets.kind=='classification' else {},
                     target_unit=doc.targets.unit,
                     zero_removed=sum(zeros.values()),wavelengths=[min(waves),max(waves)] if waves else None)
+                self.export(card,data)
         except Exception as error:
             card.update(status='failed',error=error.payload.detail if isinstance(error,DataError) else '采样失败，请检查来源与参数')
         with self.lock:self.save(caller,state)
+
+    def export(self,card,data):
+        """A failed file export must never invalidate an already published table."""
+        import re
+        from spectrumagent.storage import guard
+
+        table=card['table_id']
+        stem=re.sub(r'[\\/:*?"<>|\x00-\x1f]', '_',card['spec']['name']).strip(' .')[:60] or '标注光谱'
+        stem=f'{stem}-{table[:8]}'
+        formats=['csv','npz'] if card['spec'].get('export_npz') else ['csv']
+        card['exports']={}
+        for fmt in formats:
+            try:
+                root=self.service.store.root()
+                directory=root/'exports'/'光谱采样'
+                if directory.resolve()!=directory:
+                    raise ValueError('导出目录已被重定向')
+                guard.mkdir(directory,parents=True,exist_ok=True)
+                stage('export','写入 '+fmt.upper()+' 文件')
+                path=directory/f'{stem}.{fmt}'
+                options={'encoding':'utf-8-sig','newline':''} if fmt=='csv' else {}
+                with guard.atomic_output(path,kind='SAMPLING_EXPORT',exclusive=True,**options) as stream:
+                    if fmt=='csv':
+                        self.service.store.write_readable_csv(data,stream)
+                    else:
+                        self.service.store.write_npz(data,stream)
+                card['exports'][fmt]=str(path)
+            except Exception:
+                card.setdefault('export_failed',[]).append(fmt.upper())

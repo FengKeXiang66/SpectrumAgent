@@ -269,6 +269,9 @@ def _pending_configuration(db, sid, current_request, machine):
         WHERE p.session_id=? AND p.phase='draft' AND p.stopped=0
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
+        AND NOT EXISTS (SELECT 1 FROM agent_session_event control
+                        WHERE control.session_id=p.session_id AND control.request_id=p.request_id
+                        AND control.kind='step' AND json_extract(control.payload_json,'$.tool')='steps.change')
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
           AND json_extract(s.result_summary,'$.revision')=p.revision
           AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',

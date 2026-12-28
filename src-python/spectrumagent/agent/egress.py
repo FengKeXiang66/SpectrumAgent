@@ -92,8 +92,10 @@ def _distinct(pairs):
 _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 
-# Strip only the control word. Its arguments still need full inspection.
-_LATEX_COMMAND = re.compile(r"(?<!\\)\\[a-zA-Z]{2,}(?![\w\\/])")
+# Strip TeX tokens only, never their arguments or path components.
+# A control word can end immediately before a closing math delimiter.
+_LATEX_COMMAND = re.compile(
+    r"(?<![\\\w])\\[A-Za-z]{2,}(?![\w/]|\\(?![)\]]))|(?<!\\)\\[()[\]{}%,;! ]")
 
 
 class _Inspection:
@@ -140,12 +142,10 @@ class _Inspection:
                 if self.visit(decoded, depth + 1):
                     return True
         if reasoning:
-            # Reasoning may contain LaTeX commands (\frac, \sigma, ...). Check all
-            # real path shapes (drive paths above, UNC/unix/extensions after removing
-            # LaTeX commands) instead of rejecting every bare backslash.
-            if self.paths and DENY_TEXT.search(_LATEX_COMMAND.sub("x", text)):
-                return True
-            return False
+            # Ignore TeX control sequences only in the path check. Raw separators,
+            # network paths, absolute paths and file names still require protection.
+            literal = _LATEX_COMMAND.sub(" ", text)
+            return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
             # credentials, examples and path literals.

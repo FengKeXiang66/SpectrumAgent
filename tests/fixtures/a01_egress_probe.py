@@ -182,7 +182,8 @@ def test_raw_structures_all_roles_and_limits(application, mode):
         cases.append(([history(args)], []))
     for role in ("assistant", "user"):
         cases.append(([dict(role=role, content=path + " [[1, 2]]")], []))
-    for text in [path, escaped, auth, "Bearer " + token]:
+    # Raw paths in reasoning must fail closed before transport.
+    for text in [path, r"\\server\share" + "\\" + token, "/tmp/" + token, escaped, auth, "Bearer " + token]:
         cases.append(([dict(history({}), reasoning_content=text)], []))
     for field, value in [("description", path), ("description", escaped), ("default", token),
                          ("examples", [token]), ("example", token)]:
@@ -240,6 +241,7 @@ def test_real_kits_preserve_schema_and_references(application, monkeypatch):
         if kit == "steps":
             from spectrumagent.agent import step_plan
             assert not KIT_MEMBERS[kit]
+            assert step_plan.TOOL == "steps.change"
             from spectrumagent.agent.tool_catalog import compact_schema
             for expanded, offered in enumerate(native):
                 definition = step_plan.definition(None, expanded=bool(expanded))["function"]
@@ -310,7 +312,7 @@ def test_user_paths_and_reasoning_copy_only(application):
     configure(db)
     token = marker()
     path = "D:\\some folder\\" + token + ".npz"
-    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path)]
+    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path, reasoning_content=path)]
     original = copy.deepcopy(messages)
     calls = []
 
@@ -321,9 +323,19 @@ def test_user_paths_and_reasoning_copy_only(application):
         return httpx.Response(200, json={"choices": [dict(message=reply, finish_reason="stop")]})
 
     client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond))
+    with pytest.raises(llm.LLMError) as caught:
+        client.chat(messages, [])
+    assert caught.value.code == "EGRESS_BLOCKED" and not calls
+    assert messages == original
+
+    # Normal replay redacts the entire sensitive field before calling the client.
+    messages[1]["reasoning_content"] = llm.redact_reasoning(path)
+    original = copy.deepcopy(messages)
     result = client.chat(messages, [])
     assert messages == original and len(calls) == 1
     assert "S1" in calls[0]["messages"][0]["content"]
+    assert calls[0]["messages"][1]["reasoning_content"] == "[敏感内容已隐藏]"
+    assert calls[0]["messages"][1]["content"] == "本地输入源"
     assert result.reasoning_content and "隐藏" in result.reasoning_content
     assert_private(result.reasoning_content, token)
     assert llm.redact_reasoning("API Key 字段与 S/I") == "API Key 字段与 S/I"
@@ -379,8 +391,7 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
     invalid.tool_calls[0].arguments_json = '{"api_key":"' + third + '"'
     replies = iter([mixed, invalid, llm.ChatResult(content="密钥为" + third, finish_reason="stop"),
                     llm.LLMError("LLM_HTTP", "http_error", "Authorization: Bearer " + third),
-                    llm.ChatResult(content="完成", finish_reason="stop"),
-                    llm.ChatResult(content="请先选择待办。", finish_reason="stop")])
+                    llm.ChatResult(content="完成", finish_reason="stop")])
 
     class Script:
         def chat(self, messages, tools):
@@ -432,9 +443,10 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
         pending = sessions.store.pending_candidates(sid)
         before = sessions.store.steps(sid)
         answer = submit(dict(request_id=str(uuid4()), content="确认")).text
-        assert "event: done" in answer and "请先选择待办" in answer
+        # An ambiguous confirmation stays local and consumes neither card.
+        assert "event: clarify" in answer and "needs_input" in answer
         assert len(pending) == 2 and pending == sessions.store.pending_candidates(sid)
-        assert len(attempts) == 6 and sessions.store.steps(sid) == before
+        assert len(attempts) == 5 and sessions.store.steps(sid) == before
         outputs.append(client.get(url + "/history").text)
     with connect_database(db) as conn:
         for table in ("agent_session", "agent_session_event", "agent_session_request",

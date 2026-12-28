@@ -44,11 +44,19 @@ def test_reasoning_latex_backslash_does_not_block_next_http_call(application, mo
     assert result.content == '下一条正常回答'
     assert len(calls) == 2
     sent_assistant = [m for m in calls[1]['messages'] if m['role'] == 'assistant'][-1]
-    assert sent_assistant.get('reasoning_content'), 'reasoning protocol field must be preserved for tool replay'
+    assert sent_assistant['reasoning_content'] == reasoning
+    assert llm.redact_reasoning(reasoning) == reasoning
     assert key not in json.dumps(calls[1])
 
 
-def test_reasoning_secret_key_still_blocked_and_drive_path_masked(application, monkeypatch):
+def test_reasoning_preserves_math_delimiters_but_checks_command_arguments():
+    formula = r'\(z = \frac{x}{\sigma}\)'
+    assert llm.redact_reasoning(formula) == formula
+    for text in (r'\text{private.csv}', r'\text{/private/data}', r'\\server\share'):
+        assert llm.redact_reasoning(text) == '[敏感内容已隐藏]'
+
+
+def test_reasoning_secret_key_and_drive_path_blocked(application, monkeypatch):
     db = application.state.experiments.paths.database
     llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
     key = 'sk-real-secret-key-987654321'

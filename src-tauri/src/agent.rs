@@ -1331,13 +1331,23 @@ pub(crate) fn forward_http_scoped(
         if csv_workflow { builder } else { builder.timeout(Duration::from_secs(300)) }
     })
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
+    // Preparing an extraction verifies every source before acknowledging it.
+    // The blocking CSV client otherwise defaults to 30 seconds.
+    let preparing = url.path() == "/api/v1/agent/extractions/prepare";
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
+    if preparing {
+        outgoing = outgoing.timeout(Duration::from_secs(300));
+    }
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
-    let response = outgoing
-        .send()
-        .map_err(|_| ForwardError::new("TRANSPORT", "数据引擎请求失败或超时"))?;
+    let response = outgoing.send().map_err(|error| {
+        if preparing && error.is_timeout() {
+            ForwardError::new("EXTRACTION_TIMEOUT", "采样请求等待超时，请核对采样状态")
+        } else {
+            ForwardError::new("TRANSPORT", "数据引擎请求失败或超时")
+        }
+    })?;
     let header = |key| response.headers().get(key).and_then(|v| v.to_str().ok());
     // Identity MUST precede status, limits and body parsing, even on errors.
     if header("X-SpectrumAgent-Boot-Id") != Some(identity.boot_id.as_str())

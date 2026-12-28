@@ -41,9 +41,9 @@ export function draftAccess(s:WorkflowState|undefined, c:Cards, view?:WorkflowAc
   return {row:draft?.revision===revision?row:undefined, current:editable, visible:editable || archived, confirm};
 }
 
-export function samplingDock(status?:string):Dock|null {
+export function samplingDock(status?:string,missing=false):Dock|null {
   return status==='review'||status==='running'
-    ? {title:status==='running'?'光谱采样 · 执行中':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
+    ? {title:status==='running'?'光谱采样 · 执行中':missing?'光谱采样 · 待补充':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
 }
 
 export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,view?:WorkflowActions|null,access=draftAccess(s,c,view)):Dock|null {

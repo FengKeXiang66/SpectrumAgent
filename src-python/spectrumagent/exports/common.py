@@ -1,4 +1,5 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from threading import local
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -25,7 +26,45 @@ def tile_width(width, *bands):
     return max(1, min(width, EXPORT_BLOCK_BYTES // max(1, max(bands) * 8 * 8)))
 
 
-def digest(path):
+_pinned = local()
+
+
+@contextmanager
+def pinned_source_digests():
+    """One synchronous verification window. Never share handles with another worker."""
+    previous = getattr(_pinned, 'window', None)
+    with ExitStack() as stack:
+        _pinned.window = stack, {}
+        try:
+            yield
+        finally:
+            _pinned.window = previous
+
+
+def digest(path, *, pin=None):
+    window = getattr(_pinned, 'window', None)
+    if window is None:
+        return _file_digest(path)
+    stack, verified = window
+    path = Path(path)
+    if path not in verified:
+        if pin is None:
+            return _file_digest(path)
+        # Only the raw raster is enrolled, under continuous Windows write exclusion.
+        stack.enter_context(pin(path))
+        identity = path.stat()
+        if not identity.st_ino:
+            return _file_digest(path)
+        verified[path] = identity, _file_digest(path)
+    original, value = verified[path]
+    current = path.stat()
+    if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
+            original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns):
+        raise DataError('EXTRACTION_SOURCE_CHANGED', '核验期间原图已变化，请重新核对。')
+    return value
+
+
+def _file_digest(path):
     value = sha256()
     with Path(path).open('rb') as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b''):

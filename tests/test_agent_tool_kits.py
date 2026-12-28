@@ -353,6 +353,40 @@ def test_enable_kit_replays_tools_only_in_the_same_session(application):
     assert 'sa_settings__llm_get' in historical_names and 'sa_tools__enable_kit' not in historical_names
 
 
+def test_draft_tool_projection_keeps_model_and_operator_choices(application):
+    def schema(tools):
+        _, wire, _ = _workflow_wire([], tools)
+        return next(t['function']['parameters'] for t in wire if t['function']['name'] == 'sa_experiments__draft_update')
+
+    sid = application.state.agent_sessions.create()['id']
+    model = Model(answer())
+    assert list(machine_for(application, sid, model).message(content='有哪些分类方法？'))[-1][0] == 'done'
+    compact = schema(model.requests[0][1])
+    registry = application.state.agent_tools
+    offer = tool_catalog.ToolOffer(registry.snapshot(), {'experiment'}, {'draft'})
+    full = schema(offer.snapshot())
+    fixed = schema(offer.snapshot(fixed_images=True))
+    assert fixed['properties']['train']['properties']['kind']['const'] == 'roi_images'
+    assert 'anyOf' in full['properties']['train'] and schema(offer.snapshot()) == full
+    for key in ('model', 'preprocessing'):
+        assert compact['properties'][key] == full['properties'][key]
+    choices = compact['properties']['model']['properties']['kind']['enum']
+    assert {'svm', 'lda', 'plsda', 'rf', 'plsr'} <= set(choices)
+    assert 'preprocessing_edits' in full['properties'] and 'preprocessing_edits' not in compact['properties']
+
+
+def test_study_selection_wire_allows_rank_or_components(application):
+    from spectrumagent.agent.tools.experiments import StudyAdoptDraft
+    offer = tool_catalog.ToolOffer(application.state.agent_tools.snapshot(), {'experiment'}, {'study'})
+    _, wire, _ = _workflow_wire([], offer.snapshot())
+    schema = next(t['function']['parameters'] for t in wire if t['function']['name'] == 'sa_experiments__study_adopt')
+    assert schema['required'] == ['study_id']
+    for selector in (dict(rank=2, rank_by='precision'), dict(n_components=4), dict(candidate_id=7)):
+        args = dict(study_id='10000000-1234-4923-8888-000000000000', **selector)
+        assert set(schema['required']) <= args.keys() <= schema['properties'].keys()
+        assert StudyAdoptDraft.model_validate(args).model_dump(exclude_unset=True) == args
+
+
 def test_schema_strips_metadata_but_preserves_title_property_and_constraints():
     class Item(ToolInput):
         title: Annotated[str, Field(pattern=r'^[A-Z]+$', description='Display label')]

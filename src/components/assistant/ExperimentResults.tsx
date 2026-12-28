@@ -35,11 +35,11 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
     :image?<img className="experiment-plot" alt={alt} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
 }
 
-export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}) {
+export function RegressionScores({metrics,evaluationScope}:{metrics:ExperimentResult['metrics'];evaluationScope?:string}) {
   const roles = (['train','test'] as const).filter(role => !!metrics[role]);
   return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
     <thead><tr>{['数据','观测数','R² ↑','RMSE ↓','MAE ↓','RPD ↑','Bias（越近 0 越好）'].map(label=><th key={label}>{label}</th>)}</tr></thead>
-    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练集拟合':row.purpose==='independent_test'?'测试':row.purpose==='development_regression'?'开发复现核验':'测试'}</th>
+    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练集拟合':row.purpose==='independent_test'?(evaluationScope??'独立测试'):row.purpose==='development_regression'?'开发复现核验':'测试'}</th>
       <td>{row.n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
         <td key={k}>{row[k]?.toFixed(4)??'—'}</td>)}</tr>;})}</tbody></table></div>;
 }
@@ -196,7 +196,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>
     {!projectId&&<InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>}
-    {regression?<><RegressionScores metrics={result.metrics}/>
+    {regression?<><RegressionScores metrics={result.metrics} evaluationScope={result.model.csv_partition?.evaluation_scope}/>
       {regressionPlots.map(name=>
         <details key={name} open={name.startsWith('regression')}><summary>{name==='regression_scatter'?'实测与预测':name==='regression_residuals'?'残差':
           (name.startsWith('train')?'训练':'测试')+(name.endsWith('input')?'输入':'处理后')+'整体均值 ± 标准差'}</summary>

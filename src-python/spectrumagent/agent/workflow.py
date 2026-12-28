@@ -233,8 +233,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         and not planning.task and 'automatic.plan' in eligible):
                     preferred.add('automatic.plan')
             options = dict(planning=eligible, preferred=preferred, expanded='annotation' in enabled_kits)
-            if planning.sam_transfer:
-                return ToolOffer(tools, (), only={'automatic.plan'}, **options)
         if prepared:
             edits.require(edits.pin(single.context) == single.context.initial_training)
         return ToolOffer.for_turn(
@@ -853,17 +851,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     definition = step_plan.definition(step_request.record,
                                                       expanded=expanded_steps, edit_target=edit_target)
                     offer.steps(definition)
-                table = (single and not single.context.paths
-                         and (facts.workflow.training_document or {}).get('csv_selection'))
+                document = facts.workflow.training_document or {}
+                bound = single and not single.context.paths
                 offered_tools = offer.snapshot(
                     workspace_parameters=bool(single and single.context.workspace_revision is not None),
                     active_grid=bool(single and single.context.initial_training
                                      and single.context.initial_training['record'].get('active')
-                                     and (facts.workflow.training_document or {}).get('comparison')),
-                    table_task=facts.workflow.training.task_type if table else None,
+                                     and document.get('comparison')),
+                    table_task=facts.workflow.training.task_type if bound and document.get('csv_selection') else None,
+                    fixed_images=bool(bound and (document.get('workspace_selection') or document.get('split_id'))),
                     empty_training=bool(single and not (facts.workflow.training_document or single.context.paths
                         or any(not path.lower().endswith('.csv') for path in single.context.sources['experiment'].values())
-                        or facts.workflow.has_saved_annotations
                         or facts.workflow.focus or (single.context.initial_training or {}).get('selected'))))
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
@@ -1053,7 +1051,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     continue
                 # Split BEFORE group preflight or any side-effecting handler. Only
                 # admitted reads become executable calls. Never queue the write tail.
-                if not trial_only and not (planning and (planning.target or planning.sam_transfer)) and (
+                if not trial_only and not (planning and planning.target) and (
                         lookup or selected & observations.READS or observing
                         or (reads.answers or reads.issues) and not selected and not (reply.content or '').strip()):
                     if not lookup and not selected & observations.READS:
@@ -1138,8 +1136,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
-                if planning and planning.sam_transfer and (selected != {'automatic.plan'} or len(reply.tool_calls)!=1):
-                    raise DataError('OPERATION_NOT_AUTHORIZED','请单独指定要带入的 SAM 方案与范围。本轮未提交。')
                 if preprocess_adoption.APPLIED in selected and (
                         len(reply.tool_calls) != 1 or observing or continuation or write_attempted or business_started
                         or content != machine.tools.annotation_original):
@@ -1186,10 +1182,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         and (released_scope == 'draft' and not step_request.draft_revision
                              or reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
                                            'experiments.csv_training_prepare'} & offer.names
+                             # An inventory or an absent draft alone is a complete read.
                              or ('experiments.workspace_training_prepare' in offer.names
-                                 and not facts.workflow.training_document and (
-                                     'inputs' in enabled_groups or any(
-                                         key[0] == 'experiments.draft_get' for key in reads.answers))))):
+                                 and not facts.workflow.training_document and not reads.stalls
+                                 and expansions & {('experiment', 'inputs'), ('experiment', 'draft')}
+                                 and any(key[0] == 'experiments.draft_get' for key in reads.answers)))):
                     discovery_replanned = True
                     yield from settle_round()
                     correction = ('本轮尚无保存或执行回执。若用户要求操作且信息充分，'

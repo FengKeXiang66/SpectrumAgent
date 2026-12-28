@@ -9,21 +9,28 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
   const root='/src/components/assistant/';
-  const {default:Card,samplingMode,measuredTargets,validSpec,saveSamplingTable,shouldReadSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const {default:Card,measuredTargets,shouldReadSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
   const spec={name:'光谱',step:1,patch_size:3,seed:42,max_per_class:null,max_per_region:null,
     finite_spectrum:false,radius:1,minimum_retained_pixels:1,n_clusters:2,metric:'cosine',representative:'mean'};
   function view(method,more={}){
     const card={status:'review',review_token:'secret',spec:{...spec,method},images:2,regions:4,classes:['PE','PP'],...more};
     return render(h(Card,{card,disabled:false,act:assert.fail,send:assert.fail}));
   }
-  for(const [method,mode,label] of [['stride',0,'采样步长'],['patch_mean',0,'奇数边长'],['region_mean',1,'代表谱'],['region_cluster',2,'每区域簇数 K']]){
-    assert.equal(samplingMode(method),mode);
+  for(const [method,label] of [['stride','单像元 · 步长 1'],['patch_mean','3 × 3 无重叠均值'],['region_mean','区域均值'],['region_cluster','每区域 2 簇']]){
     const html=view(method);
     assert.ok(html.includes(label));
-    assert.match(html,/disabled="">确认执行采样/);
-    assert.doesNotMatch(html,/secret/);
-    assert.equal(html.includes('聚类距离'),mode===2);
+    assert.match(html,/项目光谱表.*CSV.*确认执行采样.*取消采样/);
+    assert.doesNotMatch(html,/secret|<select|<input|应用修改|disabled=""/);
   }
+  const missing=view('stride',{missing:'method',question:'请选择取谱方式'});
+  assert.match(missing,/待补充.*请选择取谱方式.*取消采样/);
+  assert.match(missing,/<table.*取谱方式.*参数说明.*回复示例.*单像元.*无重叠块均值.*每区域一条.*区域聚类.*<\/table>.*默认保存 CSV.*NPZ/);
+  assert.equal(missing.match(/scope="row"/g).length,4);
+  assert.doesNotMatch(missing,/确认执行采样|<input|<select/);
+  assert.match(view('stride',{missing:'method',spec:{...spec,export_npz:true}}),/将保存 CSV 和 NPZ/);
+  const followup=view('patch_mean',{missing:'patch_size',question:'请说明边长'});
+  assert.match(followup,/请说明边长/);
+  assert.doesNotMatch(followup,/回复示例|确认执行采样/);
   const review={spec:{...spec,method:'region_mean',target_kind:'regression'},regions:2,
     target_rows:['a','b'].map(key=>({key,source_id:'img'+key,name:'blend'+key,region:'r-0001'}))};
   const regression=view('region_mean',review);
@@ -32,7 +39,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const partial={values:{a:'0'},unit:'%'};
   reviewMeasurements(external,partial);
   assert.deepEqual(reviewMeasurements({...external}),partial);
-  assert.match(view('region_mean',external),/外部 ENVI.*目标类型.*value="%".*value="0".*disabled="">确认执行采样/);
+  assert.match(view('region_mean',external),/外部 ENVI.*连续实测值回归.*value="%".*value="0".*disabled="">确认执行采样/);
   assert.deepEqual(reviewMeasurements({...external,review_token:'new'}),{values:{},unit:''});
   reviewMeasurements({...external,status:'running'});
   assert.deepEqual(reviewMeasurements(external),{values:{},unit:''});
@@ -63,16 +70,9 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.equal(measuredTargets(review,{a:'',b:'4'}),null);
   assert.equal(measuredTargets(review,{a:'1e309',b:'4'}),null);
   assert.deepEqual(measuredTargets(review,{a:'0',b:'-0.25'}),{a:0,b:-0.25});
-  assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
-  assert.ok(view('patch_mean').includes('跳过异常值光谱（NaN / 无穷大，块内含异常则整块跳过）'));
-  assert.ok(view('region_cluster').includes('跳过异常值光谱（NaN / 无穷大）'));
-  for(const [file,path,message] of [['readable.csv','光谱-wavelengths.csv','已保存通用 CSV。'],['data.npz','光谱.npz','已保存标准 NPZ。']]){
-    let written;
-    const choose=async ({defaultPath})=>defaultPath;
-    assert.equal(await saveSamplingTable('光谱','id',file,choose,async (...args)=>{written=args}),message);
-    assert.deepEqual(written,['id',file,path]);
-    assert.equal(await saveSamplingTable('','id',file,async opts=>{assert.equal(opts.defaultPath,file);return null},assert.fail),'');
-  }
+  assert.match(view('patch_mean',{spec:{...spec,method:'patch_mean',max_per_class:4000,export_npz:true}}),
+    /每类最多 4000 条.*种子 42.*CSV.*NPZ/);
+  assert.match(view('eroded_mean'),/腐蚀后均值.*至少保留 1 像元/);
   const cardSource=await readFile('src/components/assistant/SamplingCard.tsx','utf8');
   assert.doesNotMatch(cardSource.slice(cardSource.indexOf('const read=async'),cardSource.indexOf('async function act(')),/setActError/);
   for(const status of ['review','failed','succeeded','running']){
@@ -92,6 +92,18 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const card={status:'review',review_token:'secret',spec:{...spec,method:'stride'},images:2,regions:4,classes:['PE']};
   const chat=patch=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries}},sampling:{card,...patch}}));
   assert.match(chat({actError:'腐蚀后保留像元不足'}),/role="alert">腐蚀后保留像元不足/);
+  const guideEntries=[
+    {...entries[0],data:{...entries[0].data,result_summary:{missing:'method'}}},entries[1],entries[2],
+  ];
+  const history=(rows,sampling)=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries:rows}},sampling}));
+  const waiting=history(guideEntries,{card:{...card,missing:'method'}});
+  assert.equal(waiting.match(/class="sampling-guide"/g).length,1);
+  assert.doesNotMatch(waiting,/查看取谱方式与回复示例/);
+  const revised=[...guideEntries,{...entries[0],requestId:'B'},{...entries[1],requestId:'B'}];
+  assert.match(history(revised,{card}),/核对采样.*查看取谱方式与回复示例.*无重叠块均值.*继续训练.*确认执行采样/s);
+  const archived=history(revised,undefined);
+  assert.match(archived,/<details class="sampling-guide-history">.*回复示例.*区域聚类/s);
+  assert.doesNotMatch(archived,/确认执行采样|取消采样/);
   const anchored=chat({});
   assert.match(anchored,/核对采样.*data-event="sampling".*继续训练/s);
   assert.equal(anchored.split('data-event="sampling"').length,2);
@@ -105,23 +117,56 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.equal(chat({card:completed,buttonAfter:'expired'}).match(/data-event="sampling"/g).length,1);
   assert.doesNotMatch(view('stride',{status:'failed',error:'来源已变化',shape:[1,2],table_id:'old'}),/下载|用此表/);
   assert.doesNotMatch(view('stride'),/下载/);
-  assert.equal(await saveSamplingTable('取消','id','readable.csv',async()=>null,assert.fail),'');
   assert.match(chat({card:{...card,status:'running'},buttonAfter:'expired'}),/光谱采样 · 执行中/);
-  assert.equal(shouldReadSampling('succeeded'),false); // Restored session, no live task.
+  assert.equal(shouldReadSampling('succeeded'),false); // No matching chat history
+  assert.equal(shouldReadSampling('succeeded',undefined,true),true);
+  assert.equal(shouldReadSampling('succeeded','succeeded',true),false);
+  const verifying=chat({card,confirming:true,busy:true});
+  assert.match(verifying,/执行中.*正在核对采样请求.*<progress/s);
+  assert.doesNotMatch(verifying,/确认执行采样|取消采样|正在核对采样方案/);
+  const checking=view('stride',{progress:{stage:'verify',label:'锁定本次采样输入',completed:8,total:18,unit:'张'}});
+  assert.match(checking,/执行中.*锁定本次采样输入.*8 \/ 18 张.*<progress[^>]*max="18"[^>]*value="8"/s);
+  assert.doesNotMatch(checking,/确认执行采样|取消采样/);
+  const extracting=view('region_mean',{status:'running',progress:{stage:'extract',label:'计算光谱',completed:32,total:141,unit:'条'}});
+  assert.match(extracting,/aria-current="step"[^>]*>2 提取光谱.*32 \/ 141 条/s);
+  const restored=chat({restored:true,card:{...completed,exports:{csv:'exports/test.csv'}}});
+  assert.match(restored,/<details class="sampling-history"><summary>光谱采样已完成.*exports\/test.csv/s);
+  assert.doesNotMatch(restored,/确认执行采样/);
+  assert.match(render(h(Card,{card:{...completed,exports:{csv:'exports/test.csv'}},sessionId:'sid'})),/已保存至.*打开所在文件夹/s);
   assert.equal(shouldReadSampling('succeeded','running'),true);
   assert.equal(shouldReadSampling('succeeded','succeeded'),false);
   for(const status of ['review','running','failed'])assert.equal(shouldReadSampling(status),true);
-  assert.ok(validSpec(spec));
-  for(const bad of [{patch_size:4},{seed:-1},{n_clusters:1},{max_per_class:0},{name:' '}]){
-    assert.equal(validSpec({...spec,...bad}),false);
-  }
-  const result=view('region_cluster',{status:'succeeded',table_id:'table',shape:[8,200]});
-  for(const label of ['8 条光谱 × 200 波段','下载通用 CSV（波长表头）','下载标准 NPZ','用此表新建训练方案','查看数据分布'])assert.ok(result.includes(label));
+  const result=view('region_cluster',{status:'succeeded',table_id:'table',shape:[8,200],exports:{csv:'exports/test.csv'}});
+  for(const label of ['8 条光谱 × 200 波段','exports/test.csv','另存到其他目录','用此表新建训练方案','查看数据分布'])assert.ok(result.includes(label));
+  assert.match(view('stride',{status:'succeeded',table_id:'table',shape:[1,2],export_failed:['CSV']}),/CSV 导出失败.*无需重新采样/);
+  assert.match(chat({card:{...completed,exports:{csv:'exports/example.csv'}}}).replace(/\s/g,''),/example.csv/);
   assert.doesNotMatch(result,/确认执行采样/);
   const regressionResult=view('region_mean',{spec:{...spec,method:'region_mean',target_kind:'regression'},
     status:'succeeded',table_id:'abcd1234-5678',shape:[4,6],target_unit:'%'});
   assert.match(regressionResult,/4 条光谱 × 6 波段.*abcd1234.*连续目标回归 · %.*查看数据分布/s);
   assert.doesNotMatch(regressionResult,/类间差异|分类/);
+  const {submitSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const {extractions}=await server.ssrLoadModule(root+'extraction-api.ts');
+  const confirm={kind:'sampling_confirm',review_token:card.review_token,ordinary_without_complete_batches:true};
+  for(const code of ['EXTRACTION_TIMEOUT','TRANSPORT','CSV_REVIEW_STALE']){
+    const calls=[];
+    let latest=completed;
+    const stub=t.mock.method(extractions,'call',async(action,body)=>{
+      calls.push(action);
+      assert.equal(body.session_id,'sid');
+      if(action==='prepare')throw {error:code};
+      return {card:latest};
+    });
+    assert.equal(await submitSampling('sid',confirm),completed);
+    latest={...card,status:'running'};
+    assert.equal(await submitSampling('sid',confirm),latest);
+    latest={...completed,review_token:'different'};
+    await assert.rejects(submitSampling('sid',confirm));
+    latest=card;
+    await assert.rejects(submitSampling('sid',confirm));
+    assert.deepEqual(calls,Array(4).fill(['prepare','current']).flat());
+    stub.mock.restore();
+  }
   const {default:Tables}=await server.ssrLoadModule(root+'SpectralTablesPanel.tsx');
   const session={enabled:true,state:{entries:[]}};
   const tables=render(h(Tables,{session,onSampling:assert.fail}));
@@ -162,27 +207,25 @@ test('guide and project entries use the actual screen callbacks and never replac
     if(Array.isArray(el))return el.flatMap(nodes);
     return el?.props?[el,...nodes(el.props.children)]:[];
   }
-  function form(owner,review_token='original'){
-    let fields;
-    function Probe(){
-      fields=nodes(Card({card:{...card,review_token},owner,act:assert.fail}));
-      return null;
-    }
-    render(h(Probe));
-    return {name:fields.find(n=>n.props.maxLength===100).props,
-      ordinary:fields.find(n=>n.props.type==='checkbox')?.props,
-      dirty:fields.some(n=>n.props.children==='应用修改并核对')};
+  const actions=[];
+  function ProbeCard(){
+    const fields=nodes(Card({card,owner:'p:s',act:action=>actions.push(action)}));
+    for(const label of ['确认执行采样','取消采样'])fields.find(el=>el.props.children===label).props.onClick();
+    return null;
   }
-  form('p:s').ordinary.onChange({target:{checked:true}});
-  assert.equal(form('p:s').ordinary.checked,true);
-  form('p:s').name.onChange({target:{value:'edited'}});
-  assert.equal(form('p:s').name.value,'edited');
-  assert.equal(form('p:s').dirty,true);
-  for(const other of [form('q:s'),form('p:another'),form('p:s','new')]){
-    assert.equal(other.name.value,'original');
-    assert.equal(other.ordinary.checked,false);
+  render(h(ProbeCard));
+  assert.deepEqual(actions,[{kind:'sampling_confirm',review_token:'original',ordinary_without_complete_batches:true},
+    {kind:'sampling_cancel',review_token:'original'}]);
+  let filled,insert;
+  function ProbeGuide(){
+    const els=nodes(Guide({session:{...session,active:{id:'s',workflow_state:{stage:'empty'}},
+      content:'原输入',records:[{workflow_status:'ready'}]},onFill:prompt=>filled=prompt,onSampling:assert.fail}));
+    insert=els.find(el=>el.props.children==='采样提取为轻数据（CSV / NPZ）').props.onClick;
+    return null;
   }
-  assert.equal(card.spec.name,'original');
+  render(h(ProbeGuide));
+  insert();
+  assert.match(filled,/原输入\n.*5×5.*4000.*CSV/);
   function controls(active){
     session.active=active;
     let buttons,bar;
@@ -227,4 +270,14 @@ test('guide and project entries use the actual screen callbacks and never replac
   bar.onOpenExtraction();await tick();
   assert.deepEqual(calls,['current']);
   assert.equal(refresh,2);
+});
+
+test('sampling directory and save-copy commands are available to the desktop window',async()=>{
+  const manifest=await readFile('src-tauri/build.rs','utf8');
+  const {permissions}=JSON.parse(await readFile('src-tauri/capabilities/main.json','utf8'));
+  assert.match(manifest,/"open_sampling_directory"/);
+  assert.ok(permissions.includes('allow-open-sampling-directory'));
+  assert.ok(permissions.includes('core:path:allow-join'));
+  const permission=await readFile('src-tauri/permissions/autogenerated/open_sampling_directory.toml','utf8');
+  assert.ok(permission.includes('commands.allow = ["open_sampling_directory"]'));
 });

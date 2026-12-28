@@ -184,8 +184,8 @@ def resolve(machine, inquiry, facts, names):
 def verify(machine, inquiry):
     from .session_facts import machine_facts
     if inquiry.topic in ('session', 'workspace', 'draft', 'inference_draft'):
-        from .task_index import reading
-        with reading(machine.tools):
+        from .task_index import session_reading
+        with session_reading(machine.tools):
             machine.tools.resolve(inquiry.required_tool)
         return inquiry
     if inquiry.required_tool == ANNOTATION:

@@ -100,6 +100,38 @@ def test_train_only_fit_matches_sklearn_and_artifacts_survive_reload(tmp_path, w
     assert caught.value.code == "EXPERIMENT_ARTIFACT_CHANGED"
 
 
+def test_replacing_or_removing_holdout_cannot_change_fitted_pipeline(tmp_path, workspace):
+    body = config_for(tmp_path)
+    body['preprocessing'] = [
+        {'op': 'msc'}, {'op': 'standard_scale'},
+        {'op': 'band_select', 'method': 'vip', 'top_k': 6},
+        {'op': 'pca', 'n_components': 3},
+    ]
+    other = tmp_path / 'other.npz'
+    with np.load(body['test']['paths'][0]) as data:
+        # Different values, class assignments and row count, with the training file held fixed.
+        np.savez(other, X=data['X'][:12, ::-1] * 3, y=3-data['y'][:12], wavelengths_nm=data['wavelengths_nm'])
+    service = ExperimentService(workspace)
+    controls = []
+    for test in (body['test'], dict(body['test'], paths=[str(other)]), None):
+        config = ExperimentConfig.model_validate(dict(body, test=test, test_usage='independent_test' if test else 'none'))
+        result = service.run(config)
+        folder = service.folder(result['experiment_id'])
+        if test:
+            assert result['metrics']['test']['n'] == (18 if test == body['test'] else 12)
+        else:
+            assert set(result['metrics']) == {'train'}
+            assert not (folder / 'test_predictions.npz').exists()
+        model = joblib.load(folder / 'model.joblib')
+        reference, scaler, selected, pca = model.pipeline.fitted
+        with np.load(folder / 'train_predictions.npz') as saved:
+            controls.append((reference, scaler.mean_, scaler.scale_, selected, pca.components_,
+                             saved['responses'], saved['prediction']))
+    for alternative in controls[1:]:
+        for original, actual in zip(controls[0], alternative, strict=True):
+            np.testing.assert_allclose(actual, original, rtol=1e-12, atol=1e-12)
+
+
 def test_absorbance_clips_and_converts_reflectance_to_float64():
     reflectance = np.array([[1, .1, 0, -.1]], dtype=np.float32)
     pipe = SpectralPipeline([Absorbance(op="absorbance", epsilon=.01)])

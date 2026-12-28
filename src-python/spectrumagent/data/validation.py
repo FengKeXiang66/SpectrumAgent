@@ -6,7 +6,8 @@ import re
 from .errors import DataError
 
 
-CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID',
+# A rejected split needs review of data use or membership, not a model-selected replacement.
+CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'EXPERIMENT_CONFIG_INVALID',
                          'EXPERIMENT_SAMPLING_INVALID', 'EXPERIMENT_STEP_NOT_FOUND',
                          'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT'})
 PARAMETER_ERRORS = frozenset({'TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'})
@@ -212,6 +213,26 @@ def safe_error(error):
     if error.code in recovery:
         action, detail = recovery[error.code]
         result.update(outcome='blocked', next_action=action, retryable=False, detail=detail)
+    if error.code == 'INVALID_SPLIT':
+        # Project only audited categories, never local class names, paths or raw diagnostics.
+        reasons = {
+            'sealed': ('test_numbers', '图片或关联组已登记或已消费独立测试，不能用于训练、寻优或开发验证。'),
+            'shared_objects': ('test_numbers', '训练和测试包含相同的已声明实物，请按完整关联组重新划分。'),
+            'not_independent': ('test_usage', '数据独立性未验证，请核对留出组的来源、分组和使用记录。'),
+            'downgrade': ('test_usage', '原方案为独立测试，请明确改为开发验证或另选未参与开发的测试图片。'),
+            'invalid_fraction': ('test_fraction', '测试比例须在 0 和 1 之间，且不能同时指定独立测试表。'),
+        }
+        reason = error.payload.context.get('split_reason')
+        if reason is None and error.payload.detail.startswith('测试比例应在'):
+            reason = 'invalid_fraction'
+        if isinstance(reason, str) and reason in reasons:
+            field, detail = reasons[reason]
+            return dict(result, split_reason=reason, field=field, expected=detail, detail=detail)
+        # Older image conflicts supply only a local message. Retain the ordinal alone.
+        ordinal = re.match(r'图片 ([1-9][0-9]{0,5}) 冲突(?:[，。]|$)', error.payload.detail)
+        if ordinal:
+            return dict(result, detail=f'图片 {ordinal[1]} 冲突，请核对本地输入源。')
+        return result
     if error.code in CORRECTABLE:
         result.update(outcome='invalid_arguments', next_action='fix_arguments_and_retry', retryable=True)
     if error.code in {'OPERATION_NOT_AUTHORIZED', 'SESSION_REFERENCE_INVALID', 'SESSION_RESULT_SCOPE_MISMATCH',
@@ -269,7 +290,6 @@ def safe_error(error):
         'STUDY_PREPARE_INVALID': ('study', '请核对候选范围、折数和草稿修订。'),
         'EXPERIMENT_CONFIG_INVALID': ('configuration', '请核对当前任务类型、参数与输入维度。'),
         'EXPERIMENT_SAMPLING_INVALID': ('sampling', '请按训练侧可用数量设置正整数抽样上限。'),
-        'INVALID_SPLIT': ('test_fraction', '测试比例须在 0 和 1 之间，且划分须覆盖各类可用分组。'),
         'SPLIT_MEMBERS_FIXED': ('train', '保留冻结的训练和测试成员，仅修改允许的划分设置。'),
         'SPLIT_EXTRACTION_CONFLICT': ('extraction', '取谱与当前划分冲突，请核对训练和测试取谱方式。'),
     }

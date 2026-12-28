@@ -22,7 +22,7 @@ def router(service):
     @api.post('/current')
     def current(body:SessionQuery|SamplingQuery):
         who=caller(body.session_id)
-        if isinstance(body,SamplingQuery):return dict(card=service.sampling.read(who).get('card'))
+        if isinstance(body,SamplingQuery):return dict(card=service.sampling.current_card(who))
         return service.current(who)
     @api.post('/prepare')
     def prepare(body:Prepare|SamplingAction):

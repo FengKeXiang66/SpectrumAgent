@@ -14854,6 +14854,12 @@
                 "title": "Method",
                 "type": "string"
               },
+              "export_npz": {
+                "default": false,
+                "description": "始终保存 CSV。明确需要 NPZ 时再额外导出。",
+                "title": "Export Npz",
+                "type": "boolean"
+              },
               "step": {
                 "default": 1,
                 "minimum": 1,
@@ -15248,6 +15254,7 @@
                           "rf",
                           "svm",
                           "plsda",
+                          "lda",
                           "cnn1d"
                         ],
                         "type": "string"
@@ -15276,7 +15283,14 @@
                       {
                         "enum": [
                           "savgol",
+                          "l2",
+                          "center",
+                          "standard_scale",
+                          "snv",
                           "pca",
+                          "absorbance",
+                          "msc",
+                          "continuum",
                           "band_select",
                           "band_aggregate"
                         ],
@@ -21671,6 +21685,26 @@
           "epochs"
         ],
         "title": "CNN1DConfig"
+      },
+      "Cancel": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_cancel",
+            "title": "Kind"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "review_token"
+        ],
+        "title": "Cancel"
       },
       "CancelSummary": {
         "properties": {
@@ -31497,12 +31531,16 @@
               },
               {
                 "$ref": "#/components/schemas/Confirm"
+              },
+              {
+                "$ref": "#/components/schemas/Cancel"
               }
             ],
             "title": "Ui Action",
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "sampling_cancel": "#/components/schemas/Cancel",
                 "sampling_confirm": "#/components/schemas/Confirm",
                 "sampling_open": "#/components/schemas/Open",
                 "sampling_update": "#/components/schemas/Update"
@@ -31614,6 +31652,12 @@
             ],
             "title": "Method",
             "default": "stride"
+          },
+          "export_npz": {
+            "type": "boolean",
+            "title": "Export Npz",
+            "description": "始终保存 CSV。明确需要 NPZ 时再额外导出。",
+            "default": false
           },
           "step": {
             "type": "integer",

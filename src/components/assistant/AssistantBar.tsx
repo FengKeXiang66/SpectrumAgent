@@ -1,7 +1,7 @@
 import { manualRequest } from './chat-annotation';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import SamplingCard,{type SamplingState} from './SamplingCard';
+import SamplingCard,{SamplingGuide,type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
 import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
@@ -261,7 +261,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
-  const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.card?.status);
+  const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.status??sampling?.card?.status,!!sampling?.card?.missing);
   let dock:ReturnType<typeof deriveActiveDock>=null;
   // More than one flow may qualify. Reattach to the last eligible message
   // even when a newer draft disappears without remounting the older card.
@@ -370,11 +370,16 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     return session.sendAction(action);
   };
   const view=session.active?.workflow_actions;
-  const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
-    <div ref={setSamplingTarget} tabIndex={-1}>
-      <SamplingCard canTrain={canPrepareCsv(view)} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+  const samplingCard=sampling?.card&&!sampling.hidden&&
+      <SamplingCard confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareCsv(view)} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
-          &&!showInteraction(objectFor(view,'sampling','draft'),'confirm')} send={sendAction}/>
+          &&!showInteraction(objectFor(view,'sampling','draft'),sampling.card.missing?'edit':'confirm')} send={sendAction}/>;
+  const samplingItem=samplingCard&&<li key="sampling" data-event="sampling">
+    <div ref={setSamplingTarget} tabIndex={-1}>
+      {sampling?.restored?<details className="sampling-history">
+        <summary>光谱采样已完成 · 查看保存路径与文件</summary>
+        {samplingCard}
+      </details>:samplingCard}
     </div>
   </li>;
   async function pickPath(directory:boolean, importing = false){
@@ -552,23 +557,25 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       });
       // A button opens a fresh card after the current request, independent of older chat previews.
       let samplingAnchor=-1;
-      if(samplingItem){
-        const after=sampling?.buttonAfter;
-        if(after!==undefined){
-          samplingAnchor=after==='latest'?state.entries.length-1:state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
-        }else{
-          let awaitingReply=false;
-          state.entries.forEach((row,i)=>{
-            if(row.event==='step'&&row.data.status==='ok'&&row.data.tool==='experiments.sampling_presentation'){
-              samplingAnchor=i;
-              awaitingReply=true;
-            }else if(row.event==='user')awaitingReply=false;
-            else if(awaitingReply&&(row.event==='clarify'||row.event==='done')){
-              samplingAnchor=i;
-              awaitingReply=false;
-            }
-          });
+      const guideAnchors=new Set<number>();
+      let awaitingReply=false;
+      state.entries.forEach((row,i)=>{
+        if(row.event==='step'&&row.data.status==='ok'&&row.data.tool==='experiments.sampling_presentation'){
+          samplingAnchor=i;
+          awaitingReply=true;
+          if(row.data.result_summary.missing==='method')guideAnchors.add(i);
+        }else if(row.event==='user')awaitingReply=false;
+        else if(awaitingReply&&(row.event==='clarify'||row.event==='done')){
+          if(guideAnchors.delete(samplingAnchor))guideAnchors.add(i);
+          samplingAnchor=i;
+          awaitingReply=false;
         }
+      });
+      const after=sampling?.buttonAfter;
+      if(after!==undefined){
+        samplingAnchor=after==='latest'?state.entries.length-1:state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
+      }else if(samplingItem&&sampling?.card?.missing==='method'){
+        guideAnchors.delete(samplingAnchor);
       }
       let csv: {card: Scalars; index: number}|undefined;
       let draftCard: Scalars|undefined;
@@ -719,6 +726,10 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
+              {guideAnchors.has(index)&&<details className="sampling-guide-history">
+                <summary>查看取谱方式与回复示例</summary>
+                <SamplingGuide/>
+              </details>}
               {restorePrompt && index===state.entries.length-1 && <div className="work-actions">
                 <button type="button" disabled={nextDisabled} onClick={()=>editDraft(restorePrompt)}>重新填入建稿要求</button>
                 <span>核对后再发送，训练需另行确认。</span>
@@ -942,7 +953,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         </details>}
       </>;
     })()}
-    {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
+    {sampling?.busy&&!sampling.confirming&&<p role="status">正在核对采样方案…</p>}
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>

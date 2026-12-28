@@ -13,7 +13,7 @@ from spectrumagent.data.validation import safe_error
 from spectrumagent.experiments import image_preview, source_use, workspace_evidence
 from spectrumagent.experiments.schema import ExperimentConfig
 from spectrumagent.experiments.session_state import snapshot
-from test_experiment_conversation import config_for, tool, wait_task, workspace
+from test_experiment_conversation import config_for, confirm_current, tool, wait_task, workspace
 from test_experiment_inference import wait
 from test_experiment_study import envi_scene
 from test_single_loop_agent import (
@@ -69,7 +69,8 @@ def _run_envi_inference(app, sid, base, model_id, hdr_path):
     # If a previous inference draft was closed, clone/restart first cleanly; otherwise run inspect -> update.
     closed = base.inference.read(sid)
     if closed and (closed['run_id'] or not closed['active']):
-        reopened = send_request(app, sid, '新建推理方案', Model())
+        reopened = send_request(app, sid, '复制上一份推理方案建新草稿', Model(
+            tool('experiments.inference_update', dict(expected_revision=closed['revision'], clone_closed=True))))
         assert card(reopened, 'experiments.inference_presentation'), reopened
         rev = base.inference.read(sid)['revision']
         setup = Model(tool('experiments.inference_update', {
@@ -86,7 +87,7 @@ def _run_envi_inference(app, sid, base, model_id, hdr_path):
         events = send_request(app, sid, f'使用模型 {model_id} 推理 "{hdr_path}"', setup)
     pres = card(events, 'experiments.inference_presentation')
     assert pres and json.loads(pres['inference_card_json'])['ready'], events
-    started = send_request(app, sid, '确认推理', Model())
+    started = confirm_current(app, sid, 'inference')
     submitted = card(started, 'experiments.inference_run')
     assert submitted, started
     run_id = submitted['inference_run_id']
@@ -97,7 +98,7 @@ def _run_envi_inference(app, sid, base, model_id, hdr_path):
 
 
 def _train_workspace_and_archive(app, sid, base, test_numbers=None):
-    """Optionally set whole-image split on workspace draft, confirm training via chat, wait for completion, and return (model_id, rev)."""
+    """Set the split, confirm on the reviewed card and wait for the archive."""
     if test_numbers is not None:
         rev = base._read(sid)['revision']
         updated = send_request(app, sid, f'把第 {test_numbers} 张设为测试集', Model(
@@ -108,7 +109,7 @@ def _train_workspace_and_archive(app, sid, base, test_numbers=None):
         ))
         pres = card(updated, 'experiments.draft_presentation')
         assert pres and pres['draft_ready'], updated
-    started = send_request(app, sid, '确认训练', Model())
+    started = confirm_current(app, sid)
     run_card = card(started, 'experiments.run')
     assert run_card, started
     task = wait_task(base.tasks, sid, run_card['experiment_task_id'])
@@ -175,7 +176,8 @@ def test_e2e_workspace_train_infer_resume_split_retrain_both_paths(single_app, t
     assert row['experiment_id'] == model_a and row['base_experiment_id'] == model_a
 
     # 4. Unmodified resumed draft MUST NOT allow duplicate training submission.
-    blocked_confirm = send_request(single_app, sid, '确认训练', Model())
+    blocked_confirm = send_request(single_app, sid, '确认训练', Model(
+        tool('experiments.request_run', dict(flow='training', expected_revision=rev_a))))
     assert card(blocked_confirm, 'experiments.run') is None
     assert '尚未修改' in str(blocked_confirm)
 
@@ -196,7 +198,7 @@ def test_e2e_workspace_train_infer_resume_split_retrain_both_paths(single_app, t
     assert after_edit['base_experiment_id'] == model_a
 
     # 6. Confirm and execute new training -> Model A2 archived; Model A & inference run A untouched.
-    started2 = send_request(single_app, sid, '确认训练', Model())
+    started2 = confirm_current(single_app, sid)
     run_card2 = card(started2, 'experiments.run')
     assert run_card2, started2
     task2 = wait_task(base.tasks, sid, run_card2['experiment_task_id'])
@@ -377,7 +379,9 @@ def test_resumed_draft_all_edit_and_busy_boundaries(single_app, tmp_path, monkey
     ))
     assert base._read(sid)['revision'] == rev_a
     assert base._read(sid)['document'].get('resume_pending_revision') == rev_a
-    assert card(send_request(single_app, sid, '确认训练', Model()), 'experiments.run') is None
+    blocked = send_request(single_app, sid, '确认训练', Model(
+        tool('experiments.request_run', dict(flow='training', expected_revision=rev_a))))
+    assert card(blocked, 'experiments.run') is None and '尚未修改' in str(blocked)
 
     # 2. Parameter inspection (draft_get query) works on resumed draft.
     q_events = send_request(single_app, sid, '模型有哪些参数？', Model(
@@ -640,5 +644,6 @@ def test_issue3_development_regression_band_tuned_and_sealed_protections(single_
     # 8. Sanitization check: safe_error preserves actionable INVALID_SPLIT detail while redacting local paths.
     redacted = safe_error(DataError('INVALID_SPLIT', r'图片 6 冲突，位于 C:\Users\secret\sample.hdr，请调整。'))
     assert redacted['error'] == 'INVALID_SPLIT' and redacted['next_action'] == 'check_split'
+    assert redacted['outcome'] == 'blocked' and redacted['retryable'] is False
     assert 'C:\\Users\\secret' not in redacted['detail'] and '本地输入源' in redacted['detail']
     assert '图片 6 冲突' in redacted['detail']
