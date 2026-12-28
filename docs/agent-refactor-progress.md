@@ -1,5 +1,12 @@
 # SpectrumAgent 对话重构进度
 
+## 外发安全探针回归修复（2026-12-28 下午，紧随公式门禁修复后的自查）
+
+- **起因**：复核 Codex 路线图报告中提到的 `test_egress_contract[open]/[strict]` 失败时，将其内层探针 `tests/fixtures/a01_egress_probe.py` 与 `b5488c0` 做可逆对照，发现 Codex“与历史失败一致”的判断不准确：基线 `b5488c0` 内层探针为 **3 failed / 9 passed**，而上午公式门禁修复（`980cbf7`/`e36f8c2`）后变成了 **7 failed / 5 passed**，新引入了 4 项失败（`test_raw_structures_all_roles_and_limits` 三种调用模式 + `test_user_paths_and_reasoning_copy_only`）。
+- **根因**：带空格的 Windows 路径（如 `D://private folder\x.hdr`）被当时自写的 `_DRIVE_ABS` 正则截断在空格处，残留后半段 `folder\x.hdr`；同时 `reasoning_content` 被提前局部掩码且跳过了 `DENY_TEXT` 扫描，导致残留路径片段未触发 `EGRESS_BLOCKED` 而发出 HTTP（未泄露密钥本体，但泄露了路径文件名中的 token 标记，违反既有零路径外发契约）。
+- **修复**：`llm.py` 的 `assistant.content` 路径脱敏改用久经验证的 `ABSOLUTE_FRAGMENT`（支持含空格与引号路径且不匹配 LaTeX），`reasoning_content` 不再预先掩码；`egress.py` 对 assistant 文本恢复 `_DRIVE` 盘符原样拦截，并对裸反斜杠扫描先用 `_LATEX_COMMAND` 剥离 LaTeX 命令记号后再过 `DENY_TEXT`，其余密钥、凭据赋值、矩阵检查原样保留。
+- **验证**：open/strict 两种模式下内层探针均恢复为 `b5488c0` 基线完全一致的 **3 failed / 9 passed**（仅剩原有的工具 Schema 集断言、旧口令“确认”预期与旧回放路径 3 项历史失败，非外发泄露）；上午新增自测 `test_reasoning_egress_and_formula.py` 按更严格契约加严后 5/5 通过（真实密钥与真实路径 0 HTTP 拦截、纯 LaTeX 原样回传、主循环公式定稿完整保留），连同其余流式隐私测试累计 153 项通过。未放宽 `test_agent_reasoning.py` 或 `a01_egress_probe.py` 任何断言。
+
 ## 第 25 轮后专项修复 · LaTeX 公式在思考链门禁与定稿清洗中的误伤
 
 针对第二十五轮及后续真实网关复测暴露的三项真实模型问题做定点修复，未改任何既有测试断言，未放宽凭据保护。

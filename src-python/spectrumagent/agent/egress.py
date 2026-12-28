@@ -92,6 +92,9 @@ def _distinct(pairs):
 _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 
+_LATEX_COMMAND = re.compile(r"(?<!\\)\\[a-zA-Z]{2,}(?![\w\\])(?:\s*\{[^{}]*\})*")
+
+
 class _Inspection:
     # Count decoded strings too. Each decode costs at least the input length.
     chars = 4 * 1024 * 1024
@@ -106,7 +109,7 @@ class _Inspection:
             return True
         if self.arrays and _MATRIX.search(text):
             return True
-        if self.paths and not reasoning and _DRIVE.search(text):
+        if self.paths and _DRIVE.search(text):
             # In quoted user prose a Windows separator can look like a JSON
             # control escape (for example a tab). Check before decoding too.
             return True
@@ -136,9 +139,11 @@ class _Inspection:
                 if self.visit(decoded, depth + 1):
                     return True
         if reasoning:
-            # Reasoning often contains LaTeX backslashes and division slashes.
-            # Drive paths were already masked upstream; keys and secret
-            # assignments were checked above, so keep them without rejecting prose.
+            # Reasoning may contain LaTeX commands (\frac, \sigma, ...). Check all
+            # real path shapes (drive paths above, UNC/unix/extensions after removing
+            # LaTeX commands) instead of rejecting every bare backslash.
+            if self.paths and DENY_TEXT.search(_LATEX_COMMAND.sub("x", text)):
+                return True
             return False
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
