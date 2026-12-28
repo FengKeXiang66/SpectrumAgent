@@ -415,6 +415,7 @@ class SessionHistory:
             complete=False;failed=False
             foreground_group = band_group = sam_group = preprocess_group = None
             answered = False
+            model_activity = False
             try:
                 control.check()
                 index = -1
@@ -433,6 +434,13 @@ class SessionHistory:
                         failed = complete = True
                         yield event, payload
                         return
+                    # Keep a public activity marker on the next receipt. Progress,
+                    # streamed text and model internals are never history records.
+                    if event == 'progress' and payload.get('phase') == 'model':
+                        model_activity = True
+                    elif model_activity and event not in ('progress', 'workspace'):
+                        payload = dict(payload, model_activity=True)
+                        model_activity = False
                     if event != 'progress':
                         self.append(sid,event,payload,request,request+':'+str(index))
                     if event == 'step' and payload.get('status') == 'ok' and payload.get('tool') in (

@@ -69,6 +69,46 @@ test('project guidance distinguishes shared data, individual chats and unverifie
       }
     });
 
+    await t.test('per-turn work trace preserves request boundaries, duration and partial outcomes',async()=>{
+      const {workByReply,displayTime} = await server.ssrLoadModule('/src/components/assistant/workTrace.ts');
+      const {WorkTrace} = await server.ssrLoadModule('/src/components/assistant/MessageHeader.tsx');
+      const user=requestId=>({event:'user',requestId,data:{content:'检查项目'},at:1000});
+      const step=(requestId,tool,status,result_summary={},model_activity=false)=>
+        ({event:'step',requestId,data:{seq:1,tool,status,result_summary,model_activity}});
+      const entries=[user('a'),step('a','workspace.current','ok',{sample_count:14,internal:'sensitive'},true),
+        {event:'done',requestId:'a',at:63500,data:{content:'已读取',step_count:1}},
+        user('b'),step('b','automatic.plan','rejected'),{event:'error',requestId:'b',data:{code:'REQUEST_STOPPED'}},
+        user('c'),step('c','annotation.review','ok',{stage:'submitted',kind:'automatic',total:18})];
+      const {replies,tail}=workByReply(entries);
+      assert.deepEqual([...replies.keys()],[2,5]);
+      const render=trace=>renderToStaticMarkup(createElement(WorkTrace,{trace}));
+      assert.match(render(replies.get(2)),/工作过程.*2.*1 分 2 秒.*分析请求.*核对项目数据.*14 张/s);
+      assert.doesNotMatch(render(replies.get(2)),/sensitive|18 张|未通过/);
+      assert.match(render(replies.get(5)),/需注意.*未通过校验/s);
+      assert.doesNotMatch(render(replies.get(5)),/分析请求|14 张/);
+      assert.match(render(tail),/18 张.*已提交/s);
+      assert.equal(displayTime(100),'不到 1 秒');
+      assert.equal(workByReply([entries[1],entries[5]]).replies.size,0);
+      assert.equal(workByReply([{event:'done',data:{content:'你好',step_count:0}}]).replies.size,0);
+    });
+
+    await t.test('stream completion hides live status during refresh and stops show recorded steps',async()=>{
+      const {default:AssistantBar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+      const {initialChat,reduceChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
+      const render=state=>renderToStaticMarkup(createElement(AssistantBar,{session:{...session,state}}));
+      const started=reduceChat(initialChat,{type:'send',content:'看一下项目',requestId:'first',at:1000});
+      const active=reduceChat(started,{type:'events',requestId:'first',streaming:true,events:[
+        {event:'step',data:{seq:1,tool:'workspace.current',status:'ok',result_summary:{sample_count:4}}},
+        {event:'progress',data:{phase:'model'}}]});
+      assert.match(render(active),/reply-live.*核对项目数据.*正在分析请求/s);
+      const stopped=reduceChat(active,{type:'events',requestId:'first',streaming:true,at:5000,
+        events:[{event:'error',data:{code:'REQUEST_STOPPED',detail:'停止'}}]});
+      const html=render(stopped);
+      assert.match(html,/工作过程.*4 秒.*4 张.*已停止/s);
+      assert.doesNotMatch(html,/reply-live/);
+      assert.equal(reduceChat(stopped,{type:'events',events:[]}).delivered,undefined);
+    });
+
     await t.test('ordinary replies stay quiet while confirmations keep their status and attachment picker', async () => {
       const {default: AssistantBar} = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
       const entries = [
@@ -78,7 +118,7 @@ test('project guidance distinguishes shared data, individual chats and unverifie
         {event:'done',data:{content:'请核对标签名称',step_count:0,reply_status:'needs_confirmation'}},
       ];
       const html=renderToStaticMarkup(createElement(AssistantBar,{session:{...session,canSend:true,state:{...session.state,entries}}}));
-      assert.match(html,/共 8 张图片.*智能助手 · 需要你确认.*请核对标签名称/s);
+      assert.match(html,/共 8 张图片.*SpectrumAgent.*需要你确认.*请核对标签名称/s);
       assert.doesNotMatch(html,/已回复|编排助手|本项目历史与模型/);
       assert.match(html,/选择目录导入数据.*选择文件.*继续提问.*添加数据/s);
     });

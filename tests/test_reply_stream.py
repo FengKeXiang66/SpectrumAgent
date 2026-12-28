@@ -169,6 +169,7 @@ def test_four_rounds_and_replay(prepared):
     saved = counts(base)
     assert saved == (before[0]+1, before[1]+1, 0, 0, 0)
     persisted = [e for e in events if e[0] not in ('reply_delta', 'round_state', 'progress')]
+    assert any(payload.get('model_activity') is True for _, payload in persisted)
     assert send() == send() == persisted
     assert len(seen) == 4 and saved == counts(base)
     with connect_database(base.database) as db:

@@ -2,6 +2,11 @@ import type { AssistantSession } from './useSession';
 
 import {useEffect, useState, useSyncExternalStore} from 'react';
 
+import { SpeakerName, WorkTrace, type Speakers } from './MessageHeader';
+import type { Trace } from './workTrace';
+
+type Props = {session:AssistantSession; speakers?:Speakers; tail?:Trace};
+
 function Elapsed() {
   const [elapsed,setElapsed]=useState(0);
   useEffect(()=>{
@@ -12,10 +17,12 @@ function Elapsed() {
   return <span className="reply-elapsed">{elapsed.toFixed(1)} 秒</span>;
 }
 
-function LiveReply({session}:{session:AssistantSession}) {
+function LiveReply({session,speakers,tail}:Props) {
   const {replyStream,state,stopping}=session;
   const text=useSyncExternalStore(replyStream.subscribe,replyStream.snapshot,replyStream.snapshot);
   return <div className="reply-live">
+    {speakers&&<SpeakerName speakers={speakers}/>}
+    <WorkTrace trace={tail} live/>
     <div className="reply-phase">
       <span role="status">{stopping?'正在停止，等待当前操作安全结束':text?'正在生成回复':state.phase??'正在核对请求状态'}</span>
       <Elapsed/>
@@ -24,12 +31,15 @@ function LiveReply({session}:{session:AssistantSession}) {
   </div>;
 }
 
-export default function RequestStatus({session}:{session:AssistantSession}) {
+export default function RequestStatus({session,speakers,tail}:Props) {
   const {state,stopError,syncError,active}=session;
   const recoverable=!!session.recoveryId&&!state.preExecution&&!syncError&&
     (active?.request?.status==='interrupted'||active?.request?.status==='failed');
+  // A terminal event may arrive before the data catalog refresh completes.
+  // Do not start a second assistant bubble during that refresh.
   return <>
-    {state.busy&&<LiveReply session={session}/>}
+    {state.busy && !state.delivered ? <LiveReply session={session} speakers={speakers} tail={tail}/> :
+      !!tail?.items.length && <div className="reply-live">{speakers&&<SpeakerName speakers={speakers}/>}<WorkTrace trace={tail}/></div>}
     {stopError&&<p role="alert" className="agent-error">{stopError}</p>}
     {syncError&&<p role="alert" className="agent-error">{syncError}</p>}
     {recoverable&&!state.busy&&<div className="agent-interrupted" role="status">

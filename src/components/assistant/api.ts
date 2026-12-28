@@ -309,7 +309,7 @@ export type SessionDetail = Availability & { workflow_state?: WorkflowState; pro
 export type SessionSummary = Pick<SessionDetail, 'id' | 'title' | 'created_at' | 'updated_at' | 'request' | 'history_watermark'>
   & { pending: boolean };
 export type SessionListPage = { sessions: SessionSummary[]; next_cursor: string | null };
-export type HistoryEvent = { seq: number; request_id: string | null; kind: Exclude<AgentEvent,PreviewEvent>['event'] | 'user' | 'decision';
+export type HistoryEvent = { seq: number; created_at?: string; request_id: string | null; kind: Exclude<AgentEvent,PreviewEvent>['event'] | 'user' | 'decision';
   payload: Record<string, unknown>; origin: string };
 export type HistoryPage = { session_id: string; events: HistoryEvent[]; watermark: number; has_more: boolean; next_before: number | null; next_after: number | null };
 export type Session = { id: string; project_id?: string; title: string; skill_version_id: string; created_at: string;

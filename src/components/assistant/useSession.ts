@@ -279,10 +279,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const displayEntries = (rows: HistoryEvent[]): ChatEntry[] => {
     const converted=rows.flatMap(row => {
+    const meta = {requestId:row.request_id, at:row.created_at ? Date.parse(row.created_at) : undefined};
     if (row.kind==='decision' && row.payload.recover_request_id) return [];
-    if (row.kind === 'decision') return [{event: 'user', data: {content: '确认决定：' + String(row.payload.decision ?? row.payload.action ?? '')}} as ChatEntry];
+    if (row.kind === 'decision') return [{...meta, event: 'user', data: {content: '确认决定：' + String(row.payload.decision ?? row.payload.action ?? '')}} as ChatEntry];
     if (row.kind === 'workspace') return []; // restoration never replays old navigation
-    return [{event: row.kind, data: row.payload, requestId: row.request_id} as ChatEntry];
+    return [{event: row.kind, data: row.payload, ...meta} as ChatEntry];
     });
     for(const item of localEntries.current) {
       if((rows.at(-1)?.seq??0)<item.after)continue;
@@ -835,8 +836,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const outgoing=options.fromComposer?owner.draft:undefined;
     let accepted=false;
     if(outgoing){owner.draft=emptyMessage();disarm();redraw();}
-    if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
-    else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
+    if ('ui_action' in body) dispatch({ type: 'send', at:Date.now(), content: actionLabel(body.ui_action), requestId });
+    else if ('content' in body) dispatch({ type: 'send', at:Date.now(), content: displayedInput, requestId });
     else if ('recover_request_id' in body) dispatch({type:'recover'});
     else if ('check_id' in body) dispatch({ type: 'decision', decision: body.decision });
     else dispatch({ type: 'plan', ...body });
@@ -914,7 +915,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             ? replyStream.finish(requestId) : undefined;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);
-          dispatch({type:'events',events:[event],requestId,streaming:true,stoppedText});
+          dispatch({type:'events',events:[event],requestId,at:Date.now(),streaming:true,stoppedText});
           // Refresh committed imports even if a later model/transport step fails.
           if (catalogChanged([event])) catalogRefresh = onCatalogChanged?.();
           if(event.event==='step'&&['annotations.prepare_batch','annotations.task'].includes(event.data.tool)&&event.data.result_summary.status==='accepted'
@@ -950,7 +951,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const annotationEntry = intakeId ? result.events.filter(event => event.event === 'done'
         && event.data.data_intake?.id === intakeId && !!event.data.annotation_target_cube_ids?.length).at(-1) : undefined;
       for (const event of result.events) if (event.event === 'workspace') validateWorkspaceEvent(event.data);
-      dispatch({ type: 'events', events: buffered, requestId });
+      dispatch({ type: 'events', events: buffered, requestId, at:Date.now() });
       for (const event of result.events) if(event.event==='step'&&event.data.status==='ok') {
         if(event.data.tool.startsWith('preprocess.draft_')) draftsChanged();
         if(event.data.tool === 'preprocess.form_update') { draftsChanged(); recipesChanged(); }
@@ -1103,7 +1104,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     if(!cubeIds.length)return;
     const ticket=epoch.current;inFlight.current=true;setLoading(true);
     const requestId=crypto.randomUUID();
-    dispatch({type:'send',content:mode==='all'?'选择提前生成全部超像素':'选择逐张生成超像素',requestId});
+    dispatch({type:'send',at:Date.now(),content:mode==='all'?'选择提前生成全部超像素':'选择逐张生成超像素',requestId});
     try {
       const id=await ensureSession();
       if(!currentTicket(ticket))return;
@@ -1156,7 +1157,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     if(taskActive(card)){
       setTaskCards(current=>[...current,{...card,taskId,requestId}]);
       if(inFlight.current||state.busy||state.pending)return; // The journal is restored with the active request; do not clear its pending/busy state.
-      dispatch({type:'send',content:mode==='failed'?'重试失败项':'继续未完成的超像素任务',requestId});
+      dispatch({type:'send',at:Date.now(),content:mode==='failed'?'重试失败项':'继续未完成的超像素任务',requestId});
       dispatch({type:'events',requestId,events:[{event:'done',data:{content:'超像素任务已受理。',step_count:0,task_result:'working',annotation_task_id:taskId}}]});
     }
   };

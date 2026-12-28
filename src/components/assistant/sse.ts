@@ -74,12 +74,34 @@ export function validateWorkspaceEvent(value: object): asserts value is Workspac
 }
 
 export type ChatEntry = (Exclude<AgentEvent, PreviewEvent | { event: 'plan' }> | { event: 'plan'; data: PlanEventData; decision?: PlanDecision }
-  | { event: 'user'; data: { content: string } }) & { requestId?: string | null; stoppedText?:string };
+  | { event: 'user'; data: { content: string } }) & { at?:number; requestId?: string | null; stoppedText?:string };
 export type PendingCheck = Extract<AgentEvent, { event: 'human_check' }>['data'];
 export type PendingPlan = PlanEventData;
-export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean };
+export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean; delivered?:boolean };
 export const initialChat: ChatState = { entries: [], pending: null, busy: false, executing: false, error: null };
-const TOOL_PHASES:Record<string,string> = {
+export const TOOL_PHASES:Record<string,string> = {
+  'labels.plan':'正在预览标签方案', 'labels.create':'正在创建标签', 'labels.samples':'正在按标签查看图片',
+  'labels.tree_preview':'正在核对文件夹与标签', 'labels.tree_apply':'正在按文件夹设置标签',
+  'labels.update':'正在修改标签', 'labels.delete':'正在删除标签', 'labels.merge':'正在合并标签',
+  'mapping.plan':'正在核对文件夹映射', 'labels.continuous_create':'正在创建多组标签',
+  'experiments.session_summary':'正在核对会话进度', 'experiments.inference_get':'正在读取推理方案',
+  'annotations.observe':'正在核对标注任务', 'annotations.task':'正在处理超像素任务',
+  'experiments.inference_foreground_preview':'正在验证推理前景',
+  'annotation.band_canvas':'正在查看波段画布', 'annotation.band_eligibility':'正在检查波段适用性',
+  'annotation.candidate':'正在核对候选区域', 'annotation.boundary':'正在核对边界',
+  'datasets.import':'正在导入图片', 'annotations.external_import':'正在导入已有标注',
+  'workspace.annotation_check':'正在核对标注与训练条件', 'workspace.save_annotation':'正在保存标注',
+  'automatic.plan':'正在核对自动标注方案', 'automatic.task':'正在处理自动标注任务',
+  'automatic.adjust':'正在调整自动标注方案', 'automatic.retry':'正在重试自动标注',
+  'annotation.review':'正在核对标注结果', 'annotation.status':'正在查看标注进度',
+  'annotation.preview':'正在预览标注', 'annotation.bands':'正在核对波段',
+  'annotation.band_validation':'正在验证波段', 'annotation.band_report':'正在读取波段报告',
+  'annotation.guide':'正在查看标注指引', 'annotation.facts':'正在核对图片与标签',
+  'annotation.open':'正在打开标注', 'annotation.canvas':'正在查看标注画布',
+  'annotation.sam':'正在试算 SAM 选区', 'annotations.band_preview':'正在试算单波段阈值',
+  'annotations.sam_preview':'正在预览 SAM 选区', 'experiments.draft_presentation':'正在核对训练方案',
+  'experiments.input_inspect':'正在检查训练输入', 'experiments.csv_training_created':'正在另建训练方案',
+  'experiments.csv_import_presentation':'正在核对光谱表', 'preprocess.draft_execute':'正在执行预处理',
   'tools.enable_kit':'正在展开工具目录', 'tasks.observe':'正在查询任务状态',
   'workspace.current':'正在核对项目数据', 'experiments.tables_list':'正在查询项目光谱表',
   'experiments.draft_get':'正在读取训练方案', 'experiments.csv_training_prepare':'正在从光谱表建立训练方案',
@@ -101,13 +123,13 @@ const TOOL_PHASES:Record<string,string> = {
 };
 export type ChatAction =
   | { type: 'recover' }
-  | { type: 'send'; content: string; requestId?: string }
+  | { type: 'send'; at?:number; content: string; requestId?: string }
   | { type: 'decision'; decision: 'approve' | 'reject' }
   | ({ type: 'plan' } & PlanDecision)
   | { type: 'reset' }
   | { type: 'hydrate'; entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy?:boolean; automatic?:boolean }
   | { type: 'prepend'; entries: ChatEntry[] }
-  | { type: 'events'; events: AgentEvent[]; requestId?: string; streaming?:boolean; stoppedText?:string }
+  | { type: 'events'; at?:number; events: AgentEvent[]; requestId?: string; streaming?:boolean; stoppedText?:string }
   | { type: 'failed'; detail: string; preExecution?:boolean };
 
 export function reduceChat(state: ChatState, action: ChatAction): ChatState {
@@ -127,26 +149,27 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
   if (action.type === 'prepend') return {...state, entries:[...action.entries,...state.entries]};
   if (action.type === 'send') {
     if (state.busy) return state;
-    return { ...state, busy: true, preExecution:false, phase:'正在连接助手', error: null, entries: [...state.entries, { event: 'user', data: { content: action.content }, ...(action.requestId ? {requestId:action.requestId} : {}) }] };
+    return { ...state, busy: true, preExecution:false, phase:'正在连接助手', error: null, entries: [...state.entries, { event: 'user', ...(action.at ? {at:action.at} : {}), data: { content: action.content }, ...(action.requestId ? {requestId:action.requestId} : {}) }] };
   }
   if (action.type === 'decision') {
     if (state.busy || !state.pending || !('check_id' in state.pending)) return state;
     return { ...state, pending: action.decision === 'reject' ? null : state.pending,
-      busy: true, preExecution:false, executing: action.decision === 'approve', error: null };
+      busy: true, preExecution:false, phase:'正在核对确认结果', executing: action.decision === 'approve', error: null };
   }
   if (action.type === 'plan') {
     if (state.busy || !state.pending || !('plan_id' in state.pending)) return state;
     const planId = state.pending.plan_id;
     const { type: _type, ...decision } = action;
     return { ...state, pending: action.action === 'reject' ? null : state.pending,
-      busy: true, preExecution:false, executing: action.action !== 'reject', error: null,
+      busy: true, preExecution:false, phase:'正在核对确认结果', executing: action.action !== 'reject', error: null,
       entries: state.entries.map(entry => entry.event === 'plan' && entry.data.plan_id === planId ? { ...entry, decision } : entry) };
   }
-  if (action.type === 'failed') return { ...state, busy: false, executing: false, error: action.detail, preExecution:action.preExecution };
+  if (action.type === 'failed') return { ...state, delivered:false, busy: false, executing: false, error: action.detail, preExecution:action.preExecution };
   let next: ChatState = { ...state, busy: action.streaming ? state.busy : false, executing: false, error: state.error };
   for (const event of action.events) {
     if (isPreview(event)) continue;
     if (event.event === 'progress') {
+      delete next.delivered;
       const previous=next.entries.at(-1);
       const retry=previous?.event==='step'&&['error','rejected'].includes(previous.data.status);
       next.phase = event.data.phase === 'model' ? (retry?'正在核对失败原因并重新规划':'正在分析请求与规划下一步') :
@@ -156,13 +179,16 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
       continue;
     }
     const stopped=event.event==='error'&&event.data.code==='REQUEST_STOPPED'&&action.stoppedText;
-    next = { ...next, entries: [...next.entries, { ...event, ...(action.requestId ? {requestId:action.requestId} : {}),
+    next = { ...next, entries: [...next.entries, { ...event, ...(action.at ? {at:action.at} : {}), ...(action.requestId ? {requestId:action.requestId} : {}),
       ...(stopped?{stoppedText:stopped}:{}) }] };
+    if (action.streaming && ['done','error','plan','clarify','human_check'].includes(event.event))
+      next.delivered=true;
     if (event.event === 'human_check') next.pending = event.data;
     if (event.event === 'plan') next.pending = event.data;
     // A reply can finish while an earlier approval is still open. Only session hydration can resolve it.
     if (event.event === 'error') next.error = friendlyError(event.data.code, event.data.detail);
   }
+  if (!next.busy && next.delivered) delete next.delivered;
   return next;
 }
 

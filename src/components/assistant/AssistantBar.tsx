@@ -1,5 +1,5 @@
 import { manualRequest } from './chat-annotation';
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
 import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
@@ -10,14 +10,16 @@ import {ChangeTable} from './PredictionPicker';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
-import { readableText, parseBatchSummary, entryBusiness, batchExplanation, preprocessingBusiness } from './presentation.ts';
+import { readableText, entryBusiness, batchExplanation } from './presentation.ts';
 import type { SendAction } from './ui-actions';
 import type { AssistantSession } from './useSession';
 import './assistant.css';
 import PlanCard from './PlanCard.ts';
-import BatchPrepareCard, { batchBusinessLabel } from './BatchPrepareCard.tsx';
+import BatchPrepareCard from './BatchPrepareCard.tsx';
 import AsyncPrepareCard from './AsyncPrepareCard.tsx';
 import { annotationChoices, choiceScope, taskPositions, replyPosition } from './annotation-timeline.ts';
+import { SpeakerName, useSpeakers, WorkTrace } from './MessageHeader';
+import { workByReply } from './workTrace';
 import RequestStatus from './RequestStatus';
 import MessageInput from './MessageInput';
 import ResultCard from './ResultCard';
@@ -75,11 +77,11 @@ function entryText(entry: ChatEntry): string {
 // The phase label is derived from the event type, never from invented state.
 function agentName(event: ChatEntry['event'], business = '已回复'): string {
   switch (event) {
-    case 'plan': return '智能助手 · 执行计划';
-    case 'clarify': return '智能助手 · 需要补充信息';
-    case 'human_check': return '智能助手 · 人工确认';
-    case 'done': return business === '已回复' ? '' : `智能助手 · ${business}`;
-    default: return '智能助手';
+    case 'plan': return '执行计划';
+    case 'clarify': return '需要补充信息';
+    case 'human_check': return '人工确认';
+    case 'done': return business === '已回复' ? '' : business;
+    default: return '';
   }
 }
 
@@ -88,18 +90,6 @@ function Chips({items,remove}:{items:Attachment[];remove?:(item:Attachment)=>voi
     <span key={i} title={item.path}><b>{item.kind==='dir'?'目录':item.kind.toUpperCase()}</b>
       <span>{item.name}</span>{remove&&<button type="button" aria-label={'移除 '+item.name} onClick={()=>remove(item)}>×</button>}
     </span>)}</div>;
-}
-
-function stepLabel(tool:string,summary:Scalars) {
-  const labels:Record<string,string>={
-    'experiments.tables_list':'查询项目光谱表','experiments.csv_training_prepare':'建立训练方案',
-    'experiments.draft_get':'读取训练方案','experiments.draft_update':'保存训练参数',
-    'experiments.draft_presentation':'核对训练方案','experiments.csv_training_created':'另建方案回执',
-    'experiments.inspect':'预检训练方案','workspace.annotation_check':'标注与建稿条件',
-    'tools.enable_kit':'展开工具目录',
-  };
-  const rev=summary.draft_revision??summary.revision;
-  return (labels[tool]??'执行记录')+(typeof rev==='number'?' · 修订 '+rev:'');
 }
 
 function UserText({value}:{value:string}){
@@ -195,6 +185,8 @@ type AssistantBarProps={onReview(kind:ReviewKind):void;session:AssistantSession;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
   sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
 export default function AssistantBar({session,onReview,onData,onTables,onResult,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
+  const speakers = useSpeakers();
+  const traces = useMemo(()=>workByReply(session.state.entries),[session.state.entries]);
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -399,8 +391,10 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const pendingAnchor=pending?state.entries.reduce((found,entry,index)=>(entry.event==='plan'&&'plan_id' in pending&&entry.data.plan_id===pending.plan_id
     ||entry.event==='human_check'&&'check_id' in pending&&entry.data.check_id===pending.check_id)?index:found,-1):-1;
   const pendingMessage=state.pending&&<li className="agent-msg agent-msg-ai" data-event="pending-action" key="pending-action">
+    <SpeakerName speakers={speakers}/>
+    <WorkTrace trace={traces.replies.get(pendingAnchor)}/>
     <div className="agent-bubble">
-      <div className="agent-name">智能助手 · 请确认</div>
+      <div className="agent-name">请确认</div>
       {approval&&<p>{approval.note}</p>}
       {'plan_id' in state.pending?<PlanCard key={state.pending.plan_id} plan={{...state.pending,blocked:state.pending.blocked||approvalBlocked}} disabled={!enabled||state.busy}
         onAction={async decision=>{if(state.pending&&'plan_id' in state.pending)await request({plan_id:state.pending.plan_id,...decision});}}/>
@@ -579,10 +573,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
-            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED'&&entry.stoppedText)
+            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED')
               return <li key={index} className="agent-msg agent-msg-ai" data-event="stopped">
+                <SpeakerName speakers={speakers}/>
+                <WorkTrace trace={traces.replies.get(index)}/>
                 <div className="agent-bubble"><div className="agent-name">已停止 · 未完成部分未保存</div>
-                  <div className="reply-partial">{entry.stoppedText}</div></div>
+                  {entry.stoppedText&&<div className="reply-partial">{entry.stoppedText}</div>}</div>
               </li>;
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
@@ -635,7 +631,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             const progress = entry.event==='done'||entry.event==='clarify'||entry.event==='error'
               ? entry.data.step_plan?.note : undefined;
             const visible=index!==pendingAnchor&&!['step','workspace','progress'].includes(entry.event)
-              && (entry.event!=='error'||!!progress);
+              && (entry.event!=='error'||!!progress||traces.replies.has(index));
             const historical=modeChoices.get(index);
             const choice=historical && {...historical,active:historical.active && !!entry.requestId &&
               owner?.annotation_target_request===entry.requestId};
@@ -686,11 +682,13 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               data-current={currentDraft?(inference?'inference':'training'):studyActive?'study':undefined}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
+            <SpeakerName speakers={speakers} user={entry.event==='user'}/>
+            <WorkTrace trace={traces.replies.get(index)}/>
             <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
                 ? draftTitle+(inference?' · 修订 '+String(revision):card?.draft_changed===true?' · 已保存':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
-              <div className="agent-text">
+              <div className="agent-text" role={entry.event==='error'?'alert':undefined}>
                 {progress && <strong aria-label="计划进度">{progress}</strong>}
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
                   ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
@@ -912,37 +910,14 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             <div className="agent-bubble">{adjustment}</div>
           </li>}
         </ol>
-        {!canvas && logs.length > 0 && <details key={state.busy?'running':'history'} open={state.busy} className="assistant-logs" aria-label="执行日志">
-          <summary>分析与执行过程 · {logs.length} 条记录</summary>
-          <ol>{logs.map((entry, index) => {
-            if (entry.event !== 'step') return null;
-            const {tool, result_summary: summary} = entry.data;
-            const inspection = entry.data.status === 'ok' && tool === 'experiments.input_inspect' && summary.available === false
-              ? '输入未识别' : entry.data.status === 'ok' && tool === 'experiments.draft_get' && summary.status === 'needs_input'
-              ? '草稿待补充' : null;
-            return <li key={index} className="agent-tool" data-event="step">
-            <span className="agent-tool-name">{stepLabel(tool,summary)}</span>
-            <details className="agent-tool-detail"><summary>{tool}</summary>{tool==='workspace.current' && typeof summary.sample_count==='number'
-              ? `图片 ${summary.sample_count} 张${summary.truncated?'（分页）':''}`
-              : typeof summary.study_grid_json==='string'&&typeof summary.study_overview==='string'
-                ? summary.study_overview : scalarText(summary) || '—'}</details>
-            <span className={`agent-tool-status ${(!inspection && (entry.data.tool === 'annotations.prepare_batch'
-              ? entry.data.status === 'ok' && parseBatchSummary(entry.data.result_summary)?.status === 'ready'
-              : entry.data.status === 'ok' && (!['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool) || preprocessingBusiness(entry.data.result_summary).complete))) ? 'is-ok' : 'is-other'}`}>
-              {inspection ?? (entry.data.tool === 'annotations.prepare_batch'
-                ? entry.data.status === 'ok' && entry.data.result_summary.status === 'accepted' ? '已受理' : batchBusinessLabel(entry.data.status === 'ok' ? parseBatchSummary(entry.data.result_summary) : null)
-                : entry.data.status === 'ok' ? ['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool)?preprocessingBusiness(entry.data.result_summary).label:'✓ 完成'
-                : entry.data.status==='error'?'执行失败':entry.data.status==='rejected'?'未通过校验':entry.data.status)}
-            </span>
-          </li>})}</ol>
-        </details>}
       </>;
     })()}
     {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
-    <RequestStatus session={session}/>
-    {state.error && !session.stopped && <p role="alert" className="agent-error">{state.error}</p>}
+    <RequestStatus session={session} speakers={speakers} tail={traces.tail}/>
+    {speakers.editor}
+    {state.error && !session.stopped && !(state.entries.at(-1)?.event==='error' && traces.replies.has(state.entries.length-1)) && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
     {away&&<button className="chat-bottom" aria-label="回到底部" onClick={()=>{
