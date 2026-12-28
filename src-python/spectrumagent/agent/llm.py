@@ -219,7 +219,7 @@ def _egress_blocked(value):
     return blocked(value, _credentials.key, request=isinstance(value, dict) and "messages" in value)
 
 
-ABSOLUTE_FRAGMENT = re.compile(r"""(?i)["“‘'](?:[a-z]:[\\/]|\\|/(?=\S))[^"”’'\r\n]+["”’']|"""
+ABSOLUTE_FRAGMENT = re.compile(r"""(?i)["“‘'](?:[a-z]:[\\/]|\\\\|/(?=\S))[^"”’'\r\n]+["”’']|"""
                                r"""(?:(?<![a-z0-9_])[a-z]:[\\/]|\\\\|(?<![\w:/])/(?=\S))[^\r\n，,。；;、！？!?]+""")
 
 
@@ -231,12 +231,9 @@ def _hide_user_paths(messages):
     ]
 
 
-_DRIVE_ABS = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/][^\s，。；、\"'“”‘’）)]+")
-
-
 def _mask_drive_paths(text):
-    """Mask explicit drive-letter absolute paths without erasing LaTeX formulas."""
-    return _DRIVE_ABS.sub("本地输入源", text)
+    """Mask explicit drive-letter and UNC absolute paths (including spaces) without erasing LaTeX formulas."""
+    return ABSOLUTE_FRAGMENT.sub("本地输入源", text)
 
 
 def _redact_assistant_paths(messages):
@@ -248,15 +245,14 @@ def _redact_assistant_paths(messages):
         updated = dict(message)
         if isinstance(updated.get("content"), str):
             updated["content"] = _mask_drive_paths(updated["content"])
-        if isinstance(updated.get("reasoning_content"), str):
-            updated["reasoning_content"] = _mask_drive_paths(updated["reasoning_content"])
         result.append(updated)
     return result
 
 
 def redact_reasoning(text: str) -> str:
-    """Preserve the field required for tool replay, never partial secrets."""
-    return "[敏感内容已隐藏]" if _egress_blocked(text) else text
+    """Use the same checks as the ephemeral assistant replay field."""
+    replay = {"messages": [{"role": "assistant", "reasoning_content": text}]}
+    return "[敏感内容已隐藏]" if _egress_blocked(replay) else text
 
 
 def check_reply(result):
@@ -376,6 +372,7 @@ class OpenAICompatibleClient(LLMClient):
         # Only used when timeout_ms is blank. The settings verification probe
         # supplies a bounded value so an unconfigured timeout cannot hang the UI.
         self.default_timeout = default_timeout
+        self._reasoning_origin = None
 
     def chat_cancellable(self, messages, tools, control, *, available_names=(), on_delta=None, filenames=()):
         return self.chat(messages, tools, control=control, available_names=available_names,
@@ -400,6 +397,9 @@ class OpenAICompatibleClient(LLMClient):
         try:
             if not settings.egress_enabled:
                 raise LLMError("LLM_EGRESS_DISABLED", "blocked")
+            if (self._reasoning_origin and self._reasoning_origin != (address, actual_model)
+                    and any(m.get("reasoning_content") for m in messages)):
+                raise LLMError("EGRESS_BLOCKED", "blocked")
             original = {"messages": messages, "tools": tools}
             if blocked(original, key, paths=False, request=True):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
@@ -490,6 +490,7 @@ class OpenAICompatibleClient(LLMClient):
             if stream:
                 preview.finish()
             if result.reasoning_content is not None:
+                self._reasoning_origin = (address, actual_model)
                 result.reasoning_content = redact_reasoning(result.reasoning_content)
             status, error = "ok", None
             return result

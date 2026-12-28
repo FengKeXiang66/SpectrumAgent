@@ -46,7 +46,9 @@ def _inputs(request, context):
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')
     if 'experiments.data_profile' in names:
-        add('inputs.profile', '明确要求分布、质量或类间类内差异才用 experiments.data_profile。默认当前草稿训练侧，needs_source 再问项目表。复用已有体检汇总，探索统计不代表准确率。')
+        add('inputs.profile', '可按科研目标自主调用 experiments.data_profile，优先复用同版本、预处理和抽样条件的摘要。'
+            '限当前方案训练侧，工作台也仅用训练侧已保存标注。S1 是实验输入，I1 仅供预测，均不授予整表读取。'
+            'needs_source 时说明缺少可核验的训练范围。探索统计不代表准确率。')
 
 
 def _workspace(request, context, facts):
@@ -64,7 +66,11 @@ def _workspace(request, context, facts):
 
 def _draft(request, facts):
     names, add = request.names, request.add
-    add('draft', '以 experiment_draft 为准，已知修订与参数无需再查。修改后旧审阅和寻优确认失效。')
+    add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
+        '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。')
+    if (facts.training_document or {}).get('comparison') and 'experiments.draft_update' in names:
+        add('draft.grid', '当前为并列候选。单独用 draft_update 的 comparison 修改候选维度，'
+            'preprocessing 和 models 各自传该维度保留的完整列表。省略另一维度即沿用，不改来源或划分。')
     if 'experiments.draft_update' in names:
         add('draft.edit', DRAFT_EDIT)
         add('draft.models', DRAFT_MODELS)
@@ -84,7 +90,7 @@ def _sampling(request):
     names, add = request.names, request.add
     add('sampling', '采样导出与训练取谱分开。外部来源绑定已核对的 S 引用和用途，不能借用工作台图片编号。工作台或外部配对的逐区域实测值用 target_kind=regression，仅在本地审阅卡填写。')
     if 'experiments.sampling_draft' in names:
-        add('sampling.card', '每次要求提取、采样或重设都用 experiments.sampling_draft 打开新卡。续改继承审阅卡，仅传变化项。首次参数不全可传 {}，默认全部已保存标注，指定图片先核对 ID。外部 ENVI 与 JSON 用 image_refs/annotation_refs。1×1 用 stride，3×3/5×5 用 patch_mean 和 patch_size，每区域一条用 region_mean、region_median 或 eroded_mean，每区域 K 条用 region_cluster 和 n_clusters。提示在卡片调整方式并确认执行。')
+        add('sampling.card', '单独提取光谱表用 experiments.sampling_draft，训练或寻优取谱修改走各自草稿。仅传用户指定项，续改继承，缺参数可传 {} 让本机说明选项，勿猜方式/块大小/簇数。默认项目全部已保存标注，指定图片先核对 cube_ids，外部配对用 image_refs/annotation_refs。单像元 stride 可指定 step，完整块 patch_mean 需奇数 patch_size≥3，可设 max_per_class/max_per_region。每区域一条 region_mean、region_median 或 eroded_mean，聚类 region_cluster 需 n_clusters≥2。默认自动保存 CSV，加存 NPZ 用 export_npz=true。更换目录用本地另存，不传路径。只在卡片确认一次才执行。')
     if 'experiments.pairing_preview' in names:
         add('sampling.pair', '外部原图与标注用 experiments.pairing_preview 核对配对、训练与测试角色和异常。可分轮补齐，不猜同名对应。')
     if 'experiments.group_split_preview' in names:

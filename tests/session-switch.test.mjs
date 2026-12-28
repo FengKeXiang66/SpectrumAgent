@@ -16,6 +16,42 @@ test('running chats detach from the view without stopping or unlocking another r
     };
     const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
       created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
+    await t.test('reopening a request uses its original timestamp and never invents elapsed time',async t=>{
+      const {default:Status}=await server.ssrLoadModule('/src/components/assistant/RequestStatus.tsx');
+      const origin=Date.parse('2026-12-28T05:56:39.000+00:00');
+      let now=origin+50000;
+      t.mock.method(Date,'now',()=>now);
+      const render=requestStartedAt=>renderToStaticMarkup(createElement(Status,{session:{
+        state:{busy:true},requestStartedAt,replyStream:{snapshot:()=>'',subscribe:()=>()=>{}}
+      }}));
+      assert.match(render(new Date(origin).toISOString()),/请求已用时 50.0 秒/);
+      now+=17000;
+      assert.match(render('2026-12-28T05:56:39.000000+00:00'),/请求已用时 67.0 秒/);
+      assert.doesNotMatch(render(undefined),/reply-elapsed/);
+      assert.doesNotMatch(render('invalid'),/reply-elapsed/);
+      const detached=renderToStaticMarkup(createElement(Status,{session:{
+        state:{busy:true},active:{request:{status:'running'}},stopError:'尚未确认',
+        replyStream:{snapshot:()=>'',subscribe:()=>()=>{}}
+      }}));
+      assert.match(detached,/尚未确认/);
+      assert.match(detached,/核对会话状态/);
+    });
+    await t.test('stop reconciles a terminal receipt from the original engine only',async()=>{
+      for(const owner of ['old','different']){
+        let session,reads=0;
+        const request={request_id:'req',status:'running',boot_id:'old',created_at:new Date().toISOString()};
+        agent.selectProject=async()=>({});
+        agent.listSessions=async()=>({sessions:[{...detail('A'),request}],next_cursor:null});
+        agent.getSession=async id=>({...detail(id),request:{...request,status:++reads===1?'running':'interrupted'}});
+        agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+        agent.cancelRequest=async id=>({...request,session_id:id,boot_id:owner,status:'interrupted'});
+        function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+        renderToStaticMarkup(createElement(Probe));
+        assert.ok(await session.changeProject('p'));
+        await session.stop();
+        assert.equal(reads,owner==='old'?2:1);
+      }
+    });
     await t.test('live tool progress follows each operation without creating result cards', async()=>{
       const {reduceChat,initialChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
       let state=reduceChat(initialChat,{type:'send',content:'配置后预检'});

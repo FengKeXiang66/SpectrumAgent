@@ -39,7 +39,15 @@ def test_workspace_prepare_readback_and_configure(single_app, tmp_path):
         record = base._read(sid)
         assert record['revision']==1 and record['document']['workspace_selection']
         assert record['document']['test_usage']=='none'
-        assert edits in {item['function']['name'] for item in tools}
+        schema = next(t['function']['parameters'] for t in tools if t['function']['name']==edits)
+        fields = schema['properties']
+        assert 'preprocessing_edits' in fields
+        for side in ('train', 'test'):
+            options = fields[side]['properties']
+            assert options['kind']['const']=='roi_images' and 'members' not in options
+            assert {'quality','neighborhood','region_method'} <= options.keys()
+            for key in ('max_per_class','sampling_seed'):
+                assert (key in options) == (side=='train')
         return tool(edits,dict(expected_revision=1, preprocessing=[dict(op='snv',ddof=1)]))
     model = Model(enable('experiment','inputs'),tool(prepare,dict(continue_planning=True,test_usage='none')),
                   tool('experiments.draft_get',{}),configure)
@@ -320,6 +328,101 @@ def test_updated_plan_invalidates_former_training_ticket(single_app,tmp_path):
         refused = journaled(single_app,sid,dict(ui_action=action),Model())
         assert not card(refused,'experiments.run') and not base.tasks.latest(sid)
         assert base._read(sid)==new
+
+
+def test_describe_ambiguous_and_incomplete_sampling_drafts():
+    from spectrumagent.agent.workflow_display import describe
+    from spectrumagent.agent.workflow_rules import Decision, Target
+
+    ambiguous = Decision('confirm', None, 'choose', 'TARGET_AMBIGUOUS')
+    assert describe(ambiguous) == '请明确选择要处理的对象。'
+    sampling = Target('project', 'session', 'sampling', 'draft', 'draft')
+    incomplete = Decision('review', sampling, 'needs_input', 'DRAFT_INCOMPLETE', missing=('draft_inputs',))
+    assert describe(incomplete) == '请按采样卡提示在对话中补充取谱参数。'
+
+
+def test_reopen_parallel_drafts_rejects_old_cards_and_preserves_other_reviews(single_app, tmp_path):
+    from uuid import uuid4
+    from backend.identity import EngineIdentity
+    from spectrumagent import projects
+    from spectrumagent.app import create_app
+    from spectrumagent.experiments.schema import ExperimentConfig
+    from spectrumagent.experiments.session_state import snapshot
+    from test_experiment_inference import input_file, prepare
+    from test_single_loop_agent import journaled, seeded
+
+    sid, base, config, _ = seeded(single_app, tmp_path)
+    project = projects.session_project(base.database, sid)
+    model = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
+    training = base.presented(sid, str(uuid4()))
+    assert training['can_run']
+    prepare(base.inference, sid, model, input_file(tmp_path)[0])
+    inference = base.confirmation(sid, 'inference')
+    assert inference
+    base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'],
+                                  normalizations=['none'], components_min=1, components_max=1))
+    old = base.study.draft_summary(sid)
+    base.study.prepare_structured(sid, str(uuid4()), dict(edit=True, seed=71))
+    current = base.study.draft_summary(sid)
+    assert current['study_preview_id'] != old['study_preview_id']
+
+    app = create_app(base.service.paths, EngineIdentity())
+    app.state.agent_sessions.activate(sid)
+    restored = app.state.agent_tools.experiment_dialogue
+
+    def action(kind, **args):
+        return journaled(app, sid, {'ui_action': dict(kind=kind, **args)}, Model())
+
+    def check_pending():
+        state = snapshot(restored.database, sid, project_id=project)
+        assert state['study']['preview_pending'] and state['study']['study_id'] == current['study_preview_id']
+        assert state['inference']['review_token'] == inference[2]
+        assert state['training_draft']['active'] and state['training_draft']['review_token'] is None
+        assert restored.study.draft_summary(sid) == current
+        assert not restored.study.latest(sid) and not restored.tasks.latest(sid)
+        assert not restored.inference.read(sid)['run_id']
+
+    check_pending()
+    query = Model(tool('experiments.session_summary', {}), say('还有方案在等待核对。'))
+    events = send(app, sid, '有哪些方案还留在这里？', query)
+    assert card(events, 'experiments.session_summary')['pending_count'] == 3
+    check_pending()
+    action('experiment_confirm', revision=training['revision'], review_token=training['review_token'])
+    for kind in ('study_cancel', 'study_confirm'):
+        action(kind, study_preview_id=old['study_preview_id'])
+        check_pending()
+    closed = action('study_cancel', study_preview_id=current['study_preview_id'])
+    assert card(closed, 'experiments.study_preview_cancelled') == {}
+    assert restored.study.draft_summary(sid) is None
+    fresh = restored.confirmation(sid, 'experiment')
+    assert fresh and fresh[1] == training['revision'] and fresh[2] != training['review_token']
+    action('experiment_confirm', revision=training['revision'], review_token=training['review_token'])
+    assert restored.confirmation(sid, 'experiment') == fresh and not restored.tasks.latest(sid)
+    assert restored.confirmation(sid, 'inference') == inference and not restored.inference.read(sid)['run_id']
+
+
+def test_saved_images_alone_do_not_force_an_extra_planning_call(single_app, tmp_path):
+    sid, base, _ = imported(single_app, tmp_path, prepare_training=False)
+    single_app.state.agent_sessions.activate(sid)
+    before = base._read(sid)
+    for query, first, answer in (
+        ('当前有没有草稿？', tool('experiments.draft_get',{}), '没有训练草稿。'),
+        ('可以使用哪些输入？', enable('experiment','inputs'), '可使用已标注图片。'),
+    ):
+        model = Model(first, say(answer), say('多余的规划。'))
+        events = send(single_app, sid, query, model)
+        assert len(model.requests)==2 and answer in events[-1][1]['content'], events[-1]
+        tools = {t['function']['name']: t['function']['parameters']['properties'] for t in model.requests[0][1]}
+        assert {'extraction','axis','model','preprocessing'} <= tools[PREPARE_ROI].keys()
+        assert 'preprocessing_edits' not in tools['experiments.draft_update']
+        assert base._read(sid)==before
+
+    # An identical cached read must not trigger a further request after the model answers.
+    model = Model(enable('experiment','draft'), tool('experiments.draft_get',{}),
+                  tool('experiments.draft_get',{}), say('没有训练草稿。'), say('多余的规划。'))
+    events = send(single_app, sid, '再核对一次草稿状态。', model)
+    assert len(model.requests)==4 and '没有训练草稿。' in events[-1][1]['content'], events[-1]
+    assert base._read(sid)==before
 
 
 def test_absent_plan_read_can_continue_to_save_without_another_user_message(single_app,tmp_path):

@@ -647,6 +647,11 @@ class ExperimentContext:
                              'metric', 'representative', 'image_refs', 'annotation_refs')
                 if spec.get('cube_ids'):
                     plan['cube_count'] = len(spec['cube_ids'])
+                if spec.get('export_npz'):
+                    plan['export_npz']=True
+                if facts.sampling_missing:
+                    plan.pop(facts.sampling_missing,None)
+                    data['sampling_state']['missing']=facts.sampling_missing
                 data['sampling_state']['plan'] = plan
             if facts.sampling_draft:
                 data['sampling_state']['revision'] = facts.sampling_draft[1]
@@ -876,7 +881,9 @@ class ExperimentContext:
 
     def _scrub_message(self, message):
         clean = dict(message)
-        for key in ('content', 'reasoning_content'):
+        # Protocol replay is checked intact by the gateway. Never mask a
+        # private path piecemeal or transform a formula in that field.
+        for key in ('content',):
             value = clean.get(key)
             if isinstance(value, str):
                 clean[key] = self.scrub_json(value)

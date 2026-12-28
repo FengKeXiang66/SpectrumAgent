@@ -1,20 +1,20 @@
-import type { AssistantSession } from './useSession';
-
 import {useEffect, useState, useSyncExternalStore} from 'react';
-
+import type { AssistantSession } from './useSession';
 import { SpeakerName, WorkTrace, type Speakers } from './MessageHeader';
 import type { Trace } from './workTrace';
 
 type Props = {session:AssistantSession; speakers?:Speakers; tail?:Trace};
 
-function Elapsed() {
-  const [elapsed,setElapsed]=useState(0);
+function Elapsed({startedAt}:{startedAt?:string}) {
+  const [now,setNow]=useState(Date.now);
+  const start=Date.parse(startedAt??'');
   useEffect(()=>{
-    const start=performance.now();
-    const timer=setInterval(()=>setElapsed((performance.now()-start)/1000),200);
+    if(!Number.isFinite(start))return;
+    const timer=setInterval(()=>setNow(Date.now()),200);
     return ()=>clearInterval(timer);
-  },[]);
-  return <span className="reply-elapsed">{elapsed.toFixed(1)} 秒</span>;
+  },[start]);
+  if(!Number.isFinite(start))return null;
+  return <span className="reply-elapsed">请求已用时 {(Math.max(0,now-start)/1000).toFixed(1)} 秒</span>;
 }
 
 function LiveReply({session,speakers,tail}:Props) {
@@ -25,7 +25,7 @@ function LiveReply({session,speakers,tail}:Props) {
     <WorkTrace trace={tail} live/>
     <div className="reply-phase">
       <span role="status">{stopping?'正在停止，等待当前操作安全结束':text?'正在生成回复':state.phase??'正在核对请求状态'}</span>
-      <Elapsed/>
+      <Elapsed startedAt={session.requestStartedAt}/>
     </div>
     {text&&<div className="reply-preview" aria-label="生成中，内容尚未定稿">{text}</div>}
   </div>;
@@ -47,6 +47,7 @@ export default function RequestStatus({session,speakers,tail}:Props) {
       <button type="button" disabled={!session.canSend||!session.canEditOriginal} onClick={session.editLastRequest}>重新编辑请求</button>
       {!session.stopped&&<button type="button" disabled={!session.canSend} onClick={()=>void session.continueRequest()}>核对并继续未完成</button>}
     </div>}
-    {(recoverable||stopError||syncError||state.error)&&!state.busy&&<button type="button" onClick={()=>void session.refreshSession().catch(()=>undefined)}>核对会话状态</button>}
+    {((stopError&&active?.request?.status==='running')||(!state.busy&&(recoverable||stopError||syncError||state.error)))&&
+      <button type="button" onClick={()=>void session.refreshSession().catch(()=>undefined)}>核对会话状态</button>}
   </>;
 }

@@ -511,14 +511,15 @@ class DataProfiles:
                             blocks(dataset.X, labels), note,
                             dataset.table.y if dataset.metadata.targets.kind == 'regression' else None)
 
-    def _draft(self, record, check):
+    def _draft(self, record, check, config=None):
         from .inputs import load_input
 
-        config = self.dialogue._config(record, training_only=True)
+        if config is None:
+            config = self.dialogue._config(record, training_only=True)
+            if config.workspace_evidence:
+                from .workspace_evidence import check_files
+                check_files(record, training_only=True, check=check)
         check()
-        if config.workspace_evidence:
-            from .workspace_evidence import check_files
-            check_files(record, training_only=True, check=check)
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
@@ -723,10 +724,75 @@ class DataProfiles:
         return (ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。'),
                 previews, omitted)
 
-    def run(self, owner, source_kind=None, table_id=None, *, cap_per_class=None, check=lambda: None):
+    def training_profile(self, owner, context, source_kind=None, table_id=None, *, cap_per_class=None,
+                         check=lambda: None):
+        """Only the server-pinned training input may reach an agent-initiated profile."""
+        missing = dict(status='needs_source', reason='请先核验当前会话的训练划分、权限和输入版本。')
+        if (context is None or context.owner != owner or not context.initial_training or table_id is not None
+                or source_kind not in (None, 'active_draft', 'workspace_annotations')):
+            return missing
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            projects.require(db, 'session', owner)
+            context.verify_sources(db)
+            record = self.dialogue._read(owner, db)
+        if not record or not record['revision'] or not record['active']:
+            return missing
+        doc = record['document']
+        train = doc.get('train') or {}
+        workspace = doc.get('workspace_selection')
+        if not train or source_kind == 'workspace_annotations' and not workspace:
+            return missing
+        if doc.get('csv_selection') and not doc.get('csv_snapshot'):
+            return missing
+        if not (doc.get('csv_snapshot') or workspace or doc.get('split_sha256')
+                or train.get('archive_split_manifest_sha256') or train.get('source_refs') and doc.get('test')):
+            return missing
+        try:
+            check()
+            config = self.dialogue._config(record, training_only=True)
+            if doc.get('csv_snapshot'):
+                from .csv_training import _read_manifest
+                _read_manifest(doc, record['sources'], training_only=True, verify_contents=True)
+            if workspace:
+                from .workspace_evidence import check_files
+                if not config.workspace_evidence or not all(
+                        r.get('source_hash') and r.get('roi_sha256') for r in workspace):
+                    return missing
+                check_files(record, training_only=True, check=check)
+            hashes = []
+            if config.train.kind == 'npz':
+                for path in config.train.paths:
+                    check()
+                    hashes.append(sha256(Path(path)))
+            elif not workspace and not doc.get('split_sha256'):
+                return missing
+            binding = content_sha256(encode([record['revision'], doc, hashes, cap_per_class or CAP]).encode()).hexdigest()
+            with connect_database(self.database) as db:
+                context.verify_sources(db)
+                recent = db.execute("SELECT profile_id FROM data_profile_run WHERE project_id=? AND session_id=? "
+                                    "AND source_kind='active_draft' ORDER BY created_at DESC LIMIT 4",
+                                    (projects.current(db), owner)).fetchall()
+            for identifier, in recent:
+                check()
+                previous = self.summary(owner, identifier)
+                if previous.get('training_binding') == binding:
+                    return dict(tool_summary(previous), revision=record['revision'], reused=True)
+            result = self.run(owner, 'active_draft', cap_per_class=cap_per_class, check=check,
+                              training=(context, record, config, binding))
+            return dict(result, revision=record['revision'], reused=False)
+        except (ValueError, OSError, KeyError, TypeError):
+            return missing
+
+    def run(self, owner, source_kind=None, table_id=None, *, cap_per_class=None, check=lambda: None,
+            training=None):
         with connect_database(self.database) as db:
             project = projects.require_project(db, projects.current(db))
             projects.require(db, 'session', owner)
+            if training is not None:
+                context, bound, config, binding = training
+                context.verify_sources(db)
+                source_kind, table_id = 'active_draft', None
             previous = None
             if cap_per_class is not None and source_kind is None and table_id is None:
                 previous = db.execute(
@@ -742,7 +808,7 @@ class DataProfiles:
         if table_id is not None and source_kind not in (None, 'project_csv'):
             raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
         kind = 'project_csv' if table_id else source_kind
-        record = self.dialogue._read(owner)
+        record = bound if training is not None else self.dialogue._read(owner)
         has_train = (record and training_inspectable(active=record['active'], status=record['run_status'])
                      and record['document'].get('train'))
         if kind == 'active_draft' and not has_train:
@@ -766,8 +832,13 @@ class DataProfiles:
             if kind == 'project_csv':
                 data = self._csv(table_id)
             elif kind == 'active_draft':
-                data, config, samples = self._draft(record, check)
-                if config.workspace_evidence:
+                if training is None:
+                    config = None
+                if config and config.workspace_evidence:
+                    from .workspace_evidence import record_access
+                    record_access(self.database, config.workspace_evidence, identifier, 'profile')
+                data, config, samples = self._draft(record, check, config)
+                if training is None and config.workspace_evidence:
                     from .workspace_evidence import record_access
                     record_access(self.database, config.workspace_evidence, identifier, 'profile')
             else:
@@ -775,6 +846,9 @@ class DataProfiles:
             summary, axis, curves, scores = analyze(data, cap_per_class=cap_per_class, check=check)
             if kind == 'project_csv':
                 annotation_items, annotation_omitted, annotation_note = [], 0, '当前来源为项目 CSV 光谱表，无对应的原图标注截图。'
+            elif training is not None:
+                summary.update(training_binding=binding, purpose='training_profile', revision=record['revision'])
+                annotation_items, annotation_omitted, annotation_note = [], 0, '仅分析已核验训练侧，不生成原图预览。'
             elif kind == 'active_draft':
                 annotation_items, annotation_omitted, annotation_note = self._draft_annotation_previews(record, config, check)
             else:
@@ -812,6 +886,9 @@ class DataProfiles:
                 digests = {name:sha256(folder/name) for name in ['summary.json', *names, *annotation_files]}
                 check()
                 with connect_database(self.database) as db:
+                    if training is not None:
+                        db.execute('BEGIN IMMEDIATE')
+                        context.verify_sources(db)
                     db.execute('INSERT INTO data_profile_run VALUES(?,?,?,?,?,?)',
                                (identifier, project, owner, kind, time(), encode(digests)))
             except BaseException:

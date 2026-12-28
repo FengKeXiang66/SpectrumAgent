@@ -1696,7 +1696,7 @@ def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app
         assert not (dialogue._read(sid) or {}).get('document') and not dialogue.tasks.latest(sid)
 
 
-def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
+def sam_choice_receipt(single_app):
     from time import monotonic
     from spectrumagent.agent import annotation_dialogue, sam_transfer
     from spectrumagent.agent.session_history import SessionHistory
@@ -1712,7 +1712,26 @@ def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
     state.sam_choice = dict(request=request, ids=[], source=dict(group='old', expires=monotonic()+600))
     tools = machine_for(single_app, sid, Model()).tools
     assert sam_transfer.requested('A', tools)
-    answer = send(single_app, sid, '比较两种数据来源', Model(say('请选择 A 或 B。')))
+    return sid, state, request, tools
+
+
+def test_explicit_sam_choice_still_checks_for_expired_trial(single_app):
+    from spectrumagent.agent.sam_snapshot import EXPIRED
+    sid, state, request, _ = sam_choice_receipt(single_app)
+    model = Model(tool('automatic.plan', dict(operation='verify', sam_trial_letter='A')))
+    events = send(single_app, sid, 'A', model)
+    assert EXPIRED in str(events), events
+    assert state.sam_choice['request'] == request and state.peek() is None
+
+
+def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
+    from spectrumagent.agent import sam_transfer
+    sid, state, request, tools = sam_choice_receipt(single_app)
+    model = Model(tool('workspace.current', {}), say('请选择 A 或 B。'))
+    answer = send(single_app, sid, '为什么会有两种数据来源？', model)
+    assert {'workspace.current', 'automatic.plan'} <= names(model.requests[0][1])
+    assert card(answer, 'workspace.current') is not None and not card(answer, 'automatic.plan')
+    assert state.sam_choice['request'] == request
     assert answer[-1][0] == 'done'
     assert not sam_transfer.requested('A', tools)
     for letter in ('A', 'B'):
@@ -2517,8 +2536,10 @@ def test_batch3_audit_backgrounded_and_high_risk_conflict_rejected(single_app, t
         'test_numbers': [2, 5],
         'test_usage': 'independent_test',
     })
-    events = send(single_app, sid, '第2、5张作为独立测试', Model(conflict, say('划分不符合要求。')))
-    assert events[-1][0] == 'done', events
+    model = Model(conflict)
+    events = send(single_app, sid, '第2、5张作为独立测试', model)
+    assert len(model.requests) == 1 and events[-1][0] == 'clarify', events
+    assert '数据独立性未验证' in events[-1][1]['question']
     assert '数据独立性未验证' in str(events[:-1]) and '缺少完整实物编号' in str(events[:-1]), events
     assert '划分无效或无法覆盖所需类别' not in str(events[:-1]), events
     assert base._read(sid)['revision'] == cur['revision']

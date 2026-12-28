@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from spectrumagent.exports import snapshots
 from spectrumagent.exports.common import safe_path,source_dtype,digest
 from spectrumagent.csv_store.store import safe_npz
+from spectrumagent.csv_store.progress import inputs
 from .kernel import Raster,fail
 
 
@@ -33,7 +34,7 @@ def frozen(sessions,selections,expected=None):
     """Lock fixed versions, never current/latest. No spectral matrix materialization."""
     rasters=[];binding=[]
     with sessions._lock,snapshots.publication_lock(),ExitStack() as stack:
-        for item in selections:
+        for item in inputs(selections,'张'):
             cube=item['cube_id'];version=item['annotation_version_id']
             stored,_=sessions.registry.get(cube);source_dtype(stored)
             paths={'source/header':str(stored.header_path),'source/data':str(stored.data_path)}
@@ -63,7 +64,7 @@ def frozen(sessions,selections,expected=None):
             snap=snapshots.capture(sessions,cube,version,label_map=label)
             if snap.snapshot_ref!=row[0]:fail('捕获期间指定标注被替换','EXTRACTION_SOURCE_CHANGED')
             dataset,_=sessions.registry.readable(cube,raw=True)
-            parts={k:digest(p) for k,p in paths.items()}
+            parts={k:digest(p, pin=readonly_pin) if k=='source/data' else digest(p) for k,p in paths.items()}
             if any(parts[k]!=h for k,h in snap.parts.items()):fail('标注捕获内容不一致','EXTRACTION_SOURCE_CHANGED')
             binding.append(dict(cube_id=cube,annotation_version_id=version,snapshot_ref=snap.snapshot_ref,parts=parts))
             rasters.append(Raster(cube,dataset,snap,parts,paths))
@@ -85,10 +86,10 @@ def external_frozen(pairs, expected=None):
 
     rasters=[]; fixed=[]
     with ExitStack() as stack:
-        for pair in pairs:
+        for pair in inputs(pairs,'对'):
             paths={'source/header':pair['hdr'],'source/data':pair['img'],'annotation/annotation.json':pair['annotation']}
             for path in paths.values():stack.enter_context(readonly_pin(path))
-            parts={k:digest(p) for k,p in paths.items()}
+            parts={k:digest(p, pin=readonly_pin) if k=='source/data' else digest(p) for k,p in paths.items()}
             if parts['source/header']!=pair['hdr_sha256'] or parts['annotation/annotation.json']!=pair['annotation_sha256']:
                 fail('外部配对已变化，请重新核验','EXTRACTION_SOURCE_CHANGED')
             ds=open_envi(Path(pair['hdr']),Path(pair['img']),raw=True)

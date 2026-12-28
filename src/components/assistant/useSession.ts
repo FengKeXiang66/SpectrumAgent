@@ -138,7 +138,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const restoringSession=useRef<Promise<void>|null>(null);
   const latestRequest = useRef<string | null>(null);
   // Requests outlive the visible session. Only their sidebar summaries may change after switching.
-  const submitted = useRef(new Map<string,{requestId:string;stopped:boolean}>());
+  const sentAt = useRef<string | undefined>(undefined);
+  const submitted = useRef(new Map<string,{requestId:string;stopped:boolean;created_at:string}>());
   const inFlight = useRef(false);
   const epoch = useRef(0);
   const [active, setActive] = useState<SessionDetail | null>(null);
@@ -339,10 +340,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   function clearSession() {
     replyStream.reset();
     const id=sessionId.current;
-    const requestId=id && submitted.current.get(id)?.requestId;
+    const pending=id && submitted.current.get(id);
     const row=sessionRows.current.find(item=>item.id===id);
-    if(id && row && requestId)updateSessionRow(id,{...row,request:{
-      request_id:requestId,status:'running',events_complete:0,boot_id:bootId??''
+    if(id && row && pending)updateSessionRow(id,{...row,request:{
+      request_id:pending.requestId,created_at:pending.created_at,status:'running',events_complete:0,boot_id:bootId??''
     }});
     const ticket = ++epoch.current;
     inFlight.current=false; creatingSession.current=null;
@@ -372,7 +373,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (fromReceipt) ticket=clearSession();
       const pending=submitted.current.get(id);
       if(pending && detail.request?.status!=='running') {
-        detail.request={request_id:pending.requestId,status:'running',events_complete:0,boot_id:detail.boot_id};
+        detail.request={request_id:pending.requestId,created_at:pending.created_at,status:'running',events_complete:0,boot_id:detail.boot_id};
       }
       if(pendingCreation.current?.id===id)pendingCreation.current=null;
       sessionId.current=id; showComposer(projectRef.current,id); setSessionDetail(detail);
@@ -647,7 +648,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
          projectRef.current!==project||callbacks.current.generation!==generation)return;
       if(detail.id!==id||page.session_id!==id||detail.project_id&&detail.project_id!==project||
          callbacks.current.bootId&&detail.boot_id!==callbacks.current.bootId)throw new Error('会话身份校验失败');
-      setSessionDetail(detail);setRecoveryFailed(false);setStopError(null);setSyncError(null);
+      setSessionDetail(detail);setRecoveryFailed(false);setSyncError(null);
+      if(detail.request?.status!=='running'||detail.request.request_id!==anchor)setStopError(null);
       historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);
       latestRequest.current=detail.request?.status==='running'?detail.request.request_id:null;
       if(detail.request?.status!=='running'){setStopping(false);stopRequested.current=false;}
@@ -729,7 +731,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         if(id){
           try{
             const receipt=await agent.cancelRequest(id,requestId);
-            if(receipt.session_id!==id||receipt.request_id!==requestId||callbacks.current.bootId&&receipt.boot_id!==callbacks.current.bootId)throw new Error('停止回执身份校验失败');
+            if(!currentTicket(ticket)||sessionId.current!==id||latestRequest.current!==requestId)return;
+            const previous=activeRef.current?.request;
+            const recovered=receipt.status!=='running'&&previous?.request_id===requestId&&previous.boot_id===receipt.boot_id;
+            if(receipt.session_id!==id||receipt.request_id!==requestId||
+               (callbacks.current.bootId&&receipt.boot_id!==callbacks.current.bootId&&!recovered))throw new Error('停止回执身份校验失败');
+            if(receipt.status!=='running'&&!inFlight.current)await refreshSession();
             return;
           }
           catch(error){
@@ -825,6 +832,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     let submittedId:string|undefined;
     const requestEpoch = epoch.current;
     const requestId = crypto.randomUUID();
+    const created_at = new Date().toISOString();
+    sentAt.current = created_at;
     latestRequest.current = requestId;
     replyStream.reset(requestId);
     const requestGeneration = generation;
@@ -893,7 +902,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
       if(stopRequested.current){dispatch({type:'failed',detail:'请求已停止，尚未提交执行。'});setStopping(false);return;}
       submittedId=requestSessionId;
-      const pending={requestId,stopped:false};
+      const pending={requestId,stopped:false,created_at};
       submitted.current.set(requestSessionId,pending);
       if (bandAction?.kind==='band_validation_start') setBandApplying(true);
       if (bandAction?.kind==='band_trial_apply') {
@@ -1185,6 +1194,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const stopped=related.some(e=>e.event==='error' && e.data.code==='REQUEST_STOPPED');
   const recoveryNotice=waiting?'原请求正在等待确认或补充信息，尚未继续。':
     stopped?'已停止本次回复。已完成的操作保留。':
+    active?.request?.status==='interrupted'&&active.request.boot_id!==active.boot_id?
+      '引擎重启后，上一条回复已中断。已完成的步骤保留，原请求未自动重发。':
     related.some(e=>e.event==='step'&&e.data.status==='ok')?'已有步骤回执。可核对原请求并继续未完成的查询。':
     '尚未取得完整答复。可核对原请求，执行结果不明的操作不会重发。';
   const editKey = projectId+':'+active?.id;
@@ -1203,6 +1214,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     sessionSwitchDisabled:annotationLocked||!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
     sessionControlsDisabled:annotationLocked||!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
     stop, stopping, stopError, syncError, replyStream, refreshSession,
+    requestStartedAt:active?.request?.status==='running'?active.request.created_at:inFlight.current?sentAt.current:undefined,
     recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
     editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
     continueRequest:()=>recoveryId && request({recover_request_id:recoveryId}),

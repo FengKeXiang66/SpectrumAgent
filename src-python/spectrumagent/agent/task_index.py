@@ -72,11 +72,16 @@ def record(kind, ref, status, start, source, *, revision=None, cancel=False, lab
                   digest(source), label or LABEL[kind], parent, request, extra, interrupted)
 
 
-@contextmanager
 def reading(tools):
+    tools.service.require_active(tools.session_id, tools.annotation_epoch)
+    return session_reading(tools)
+
+
+@contextmanager
+def session_reading(tools):
+    """Persisted project/session facts do not depend on the foreground canvas lease."""
     from spectrumagent.experiments.admission import desktop
     sid = tools.session_id
-    tools.service.require_active(sid, tools.annotation_epoch)
     with connect_database(tools.service.database) as db:
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')

@@ -256,9 +256,13 @@ class ExperimentReceipts:
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
                                     redact=self.context.redact, note=note)
         if name == 'experiments.sampling_draft':
+            if summary.get('missing'):
+                question = {'method':'请选择取谱方式', 'patch_size':'请指定采样块边长',
+                            'n_clusters':'请指定每区域簇数'}[summary['missing']]
+                return 'experiments.sampling_presentation', summary, question+'，可在对话中直接回复。', True
             if summary.get('target_kind')=='regression':
                 return 'experiments.sampling_presentation', summary, '已打开回归采样卡。请在本地逐区域核对实测值和单位，确认后执行采样。', True
-            return 'experiments.sampling_presentation', summary, '采样方案表单已打开，可直接在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，核对后点击「确认执行采样」才会开始计算。', True
+            return 'experiments.sampling_presentation', summary, '采样方案已准备好。可继续在对话中修改参数，点击「确认执行采样」才会开始计算。', True
         if name == 'experiments.csv_import_draft':
             state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])
             if imported := (state.get('native') or {}).get('imported'):

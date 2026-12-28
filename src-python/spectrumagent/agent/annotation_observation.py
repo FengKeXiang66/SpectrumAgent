@@ -18,7 +18,7 @@ STATES = dict(queued='排队中', running='运行中', canceling='已请求取�
               canceled='已取消', interrupted='已中断', failed='任务失败', completed='处理结束')
 REASONS = dict(SOURCE_CHANGED='来源变化', AUTO_RISK='图片状态变化', READY_INVALIDATED='原结果失效',
                REFERENCE_INVALID='参考依据失效', CACHE_MEMORY_BUDGET='缓存空间不足',
-               AUTO_FAILED='自动分割未完成', PREPARE_FAILED='图片准备失败',
+               AUTO_COMPLEX='连通域过多或轮廓过碎', AUTO_FAILED='自动分割未完成', PREPARE_FAILED='图片准备失败',
                SCHEME_INVALID='方案不适用', SAM_UNAVAILABLE='分割服务不可用')
 INVALID = (OSError, ValueError, KeyError, IndexError, TypeError, zlib.error)
 
@@ -126,6 +126,10 @@ def _automatic(tools, db, inquiry, args, members, hashes, check):
             return _issue(CHANGED)
     source = digest([(i['cube_id'], i['source_stamp'], hashes.get(i['cube_id'])) for i in items])
     result = {k: counts[k] for k in ('total', 'attempt', 'done', 'ready', 'failed', 'empty', 'canceled')}
+    complex_count = sum(i['status'] == 'failed' and (i.get('error') or {}).get('code') == 'AUTO_COMPLEX'
+                        for i in items)
+    if complex_count:
+        result['auto_complex_count'] = complex_count
     active = status in ('queued', 'running', 'canceling')
     current = Counter(i['status'] for i in items if i['cube_id'] in execution)
     waiting = current['pending'] + current['processing'] if active else 0

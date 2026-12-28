@@ -14,7 +14,7 @@ from .band_selection import DEFAULT_TOLERANCE_NM, explicit_indices
 from .conversation import draft_wavelengths, field_name
 
 ADAPTER = 'experiments.pipeline'
-MODELS = {'rf': schema.RandomForestConfig, 'svm': schema.SVMConfig,
+MODELS = {'rf': schema.RandomForestConfig, 'svm': schema.SVMConfig, 'lda': schema.ShrinkageLDAConfig,
           'plsda': schema.PLSDAConfig, 'cnn1d': schema.CNN1DConfig}
 SAMPLING = ('region_method', 'erosion_radius', 'neighborhood', 'sampling_stride',
             'non_overlapping', 'max_per_class', 'sampling_seed')
@@ -24,7 +24,7 @@ LABELS = dict(n_estimators='树数', max_depth='最大深度', min_samples_leaf=
               random_state='随机种子', class_weight='类别权重', kernel='核函数', C='惩罚系数',
               region_method='区域取谱', erosion_radius='腐蚀半径', sampling_stride='采样步长',
               non_overlapping='无重叠采样', max_per_class='训练每类上限', sampling_seed='采样种子',
-              tolerance_nm='波长容差', mode='模式')
+              tolerance_nm='波长容差', mode='模式', solver='求解器', shrinkage='收缩系数')
 RANK = '仅为输入特征数给出的理论上界，实际可行性还需核对训练样本数和训练秩'
 
 

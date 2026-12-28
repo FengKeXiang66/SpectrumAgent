@@ -182,7 +182,8 @@ def test_raw_structures_all_roles_and_limits(application, mode):
         cases.append(([history(args)], []))
     for role in ("assistant", "user"):
         cases.append(([dict(role=role, content=path + " [[1, 2]]")], []))
-    for text in [path, escaped, auth, "Bearer " + token]:
+    # Raw paths in reasoning must fail closed before transport.
+    for text in [path, r"\\server\share" + "\\" + token, "/tmp/" + token, escaped, auth, "Bearer " + token]:
         cases.append(([dict(history({}), reasoning_content=text)], []))
     for field, value in [("description", path), ("description", escaped), ("default", token),
                          ("examples", [token]), ("example", token)]:
@@ -232,12 +233,22 @@ def test_real_kits_preserve_schema_and_references(application, monkeypatch):
             return httpx.Response(200, json={"choices": [dict(message=reply, finish_reason=finish)]})
 
         client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond), session_id=sid)
-        machine = machine_for(application, sid, client)
-        events = list(machine.message(content="你好"))
+        from test_model_planning import stream
+        events = list(stream(application, sid, {"content": "你好"}, client, str(uuid4())))
         assert events[-1][0] == "done" and len(calls) == (2 if kit else 1)
         assert len(native) == len(calls)
         expected = native[-1]
-        if kit:
+        if kit == "steps":
+            from spectrumagent.agent import step_plan
+            assert not KIT_MEMBERS[kit]
+            assert step_plan.TOOL == "steps.change"
+            from spectrumagent.agent.tool_catalog import compact_schema
+            for expanded, offered in enumerate(native):
+                definition = step_plan.definition(None, expanded=bool(expanded))["function"]
+                actual_step, = [t["function"] for t in offered if t["function"]["name"] == step_plan.TOOL]
+                assert actual_step["parameters"] == compact_schema(definition["parameters"])
+                assert ("later" in actual_step["parameters"]["properties"]) == bool(expanded)
+        elif kit:
             assert {t["function"]["name"] for t in expected} & KIT_MEMBERS[kit]
         actual = calls[-1]["tools"]
         assert len(actual) == len(expected) > 0
@@ -301,7 +312,7 @@ def test_user_paths_and_reasoning_copy_only(application):
     configure(db)
     token = marker()
     path = "D:\\some folder\\" + token + ".npz"
-    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path)]
+    messages = [dict(role="user", content=f"请读取“{path}”，使用 S1"), dict(role="assistant", content=path, reasoning_content=path)]
     original = copy.deepcopy(messages)
     calls = []
 
@@ -312,9 +323,19 @@ def test_user_paths_and_reasoning_copy_only(application):
         return httpx.Response(200, json={"choices": [dict(message=reply, finish_reason="stop")]})
 
     client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond))
+    with pytest.raises(llm.LLMError) as caught:
+        client.chat(messages, [])
+    assert caught.value.code == "EGRESS_BLOCKED" and not calls
+    assert messages == original
+
+    # Normal replay redacts the entire sensitive field before calling the client.
+    messages[1]["reasoning_content"] = llm.redact_reasoning(path)
+    original = copy.deepcopy(messages)
     result = client.chat(messages, [])
     assert messages == original and len(calls) == 1
     assert "S1" in calls[0]["messages"][0]["content"]
+    assert calls[0]["messages"][1]["reasoning_content"] == "[敏感内容已隐藏]"
+    assert calls[0]["messages"][1]["content"] == "本地输入源"
     assert result.reasoning_content and "隐藏" in result.reasoning_content
     assert_private(result.reasoning_content, token)
     assert llm.redact_reasoning("API Key 字段与 S/I") == "API Key 字段与 S/I"
@@ -419,8 +440,14 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
         outputs.append(client.get(url + "/history").text)
         card(sessions.store, sid, "plan")
         card(sessions.store, sid, "check")
-        assert "event: clarify" in submit(dict(request_id=str(uuid4()), content="确认")).text
-        assert len(sessions.store.pending_candidates(sid)) == 2 and len(attempts) == 5
+        pending = sessions.store.pending_candidates(sid)
+        before = sessions.store.steps(sid)
+        answer = submit(dict(request_id=str(uuid4()), content="确认")).text
+        # An ambiguous confirmation stays local and consumes neither card.
+        assert "event: clarify" in answer and "needs_input" in answer
+        assert len(pending) == 2 and pending == sessions.store.pending_candidates(sid)
+        assert len(attempts) == 5 and sessions.store.steps(sid) == before
+        outputs.append(client.get(url + "/history").text)
     with connect_database(db) as conn:
         for table in ("agent_session", "agent_session_event", "agent_session_request",
                       "agent_round", "agent_step", "agent_plan_action", "llm_call"):
@@ -452,10 +479,22 @@ def test_legacy_replay_goes_through_gateway(application):
                      "VALUES (?,1,'user',?,'2026-01-01','legacy_projection','legacy:input')",
                      (sid, json.dumps({"content": json.dumps({"api_key": token})})))
     sent = []
-    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(lambda r: sent.append(1)))
+    def respond(request):
+        assert_private(request.content, token)
+        sent.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [dict(message=dict(content="完成"), finish_reason="stop")]})
+
+    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(respond))
     events = list(machine_for(application, sid, client).message(content="你好"))
-    assert events[-1][0] == "error"
-    assert events[-1][1]["code"] == "EGRESS_BLOCKED"
-    assert not sent
+    assert events[-1][0] == "done" and "完成" in str(events[-1])
+    assert len(sent) == 1 and "该条历史消息含未外发内容，已跳过" in str(sent[0])
+    assert sent[0][-1] == dict(role="user", content="你好")
+    last_call(client, "ok", None, 200)
+    with pytest.raises(llm.LLMError) as exc:
+        client.chat([dict(role="user", content=json.dumps({"api_key": token}))], [])
+    assert exc.value.code == "EGRESS_BLOCKED" and len(sent) == 1
     last_call(client, "blocked", "EGRESS_BLOCKED")
-    assert_private(events, token)
+    with connect_database(db) as conn:
+        audit = [tuple(r) for r in conn.execute("SELECT * FROM llm_call")]
+        new = [tuple(r) for r in conn.execute("SELECT * FROM agent_session_event WHERE seq>1")]
+    assert_private((events, audit, new, sent), token)

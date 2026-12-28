@@ -266,6 +266,40 @@ async fn open_exports_directory(
         .map_err(|_| "无法打开 JSON 所在文件夹。".to_owned())
 }
 
+fn sampling_directory(card: &serde_json::Value, table_id: &str) -> Result<PathBuf, String> {
+    if card["status"] != "succeeded" || card["table_id"].as_str() != Some(table_id) {
+        return Err("采样结果已变化。".to_owned());
+    }
+    let files = &card["exports"];
+    let folder = files["csv"].as_str().or_else(|| files["npz"].as_str())
+        .and_then(|s| std::path::Path::new(s).parent())
+        .filter(|p| p.is_absolute() && p.ends_with("exports/光谱采样"))
+        .ok_or_else(|| "采样导出目录不可用。".to_owned())?;
+    Ok(folder.to_path_buf())
+}
+
+#[tauri::command]
+async fn open_sampling_directory(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Desktop>,
+    session_id: String,
+    table_id: String,
+) -> Result<(), String> {
+    // Only the current table's published location can be opened. No path from the renderer.
+    let response = agent_forward(state, serde_json::json!({
+        "op":"extractions","action":"current","body":{"session_id":session_id,"sampling":true}
+    })).await.map_err(|_| "无法核对采样结果。".to_owned())?;
+    let card = &response["card"];
+    let folder = sampling_directory(card, &table_id)?;
+    if !folder.is_dir() {
+        return Err("采样导出目录不可用。".to_owned());
+    }
+    let folder = folder.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || app.opener().open_path(folder, None::<&str>))
+        .await.map_err(|_| "打开目录的工作线程失败。".to_owned())?
+        .map_err(|_| "无法打开采样导出目录。".to_owned())
+}
+
 #[tauri::command]
 async fn open_inference_report(
     app: tauri::AppHandle,
@@ -295,7 +329,23 @@ async fn open_inference_report(
 
 #[cfg(test)]
 mod exports_tests {
-    use super::exports_directory;
+    use super::{exports_directory, sampling_directory};
+
+    #[test]
+    fn sampling_folder_requires_current_successful_table_and_export() {
+        let folder = std::env::temp_dir().join("exports").join("光谱采样");
+        let mut card = serde_json::json!({"status":"succeeded", "table_id":"table",
+            "exports":{"csv":folder.join("data.csv")}});
+        assert_eq!(sampling_directory(&card, "table").unwrap(), folder);
+        assert!(sampling_directory(&card, "stale").is_err());
+        card["status"] = "running".into();
+        assert!(sampling_directory(&card, "table").is_err());
+        card["status"] = "succeeded".into();
+        card["exports"] = serde_json::json!({"npz":folder.join("data.npz")});
+        assert_eq!(sampling_directory(&card, "table").unwrap(), folder);
+        card["exports"] = serde_json::json!({"csv":"../exports/光谱采样/data.csv"});
+        assert!(sampling_directory(&card, "table").is_err());
+    }
 
     #[test]
     fn export_folder_is_scoped_to_a_canonical_cube_uuid() -> Result<(), String> {
@@ -635,7 +685,7 @@ fn run(root: &Path, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
     let builder = builder
-        .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
+        .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_sampling_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
     let app = builder.setup(move |app| {
         // Create the configured window here so a WebView2 error can reach the
         // native dialog before Tauri handles setup errors as panics.

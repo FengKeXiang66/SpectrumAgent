@@ -45,7 +45,7 @@ def interrupted_facts(db, sid, request, status):
         elif adopted is not None or revision is not None:
             facts['verified_draft'] = dict(source=source or 'training', revision=adopted or revision)
         elif phase in ('acting','dispatch','sampling'):
-            facts['write_status'] = 'unknown'
+            facts.update(write_status='unknown', next_action='check_request', retryable=False)
     return facts
 
 
@@ -97,9 +97,9 @@ def respond(machine,history):
 def sampling_status(db, sid, stamp):
     """Read only the current review, without projecting its token, targets or local files."""
     row = db.execute("""SELECT json_extract(state_json,'$.card.review_token'),
-        json_extract(state_json,'$.card.status') FROM sampling_review WHERE session_id=?""", (sid,)).fetchone()
+        json_extract(state_json,'$.card.status'),json_extract(state_json,'$.card.missing') FROM sampling_review WHERE session_id=?""", (sid,)).fetchone()
     if row and row[0] and observations.digest(['sampling', row[0]]) == stamp:
-        return row[1]
+        return 'input' if row[2] else row[1]
 
 
 def sampling_context(db, sid, service):
@@ -117,10 +117,10 @@ def sampling_context(db, sid, service):
     if not row or row[1] != scope_hash(db,sid,service):
         return
     state = sampling_status(db,sid,row[0])
-    if state not in ('review','running','succeeded','failed'):
+    if state not in ('input','review','running','succeeded','failed'):
         return
     receipt = dict(domain='sampling', status=state, request_status=row[3],
-                   next={'review':'await_user_review','running':'wait_for_task',
+                   next={'input':'ask_sampling_parameters','review':'await_user_review','running':'wait_for_task',
                          'failed':'check_project_tables','succeeded':'verify_table'}[state])
     if state=='succeeded':
         table = db.execute("""SELECT t.id FROM spectral_table t JOIN agent_session s
@@ -141,6 +141,7 @@ def sampling_context(db, sid, service):
 
 
 SAMPLING_NOTES = {
+    'input':'采样参数尚未补齐，请按采样卡提示在对话中补充。',
     'review':'已核实采样方案待确认，请在当前卡片核对。',
     'running':'采样正在执行，请查看任务进度。',
     'succeeded':'采样已完成，请核对项目光谱表后继续。',
@@ -209,7 +210,7 @@ def interrupted_receipt(db, sid, request, service):
     if row[0] == 'sampling':
         status = sampling_status(db,sid,row[1])
         if status in SAMPLING_NOTES:
-            return done(SAMPLING_NOTES[status]+'本次没有重新开卡或执行采样。', ask=status in ('review','failed'))
+            return done(SAMPLING_NOTES[status]+'本次没有重新开卡或执行采样。', ask=status in ('input','review','failed'))
     elif row[2] is not None:
         current = db.execute("SELECT revision FROM experiment_dialogue WHERE session_id=?", (sid,)).fetchone()
         if current and current[0] >= row[2]:

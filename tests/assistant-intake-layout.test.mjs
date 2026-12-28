@@ -78,6 +78,8 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       assert.deepEqual(entryBusiness(entries,0),{batch:null,label:'已回复'});
       const html = render(Bar,{session:{...session,state:{entries}}});
       assert.ok(html.includes('已保存并出卡。'));
+      const read = [{event:'done',data:{...entries[0].data,step_count:1}}];
+      assert.deepEqual(entryBusiness(read,0),{batch:null,label:'仅查询 · 未执行修改'});
       assert.doesNotMatch(html,/确认训练|任务已完成|已执行成功|查看结果/);
     }
   });

@@ -383,7 +383,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     (annotations / 'plastic2.json').unlink()
     duplicate = json.loads((annotations / 'plastic1.json').read_text())
     (annotations / 'duplicate.json').write_text(json.dumps(duplicate))
-    _, send = session(application)
+    sid, send = session(application)
     seed_roi_labels(application)
     reply, _ = send(f'先检查 "{images}"')
     intake = reply['data_intake']['id']
@@ -397,6 +397,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     assert '有效前景类别 1 个' in reply['content']
     assert '需排除 2 张（标注未就绪 2 张）' in reply['content']
     assert '未自动缩小范围' in reply['content']
+    assert not (application.state.agent_tools.experiment_dialogue._read(sid) or {}).get('document')
     assert card['missing_count'] == 2
     assert sorted(r['workflow_status'] for r in application.state.dataset_registry.catalog()['datasets']) == ['need_annotation', 'need_annotation', 'need_preprocess']
     # A single JSON can be attached to one explicitly selected image.
@@ -618,9 +619,10 @@ def test_pending_annotation_excluded_from_sampling_and_counts(application, tmp_p
     cube = state['imported_ids'][0]
     service = application.state.extraction
     caller = service.sampling.caller(sid)
-    from spectrumagent.extraction.sampling import Open, Confirm
+    from spectrumagent.extraction.sampling import SamplingDraft, Confirm
     from spectrumagent.data import DataError
-    card = service.sampling.action(caller, Open(kind='sampling_open'))
+    service.sampling.draft(sid,SamplingDraft(method='stride'))
+    card = service.sampling.read(caller)['card']
     for pending, expected in [(True, 1), (False, 2)]:
         with connect_database(service.database) as db:
             if pending:

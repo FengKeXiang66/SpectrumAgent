@@ -16,6 +16,7 @@ from spectrumagent.clarification.engine import evaluate
 from spectrumagent.contracts import schema_v3 as v3
 from spectrumagent.csv_store.intake import CsvIntake, PROVIDER as CSV_PROVIDER
 from spectrumagent.csv_store.store import json_value
+from spectrumagent.csv_store.progress import stage
 from spectrumagent.tasks import Adapter,Caller,InputEvidence,Resolution
 from spectrumagent.tasks.service import digest
 from spectrumagent.preprocess import submissions
@@ -271,9 +272,11 @@ class ExtractionService(CsvIntake):
         intent=context['intent'];binding,extract=self._plan(intent)
         with inputs_for(self.sessions,binding) as (rasters,_):
             groups=selections(rasters,extract);self.fault('before_raw_read')
+            stage('extract','准备取谱')
             result=bundle(rasters,groups,extract,intent['parameters'],intent['caller']['project_id'],context['task_id'],
                           temporary_root=self.store.root()/'cache'/'extraction')
             self.fault('after_computation')
+            stage('publish','校验并保存光谱表')
             # Recheck DB version refs before any publication side effects.
             from spectrumagent.exports import snapshots
             for raster in rasters:

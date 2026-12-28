@@ -112,11 +112,17 @@ def _check_files(record, training_only, check):
     return cache
 
 
-def legacy_sources(document, sources, files=None):
+def legacy_sources(document, sources, files=None, *, training_only=False):
     # Legacy S aliases have no physical semantics. A digest can identify duplicate input only.
     from copy import deepcopy
     if all(r.get('source_hash') for r in document['workspace_selection']):
         return document
+    if training_only:
+        # A shared image is a training source too. Never read a test-only file to infer its digest.
+        train = {m['roi_ref'] for m in document['train']['members']}
+        if any(r['roi_ref'] not in train and not r.get('source_hash') for r in document['workspace_selection']):
+            raise DataError('INVALID_SPLIT', '旧版方案缺少留出图片的来源摘要，无法核对训练和测试是否同源。'
+                            '请重新核对并保存整图划分，再进行训练侧体检或寻优。')
     copy = deepcopy(document)
     by_ref = members(copy)
     for row in copy['workspace_selection']:

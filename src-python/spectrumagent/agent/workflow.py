@@ -109,6 +109,11 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.add('correction', correction, 'feedback')
     if context:
         request.messages = context.messages(request.messages, content, offer.kits)
+    from .profile_view import profile_context
+    for message in request.messages:
+        text = message.get('content')
+        if message['role'] == 'system' and isinstance(text, str) and ('profile' in text or '体检' in text):
+            message['content'] = profile_context(text)
     return request
 
 
@@ -157,6 +162,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     describe_replanned = False
     discovery_replanned = False
     unavailable_replanned = False
+    batch_replanned = False
+    unresolved_scope = None
+    scope_rechecked = False
     revision_retry = None
     range_options = None
     retried_revisions = set()
@@ -225,8 +233,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         and not planning.task and 'automatic.plan' in eligible):
                     preferred.add('automatic.plan')
             options = dict(planning=eligible, preferred=preferred, expanded='annotation' in enabled_kits)
-            if planning.sam_transfer:
-                return ToolOffer(tools, (), only={'automatic.plan'}, **options)
         if prepared:
             edits.require(edits.pin(single.context) == single.context.initial_training)
         return ToolOffer.for_turn(
@@ -335,7 +341,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         edits.require(state == single.context.initial_training)
         summary = saved_configuration(state['record'])
         return dict(summary, error='EXPERIMENT_DRAFT_CONFLICT', latest_revision=summary['revision'],
-                    retryable=False, next_action='read_revision', draft_changed=False,
+                    retryable=False, next_action='read_revision', operation='write', committed=False, draft_changed=False,
                     detail='版本已变化，未写入。核对当前参数后可按最新修订重新提交。')
 
     def refresh_training(call, result, note=''):
@@ -447,7 +453,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def observe_step(call, effect, step, error):
         """Consume exactly one newly executed native step, including a claimed pending slot."""
-        nonlocal state, followup_kit, write_completed
+        nonlocal state, followup_kit, write_completed, correction, unresolved_scope
         if not error and call['name'] in ('experiments.tables_list', 'experiments.history_list'):
             catalogues.add(call['name'])
         if call['name'] == 'experiments.csv_probe' and single and not error:
@@ -472,9 +478,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         if not context_pending or call['name'] not in DISCOVERY_READS:
             store.save_context(session_id, state)
         yield machine._step_event(step)
-        if reply := workbench.scope_answer(call, result, error):
-            yield from reference_answer(reply)
-            return result, True
+        if result.get('write_status') == 'unknown':
+            raise DataError('TOOL_FAILED', '提交结果待核对，请按请求号查询，勿重复提交。')
+        if feedback := workbench.scope_feedback(call, result, error):
+            if isinstance(feedback, workbench.Answer):
+                yield from reference_answer(feedback)
+                return result, True
+            unresolved_scope = call['arguments']
+            correction = json.dumps(feedback, ensure_ascii=False)
         if not error and (stalled := draft_parameter_stall(store, session_id, turn_id, step, result)):
             store.save_answer(row['id'],stalled)
             store.round_status(row['id'],'done')
@@ -840,14 +851,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     definition = step_plan.definition(step_request.record,
                                                       expanded=expanded_steps, edit_target=edit_target)
                     offer.steps(definition)
-                table = (single and not single.context.paths
-                         and (facts.workflow.training_document or {}).get('csv_selection'))
+                document = facts.workflow.training_document or {}
+                bound = single and not single.context.paths
                 offered_tools = offer.snapshot(
                     workspace_parameters=bool(single and single.context.workspace_revision is not None),
-                    table_task=facts.workflow.training.task_type if table else None,
+                    active_grid=bool(single and single.context.initial_training
+                                     and single.context.initial_training['record'].get('active')
+                                     and document.get('comparison')),
+                    table_task=facts.workflow.training.task_type if bound and document.get('csv_selection') else None,
+                    fixed_images=bool(bound and (document.get('workspace_selection') or document.get('split_id'))),
                     empty_training=bool(single and not (facts.workflow.training_document or single.context.paths
                         or any(not path.lower().endswith('.csv') for path in single.context.sources['experiment'].values())
-                        or facts.workflow.has_saved_annotations
                         or facts.workflow.focus or (single.context.initial_training or {}).get('selected'))))
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
@@ -910,6 +924,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 selected = {c.name for c in reply.tool_calls}
                 if selected:
                     yield from settle_round()
+                if unresolved_scope is not None:
+                    if not selected:
+                        yield from settle_round('answer')
+                        question = readable(_mask_drive_paths(reply.content or ''), state)
+                        yield from reference_answer(workbench.Answer(question or '请明确图片范围。', clarify=True))
+                        return
+                    if scope_rechecked or not workbench.same_scope(unresolved_scope, reply.tool_calls):
+                        yield from reference_answer(workbench.Answer('尚未确定图片范围，请先选定目标。', clarify=True))
+                        return
+                    scope_rechecked = True
                 if preview_messages and not selected:
                     yield from settle_round()
                     yield 'done', dict(content=preview_note, step_count=1)
@@ -998,8 +1022,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         return
                     describe_replanned = True
                     correction = (f'逐图查询超过单批 {MAX_TOOL_CALLS} 次上限，整批未执行。'
-                                  '仅需形状时分批查询。光谱差异请改用一次数据体检，工作台已保存标注用 '
-                                  'source_kind=workspace_annotations；训练侧用 active_draft。')
+                                  '仅需形状时分批查询。光谱差异可在已核验的训练范围内使用 active_draft 体检。')
                     continue
                 if reply.tool_calls:
                     native_calls += len(reply.tool_calls)
@@ -1012,9 +1035,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     unavailable_replanned = True
                     correction = '上次选择不可用，未执行。请使用本轮展示的能力重新规划。'
                     continue
+                # Rejected groups are never queued. Only visible, non-executing
+                # proposals are eligible for a fresh model decision.
+                if (len(reply.tool_calls) > 1 and not batch_replanned
+                        and not (observing or continuation or business_started or write_attempted
+                                 or read_only or trial_only or single and single.context.image_read_only)
+                        and selected <= offer.names and selected <= offer.eligible
+                        and (selected & PLANNING and planning and not (planning.target or planning.sam_transfer)
+                             or reads.answers and not selected & observations.READS)
+                        and selected <= (PLANNING | FOLLOW_UP | edits.REVERSIBLE | observations.READS
+                                         | DISCOVERY_READS) and not selected <= edits.REVERSIBLE):
+                    batch_replanned = True
+                    correction = workbench.batch_feedback(selected, reads)
+                    calls = None
+                    continue
                 # Split BEFORE group preflight or any side-effecting handler. Only
                 # admitted reads become executable calls. Never queue the write tail.
-                if not trial_only and not (planning and (planning.target or planning.sam_transfer)) and (
+                if not trial_only and not (planning and planning.target) and (
                         lookup or selected & observations.READS or observing
                         or (reads.answers or reads.issues) and not selected and not (reply.content or '').strip()):
                     if not lookup and not selected & observations.READS:
@@ -1063,6 +1100,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         correction = '本轮已查询，计划未改。请依据实际回执继续。'
                     else:
                         correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
+                    if reads.split and reads.split <= offer.names and not observing:
+                        correction += workbench.batch_feedback(reads.split, reads)
                     calls = None
                     continue
                 if (reads.answers or reads.issues) and selected and not (
@@ -1085,11 +1124,18 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         continue
                     route_trace.decision('permission_denied' if selected - offer.eligible else 'mixed_after_read',
                                          selected)
+                    if (len(reply.tool_calls) > 1 and not batch_replanned and selected <= offer.names
+                            and selected <= offer.eligible and not (observing or continuation or business_started
+                            or write_attempted or read_only or single and single.context.image_read_only)
+                            and all(c.name in FOLLOW_UP | PLANNING | edits.REVERSIBLE or
+                                    call_is_read_only(c, exclude=observations.READS) for c in reply.tool_calls)):
+                        batch_replanned = True
+                        correction = workbench.batch_feedback(selected, reads)
+                        calls = None
+                        continue
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
-                if planning and planning.sam_transfer and (selected != {'automatic.plan'} or len(reply.tool_calls)!=1):
-                    raise DataError('OPERATION_NOT_AUTHORIZED','请单独指定要带入的 SAM 方案与范围。本轮未提交。')
                 if preprocess_adoption.APPLIED in selected and (
                         len(reply.tool_calls) != 1 or observing or continuation or write_attempted or business_started
                         or content != machine.tools.annotation_original):
@@ -1136,10 +1182,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         and (released_scope == 'draft' and not step_request.draft_revision
                              or reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
                                            'experiments.csv_training_prepare'} & offer.names
+                             # An inventory or an absent draft alone is a complete read.
                              or ('experiments.workspace_training_prepare' in offer.names
-                                 and not facts.workflow.training_document and (
-                                     'inputs' in enabled_groups or any(
-                                         key[0] == 'experiments.draft_get' for key in reads.answers))))):
+                                 and not facts.workflow.training_document and not reads.stalls
+                                 and expansions & {('experiment', 'inputs'), ('experiment', 'draft')}
+                                 and any(key[0] == 'experiments.draft_get' for key in reads.answers)))):
                     discovery_replanned = True
                     yield from settle_round()
                     correction = ('本轮尚无保存或执行回执。若用户要求操作且信息充分，'
@@ -1221,7 +1268,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raw_plan = planning.validate(call)
                         if call.name == sam_intent.TOOL:
                             sam_intent.precheck(call)
-                        raw_args = bind_revision(single.context, call) if single else call.arguments_json
+                        raw_args = bind_revision(single.context, call, inherit_grid=len(names) == 1) if single else call.arguments_json
                         arguments = validated_arguments(machine.tools, call.name, raw_args)
                         if edits.reserved_commands(arguments.get('advice')):
                             # Model advice can also reach a later presentation card.
@@ -1486,7 +1533,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     elif requested_read == sam_intent.TOOL and error.code == 'TOOL_ARGS_INVALID':
                         answer = parameter_answer(error).rstrip('。') + '。请分别查询、回看或试算。仅 1–3 张不同图片、1–4 组，续改须有明确非空变化。'
                     else:
-                        answer = parameter_answer(error) if error.code == 'TOOL_ARGS_INVALID' else error.payload.detail
+                        answer = parameter_answer(error)
                     yield from finish_query(answer, 'needs_input', 'needs_input')
                     return
                 if selected_plan and rejected:
@@ -1519,6 +1566,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         'TOOL_GROUP_UNAVAILABLE', 'AGENT_NO_PROGRESS'}), None):
                     raise blocked
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
+                    if names == ['annotations.status_batch'] and not calls:
+                        try:
+                            scope_args = json.loads(reply.tool_calls[0].arguments_json)
+                        except ValueError:
+                            scope_args = None
+                        if (not isinstance(scope_args, dict) or not safe_error(retryable_parameter).get('retryable')
+                                or not workbench.scope_query(names[0], scope_args)):
+                            yield from parameter_reply(retryable_parameter)
+                            return
+                        unresolved_scope = scope_args
                     # Never retry a typed preview with different user-supplied values;
                     # allow one structural correction for extra_forbidden fields or wrong spatial tool.
                     param_fields = retryable_parameter.payload.context.get('fields') or []
@@ -1586,7 +1643,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 step, error = execute(call, binding=binding)
                 if error and single and not requested_edit and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}:
                     record_rejection(reply.tool_calls[index], error)
-                    if safe_error(error).get('retryable'):
+                    if json.loads(step['result_summary']).get('retryable'):
                         single.context.edit = None
                         yield machine._step_event(step)
                         break
@@ -1636,6 +1693,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
+                if unresolved_scope is not None:
+                    break
                 if result is None:
                     continue
                 if error and (call['name'] == IMAGE_PREVIEW or

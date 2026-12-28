@@ -29,7 +29,7 @@ from .tools import ToolInput
 
 class PlanIntent(ToolInput):
     operation: Literal['start','adjust','verify','resegment','defaults','capabilities','clarify']='adjust'
-    scope: Literal['keep','intake','project','chosen','current','page','matches','task','trial']='keep'
+    scope: Literal['keep','intake','project','chosen','current','page','matches','task','trial','failed']='keep'
     sam_trial_letter: Literal['A','B','C','D'] | None = None
     categories: list[str] | None = Field(default=None,max_length=100)
     images: list[str] | None = Field(default=None,max_length=1000)
@@ -242,7 +242,14 @@ def resolve_root(turn,db,args,draft):
     else:
         requested = None
         kind = 'session' if turn.machine.tools.work else 'project'
-        if scope=='task':
+        if scope == 'failed':
+            job = owned_job(turn)
+            if job['status'] in ACTIVE or args.operation != 'start' or not args.method:
+                raise invalid('请在原任务结束后单独预览失败图片的新参数。')
+            requested = [r['cube_id'] for r in job['items'] if r['status'] == 'failed']
+            if not requested:
+                raise invalid('原任务没有失败图片，不扩大范围。')
+        elif scope=='task':
             if not re.search('本次.*(?:自动标注|任务)|任务.*(?:结果|图片)',text):
                 raise invalid('请明确指定本次任务结果。')
             job = owned_job(turn)
@@ -570,7 +577,7 @@ def preview(turn,args):
     if args.operation=='clarify':
         raise invalid('请说明本次范围或需要调整的设置。')
     text = annotation_text(turn.text)
-    if re.search('重试|未尝试|重新处理未检出', text):
+    if args.scope != 'failed' and re.search('重试|未尝试|重新处理未检出', text):
         raise invalid('请从原任务预览重试范围，不能将重试改为新批次。')
     instruction = re.sub(r'(?:不要|不用|暂不|先不|别|不)保存(?:标注)?','',text)
     if args.operation == 'adjust' and turn.before and args.model_fields_set & PARAMETERS.keys():
@@ -619,6 +626,8 @@ def preview(turn,args):
         if len(rows)!=len(root.members):
             root = turn.selections.freeze(root.origin,rows,filters=(),parent=root,choice='members',page=1,page_size=5)
         desc = root.origin.description
+        if args.scope == 'failed':
+            desc = '原任务失败图片（新参数预览）'
         if draft and args.scope=='keep' and (turn.memory.get('annotation_chosen') or {}).get('selection_ref')==draft['selection']:
             desc = draft['description']
         elif args.scope in ('chosen','keep') and turn.memory.get('annotation_chosen'):
@@ -733,6 +742,8 @@ def preview(turn,args):
             details[2:4] = [f"剪边 {config['radius']} px · 最小区域 {config['minimum']} px · 搜索密度 {config['density']}"]
         if not config.get('image_class'):
             details[-1] = '沿用每张图片的类别'
+    if config['method'] == 'screen' and (args.scope == 'failed' or 'polarity' in args.model_fields_set):
+        details.append('极性决定目标明暗，改变极性会改变标注语义。请核对目标，不能仅凭连通域减少判断正确。')
     review = Review('automatic',dict(project=project,epoch=turn.epoch,boot=turn.service.boot_id,
         prior_task=(turn.expected_task or {}).get('job_ref'),
         root=root.ref,selection=actual.ref,config=deepcopy(config),request=request,reference=reference,

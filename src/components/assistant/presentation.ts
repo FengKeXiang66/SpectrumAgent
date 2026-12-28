@@ -180,6 +180,9 @@ export function batchExplanation(result: BatchResult): string {
 // validated summary may supply a batch label, never a previous request's ready.
 export function entryBusiness(entries: ChatEntry[], index: number): { label: string; batch: BatchResult | null; hasBatch?: boolean; hasTask?:boolean } {
   const entry = entries[index];
+  if (entry.event==='done' && entry.data.task_result==='observed' && entry.data.step_count>0
+      && (!entry.data.reply_status || entry.data.reply_status==='replied'))
+    return {batch:null,label:'仅查询 · 未执行修改'};
   if (entry.event === 'done' && entry.data.reply_status) return {batch:null,label:
     entry.data.reply_status === 'needs_input' ? '需要补充信息' : entry.data.reply_status === 'needs_confirmation' ? '需要你确认' : '已回复'};
   let start = index;

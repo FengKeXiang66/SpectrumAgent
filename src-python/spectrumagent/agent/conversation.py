@@ -54,6 +54,11 @@ def _workbench_summary(tool, result):
             'topic','detail','query_domain','page','pages','conclusion','choices','status','total',
             'ready','failed','empty','completed','running','error'} and type(v) in (str,int,bool)}
         if tool == 'annotations.observe':
+            if summary.get('detail') not in ('progress', 'errors', 'results', 'empty', 'references', 'rounds', 'stop'):
+                summary.pop('detail', None)
+            if type(result.get('auto_complex_count')) is int and 0 < result['auto_complex_count'] <= 1000:
+                summary.update(auto_complex_count=result['auto_complex_count'], issue_code='AUTO_COMPLEX',
+                               reason='连通域过多或轮廓过碎，调整参数仅预览失败图片，启动仍需确认。')
             counts = {k:v for k,v in result.items() if k in {'saved','dirty','review','unverified'}
                       and type(v) is int and v >= 0}
             if counts:
@@ -63,6 +68,7 @@ def _workbench_summary(tool, result):
         # Local plan text can include sample names, sources and review references.
         summary = {k:v for k,v in result.items() if k in {
             'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
+            'operation','committed','draft_changed','turn_draft_changed','object_ref','preflight',
             'partition', 'test_usage', 'evaluation_scope',
             'target','status','error','outcome','topic','current_model','field','issue_code',
             'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
@@ -129,6 +135,9 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool == 'experiments.data_profile':
+        from .profile_view import profile_view
+        return _json(profile_view(raw))
     if tool == 'experiments.inference_inspect' and 'csv_columns_json' in raw:
         result = json.loads(raw)
         columns = json.loads(result.get('csv_columns_json') or '[]')
@@ -177,12 +186,16 @@ def _scalar_summary(value):
 
 def _historical_result(tool, result):
     """A previous tool call is evidence of a lookup, not of today's saved masks."""
+    if tool in ('experiments.data_profile', 'experiments.data_profile_presentation'):
+        from .profile_view import profile_view
+        return dict(profile_view(result), historical=True)
     if tool == 'experiment.edit_review':
         return {'historical': True, 'proposed': True, 'revision': result.get('revision')}
-    if tool.startswith('experiments.') and 'draft_changed' in result and 'split_counts' in result:
-        # Live draft parameters come from the database. Preserve the history of edits.
-        return _scalar_summary({k: result[k] for k in ('revision', 'draft_changed', 'changed_fields',
-                                'unapplied_notes') if k in result})
+    if tool.startswith('experiments.') and (result.get('operation') in ('read', 'write', 'preflight')
+                                           or 'draft_changed' in result and 'split_counts' in result):
+        keys = ('operation', 'object_ref', 'committed', 'previous_revision', 'revision', 'draft_changed',
+                'changed_fields', 'write_status', 'error', 'unapplied_notes')
+        return dict(_scalar_summary({k: result[k] for k in keys if k in result}), historical=True)
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}
@@ -256,6 +269,9 @@ def _pending_configuration(db, sid, current_request, machine):
         WHERE p.session_id=? AND p.phase='draft' AND p.stopped=0
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
+        AND NOT EXISTS (SELECT 1 FROM agent_session_event control
+                        WHERE control.session_id=p.session_id AND control.request_id=p.request_id
+                        AND control.kind='step' AND json_extract(control.payload_json,'$.tool')='steps.change')
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
           AND json_extract(s.result_summary,'$.revision')=p.revision
           AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',

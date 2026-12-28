@@ -288,7 +288,7 @@ def view_table(service, req):
             meta['y'] = old['y'].tolist()
         return render(req, source, old['X'], meta, target='y' if 'y' in meta else None,
                       kind=record.get('target_kind'), axis=old['wavelengths_nm'], unit='nm')
-    data = service.read_dataset(req.table_id, cache=False)
+    data = service.csv_store.read_snapshot(req.table_id)
     axis, targets = data.metadata.axis, data.metadata.targets
     meta = {}
     for key in META:

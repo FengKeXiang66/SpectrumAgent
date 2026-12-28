@@ -411,6 +411,12 @@
           "markdownDescription": "Enables the open_inference_report command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_sampling_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-sampling-directory",
+          "markdownDescription": "Enables the open_sampling_directory command without any pre-configured scope."
+        },
+        {
           "description": "Enables the preprocess_forward command without any pre-configured scope.",
           "type": "string",
           "const": "allow-preprocess-forward",
@@ -499,6 +505,12 @@
           "type": "string",
           "const": "deny-open-inference-report",
           "markdownDescription": "Denies the open_inference_report command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_sampling_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-sampling-directory",
+          "markdownDescription": "Denies the open_sampling_directory command without any pre-configured scope."
         },
         {
           "description": "Denies the preprocess_forward command without any pre-configured scope.",

@@ -201,6 +201,8 @@ def test_seven_kits_offer_only_tools_for_the_selected_context(application):
 
 
 def test_regression_continuation_requires_recent_edit_in_same_session(application):
+    from spectrumagent.agent.tool_policy import validated_arguments
+
     owner = application.state.agent_sessions.create()['id']
     other = application.state.agent_sessions.create()['id']
     with connect_database(application.state.experiments.paths.database) as db:
@@ -217,15 +219,27 @@ def test_regression_continuation_requires_recent_edit_in_same_session(applicatio
     reopen = (tool(ENABLE_KIT, {'kit': 'regression'}), tool(get, {}))
     requests = ask(owner, *reopen)
     assert get not in names(requests[0][1]) and get in names(requests[1][1])
+    # Returning to the original session restores discovery even without a recent edit.
+    assert get in names(ask(owner)[0][1])
     assert get not in names(ask(other)[0][1])
     assert get in names(ask(owner)[0][1])
-    assert get not in names(ask(owner)[0][1])
     for status in ('failed', 'interrupted', 'running', 'reviewed'):
-        ask(owner, *reopen)
         with connect_database(application.state.experiments.paths.database) as db:
             db.execute('UPDATE agent_regression_plan SET status=? WHERE session_id=?', (status, owner))
         assert application.state.agent_tools.regression_plans.has_active(owner)
-        assert (get in names(ask(owner)[0][1])) == (status == 'reviewed')
+        assert get in names(ask(owner)[0][1])
+
+    assert CATALOG[get].scope == 'global' and not CATALOG[get].effect({}).writes
+    scoped = machine_for(application, owner, Model()).tools
+    assert validated_arguments(scoped, get, {}) == {}
+    with pytest.raises(DataError) as invalid:
+        validated_arguments(scoped, get, {'session_id': other})
+    assert invalid.value.code == 'TOOL_ARGS_INVALID'
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
+    work = ScopedToolRegistry(application.state.agent_tools, service, 'work')
+    with pytest.raises(DataError) as denied:
+        validated_arguments(work, get, {})
+    assert denied.value.code == 'SESSION_SCOPE_MISMATCH'
 
 
 def test_direct_regression_followup_requires_success_and_editable_plan():
@@ -351,6 +365,40 @@ def test_enable_kit_replays_tools_only_in_the_same_session(application):
     assert 'sa_tools__enable_kit' in names(wire_tools)
     historical_names = {call['function']['name'] for message in wire_messages for call in message.get('tool_calls', [])}
     assert 'sa_settings__llm_get' in historical_names and 'sa_tools__enable_kit' not in historical_names
+
+
+def test_draft_tool_projection_keeps_model_and_operator_choices(application):
+    def schema(tools):
+        _, wire, _ = _workflow_wire([], tools)
+        return next(t['function']['parameters'] for t in wire if t['function']['name'] == 'sa_experiments__draft_update')
+
+    sid = application.state.agent_sessions.create()['id']
+    model = Model(answer())
+    assert list(machine_for(application, sid, model).message(content='有哪些分类方法？'))[-1][0] == 'done'
+    compact = schema(model.requests[0][1])
+    registry = application.state.agent_tools
+    offer = tool_catalog.ToolOffer(registry.snapshot(), {'experiment'}, {'draft'})
+    full = schema(offer.snapshot())
+    fixed = schema(offer.snapshot(fixed_images=True))
+    assert fixed['properties']['train']['properties']['kind']['const'] == 'roi_images'
+    assert 'anyOf' in full['properties']['train'] and schema(offer.snapshot()) == full
+    for key in ('model', 'preprocessing'):
+        assert compact['properties'][key] == full['properties'][key]
+    choices = compact['properties']['model']['properties']['kind']['enum']
+    assert {'svm', 'lda', 'plsda', 'rf', 'plsr'} <= set(choices)
+    assert 'preprocessing_edits' in full['properties'] and 'preprocessing_edits' not in compact['properties']
+
+
+def test_study_selection_wire_allows_rank_or_components(application):
+    from spectrumagent.agent.tools.experiments import StudyAdoptDraft
+    offer = tool_catalog.ToolOffer(application.state.agent_tools.snapshot(), {'experiment'}, {'study'})
+    _, wire, _ = _workflow_wire([], offer.snapshot())
+    schema = next(t['function']['parameters'] for t in wire if t['function']['name'] == 'sa_experiments__study_adopt')
+    assert schema['required'] == ['study_id']
+    for selector in (dict(rank=2, rank_by='precision'), dict(n_components=4), dict(candidate_id=7)):
+        args = dict(study_id='10000000-1234-4923-8888-000000000000', **selector)
+        assert set(schema['required']) <= args.keys() <= schema['properties'].keys()
+        assert StudyAdoptDraft.model_validate(args).model_dump(exclude_unset=True) == args
 
 
 def test_schema_strips_metadata_but_preserves_title_property_and_constraints():

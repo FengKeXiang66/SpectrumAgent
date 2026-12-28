@@ -231,7 +231,8 @@ def subjects(facts: 'SessionFacts'):
                       and task.cancelable is not False, cancel_requested=task.cancel_requested)
     if w.sampling and not any(t.domain == 'sampling' for t in facts.operations):
         if w.sampling == 'review':
-            yield Subject(target('sampling', 'draft', sid, None, w.sampling_review), 'confirmation')
+            yield Subject(target('sampling', 'draft', sid, None, w.sampling_review),
+                          'input' if w.sampling_missing else 'confirmation')
         else:
             yield Subject(target('sampling', 'task', w.sampling_operation or sid, None, w.sampling_review),
                           w.sampling)

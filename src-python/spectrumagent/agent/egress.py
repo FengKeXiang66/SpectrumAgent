@@ -92,6 +92,12 @@ def _distinct(pairs):
 _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 
+# Strip TeX tokens only, never their arguments or path components.
+# A control word can end immediately before a closing math delimiter.
+_LATEX_COMMAND = re.compile(
+    r"(?<![\\\w])\\[A-Za-z]{2,}(?![\w/]|\\(?![)\]]))|(?<!\\)\\[()[\]{}%,;! ]")
+
+
 class _Inspection:
     # Count decoded strings too. Each decode costs at least the input length.
     chars = 4 * 1024 * 1024
@@ -106,7 +112,7 @@ class _Inspection:
             return True
         if self.arrays and _MATRIX.search(text):
             return True
-        if self.paths and not reasoning and _DRIVE.search(text):
+        if self.paths and _DRIVE.search(text):
             # In quoted user prose a Windows separator can look like a JSON
             # control escape (for example a tab). Check before decoding too.
             return True
@@ -136,10 +142,10 @@ class _Inspection:
                 if self.visit(decoded, depth + 1):
                     return True
         if reasoning:
-            # Reasoning often contains LaTeX backslashes and division slashes.
-            # Drive paths were already masked upstream; keys and secret
-            # assignments were checked above, so keep them without rejecting prose.
-            return False
+            # Ignore TeX control sequences only in the path check. Raw separators,
+            # network paths, absolute paths and file names still require protection.
+            literal = _LATEX_COMMAND.sub(" ", text)
+            return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
             # credentials, examples and path literals.
@@ -251,9 +257,20 @@ class ReplyPreview:
         self.key = key
         self.pending = ''
         self.context = ''
+        self.formula_pending = False
 
     def finish(self):
         # The last open word is releasable only after full response validation.
+        if self.emit and self.formula_pending:
+            # A command and a path have indistinguishable prefixes. Only
+            # release complete, short mathematical text after all checks.
+            sample = self.context + self.pending
+            literal = _LATEX_COMMAND.sub('x', sample)
+            if (literal == sample or not re.fullmatch(r'[a-zA-Z0-9_{}^+*=().,，。、“”‘’$\s\-]+', literal)
+                    or _SECRET_FIELD.search(sample) or _DEFER.search(literal.replace('{', ''))
+                    or any(s in sample.casefold() for s in self.private)
+                    or blocked({'messages': [{'role': 'assistant', 'content': sample}]}, self.key, request=True)):
+                self.emit = None
         if self.emit and self.pending:
             self.emit(self.pending)
             self.pending = ''
@@ -268,6 +285,9 @@ class ReplyPreview:
     def _append(self, text):
         self.pending += text
         sample = self.context + self.pending
+        if '\\' in self.pending and len(self.pending) <= 8192:
+            self.formula_pending = True
+            return
         folded = sample.casefold()
         if (len(self.pending) > 8192 or _DEFER.search(sample) or _SECRET_FIELD.search(sample)
                 or blocked(sample, self.key) or any(s in folded for s in self.private)):

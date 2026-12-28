@@ -9,7 +9,7 @@ import pytest
 from backend.database import connect_database
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.agent.state import AgentStore
-from spectrumagent.experiments.inference import InferenceConfig
+from spectrumagent.agent.tools.inference import InferenceUpdate
 from test_experiment_conversation import application, workspace
 from test_experiment_inference import train, wait
 from test_experiment_study import envi_scene
@@ -96,16 +96,28 @@ def test_archive_rejects_active_numerical_task_for_its_owner(application,kind):
 
 
 def test_soft_archive_preserves_audit_model_and_inference_report(application,tmp_path):
+    from spectrumagent.data import DataError
+
     model, inference = train(application,tmp_path,image=True)
     store = AgentStore(inference.database)
     owner, other = [store.create_session()['id'] for _ in range(2)]
     header = tmp_path/'scene.hdr'
     envi_scene(header,np.arange(1100,1145,5))
-    config = InferenceConfig(model_id=model,input={
-        'kind':'envi','paths':[str(header)],'wavelength_unit':'nm','mapping_window_nm':5.,
+    inference.prepare_files(owner, model, [str(header)])
+    inference.update(owner, InferenceUpdate(expected_revision=inference.read(owner)['revision'], input={
+        'kind':'envi','foreground':{'mode':'none'},'wavelength_unit':'nm','mapping_window_nm':5.,
         'nearest_tolerance_nm':5.,'quality':{'min_mean':0.,'min_std':0.,'max_zero_fraction':1.,'saturation':None},
-    })
-    run = inference.service.submit(owner,config,inference.service.inspect(config))['inference_run_id']
+    }))
+    review = inference.presented(owner, str(uuid4()))
+    assert review['can_run']
+    config = inference.config(owner)
+    with pytest.raises(DataError) as blocked:
+        inference.service.submit(owner, config, inference.service.inspect(config))
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    card = review['presentation']
+    accepted = inference.confirm_action(owner, str(uuid4()), revision=card['revision'],
+                                        review_token=card['review_token'])
+    run = accepted['inference_run_id']
     assert wait(inference.service,model,run)['status']=='succeeded'
     report = inference.service.folder(model,run)/'report.html'
     model_file = application.state.experiments.artifact(model,'model.joblib')
@@ -196,3 +208,56 @@ def test_snapshot_uses_only_sqlite_and_tracks_live_tasks(application, tmp_path, 
     with connect_database(db_path) as db:
         db.execute("UPDATE project_resource SET project_id=? WHERE resource_id=?", (other,experiment))
     assert read()['latest_experiment_id'] is None and read()['inference'] is None
+
+
+def test_request_owner_recovery_with_live_peer(application, monkeypatch):
+    from spectrumagent import execution_owner
+    from spectrumagent.data import DataError
+
+    service = application.state.agent_sessions
+    history = SessionHistory(service)
+    store = AgentStore(service.database)
+    monkeypatch.setattr(service, 'exclusive_startup', False)
+    dead = {'100:lost'}
+    monkeypatch.setattr(execution_owner, 'may_be_active', lambda owner: owner not in dead)
+    def detached(owner):
+        sid = store.create_session()['id']
+        origin = SessionHistory(service)
+        if owner != 'current':
+            origin.boot_id = str(uuid4())
+            if owner is not None:
+                with connect_database(service.database) as db:
+                    db.execute('INSERT INTO engine_instance VALUES (?,?)', (origin.boot_id,owner))
+        rid, _ = origin.start(sid, {'content':'读取数据'})
+        origin.append(sid, 'user', {'content':'读取数据'}, rid, rid+':input')
+        store.new_round(sid, '读取数据', [], turn_id=rid)
+        return sid, rid
+    stale = detached('100:lost')
+    live = detached('200:live')
+    unknown = detached(None)
+    current = detached('current')
+    history.startup()
+    history.startup()
+    assert history.request_state(*stale)['status']=='interrupted'
+    assert history.request_state(*stale)['events_complete']==0
+    assert history.page(stale[0])['watermark']==1
+    for item in (live,unknown,current):
+        assert history.request_state(*item)['status']=='running'
+    with connect_database(service.database) as db:
+        for sid, _ in (stale,live,unknown,current):
+            assert db.execute('SELECT status FROM agent_round WHERE session_id=?',(sid,)).fetchone()[0] == (
+                'error' if sid==stale[0] else 'running')
+    with TestClient(application) as client:
+        authorize(client, application)
+        detail = client.get(f'{URL}/{live[0]}').json()['request']
+        listing = client.get(URL).json()['sessions']
+        assert detail['created_at'] and detail == next(row['request'] for row in listing if row['id']==live[0])
+        assert client.get(f'{URL}/{stale[0]}').json()['request']['status']=='interrupted'
+    with pytest.raises(DataError) as exc:
+        history.cancel(*live)
+    assert exc.value.code == 'REQUEST_NOT_CANCELABLE'
+    dead.add('200:live')
+    assert history.cancel(*live)['status']=='interrupted'
+    assert history.cancel(*live)['status']=='interrupted'
+    assert history.start(stale[0], {'content':'新消息'})[1] is None
+    assert store.new_round(stale[0], '新消息', [])['status']=='running'

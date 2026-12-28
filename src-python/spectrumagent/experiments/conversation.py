@@ -282,18 +282,21 @@ def _validate_explicit_values(document, patch, edits):
             op = step.get('op')
             if op == 'savgol':
                 w, p, d, delta = step.get('window'), step.get('polyorder'), step.get('derivative'), step.get('delta_nm')
+                def invalid_sg(field, detail):
+                    return DataError('EXPERIMENT_CONFIG_INVALID', detail, sg_field=field, window=w,
+                                     polyorder=p, derivative=d)
                 if w is not None and (type(w) is not int or w < 3 or w > 513 or w % 2 == 0):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
+                    raise invalid_sg('window', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
                 if p is not None and (type(p) is not int or p < 0 or p > 32):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
                 if w is not None and p is not None and p >= w:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
                 if d is not None and (type(d) is not int or d not in (0, 1, 2)):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
                 if d is not None and p is not None and d > p:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
                 if delta is not None and delta <= 0:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
+                    raise invalid_sg('delta_nm', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
             elif op == 'pca':
                 n = step.get('n_components')
                 if n is not None and (type(n) is not int or n < 1):
@@ -1042,7 +1045,7 @@ class ExperimentDialogue:
             raise DraftIssue(error.payload.detail) from None
         if document.get('workspace_selection'):
             from . import workspace_evidence
-            document = workspace_evidence.legacy_sources(document, record['sources'])
+            document = workspace_evidence.legacy_sources(document, record['sources'], training_only=training_only)
             try:
                 workspace_evidence.check_stamps(record)
                 with connect_database(self.database) as db:
@@ -1594,6 +1597,9 @@ class ExperimentDialogue:
         try:
             train_config = self._config(record, training_only=True)
             can_study = editable or (awaiting_edit and training_editable(record))
+        except DataError as error:
+            if error.code != 'INVALID_SPLIT':
+                raise
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])
@@ -2287,17 +2293,19 @@ class ExperimentDialogue:
             candidate, details, reason = workspace_training.image_plan(
                 source_doc, set(test_numbers), goal=isolation_goal, exposed=used)
             if reason:
-                raise DataError('INVALID_SPLIT', reason)
+                raise workspace_training.image_split_error(reason, details)
             if details['audit']['band_tuned'] and patch.get('test_usage') == 'independent_test':
                 raise DataError('INVALID_SPLIT',
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + details['audit']['summary']
-                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
+                                split_reason='not_independent')
             if (source_doc.get('test_usage') == 'independent_test'
                     and details['audit']['band_tuned']
                     and patch.get('test_usage') != 'development_regression'
                     and not source_doc.get('development_only')):
-                raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
+                raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。',
+                                split_reason='downgrade')
             base = candidate
         if not reset and patch.get('test_usage') == 'none':
             if patch.get('test'):
@@ -2330,7 +2338,8 @@ class ExperimentDialogue:
                 raise DataError('INVALID_SPLIT',
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + report['summary']
-                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。')
+                                + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
+                                split_reason='not_independent')
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)

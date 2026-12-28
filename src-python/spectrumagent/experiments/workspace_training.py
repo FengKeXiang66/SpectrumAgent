@@ -408,6 +408,16 @@ def reserve_images(document, numbers, test_numbers):
             document[role]['members'] = keep
 
 
+def image_split_error(reason, details):
+    """Identify audit failures without exposing the local report to the model."""
+    audit = details.get('audit', {})
+    if audit.get('protected'):
+        return DataError('INVALID_SPLIT', reason, split_reason='sealed')
+    if audit.get('shared_objects'):
+        return DataError('INVALID_SPLIT', reason, split_reason='shared_objects')
+    return DataError('INVALID_SPLIT', reason)
+
+
 def image_plan(document, test_numbers, *, goal=None, exposed=()):
     """Calculate both sides from the same immutable numbered selection."""
     rows = document['workspace_selection']
@@ -539,11 +549,12 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         if (document and details['audit']['band_tuned']
                 and source_doc.get('test_usage') == 'independent_test'
                 and not source_doc.get('development_only')):
-            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。',
+                            split_reason='downgrade')
         if reason:
             if details.get('alternatives'):
                 reason += '请先预览，核对冲突组和可选的测试图片。'
-            raise DataError('INVALID_SPLIT', reason)
+            raise image_split_error(reason, details)
 
     # Refreshed audit metadata alone is not an edit to a reopened split.
     if (record['document'].get('resume_pending_revision') == record['revision']

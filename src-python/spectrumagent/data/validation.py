@@ -6,7 +6,8 @@ import re
 from .errors import DataError
 
 
-CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID',
+# A rejected split needs review of data use or membership, not a model-selected replacement.
+CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'EXPERIMENT_CONFIG_INVALID',
                          'EXPERIMENT_SAMPLING_INVALID', 'EXPERIMENT_STEP_NOT_FOUND',
                          'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT'})
 PARAMETER_ERRORS = frozenset({'TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'})
@@ -53,6 +54,9 @@ _RULES = {
     'json_invalid': ('JSON', '请提供合法 JSON'),
 }
 _MESSAGES = {
+    '明细列表、查询范围、上次范围引用须三选一': (
+        'one_scope', 'cube_ids | scope | selection_ref', '只传一种原始范围引用，不能改选其他范围'),
+    '请核对目录或筛选值': ('directory', 'directory | directory_ref', '只传目录名或原目录引用之一'),
     '仅波长匹配可设容差': ('constraint', 'wavelength', '仅按波长查询可指定 nm 容差'),
     '当前波段不接受数值': ('constraint', 'current', '当前波段请省略 value'),
     '波长必须为正': ('constraint', 'positive', '波长须为正数，请核对 nm 或 μm'),
@@ -185,6 +189,16 @@ def validation_error(code, error, allowed_fields=(), *, schema=None):
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     result = {'error': error.code}
+    terminal = {
+        'REQUEST_INTERRUPTED': ('cancelled', 'stop', '请求已中止，请核对已完成项。'),
+        'AGENT_BUDGET_EXCEEDED': ('budget_exceeded', 'stop', '调用预算已用尽。'),
+        'WRITE_RESULT_UNKNOWN': ('unknown', 'reconcile', '请按原请求号核对执行记录，禁止重复提交。'),
+        'TASK_TARGET_REQUIRED': ('needs_input', 'clarify_scope', '请选定唯一目标范围。'),
+        'AUTO_COMPLEX': ('needs_input', 'preview_failed', '连通域过多或轮廓过于破碎，仅可预览失败图片的新参数。'),
+    }
+    if error.code in terminal:
+        outcome, action, detail = terminal[error.code]
+        return dict(result, retryable=False, outcome=outcome, next_action=action, detail=detail)
     recovery = {
         'WORKSPACE_PLAN_REFERENCE_REQUIRED': ('check_plan', '请先核对当前候选的短引用，未改用正式草稿。'),
         'WORKSPACE_PLAN_EXPIRED': ('preview_again', '候选已过期或与当前会话、来源或版本不符，请重新预览。'),
@@ -199,45 +213,89 @@ def safe_error(error):
     if error.code in recovery:
         action, detail = recovery[error.code]
         result.update(outcome='blocked', next_action=action, retryable=False, detail=detail)
+    if error.code == 'INVALID_SPLIT':
+        # Project only audited categories, never local class names, paths or raw diagnostics.
+        reasons = {
+            'sealed': ('test_numbers', '图片或关联组已登记或已消费独立测试，不能用于训练、寻优或开发验证。'),
+            'shared_objects': ('test_numbers', '训练和测试包含相同的已声明实物，请按完整关联组重新划分。'),
+            'not_independent': ('test_usage', '数据独立性未验证，请核对留出组的来源、分组和使用记录。'),
+            'downgrade': ('test_usage', '原方案为独立测试，请明确改为开发验证或另选未参与开发的测试图片。'),
+            'invalid_fraction': ('test_fraction', '测试比例须在 0 和 1 之间，且不能同时指定独立测试表。'),
+        }
+        reason = error.payload.context.get('split_reason')
+        if reason is None and error.payload.detail.startswith('测试比例应在'):
+            reason = 'invalid_fraction'
+        if isinstance(reason, str) and reason in reasons:
+            field, detail = reasons[reason]
+            return dict(result, split_reason=reason, field=field, expected=detail, detail=detail)
+        # Older image conflicts supply only a local message. Retain the ordinal alone.
+        ordinal = re.match(r'图片 ([1-9][0-9]{0,5}) 冲突(?:[，。]|$)', error.payload.detail)
+        if ordinal:
+            return dict(result, detail=f'图片 {ordinal[1]} 冲突，请核对本地输入源。')
+        return result
     if error.code in CORRECTABLE:
         result.update(outcome='invalid_arguments', next_action='fix_arguments_and_retry', retryable=True)
     if error.code in {'OPERATION_NOT_AUTHORIZED', 'SESSION_REFERENCE_INVALID', 'SESSION_RESULT_SCOPE_MISMATCH',
                       'INFERENCE_DRAFT_READ_ONLY', 'EXPERIMENT_TOOL_PROTOCOL', 'INFERENCE_DRAFT_CONFLICT'}:
-        result.update(outcome='blocked', retryable=False, detail='对象、版本或操作授权无效，未执行。')
-    if error.code == 'TOOL_ARGS_INVALID' and (error.payload.detail == '模型不得提供服务端操作身份或授权上下文'
+        detail = {
+            'OPERATION_NOT_AUTHORIZED': '当前请求没有此操作权限，请用户确认。',
+            'SESSION_REFERENCE_INVALID': '引用已失效或不在当前会话，请重新选择。',
+            'SESSION_RESULT_SCOPE_MISMATCH': '结果不属于当前会话，不可使用。',
+            'INFERENCE_DRAFT_READ_ONLY': '推理方案只读，请先由用户确认重新开始。',
+            'INFERENCE_DRAFT_CONFLICT': '推理修订已变化，请重新核对版本。',
+            'EXPERIMENT_TOOL_PROTOCOL': '当前工具组合不可用，请核对可用操作。',
+        }[error.code]
+        result.update(outcome='blocked', retryable=False, next_action='check_scope', detail=detail)
+    if error.code == 'TOOL_ARGS_INVALID' and (error.payload.detail in (
+            '模型不得提供服务端操作身份或授权上下文', '当前调用超出已绑定的来源或操作范围，请核对本轮可用引用。')
             or error.payload.detail.startswith(('输入引用不属于当前来源', 'model_id 需要本项目', 'input.table_ids 需要本项目',
                                               '本轮只允许', '本轮仅可', '工具参数只接受本机引用'))):
         return dict(error=error.code, retryable=False, outcome='blocked', next_action='check_scope',
-                    detail=error.payload.detail)
+                    detail='当前调用超出已绑定的来源或操作范围，请核对本轮可用引用。')
     if error.payload.context.get('workspace_sample_error') is True:
-        return {**result, 'detail': error.payload.detail, 'workspace_sample_error': True}
+        return {**result, 'detail': '请核对原图、已保存标注和取谱条件。', 'workspace_sample_error': True}
     if error.code in {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}:
         prefix = 'I' if error.code == 'INFERENCE_INPUT_INVALID' else 'S'
-        has_refs_ctx = 'available_refs' in error.payload.context
         refs = error.payload.context.get('available_refs', '')
         if not isinstance(refs, str):
             refs = ''
         refs = '、'.join(ref for ref in refs.split('、')[:12] if re.fullmatch(prefix + r'[1-9][0-9]{0,8}', ref))
-        raw_detail = (error.payload.detail or '').strip()
-        if has_refs_ctx or not raw_detail:
-            result['detail'] = '输入源引用不存在或不可读，请核对已绑定的输入引用。'
-        else:
-            from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
-            result['detail'] = ABSOLUTE_FRAGMENT.sub('本地输入源', raw_detail)[:400]
+        result.update(outcome='blocked', retryable=False, next_action='check_sources',
+                      detail=f'输入源引用不存在或不可读，请核对已绑定的 {prefix} 编号。')
         if refs:
             result['available_refs'] = refs
         return result
     if error.code == 'CNN1D_RUNTIME_UNAVAILABLE':
         from spectrumagent.experiments.cnn1d import RUNTIME_UNAVAILABLE
         return {**result, 'detail': RUNTIME_UNAVAILABLE}
-    if error.code in {'STUDY_PREPARE_INVALID', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID'}:
-        return {**result, 'detail': error.payload.detail}
-    if error.code == 'INVALID_SPLIT':
-        raw_detail = (error.payload.detail or '').strip()
-        if raw_detail:
-            from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
-            result['detail'] = ABSOLUTE_FRAGMENT.sub('本地输入源', raw_detail)[:400]
-        return result
+    if error.code == 'EXPERIMENT_CONFIG_INVALID':
+        # Translate known domain constraints without echoing arbitrary exception text.
+        for token, field, expected in (
+            ('禁止外推', 'axis', '重采样范围须在原始波长范围内，禁止外推。'),
+            ('窗口不得大于输入波段数', 'window', 'SG 窗口不得大于输入波段数。'),
+            ('等间隔波长轴', 'delta_nm', 'SG 步长须匹配等间隔波长轴。'),
+            ('当前波长轴非等距', 'axis', '当前波长轴非等距，请补充网格间隔（nm）并核对窗口和多项式阶数。'),
+            ('窗口须为正奇数', 'window', 'SG 窗口须为正奇数，导数阶数 ≤ 多项式阶数 < 窗口。'),
+        ):
+            if token in error.payload.detail:
+                return dict(result, field=field, expected=expected, detail=expected)
+        values = error.payload.context
+        if values.get('sg_field') in ('window', 'polyorder', 'derivative', 'delta_nm'):
+            field = values['sg_field']
+            expected = 'SG 窗口须为 3 至 513 的正奇数，导数阶数 0 至 2，导数阶数 ≤ 多项式阶数 ≤ 32 且小于窗口，波长间距为正。'
+            actual = '，'.join(f'{k}={values[k]}' for k in ('window', 'polyorder', 'derivative')
+                              if type(values.get(k)) is int and abs(values[k]) < 10**9)
+            return dict(result, field=field, expected=expected, detail=expected + actual)
+    constraints = {
+        'STUDY_PREPARE_INVALID': ('study', '请核对候选范围、折数和草稿修订。'),
+        'EXPERIMENT_CONFIG_INVALID': ('configuration', '请核对当前任务类型、参数与输入维度。'),
+        'EXPERIMENT_SAMPLING_INVALID': ('sampling', '请按训练侧可用数量设置正整数抽样上限。'),
+        'SPLIT_MEMBERS_FIXED': ('train', '保留冻结的训练和测试成员，仅修改允许的划分设置。'),
+        'SPLIT_EXTRACTION_CONFLICT': ('extraction', '取谱与当前划分冲突，请核对训练和测试取谱方式。'),
+    }
+    if error.code in constraints:
+        field, expected = constraints[error.code]
+        return dict(result, field=field, expected=expected, detail=expected)
     if error.code in BAND_REUSE_ERRORS:
         return {**result, 'detail': BAND_REUSE_ERRORS[error.code]}
     if error.code == 'BAND_REUSE_INSUFFICIENT':

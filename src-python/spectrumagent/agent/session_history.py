@@ -41,6 +41,11 @@ class SessionHistory:
             if state['status'] == 'running':
                 control = self.controls.get((sid, request))
                 if control is None:
+                    if state['boot_id'] != self.boot_id:
+                        self._recover_departed(sid, request)
+                        state = self.request_state(sid, request)
+                        if state['status'] != 'running':
+                            return state
                     raise _failure('REQUEST_NOT_CANCELABLE', '请求执行状态未知，请核对执行记录', 409)
                 with connect_database(self.database) as db:
                     db.execute("UPDATE agent_request_progress SET stopped=1 WHERE session_id=? AND request_id=?",(sid,request))
@@ -73,9 +78,24 @@ class SessionHistory:
                 if attempt or not source_key or getattr(error, 'sqlite_errorcode', None) != sqlite3.SQLITE_BUSY:
                     raise
 
+    def _recover_departed(self, sid=None, request=None):
+        """Only close requests whose own engine is known to have exited."""
+        from spectrumagent.execution_owner import may_be_active
+
+        with connect_database(self.database) as db:
+            rows = db.execute("""SELECT r.session_id,r.request_id,e.executor
+                FROM agent_session_request r JOIN engine_instance e ON e.boot_id=r.boot_id
+                WHERE r.status='running' AND r.boot_id<>?
+                AND (? IS NULL OR (r.session_id=? AND r.request_id=?))""",
+                (self.boot_id, sid, sid, request)).fetchall()
+        for session_id, request_id, executor in rows:
+            if executor and not may_be_active(executor):
+                self.finish(session_id, request_id, 'interrupted', False)
+
     def startup(self):
         """Old running requests are unknown, not rolled back or re-executed."""
         if not getattr(self.service, 'exclusive_startup', True):
+            self._recover_departed()
             return
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')

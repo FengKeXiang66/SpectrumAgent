@@ -366,8 +366,18 @@ class ToolRegistry:
             fields = [{"field": safe[f"field_{i}_location"], "message": safe[f"field_{i}_message"]}
                       for i in range(1, 9) if f"field_{i}_location" in safe]
             metadata = {key:value for key,value in safe.items()
-                        if key in {'latest_revision','run_id','completed_count','available_refs','workspace_sample_error'}
+                        if key in {'latest_revision','run_id','completed_count','available_refs','workspace_sample_error',
+                                   'split_reason'}
                         or key.startswith('difference_')}
+            # A second projection runs when the step is journaled. Retain
+            # bounded SG parameters so it can reconstruct the same diagnosis.
+            if error.code == 'EXPERIMENT_CONFIG_INVALID' and safe.get('field') in (
+                    'window', 'polyorder', 'derivative', 'delta_nm') and error.payload.context.get('sg_field') == safe['field']:
+                metadata['sg_field'] = safe['field']
+                for key in ('window', 'polyorder', 'derivative'):
+                    value = error.payload.context.get(key)
+                    if type(value) is int and abs(value) < 10**9:
+                        metadata[key] = value
             raise DataError(error.code, safe.get('detail', error.code), **metadata, **({'fields': fields} if fields else {})) from None
         # Return summaries only. Future draft bindings must implement their
         # specified scalar whitelist here, never return full REST documents.

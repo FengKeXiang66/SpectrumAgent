@@ -69,7 +69,10 @@ def training_review(dialogue, owner, turn, summary, *, check, redact, note=None,
     if 'auto_delta_nm' in summary:
         view['auto_delta_nm'] = summary['auto_delta_nm']
     card = dialogue.draft_presentation(owner, view, check)
-    for key in ('adopted_study_id', 'adopted_candidate_id', 'study_preview_invalidated', 'draft_changed'):
+    if summary.get('operation') == 'preflight':
+        card['preflight'] = 'rechecked'
+    for key in ('adopted_study_id', 'adopted_candidate_id', 'study_preview_invalidated', 'draft_changed',
+                'previous_revision', 'object_ref', 'turn_draft_changed'):
         if key in summary:
             card[key] = summary[key]
     if changed is False:

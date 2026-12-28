@@ -401,7 +401,7 @@ class SessionService:
             rows = _rows(db, '''SELECT s.id,s.title,s.created_at,s.updated_at,s.project_id,
                 EXISTS(SELECT 1 FROM agent_round r WHERE r.session_id=s.id AND r.status IN ('human_check','plan_check')) AS pending,
                 COALESCE((SELECT MAX(seq) FROM agent_session_event e WHERE e.session_id=s.id),0) AS history_watermark,
-                (SELECT json_object('request_id',r.request_id,'status',r.status,'boot_id',r.boot_id,'events_complete',r.events_complete)
+                (SELECT json_object('request_id',r.request_id,'status',r.status,'boot_id',r.boot_id,'events_complete',r.events_complete,'created_at',r.created_at)
                  FROM agent_session_request r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS request
                 FROM agent_session s JOIN agent_session_scope p ON s.id=p.session_id
                 WHERE '''+' AND '.join(where)+' ORDER BY s.updated_at DESC,s.id DESC LIMIT ?', (*args,limit+1))
