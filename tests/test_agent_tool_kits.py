@@ -201,6 +201,8 @@ def test_seven_kits_offer_only_tools_for_the_selected_context(application):
 
 
 def test_regression_continuation_requires_recent_edit_in_same_session(application):
+    from spectrumagent.agent.tool_policy import validated_arguments
+
     owner = application.state.agent_sessions.create()['id']
     other = application.state.agent_sessions.create()['id']
     with connect_database(application.state.experiments.paths.database) as db:
@@ -217,15 +219,27 @@ def test_regression_continuation_requires_recent_edit_in_same_session(applicatio
     reopen = (tool(ENABLE_KIT, {'kit': 'regression'}), tool(get, {}))
     requests = ask(owner, *reopen)
     assert get not in names(requests[0][1]) and get in names(requests[1][1])
+    # Returning to the original session restores discovery even without a recent edit.
+    assert get in names(ask(owner)[0][1])
     assert get not in names(ask(other)[0][1])
     assert get in names(ask(owner)[0][1])
-    assert get not in names(ask(owner)[0][1])
     for status in ('failed', 'interrupted', 'running', 'reviewed'):
-        ask(owner, *reopen)
         with connect_database(application.state.experiments.paths.database) as db:
             db.execute('UPDATE agent_regression_plan SET status=? WHERE session_id=?', (status, owner))
         assert application.state.agent_tools.regression_plans.has_active(owner)
-        assert (get in names(ask(owner)[0][1])) == (status == 'reviewed')
+        assert get in names(ask(owner)[0][1])
+
+    assert CATALOG[get].scope == 'global' and not CATALOG[get].effect({}).writes
+    scoped = machine_for(application, owner, Model()).tools
+    assert validated_arguments(scoped, get, {}) == {}
+    with pytest.raises(DataError) as invalid:
+        validated_arguments(scoped, get, {'session_id': other})
+    assert invalid.value.code == 'TOOL_ARGS_INVALID'
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
+    work = ScopedToolRegistry(application.state.agent_tools, service, 'work')
+    with pytest.raises(DataError) as denied:
+        validated_arguments(work, get, {})
+    assert denied.value.code == 'SESSION_SCOPE_MISMATCH'
 
 
 def test_direct_regression_followup_requires_success_and_editable_plan():

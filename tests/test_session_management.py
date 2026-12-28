@@ -9,7 +9,7 @@ import pytest
 from backend.database import connect_database
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.agent.state import AgentStore
-from spectrumagent.experiments.inference import InferenceConfig
+from spectrumagent.agent.tools.inference import InferenceUpdate
 from test_experiment_conversation import application, workspace
 from test_experiment_inference import train, wait
 from test_experiment_study import envi_scene
@@ -96,16 +96,28 @@ def test_archive_rejects_active_numerical_task_for_its_owner(application,kind):
 
 
 def test_soft_archive_preserves_audit_model_and_inference_report(application,tmp_path):
+    from spectrumagent.data import DataError
+
     model, inference = train(application,tmp_path,image=True)
     store = AgentStore(inference.database)
     owner, other = [store.create_session()['id'] for _ in range(2)]
     header = tmp_path/'scene.hdr'
     envi_scene(header,np.arange(1100,1145,5))
-    config = InferenceConfig(model_id=model,input={
-        'kind':'envi','paths':[str(header)],'wavelength_unit':'nm','mapping_window_nm':5.,
+    inference.prepare_files(owner, model, [str(header)])
+    inference.update(owner, InferenceUpdate(expected_revision=inference.read(owner)['revision'], input={
+        'kind':'envi','foreground':{'mode':'none'},'wavelength_unit':'nm','mapping_window_nm':5.,
         'nearest_tolerance_nm':5.,'quality':{'min_mean':0.,'min_std':0.,'max_zero_fraction':1.,'saturation':None},
-    })
-    run = inference.service.submit(owner,config,inference.service.inspect(config))['inference_run_id']
+    }))
+    review = inference.presented(owner, str(uuid4()))
+    assert review['can_run']
+    config = inference.config(owner)
+    with pytest.raises(DataError) as blocked:
+        inference.service.submit(owner, config, inference.service.inspect(config))
+    assert blocked.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    card = review['presentation']
+    accepted = inference.confirm_action(owner, str(uuid4()), revision=card['revision'],
+                                        review_token=card['review_token'])
+    run = accepted['inference_run_id']
     assert wait(inference.service,model,run)['status']=='succeeded'
     report = inference.service.folder(model,run)/'report.html'
     model_file = application.state.experiments.artifact(model,'model.joblib')

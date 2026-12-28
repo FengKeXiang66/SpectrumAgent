@@ -330,6 +330,17 @@ def test_updated_plan_invalidates_former_training_ticket(single_app,tmp_path):
         assert base._read(sid)==new
 
 
+def test_describe_ambiguous_and_incomplete_sampling_drafts():
+    from spectrumagent.agent.workflow_display import describe
+    from spectrumagent.agent.workflow_rules import Decision, Target
+
+    ambiguous = Decision('confirm', None, 'choose', 'TARGET_AMBIGUOUS')
+    assert describe(ambiguous) == '请明确选择要处理的对象。'
+    sampling = Target('project', 'session', 'sampling', 'draft', 'draft')
+    incomplete = Decision('review', sampling, 'needs_input', 'DRAFT_INCOMPLETE', missing=('draft_inputs',))
+    assert describe(incomplete) == '请按采样卡提示在对话中补充取谱参数。'
+
+
 def test_reopen_parallel_drafts_rejects_old_cards_and_preserves_other_reviews(single_app, tmp_path):
     from uuid import uuid4
     from backend.identity import EngineIdentity

@@ -89,7 +89,7 @@ def plan_notice(owner, flow):
 
 
 def describe(d):
-    if d.target.domain == 'sampling' and 'draft_inputs' in d.missing:
+    if d.target is not None and d.target.domain == 'sampling' and 'draft_inputs' in d.missing:
         return '请按采样卡提示在对话中补充取谱参数。'
     if 'draft_edit' in d.missing:
         return '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
