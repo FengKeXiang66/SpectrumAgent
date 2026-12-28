@@ -49,12 +49,12 @@ def owner(application):
 
 
 def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
-    from spectrumagent.agent import (band_trials, foreground_intent, preprocess_intent, router,
+    from spectrumagent.agent import (band_trials, foreground_intent, preprocess_intent, router, sam_transfer,
                                       sam_intent, task_intent, training_handoff)
     def unexpected(*args, **kwargs):
         pytest.fail('ordinary online input must reach the model before intent selection')
     for module, method in ((router, 'inquiry'), (task_intent, 'hint'), (training_handoff, 'intent'),
-                           (band_trials, 'restricted'), (sam_intent, 'relevant'),
+                           (band_trials, 'restricted'), (sam_intent, 'relevant'), (sam_transfer, 'requested'),
                            (preprocess_intent, 'relevant'), (foreground_intent, 'relevant')):
         monkeypatch.setattr(module, method, unexpected)
     text = '现在已经标注完毕。'
@@ -314,6 +314,31 @@ def test_model_prose_is_not_a_receipt(application, owner, claim, read_first):
     assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 
 
+@pytest.mark.parametrize('answer', [
+    '“确认创建标签”是标注卡上的操作，查看列表无需执行。',
+    '“确认修改训练草稿”与启动正式训练是两个不同操作。',
+])
+def test_explanation_is_not_a_command_or_receipt(application, owner, answer):
+    model = ScriptedModel(ChatResult(content=answer, finish_reason='stop'))
+    events = run(application, owner, '这些状态和按钮分别代表什么？', model)
+    assert events[-1][1].get('content') == answer, events
+    assert len(model.requests) == 1 and not steps(events)
+    assert not AgentStore(application.state.experiments.paths.database).pending(owner)
+
+
+@pytest.mark.parametrize('answer, backed', [
+    ('工作台共 0 张，已保存标注 0 张。', True),
+    ('工作台共 0 张，已保存标注 7 张。', False),
+    ('已保存标注 0 张，已提交训练任务。', False),
+])
+def test_only_verified_read_clauses_can_describe_completed_work(application, owner, answer, backed):
+    model = ScriptedModel(tool('workspace.current', {}), ChatResult(content=answer, finish_reason='stop'))
+    events = run(application, owner, '核对当前标注情况', model)
+    assert steps(events) == ['workspace.current']
+    assert (events[-1][1].get('content') == answer) == backed, events
+    assert events[-1][1]['task_result'] == ('succeeded' if backed else 'needs_input')
+
+
 def test_discovery_does_not_start_a_task(application, owner):
     model = ScriptedModel(enable_kit('experiment', 'inputs'), end())
     events = run(application, owner, '看看可以用什么输入', model)
@@ -362,6 +387,18 @@ def test_band_preview_uses_canvas_and_structured_selection(monkeypatch, picks, o
     else:
         result, _ = band_trials.preview(args, snapshot, [1], 1, None)
         assert result['selection']['picks'] == expected
+
+
+def test_sam_capabilities_after_read_does_not_create_a_plan(application, owner, monkeypatch):
+    sessions = application.state.agent_sessions
+    monkeypatch.setattr(sessions.automatic.sam, 'status', lambda: {'available': False})
+    model = ScriptedModel(tool('workspace.current', {}), enable_kit('annotation'),
+                          tool('automatic.plan', dict(operation='capabilities')))
+    events = run(application, owner, 'SAM 的搜索密度能调吗，试算有哪些参数？', model)
+    assert steps(events)[-1:] == ['automatic.plan'], events
+    assert 'SAM' in events[-1][1]['content']
+    state = sessions.annotation_dialogue.get(owner)
+    assert not state or state.peek() is None
 
 
 def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():

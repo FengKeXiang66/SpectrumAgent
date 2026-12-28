@@ -6,7 +6,8 @@ import re
 from .errors import DataError
 
 
-CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID',
+# A rejected split needs review of data use or membership, not a model-selected replacement.
+CORRECTABLE = frozenset({'TOOL_ARGS_INVALID', 'EXPERIMENT_CONFIG_INVALID',
                          'EXPERIMENT_SAMPLING_INVALID', 'EXPERIMENT_STEP_NOT_FOUND',
                          'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT'})
 PARAMETER_ERRORS = frozenset({'TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'})

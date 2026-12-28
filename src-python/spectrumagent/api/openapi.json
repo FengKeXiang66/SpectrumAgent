@@ -15239,6 +15239,7 @@
                           "rf",
                           "svm",
                           "plsda",
+                          "lda",
                           "cnn1d"
                         ],
                         "type": "string"
@@ -15267,7 +15268,14 @@
                       {
                         "enum": [
                           "savgol",
+                          "l2",
+                          "center",
+                          "standard_scale",
+                          "snv",
                           "pca",
+                          "absorbance",
+                          "msc",
+                          "continuum",
                           "band_select",
                           "band_aggregate"
                         ],

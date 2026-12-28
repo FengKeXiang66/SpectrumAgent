@@ -213,7 +213,9 @@ class PreviewContext:
     """Read the existing dialogue without creating, expiring or resetting it."""
     def __init__(self, machine, text):
         self.machine, self.text = machine, text
-        self.sam_transfer = automatic.sam_transfer.requested(text,machine.tools)
+        # A live trial makes its preview available, without owning the next turn.
+        self.sam_available = bool(automatic.sam_transfer.context(machine.tools)
+                                  or machine.tools.service.sam_trials.latest(machine.tools))
         self.service, self.sid = machine.tools.service, machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.memory = machine.store.context(self.sid)
@@ -274,7 +276,7 @@ class PreviewContext:
             if self.relevant:
                 preferred.update(('annotations.observe', 'annotation.guide'))
             kind = self.before.kind if self.before else None
-            if kind == 'automatic' or self.memory.get('annotation_chosen'):
+            if self.sam_available or kind == 'automatic' or self.memory.get('annotation_chosen'):
                 preferred.add('automatic.plan')
             if kind == 'labels':
                 preferred.add('labels.plan')
@@ -310,9 +312,6 @@ class PreviewContext:
             if self.target:
                 eligible &= {self.target}
                 preferred = {self.target}
-            if self.sam_transfer:
-                eligible &= {'automatic.plan'}
-                preferred = eligible
             return eligible, preferred
 
     def validate(self, call):
@@ -331,9 +330,10 @@ class PreviewContext:
                 raise invalid('纠错仅允许补齐原调用缺少的字段。')
         if call.name == 'automatic.plan':
             from .sam_intent import relevant as sam_read
-            if sam_read(self.text, self.machine.tools):
+            if args.get('operation') != 'capabilities' and sam_read(self.text, self.machine.tools):
                 raise invalid('缓存比较仅供试算，不调整正式方案。')
-            self.issues = [] if self.sam_transfer else automatic.parameter_issues(self, args)
+            transfer = automatic.sam_transfer.requested(self.text, self.machine.tools)
+            self.issues = [] if transfer else automatic.parameter_issues(self, args)
             if self.issues:
                 raise DataError('TOOL_ARGS_INVALID', '请核对自动标注参数。')
         return args
@@ -431,15 +431,14 @@ def instructions(request, turn, state, session):
     if 'annotation.guide' in names:
         add('annotation.guide', 'annotation.guide 用 next 引导下一步，clarify 只问一个必要问题，explain 简述差异，整批手动点选用 manual。')
     if 'automatic.plan' in names:
-        if turn.sam_transfer:
-            add('automatic.sam_transfer', '本轮只用 automatic.plan。带入 SAM 最新组，operation=verify。'
+        add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。自动筛选单波段阈值用 method=screen，polarity 可为 auto、bright、dark。剪边为 radius。缺少唯一图片类别时先核对映射。')
+        add('automatic.adjust', automatic.PLAN_PROMPT)
+        if turn.sam_available:
+            add('automatic.sam_transfer', '仅在要求带入 SAM 最新组时用 automatic.plan，operation=verify。'
                 '只传原文明示的 sam_trial_letter，序号和续问省略字母由服务端解析。'
                 '代表图 scope=trial，已选 chosen，当前图 current，导入批次 intake，其他 keep。'
                 '只复用 verify，仅首次生成 start，明确重新分割 resegment。不得补写配置、凭据或授权。'
                 '追问成员、明细、选择范围传空对象，查可用参数用 capabilities。')
-        else:
-            add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。自动筛选单波段阈值用 method=screen，polarity 可为 auto、bright、dark。剪边为 radius。缺少唯一图片类别时先核对映射。')
-            add('automatic.adjust', automatic.PLAN_PROMPT)
     if 'automatic.task' in names:
         add('automatic.task', 'automatic.task 仅预览重试或继续未尝试图片，不用于查询、执行或停止。')
         if facts.get('task') or view == 'automatic.task' or state.get('automatic_task'):

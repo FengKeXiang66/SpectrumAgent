@@ -232,6 +232,9 @@ def _pending_configuration(db, sid, current_request, machine):
         WHERE p.session_id=? AND p.phase='draft' AND p.stopped=0
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
+        AND NOT EXISTS (SELECT 1 FROM agent_session_event control
+                        WHERE control.session_id=p.session_id AND control.request_id=p.request_id
+                        AND control.kind='step' AND json_extract(control.payload_json,'$.tool')='steps.change')
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
           AND json_extract(s.result_summary,'$.revision')=p.revision
           AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',
@@ -240,9 +243,6 @@ def _pending_configuration(db, sid, current_request, machine):
     if not row or json.loads(row[3]).get('continue_planning') is not True:
         return None
     if scope_hash(db, sid, tools.service) != row[0]:
-        return None
-    from .step_plan import numbered
-    if numbered(json.loads(row[2]).get('content')):
         return None
     goal = _message('user', json.loads(row[2]))
     if not goal:
@@ -368,10 +368,10 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             if kind == 'user' and request and request == plan.get('source_request'):
                 # Keep the source in the audit journal. Replay only the first release.
                 payload = {'content': plan['steps'][0]}
-            elif kind == 'user' and numbered(payload.get('content')):
+            elif kind == 'user' and plan and numbered(payload.get('content')):
                 # Do not replay an answer about a different list as this plan's
                 # instructions. Keep receipts, and leave the audit journal intact.
-                if request and plan:
+                if request:
                     group[:] = [m for m in group if m['role'] != 'assistant' or m.get('tool_calls')]
                 payload = {'content': '此前提供过其他编号材料。'}
             if kind=='user' and request in local_adoptions:

@@ -44,17 +44,13 @@ class DraftResume(AdviceOnly):
     )
 
 
-SINGLE = dict(expected_revision=1, preprocessing=['snv'], model=dict(kind='lda'))
-GRID_HELP = '并列组合用 comparison，sg1 为 SG 一阶导（默认 5/2），lda 为收缩 LDA。'
-SINGLE_HELP = ('缩减为 SNV 和收缩 LDA 用 {"expected_revision":1,"preprocessing":["snv"],"model":{"kind":"lda"}}，'
-               '替换修订号，省略 comparison 和 SG 的 window、polyorder。')
+GRID_HELP = '比较多组预处理与模型时用 comparison。单一配置用 preprocessing 和 model，按当前修订保存。'
 
 
 class CsvTrainingPrepare(AdviceOnly):
     continue_planning: bool = Field(default=False, strict=True,
         description='兼容旧调用，保存后均可继续改参。')
-    comparison: Comparison | None = Field(default=None, description=GRID_HELP,
-        examples=[dict(preprocessing=['sg1', 'snv'], models=['lda', 'svm'])])
+    comparison: Comparison | None = Field(default=None, description='并列比较预处理与分类模型组合。')
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
@@ -88,7 +84,7 @@ class ContinueEdit(AdviceOnly):
 
 
 class StudyAdoptDraft(ContinueEdit):
-    study_id: ExperimentId | None = None
+    study_id: ExperimentId
     candidate_id: Annotated[int, Field(ge=1, strict=True)] | None = None
     rank: Annotated[int, Field(ge=1, strict=True)] | None = None
     rank_by: Literal['archive', 'precision', 'recall'] | None = None
@@ -108,6 +104,11 @@ class ReuseBands(ToolInput):
         return self
 
 
+Neighborhood = Annotated[int, Field(ge=1, description='取谱邻域边长（正奇数）')]
+MappingWindow = Annotated[FiniteFloat, Field(gt=0)]
+NearestTolerance = Annotated[FiniteFloat, Field(ge=0)]
+
+
 class ArchiveDraft(ToolInput):
     kind: Literal['npz']
     source_refs: list[Reference] | None = None
@@ -117,7 +118,7 @@ class ArchiveDraft(ToolInput):
     wavelength_unit: Literal['nm', 'um'] | None = None
     groups_key: str | None = None
     input_stage: Literal['spectra', 'neighborhood_mean'] | None = None
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     evaluation_unit: Literal['spectrum', 'center_pixel'] | None = None
 
 
@@ -132,20 +133,20 @@ class ImageReference(ToolInput):
 
 class QualityDraft(ToolInput):
     min_mean: FiniteFloat | None = None
-    min_std: FiniteFloat | None = None
-    max_zero_fraction: FiniteFloat | None = None
+    min_std: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    max_zero_fraction: Annotated[FiniteFloat, Field(ge=0, le=1)] | None = None
     saturation: FiniteFloat | None = None
 
 
 class ImageExtraction(ToolInput):
-    neighborhood: int | None = None
+    neighborhood: Neighborhood | None = None
     sampling_stride: Annotated[int, Field(ge=1)] | None = None
     non_overlapping: bool | None = None
     max_per_class: Annotated[int, Field(ge=1)] | None = None
     sampling_seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
     wavelength_unit: Literal['nm', 'um'] | None = None
-    mapping_window_nm: FiniteFloat | None = None
-    nearest_tolerance_nm: FiniteFloat | None = None
+    mapping_window_nm: MappingWindow | None = None
+    nearest_tolerance_nm: NearestTolerance | None = None
     quality: QualityDraft | None = None
     region_method: RegionMethod | None = None
     erosion_radius: Annotated[int, Field(ge=1)] | None = None
@@ -305,7 +306,6 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
-    model_config = dict(json_schema_extra={'description': SINGLE_HELP, 'examples': [SINGLE]})
     comparison: Comparison | None = Field(default=None, description=GRID_HELP + '与单配置或局部编辑互斥。')
     task_type: Literal['classification','regression'] | None = None
     target_name: str | None = None
@@ -487,9 +487,10 @@ class WorkspaceIdentity(ToolInput):
 
 class ParameterQuery(ToolInput):
     topic: Literal['model', 'preprocessing', 'extraction']
-    model: Literal['rf', 'svm', 'plsda', 'cnn1d'] | None = None
+    model: Literal['rf', 'svm', 'plsda', 'lda', 'cnn1d'] | None = None
     step: int | None = Field(default=None, ge=1, description='当前方案步骤，从1起。')
-    op: Literal['savgol', 'pca', 'band_select', 'band_aggregate'] | None = None
+    op: Literal['savgol', 'l2', 'center', 'standard_scale', 'snv', 'pca', 'absorbance', 'msc',
+                'continuum', 'band_select', 'band_aggregate'] | None = None
     field: str | None = Field(default=None, pattern=r'^[A-Za-z][A-Za-z_0-9]{0,39}$')
     target: Literal['draft', 'candidate'] = 'draft'
     plan_ref: str | None = Field(default=None, pattern=r'^P[0-9a-f]{12}$')

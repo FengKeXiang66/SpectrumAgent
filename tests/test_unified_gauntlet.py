@@ -17,20 +17,21 @@ from fastapi.testclient import TestClient
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.tools.inference import InferenceUpdate
 from spectrumagent.csv_store.probe import probe_csv_file
 from spectrumagent.data import DataError
 from spectrumagent.experiments import archive_split, csv_training, data_profile, workspace_training
 from spectrumagent.experiments.cnn1d import NO_LINEAR_WEIGHTS
-from spectrumagent.experiments.inference import InferenceConfig
+from spectrumagent.experiments.conversation import DraftIssue
 from spectrumagent.experiments.inputs import load_input
 from test_chat_csv_import import CARD, DRAFT, PROBE, URL, action, send as post, step
 from test_cnn1d_classifier import CPU
 from test_csv_primary_store import application, csv_env, workspace
-from test_experiment_conversation import wait_task
+from test_experiment_conversation import confirm_current, wait_task
 from test_experiment_inference import prepare as prepare_inference, wait
 from test_experiment_study import until
 from test_mat_import import WAVES, spectra, write_mat
-from test_single_loop_agent import Model, card, enable, names, say, send, tool
+from test_single_loop_agent import Model, card, enable, journaled, names, say, send, tool
 from test_workspace_training import imported
 
 DISTANCES = {'sam_deg', 'cosine', 'euclidean'}
@@ -38,18 +39,35 @@ EGGS = Path(r'D:\data1022\egg\spectra and reference parameters.csv')
 
 
 @contextmanager
-def no_test_reads(monkeypatch, path):
+def no_test_reads(monkeypatch, *paths, allow_identity=False):
     """Guard both direct opens and pathlib/NumPy reads, including background Study."""
     attempts = []
 
+    class IdentityOnly:
+        # file_snapshot checks fstat and Windows ChangeTime via fileno.
+        def __init__(self, stream):
+            self.fileno = stream.fileno
+
+        def __getattr__(self, name):
+            attempts.append(name)
+            raise AssertionError('holdout access: ' + name)
+
+    @contextmanager
+    def identity_only(file, *args, **kwargs):
+        with io_open(file, *args, **kwargs) as stream:
+            yield IdentityOnly(stream)
+
     def guard(original):
         def checked(file, *args, **kwargs):
-            if isinstance(file, (str, os.PathLike)) and Path(file).absolute() == path:
+            if isinstance(file, (str, os.PathLike)) and Path(file).absolute() in paths:
+                if allow_identity and original is io_open and args[:1] == ('rb',):
+                    return identity_only(file, *args, **kwargs)
                 attempts.append(True)
                 raise AssertionError('holdout read')
             return original(file, *args, **kwargs)
         return checked
 
+    io_open = io.open
     with monkeypatch.context() as m:
         for module, name in ((builtins, 'open'), (io, 'open'), (np, 'load')):
             m.setattr(module, name, guard(getattr(module, name)))
@@ -60,6 +78,7 @@ def no_test_reads(monkeypatch, path):
 class Conversation:
     def __init__(self, app, sid):
         self.app, self.sid = app, sid
+        app.state.agent_sessions.activate(sid)
         self.base = app.state.agent_tools.experiment_dialogue
         self.model = Model()
 
@@ -103,16 +122,22 @@ class Conversation:
     def train(self):
         assert self.base.confirmation(self.sid)[0] == 'experiment'
         assert self.base.tasks.latest(self.sid) is None
-        send(self.app, self.sid, '确认训练', Model())
+        confirm_current(self.app, self.sid)
         task = wait_task(self.base.tasks, self.sid, self.base.tasks.latest(self.sid))
         assert task['status'] == 'succeeded', task
         identifier = task['experiment_id']
         return identifier, self.base.service.archive.load_model(identifier)
 
-    def predict(self, identifier, **spec):
-        inf = self.base.inference.service
-        request = InferenceConfig(model_id=identifier, input=spec)
-        run = inf.submit(self.sid, request, inf.inspect(request))['inference_run_id']
+    def predict(self, identifier, *, paths, **spec):
+        dialogue = self.base.inference
+        dialogue.prepare_files(self.sid, identifier, paths)
+        revision = dialogue.read(self.sid)['revision']
+        dialogue.update(self.sid, InferenceUpdate(expected_revision=revision, input=spec))
+        review = dialogue.presented(self.sid, str(uuid4()))
+        assert review['can_run'], review
+        events = confirm_current(self.app, self.sid, 'inference')
+        run = card(events, 'experiments.inference_run')['inference_run_id']
+        inf = dialogue.service
         state = wait(inf, identifier, run)
         assert state['status'] == 'succeeded', state
         return inf.artifact(identifier, run, '0.csv' if spec['kind'] == 'csv' else '0.npz')
@@ -173,14 +198,16 @@ def test_mat73_grouped_cnn_study_resume_and_predict(csv_env, tmp_path, monkeypat
         options = dict(folds=2, profiles=['raw'], normalizations=['none'], center=False,
                        components_min=1, components_max=1, model_kinds=['plsda', 'cnn1d'],
                        cnn_epochs=[2], cnn_learning_rates=[.002], include_current_preprocessing=True)
-        chat.call('比较 PLS-DA 和一维卷积', 'study_prepare', **options)
+        initial = card(chat.call('比较 PLS-DA 和一维卷积', 'study_prepare', **options), 'experiments.study_preview')
     # Leaving Study reopens the formal train/test review, which must verify both inputs.
-    cancelled = chat.call('先撤回待审方案', 'study_cancel')
+    cancelled = journaled(app, sid, {'ui_action': dict(kind='study_cancel',
+                          study_preview_id=initial['study_preview_id'])}, Model())
     assert card(cancelled, 'experiments.study_preview_cancelled') == {}
     assert card(cancelled, 'experiments.draft_presentation')['draft_ready']
     with no_test_reads(monkeypatch, test):
         preview = card(chat.call('再准备一份', 'study_prepare', **options), 'experiments.study_preview')
-        run = base.study.submit_action(sid, str(uuid4()), preview['study_preview_id'])['study_id']
+        run = card(confirm_current(app, sid, 'study'), 'experiments.study')['study_id']
+        assert run == preview['study_preview_id']
         state = until(base.study, sid, run)
         assert state['status'] == 'succeeded', state
         saved = base.study.result(sid, run)
@@ -190,7 +217,7 @@ def test_mat73_grouped_cnn_study_resume_and_predict(csv_env, tmp_path, monkeypat
     assert {r['model_kind'] for r in rows if not r.get('error')} == {'cnn1d', 'plsda'}
     chosen = next(r for r in rows if r['model_kind'] == 'cnn1d' and r['preprocessing']
                   and r['preprocessing'][0]['op'] == 'band_aggregate')
-    chat.call('把卷积候选装入训练方案', 'study_adopt', candidate_id=chosen['id'])
+    chat.call('把卷积候选装入训练方案', 'study_adopt', study_id=run, candidate_id=chosen['id'])
     assert base._read(sid)['document']['model'] == chosen['model_params']
     identifier, model = chat.train()
     folder = base.service.folder(identifier)
@@ -207,7 +234,8 @@ def test_mat73_grouped_cnn_study_resume_and_predict(csv_env, tmp_path, monkeypat
     new_X, _ = spectra(69)
     write_mat(fresh, 'mat_v73', X=new_X, wavelengths_nm=WAVES[None, :])
     prepare_inference(base.inference, sid, identifier, fresh)
-    cancelled = chat.call('撤回未提交的预测方案', 'inference_cancel')
+    cancelled = journaled(app, sid, {'ui_action': dict(kind='inference_cancel',
+                          revision=base.inference.read(sid)['revision'])}, Model())
     assert card(cancelled, 'experiments.inference_draft_cancelled') == {}
     output = chat.predict(identifier, kind='npz', paths=[str(fresh)], spectra_key='X',
                           wavelengths_key='wavelengths_nm', input_stage='spectra', neighborhood=1,
@@ -233,14 +261,46 @@ def test_mat73_grouped_cnn_study_resume_and_predict(csv_env, tmp_path, monkeypat
                 assert status == 200 if owner == sid else status in (403, 404)
 
 
+def test_legacy_training_only_never_hashes_a_held_out_image(csv_env, tmp_path, monkeypatch):
+    app, _, _ = csv_env
+    sid, base, _ = imported(app, tmp_path, count=4)
+    workspace_training.split(base, sid, [4])
+    record = base._read(sid)
+    doc = record['document']
+    member = doc['test']['members'][0]
+    held = [Path(record['sources'][member[k + '_ref']]) for k in ('header', 'data', 'roi')]
+    # The original numbered workspace list stored the mask digest only.
+    keys = ('number', 'cube_id', 'name', 'counts', 'roi_ref', 'roi_sha256')
+    doc['workspace_selection'] = [{k: row[k] for k in keys} for row in doc['workspace_selection']]
+    for key in ('workspace_audit', 'mapping_version', 'mapping_receipt', 'isolation_goal', 'development_only'):
+        doc.pop(key, None)
+    with connect_database(base.database) as db:
+        db.execute('UPDATE experiment_dialogue SET document_json=? WHERE session_id=?', (json.dumps(doc), sid))
+    with no_test_reads(monkeypatch, *held):
+        with pytest.raises(DataError, match='留出图片') as profile:
+            base.data_profiles.run(sid, 'active_draft')
+        with pytest.raises(DataError, match='留出图片') as study:
+            base.study.prepare_structured(sid, str(uuid4()), dict(folds=2))
+        assert profile.value.code == study.value.code == 'INVALID_SPLIT'
+    assert base._read(sid) == record and not base.study.draft_summary(sid)
+    assert not base.view(sid)['can_study']
+    # Explicit full split review may check all file identities and persist the missing hashes.
+    workspace_training.split(base, sid, [4])
+    refreshed = base._read(sid)
+    assert all(r['source_hash'] for r in refreshed['document']['workspace_selection'])
+    with no_test_reads(monkeypatch, *held):
+        cfg = base._config(refreshed, training_only=True)
+        assert len(cfg.train.members) == 3 and not cfg.workspace_evidence['audit']['eligible']
+
+
 def test_envi_disjoint_footprints_width_aggregation_and_image_prediction(csv_env, tmp_path, monkeypatch):
     from spectral.io import envi
 
     app, _, _ = csv_env
-    sid, base, local = imported(app, tmp_path, count=4, prepare_training=False)
+    sid, base, _ = imported(app, tmp_path, count=4, prepare_training=False)
     chat = Conversation(app, sid)
     assert chat.profile('workspace_annotations')['source_kind'] == 'workspace_annotations'
-    local('接下来对数据进行预处理')
+    chat.call('用已导入的标注建立训练方案', 'workspace_training_prepare', expected_count=4)
     workspace_training.split(base, sid, [4])
     cfg = chat.update(train=dict(kind='roi_images', neighborhood=3), preprocessing=[
         dict(op='band_aggregate', mode='width_nm', width_nm=20.), dict(op='snv')])
@@ -254,7 +314,9 @@ def test_envi_disjoint_footprints_width_aggregation_and_image_prediction(csv_env
             assert used.isdisjoint(pixels)
             used.update(pixels)
         assert len(used) == 9 * len(samples.X) > 9
-    with no_test_reads(monkeypatch, Path(cfg.test.members[0].header_path)):
+    held = cfg.test.members[0]
+    with no_test_reads(monkeypatch, Path(held.header_path), Path(held.data_path), Path(held.roi_path),
+                       allow_identity=True):
         chat.compare(3)
     identifier, model = chat.train()
     cube = np.random.default_rng(35).uniform(.1, .8, (10, 12, 6)).astype(np.float32)
@@ -262,7 +324,8 @@ def test_envi_disjoint_footprints_width_aggregation_and_image_prediction(csv_env
     envi.save_image(str(path), cube, ext='.dat', metadata={
         'wavelength': cfg.wavelengths_nm, 'wavelength units': 'nm'})
     output = chat.predict(identifier, kind='envi', paths=[str(path)], wavelength_unit='nm',
-                          mapping_window_nm=5., nearest_tolerance_nm=5., quality=cfg.train.quality)
+                          mapping_window_nm=5., nearest_tolerance_nm=5., quality=cfg.train.quality.model_dump(),
+                          foreground=dict(mode='none'))
     reference = np.array([cube[i:i+3, j:j+3].mean(axis=(0, 1), dtype=np.float64)
                           for i in range(8) for j in range(10)])
     with np.load(output) as data:
@@ -270,6 +333,10 @@ def test_envi_disjoint_footprints_width_aggregation_and_image_prediction(csv_env
         assert valid[1:-1, 1:-1].all() and valid.sum() == 80
         np.testing.assert_array_equal(data['prediction_map'][valid], model.predict(reference, cfg.wavelengths_nm))
     chat.audit(tmp_path, reference)
+    # The training-only check still rejects a replaced holdout before any formal evaluation.
+    Path(held.header_path).write_bytes(b'changed')
+    with pytest.raises(DraftIssue, match='来源、标注版本或区域副本已变化'):
+        base._config(base._read(sid), training_only=True)
 
 
 @pytest.mark.skipif(not EGGS.is_file(), reason='External egg reference table is not installed')

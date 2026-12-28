@@ -101,7 +101,7 @@ class DatasetIntake:
         raw = re.fullmatch(r'([^"\r\n]*?)([A-Za-z]:[\\/][^"\r\n]+)', content.strip())
         if raw and ' ' in raw[2] and Path(raw[2]).exists():
             content = raw[1] + '"' + raw[2] + '"'
-        text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
+        text = PATHS.sub(' ', content).strip(' ，,。！!\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
         csv_request = plain_csv_request(text, paths)
@@ -112,6 +112,8 @@ class DatasetIntake:
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
         from .annotation_planner import enabled
         local = not enabled(getattr(machine, 'llm', None))
+        if not local and not command and ('？' in text or '?' in text):
+            return None
         current = dialogue._read(machine.session_id) if local and dialogue else None
         if local and (text == OPEN or workspace_training_requested(text, explicit_only=True)):
             return self.generate(machine, content, '统一训练', state)
@@ -127,13 +129,17 @@ class DatasetIntake:
                 if ((local and support.rename_request(content.strip(' 。！!')))
                         or support.CONFIRM.fullmatch(content.strip(' 。！!'))):
                     return self.generate(machine,content,'rename',state)
-                if text in {'只导原图','只导入原图','不使用这些标注','不用这些标注','跳过标注导入','按未标注直接导入'}:
+                if (state['stage'] in {'need_images','choose_mode','need_annotations','review'}
+                        and text in {'只导原图','只导入原图','不使用这些标注','不用这些标注','跳过标注导入','按未标注直接导入'}):
                     return self.generate(machine,content,'选择导入方式',state,choice='unlabeled')
                 if text in {'沿用','沿用已有标注','使用已配对标注','使用已有标注','重新接入标注'} and state.get('pairs'):
                     return self.generate(machine,content,'使用已配对标注',state)
                 if text in {'补充标注','补充标注路径','另选标注目录','标注在其他目录'} and state.get('images'):
                     return self.generate(machine,content,'调整标注路径',state)
-                if text in {'先不分','先不分类','稍后再分','以后再说','跳过标签','标签以后再说','放弃创建标签','取消创建标签','先不建标签'}:
+                label_form = state.get('label_form_open')
+                if ((local or label_form) and text == '以后再说'
+                        or (local or label_form or state['stage']=='imported') and text in {
+                            '先不分','先不分类','稍后再分','跳过标签','标签以后再说','放弃创建标签','取消创建标签','先不建标签'}):
                     return self.generate(machine,content,'skip_labels',state)
                 if text in {'查看导入异常','查看接入异常'}:
                     return self.generate(machine,content,'查看导入异常',state)
@@ -151,11 +157,12 @@ class DatasetIntake:
                     return self.generate(machine,content,'resume',state)
                 if text in {'只重试失败项','重试失败项'}:
                     return self.generate(machine,content,'retry_failed',state)
-        if state and not paths and state.get('preview_only') and text in {'确认导入','开始导入','导入'}:
+        if state and state['stage']=='choose_mode' and not paths and state.get('preview_only') and text in {'确认导入','开始导入','导入'}:
             state['preview_only']=False
             state['mode']=None
             return self.generate(machine,content,'collect',state)
-        if state and paths and state['stage']=='imported' and re.fullmatch(r'(?:补充)?标注(?:文件|目录|位置|路径)?(?:在|为)?[：:]?',text):
+        annotation_path = paths and re.fullmatch(r'(?:补充)?标注(?:文件|目录|位置|路径)?(?:在|为)?[：:]?',text)
+        if state and state['stage']=='imported' and annotation_path:
             state.update(stage='need_annotations',mode='labeled',annotations=[],pairs=[],issues=[])
             return self.generate(machine,content,'collect',state,paths=paths)
         label_command = LABEL_COMMAND.fullmatch(content.strip())
@@ -205,10 +212,26 @@ class DatasetIntake:
                                    or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}
         preview_only = bool(paths and re.search('先看看|先检查|只检查|仅检查|只预览|仅预览',text))
-        new_request = bool((local or paths or not state) and (IMPORT_REQUEST.search(text) or preview_only or
-                           re.match('^(?:再加一批|再导一批|追加数据|继续导入|再导入|再加两张|追加导入)', text)))
+        # With no attachment, only a complete import command may open the local picker.
+        request = IMPORT_REQUEST.match(text)
+        if local or paths:
+            new_request = bool(request or preview_only or
+                               re.match('^(?:再加一批|再导一批|追加数据|继续导入|再导入|追加导入)', text))
+        else:
+            new_request = bool(not active and request and text[request.end():].strip() in
+                               {'', '原图', '数据', '原始数据', '数据目录', 'ENVI'})
         discussion = bool(re.search(r'为什么|为何|如何|怎么|是否|能否|能不能|不要(?:再)?导入|先不导入', text))
-        start = bool((new_request or paths and re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I))
+        source = False
+        if paths and local:
+            source = re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I)
+        elif paths and not new_request:
+            # An attached directory can also be the subject of a question.
+            field = text.rstrip('：:').removesuffix('为').removesuffix('在').strip()
+            source = (field.upper() in {'原图','原图位置','原图目录','原图路径','ENVI','原数据','原始数据','数据目录'}
+                      or UNLABELED.fullmatch(text) or LABELED.fullmatch(text)
+                      or PATHS.match(content.strip()) and field.endswith('数据目录'))
+        path_input = paths and (local or not text or source or annotation_path)
+        start = bool((new_request or source)
                      and not explicit_experiment and not discussion)
         choice = ('unlabeled' if UNLABELED.search(text) else 'labeled' if LABELED.search(text) else None)
         if active and not new_request and (state['stage'] != 'choose_mode'
@@ -222,8 +245,9 @@ class DatasetIntake:
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
             return None  # Let the main loop inspect the CSV.
-        if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注'}):
-            action = '检查同目录标注' if '同目录' in text else 'collect'
+        same_dir = text in {'与原图同目录', '标注与原图同目录', '检查同目录标注'}
+        if active and not new_request and not explicit_experiment and not discussion and (path_input or choice or same_dir):
+            action = '检查同目录标注' if same_dir else 'collect'
             return self.generate(machine, content, action, state, paths=paths, choice=choice)
         if start or (paths and not explicit_experiment and (not text or preview_only)):
             # Supplying an annotation path to the active intake must not discard

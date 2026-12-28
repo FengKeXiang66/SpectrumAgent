@@ -339,6 +339,29 @@ def test_preview_with_pending_reviews_keeps_both_targets(application, tmp_path):
     assert base.confirmation(sid, 'experiment') == token and service.store.pending(sid)[1] == check
 
 
+@pytest.mark.parametrize('existing', [False, True])
+def test_numeric_parameters_survive_history_without_becoming_steps(chat, existing):
+    before = chat(PLAN, create(), say('先介绍早停。'))[0] if existing else None
+    text = '图片 #6、#12、#18；窗口 5、 7、 9。'
+    for example in (text, '窗口 5、 7、 9', '编号 1、 2、 3', '图片 #1、#2、#3', '步长 1.5、2.0'):
+        assert step_plan.numbered(example) is None
+    after, calls, _ = chat(text, say('已了解范围。'))
+    assert after == before
+    if not existing:
+        assert step_plan.TOOL not in {t['function']['name'] for t in calls[0][1]}
+    after, calls, _ = chat('刚才这组值有哪些？', say('仅核对，不执行。'))
+    assert after == before
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
+
+
+def test_numbered_discussion_without_a_plan_keeps_original_message(chat):
+    text = '1. 解释平滑。2. 说明求导。'
+    assert chat(text, say('可以分别讨论。'))[0] is None
+    record, calls, _ = chat('上面第二项是什么？', say('求导。'))
+    assert record is None
+    assert text in [m['content'] for m in calls[0][0] if m['role'] == 'user']
+
+
 def test_released_instruction_excludes_discussion_answers(chat):
     first, _, _ = chat(PLAN, create(), say('早停用于避免过拟合。'))
     question = '评价这个例子。' + EXAMPLE

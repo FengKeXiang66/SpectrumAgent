@@ -85,6 +85,12 @@ def numbered(content, *, offline=False):
     markers = list(MARKER.finditer(content or ''))
     if len(markers) < 2 and not offline:
         markers = list(LIST_ITEM.finditer(content or ''))
+        # A list is a possible plan only when its numbering and bodies could
+        # actually form steps. Numeric parameters and image IDs are ordinary text.
+        for index, marker in enumerate(markers, 1):
+            end = markers[index].start() if index < len(markers) else len(content)
+            if marker[1] != str(index) or not any(c.isalnum() for c in content[marker.end():end]):
+                return None
     if len(markers) < 2:
         return None
     return dict(preamble=content[:markers[0].start()],

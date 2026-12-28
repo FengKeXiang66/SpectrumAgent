@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from test_experiments import config_for, workspace
-from test_experiment_conversation import application, ChatResult, ScriptedModel, enable_kit, machine_for, tool, wait_task
+from test_experiment_conversation import application, ChatResult, ScriptedModel, enable_kit, machine_for, session_for, tool, wait_task
 from test_experiment_archive import archived_app, restart
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
@@ -225,7 +225,10 @@ def test_multiturn_inference_matches_original_predictions_without_fit(applicatio
     def cannot_fit(*args):raise AssertionError('Inference must not fit')
     monkeypatch.setattr(ExperimentModel,'fit',cannot_fit)
     monkeypatch.setattr(SpectralPipeline,'fit_transform',cannot_fit)
-    confirmed=list(machine_for(application,owner,ScriptedModel()).message(content='确认推理'))
+    _, revision, token = dialogue.base.confirmation(owner, 'inference')
+    review = dict(kind='inference_confirm', revision=revision, review_token=token)
+    session = session_for(application, owner, ScriptedModel())
+    confirmed = list(session.message(ui_action=review))
     assert confirmed[-1][1]['task_result']=='working',confirmed
     run=dialogue.read(owner)['run_id']
     state=wait(dialogue.service,model,run)
@@ -236,10 +239,11 @@ def test_multiturn_inference_matches_original_predictions_without_fit(applicatio
     with np.load(dialogue.service.artifact(model,run,'0.npz')) as data:
         np.testing.assert_array_equal(data['prediction'],expected)
         np.testing.assert_allclose(data['responses'],application.state.experiments.archive.load_model(model).decision_function(X,waves),rtol=0,atol=0)
-    repeated=list(machine_for(application,owner,ScriptedModel()).message(content='确认推理'))
-    assert repeated[-1][0]=='clarify' and '当前推理方案没有等待确认或已变更' in repeated[-1][1]['question']
+    repeated = list(session.message(ui_action=review))
+    assert repeated[-1][0] == 'done' and repeated[-1][1]['task_result'] == 'succeeded', repeated
+    receipt, = [p['result_summary'] for kind, p in repeated if kind == 'step']
+    assert receipt['recovered'] is True and receipt['inference_run_id'] == run and receipt['model_id'] == model
     assert dialogue.base.confirmation(owner, 'inference') is None
-    assert all(kind!='step' for kind,_ in repeated)
     assert dialogue.read(owner)['run_id']==run and len(list((application.state.experiments.folder(model)/'inferences').iterdir()))==1
     assert (application.state.experiments.folder(model)/'model.joblib').read_bytes()==original
     prefix=f'/api/v1/agent/sessions/{owner}/experiment-history/{model}/inferences'

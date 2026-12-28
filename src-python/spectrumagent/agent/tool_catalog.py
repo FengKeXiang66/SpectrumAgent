@@ -219,7 +219,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False):
+    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False, fixed_images=False):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -249,21 +249,27 @@ class ToolOffer:
             fn = tool['function']
             schema = compact_schema(fn['parameters'])
             if name.startswith('experiments.'):
-                if name == 'experiments.study_adopt':
-                    schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
                     if 'preprocess.adoption' in self.names:
                         fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
                     props = schema['properties']
                     if empty_training and 'draft' not in self.groups:
-                        # No existing draft, archive, workspace or attached source to edit.
-                        # Full editing parameters appear with a source or the draft kit.
-                        props = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage')}
-                        props.update(preprocessing=dict(type='array', items=dict(enum=['snv'])),
-                                     model=dict(type='object', properties={'kind': dict(enum=['lda'])},
-                                                required=['kind'], additionalProperties=False))
+                        # Saved annotations have their own creation tool until bound to a draft.
+                        props = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage',
+                                                       'preprocessing', 'model')}
                         schema['properties'] = props
-                        fn = dict(fn, description='项目表先用 csv_training_prepare。建稿或展开 draft 后提供完整编辑字段。')
+                        hint = '已标注图片先用 workspace_training_prepare。' if 'experiments.workspace_training_prepare' in self.names else ''
+                        fn = dict(fn, description=hint+'项目表先用 csv_training_prepare。建稿或展开 draft 后提供完整编辑字段。')
+                    elif fixed_images:
+                        # apply_draft_patch fixes membership and shares extraction across both sides.
+                        for side in ('train', 'test'):
+                            variants = props[side]['anyOf'][0]['oneOf']
+                            roi = next(v for v in variants if v['properties']['kind']['const']=='roi_images')
+                            roi['properties'].pop('members', None)
+                            if side == 'test':
+                                for key in ('max_per_class', 'sampling_seed'):
+                                    roi['properties'].pop(key, None)
+                            props[side] = roi
                     if table_task:
                         # The table owns its target and partitions. Operator schemas
                         # remain identical for empty and populated pipelines.

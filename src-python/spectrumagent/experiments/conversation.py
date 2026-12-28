@@ -1036,7 +1036,7 @@ class ExperimentDialogue:
             raise DraftIssue(error.payload.detail) from None
         if document.get('workspace_selection'):
             from . import workspace_evidence
-            document = workspace_evidence.legacy_sources(document, record['sources'])
+            document = workspace_evidence.legacy_sources(document, record['sources'], training_only=training_only)
             try:
                 workspace_evidence.check_stamps(record)
                 with connect_database(self.database) as db:
@@ -1591,6 +1591,9 @@ class ExperimentDialogue:
         try:
             train_config = self._config(record, training_only=True)
             can_study = editable or (awaiting_edit and training_editable(record))
+        except DataError as error:
+            if error.code != 'INVALID_SPLIT':
+                raise
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])

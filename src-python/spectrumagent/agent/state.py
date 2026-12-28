@@ -634,7 +634,7 @@ class StateMachine:
             # Only a bound trial control or offline fallback can preselect a tool.
             local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
             image = foreground or local_trial and image_read(original, self.tools)
-            transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
+            transfer = local_trial and not image and requested(original, self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
             eligibility = local_trial and not sam and not transfer and relevant(original, self)
             query = task_read
@@ -983,6 +983,8 @@ class StateMachine:
         if journal is not None:
             return self._pairing_history(journal)
         prior = self.store.rounds(self.session_id, exclude_round_id=exclude_round_id, limit=limit, include_incomplete=True)
+        from .step_plan import current_request, numbered
+        request = current_request(self.session_id)
         messages = []
         seen_turns = set()
         for prior_round in prior:
@@ -990,9 +992,8 @@ class StateMachine:
             if turn_id == exclude_turn_id:
                 continue
             if turn_id not in seen_turns:
-                from .step_plan import numbered
                 source = prior_round["user_message"]
-                messages.append({"role": "user", "content": '此前提供过编号段落。' if numbered(source)
+                messages.append({"role": "user", "content": '此前提供过编号段落。' if request and request.record and numbered(source)
                                  else reference_message(source)})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))

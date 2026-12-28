@@ -22,6 +22,33 @@ def test_intake_discussion(application, owner, tmp_path, text):
     assert not any(k == 'step' for k, _ in events)
 
 
+def test_unbound_import_discussion_does_not_open_an_intake(application, owner):
+    intake = application.state.agent_tools.data_intake
+    for text in ('导入失败的原因是什么', '导入的图片有多少', '继续导入？'):
+        model = ScriptedModel(end())
+        events = run(application, owner, text, model)
+        assert model.requests and not intake.read(owner), events
+
+
+def test_intake_question_or_unrelated_path_cannot_accept_a_choice(application, owner, tmp_path):
+    images, _ = source(tmp_path)
+    intake = application.state.agent_tools.data_intake
+    run(application, owner, '导入原图', ScriptedModel())
+    run(application, owner, f'"{images}"', ScriptedModel())
+    before = intake.read(owner)
+    assert before['stage'] == 'choose_mode'
+    for text in ('已有标注？', '未标注?', '确认导入？', '以后再说', '与原图同目录？',
+                 f'查看光谱分布 "{images}"', f'查看已有标注的数据分布 "{images}"'):
+        model = ScriptedModel(end())
+        events = run(application, owner, text, model)
+        assert model.requests and before == intake.read(owner), events
+    run(application, owner, '未标注', ScriptedModel())
+    assert intake.read(owner)['stage'] == 'imported'
+    model = ScriptedModel(end())
+    run(application, owner, '以后再说', model)
+    assert model.requests
+
+
 def test_rename_is_a_bound_preview(application, owner, tmp_path):
     from test_data_intake import seed_roi_labels
     from test_model_planning import tool, steps, enable_kit

@@ -81,11 +81,12 @@ def confirmation(text):
 
 def reserved_commands(answer):
     """Check the model's output for local controls, never parse user intent or extract arguments."""
-    visible = ''.join(c for c in (answer or '') if c.isalnum())
-    names = {name for command, name in COMMANDS.items() if command in visible}
+    from .task_evidence import invited_commands
+    names = {COMMANDS[command] for command in invited_commands(answer, COMMANDS)}
     # Some providers abbreviate the reply instruction. This output-only check
     # does not make a bare "确认" a valid user authorization.
-    if not names and '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible):
+    visible = ''.join(c for c in (answer or '') if c.isalnum())
+    if not names and '训练草稿' in visible and visible.endswith(('回复确认', '回复同意')):
         names.add(UPDATE)
     return names
 

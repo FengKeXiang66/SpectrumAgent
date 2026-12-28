@@ -5,24 +5,40 @@ import re
 from backend.database import connect_database
 
 
-def unsupported_reply(answer):
+def invited_commands(answer, commands):
+    """A mention in an explanation is not a request to send a local control."""
+    lines = [''.join(c for c in line if c.isalnum()) for line in (answer or '').splitlines()]
+    return {command for command in commands
+            if any(line == command or '回复' + command in line for line in lines)}
+
+
+def _clauses(text):
+    for part in text.translate(str.maketrans('，,。！!', '\n' * 5)).splitlines():
+        if part.strip():
+            yield ''.join(part.split())
+
+
+def unsupported_reply(answer, *, verified=()):
     """Output-only guard for unbacked receipts. Never choose or authorize a tool."""
     from .annotation_dialogue import CONFIRM
     from .automatic_dialogue import COMMANDS
 
     visible = ''.join(c for c in (answer or '') if c.isalnum())
-    if any(key in visible for key in (*CONFIRM, *COMMANDS) if key.startswith('确认')):
+    if invited_commands(answer, (key for key in (*CONFIRM, *COMMANDS) if key.startswith('确认'))):
         return True
     # A promise to act on a bare confirmation is not a server review.
     # Clarifying an ambiguous object or asking for a missing value is fine.
-    if '请确认后我' in visible or '是否按此执行' in visible:
+    if visible.endswith('是否按此执行') or visible.startswith('请确认后我'):
         return True
     # The provider can also invent a completed mutation without a call.
     # Keep status questions, proposed actions and prior results out of this check.
-    return bool(re.search(
-        r'(?:^|[。！!，,\n])(?:我|本轮|系统)?(?:已(?:经)?(?:为你|帮你)?)'
+    # Match complete clauses, not prefixes. A read can substantiate a status
+    # count but cannot vouch for another number or a subsequent mutation.
+    facts = {part for receipt in verified for part in _clauses(receipt)}
+    return any(part not in facts and re.fullmatch(
+        r'(?:我|本轮|系统)?(?:已(?:经)?(?:为你|帮你)?)'
         r'(?:成功)?(?:修改|更新|写入|保存|创建|添加|启动|提交|删除|撤销|应用|完成了?|确认)'
-        r'(?!过|的|了的)(?=[^？?。！!\n]*(?:[。！!\n]|$))', (answer or '').strip()))
+        r'(?!过|的|了的)[^？?]*', part) for part in _clauses(answer or ''))
 
 
 def artifacts(database, session_id, turn_id, state, *, last_status, batch_status):

@@ -1679,7 +1679,7 @@ def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app
         assert not (dialogue._read(sid) or {}).get('document') and not dialogue.tasks.latest(sid)
 
 
-def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
+def sam_choice_receipt(single_app):
     from time import monotonic
     from spectrumagent.agent import annotation_dialogue, sam_transfer
     from spectrumagent.agent.session_history import SessionHistory
@@ -1695,7 +1695,26 @@ def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
     state.sam_choice = dict(request=request, ids=[], source=dict(group='old', expires=monotonic()+600))
     tools = machine_for(single_app, sid, Model()).tools
     assert sam_transfer.requested('A', tools)
-    answer = send(single_app, sid, '比较两种数据来源', Model(say('请选择 A 或 B。')))
+    return sid, state, request, tools
+
+
+def test_explicit_sam_choice_still_checks_for_expired_trial(single_app):
+    from spectrumagent.agent.sam_snapshot import EXPIRED
+    sid, state, request, _ = sam_choice_receipt(single_app)
+    model = Model(tool('automatic.plan', dict(operation='verify', sam_trial_letter='A')))
+    events = send(single_app, sid, 'A', model)
+    assert EXPIRED in str(events), events
+    assert state.sam_choice['request'] == request and state.peek() is None
+
+
+def test_old_sam_choice_is_not_the_focus_of_a_new_question(single_app):
+    from spectrumagent.agent import sam_transfer
+    sid, state, request, tools = sam_choice_receipt(single_app)
+    model = Model(tool('workspace.current', {}), say('请选择 A 或 B。'))
+    answer = send(single_app, sid, '为什么会有两种数据来源？', model)
+    assert {'workspace.current', 'automatic.plan'} <= names(model.requests[0][1])
+    assert card(answer, 'workspace.current') is not None and not card(answer, 'automatic.plan')
+    assert state.sam_choice['request'] == request
     assert answer[-1][0] == 'done'
     assert not sam_transfer.requested('A', tools)
     for letter in ('A', 'B'):
