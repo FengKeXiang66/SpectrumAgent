@@ -46,7 +46,9 @@ def _inputs(request, context):
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')
     if 'experiments.data_profile' in names:
-        add('inputs.profile', '明确要求分布、质量或类间类内差异才用 experiments.data_profile。默认当前草稿训练侧，needs_source 再问项目表。复用已有体检汇总，探索统计不代表准确率。')
+        add('inputs.profile', '可按科研目标自主调用 experiments.data_profile，优先复用同版本、预处理和抽样条件的摘要。'
+            '限当前方案训练侧，工作台也仅用训练侧已保存标注。S1 是实验输入，I1 仅供预测，均不授予整表读取。'
+            'needs_source 时说明缺少可核验的训练范围。探索统计不代表准确率。')
 
 
 def _workspace(request, context, facts):
@@ -64,7 +66,11 @@ def _workspace(request, context, facts):
 
 def _draft(request, facts):
     names, add = request.names, request.add
-    add('draft', '以 experiment_draft 为准，已知修订与参数无需再查。修改后旧审阅和寻优确认失效。')
+    add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
+        '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。')
+    if (facts.training_document or {}).get('comparison') and 'experiments.draft_update' in names:
+        add('draft.grid', '当前为并列候选。单独用 draft_update 的 comparison 修改候选维度，'
+            'preprocessing 和 models 各自传该维度保留的完整列表。省略另一维度即沿用，不改来源或划分。')
     if 'experiments.draft_update' in names:
         add('draft.edit', DRAFT_EDIT)
         add('draft.models', DRAFT_MODELS)

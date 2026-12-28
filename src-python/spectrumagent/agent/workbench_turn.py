@@ -42,20 +42,37 @@ def initial_action(tools, state, content, workspace) -> Answer | str | None:
     return None
 
 
-def scope_answer(call, result, error) -> Answer | None:
+def scope_feedback(call, result, error):
+    """Unresolved filters grant no image, selection or write authority."""
     if not scope_query(call['name'], call['arguments']):
         return None
-    if error:
-        return Answer((result.get('detail') or '无法核对图片范围，请重新查询') + '。已停止，未改用其他范围。')
-    if result.get('clarification'):
-        options = [f"{result[f'directory_{n}']}（{result[f'directory_{n}_count']} 张，{result[f'directory_{n}_ref']}）"
-                   for n in range(1,result['page_count']+1)]
-        if result['has_more']:
-            options.append('下一页同名目录')
-        return Answer(result['clarification']+'。\n'+'\n'.join(options), clarify=True)
-    if result.get('empty'):
-        return Answer(result['scope']+'匹配 0 张图片，未执行其他操作。')
-    return None
+    if not (error or result.get('empty') or result.get('clarification')):
+        return None
+    if error and not result.get('retryable'):
+        return Answer(result.get('detail') or '当前范围不可用，请核对来源。', clarify=True)
+    return dict(outcome='invalid_arguments' if error else 'needs_input',
+                next_action='clarify_scope', field='scope', committed=False,
+                expected='保持原范围及筛选，仅可核对分页。没有匹配或同名时请用户选定，不能代选。')
+
+
+def same_scope(original, calls):
+    if len(calls) != 1 or calls[0].name != 'annotations.status_batch':
+        return False
+    try:
+        args = json.loads(calls[0].arguments_json)
+    except ValueError:
+        return False
+    def filters(data):
+        return {k: v for k, v in data.items() if k not in ('page', 'page_size') and v is not None}
+    return (isinstance(args, dict) and not args.get('select') and not args.get('all_same_name')
+            and filters(args) == filters(original))
+
+
+def batch_feedback(selected, reads):
+    return json.dumps(dict(error='INVALID_BATCH', field='tool_calls', retryable=True, committed=False,
+                           expected='独立提议一项，标注规划仅预览。不要重复已完成项。',
+                           completed=sorted({key[0] for key in reads.answers}),
+                           not_executed=sorted(selected)), ensure_ascii=False)
 
 
 def context_kits(state):

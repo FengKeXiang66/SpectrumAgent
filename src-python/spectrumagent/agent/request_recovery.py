@@ -45,7 +45,7 @@ def interrupted_facts(db, sid, request, status):
         elif adopted is not None or revision is not None:
             facts['verified_draft'] = dict(source=source or 'training', revision=adopted or revision)
         elif phase in ('acting','dispatch','sampling'):
-            facts['write_status'] = 'unknown'
+            facts.update(write_status='unknown', next_action='check_request', retryable=False)
     return facts
 
 

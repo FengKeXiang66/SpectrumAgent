@@ -437,7 +437,9 @@ def instructions(request, turn, state, session):
             add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。自动筛选单波段阈值用 method=screen，polarity 可为 auto、bright、dark。剪边为 radius。缺少唯一图片类别时先核对映射。')
             add('automatic.adjust', automatic.PLAN_PROMPT)
     if 'automatic.task' in names:
-        add('automatic.task', 'automatic.task 仅预览重试或继续未尝试图片，不用于查询、执行或停止。')
+        add('automatic.task', 'automatic.task 仅预览原参数重试或继续未尝试图片，不用于查询、执行或停止。'
+            'AUTO_COMPLEX 表示轮廓过碎或连通域超限。要调整参数时用 automatic.plan 的 start、scope=failed '
+            '及明确方法，仅预览原任务失败图片。改变 polarity 会改变目标含义，须用户核对并另行确认启动。')
         if facts.get('task') or view == 'automatic.task' or state.get('automatic_task'):
             add('automatic.retry', automatic.TASK_PROMPT)
     if 'mapping.plan' in names:

@@ -12325,7 +12325,8 @@
                   "page",
                   "matches",
                   "task",
-                  "trial"
+                  "trial",
+                  "failed"
                 ],
                 "title": "Scope",
                 "type": "string"

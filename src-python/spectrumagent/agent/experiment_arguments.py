@@ -31,7 +31,7 @@ def validate_result_topic(topic, experiment_id):
         raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT)
 
 
-def bind_revision(context, call):
+def bind_revision(context, call, *, inherit_grid=True):
     """Supply an omitted lock from the same snapshot used to build this offer."""
     raw = call.arguments_json
     if call.name == 'experiments.draft_update' and context.initial_training:
@@ -44,9 +44,19 @@ def bind_revision(context, call):
         args = json.loads(raw)
     except ValueError:
         return raw  # Report malformed input through the strict registry adapter.
-    if not isinstance(args, dict) or 'expected_revision' in args:
+    if not isinstance(args, dict):
         return raw
-    return dict(args, expected_revision=record.get('revision', 0))
+    revision = record.get('revision', 0)
+    args.setdefault('expected_revision', revision)
+    # An explicit edit to one comparison dimension is a patch against the
+    # same pinned record. Never borrow candidates across steps or resets.
+    grid = (record.get('document') or {}).get('comparison')
+    changed = args.get('comparison')
+    if (call.name == 'experiments.draft_update' and inherit_grid and grid and record.get('active')
+            and not args.get('reset') and args['expected_revision'] == revision
+            and isinstance(changed, dict) and changed.keys() & {'preprocessing', 'models'}):
+        args['comparison'] = {**grid, **changed}
+    return args
 
 
 def validate_arguments(context, name, arguments, raw):

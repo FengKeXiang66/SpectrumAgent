@@ -399,6 +399,18 @@ class AgentStore:
 
     @staticmethod
     def add_step_in(db, round_, tool, arguments, status, summary, latency, tool_call_id):
+        from .experiment_authorization import TRAINING_WRITES
+        if status == 'rejected' and tool in TRAINING_WRITES:
+            summary = dict(summary, operation='write', committed=False, draft_changed=False)
+        if summary.get('operation') in ('read', 'write', 'preflight') and summary.get('object_ref'):
+            # A subsequent lookup or no-op cannot undo a verified commit.
+            changed = summary.get('committed') is True or db.execute("""
+                SELECT 1 FROM agent_step s JOIN agent_round r ON r.id=s.round_id
+                WHERE s.session_id=? AND COALESCE(r.turn_id,r.id)=? AND s.status='ok'
+                AND json_extract(s.result_summary,'$.object_ref')=?
+                AND json_extract(s.result_summary,'$.committed')=1 LIMIT 1""",
+                (round_['session_id'], round_.get('turn_id') or round_['id'], summary['object_ref'])).fetchone() is not None
+            summary = dict(summary, turn_draft_changed=changed)
         require_safe_record([tool, arguments, summary, tool_call_id])
         seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_step WHERE session_id=?", (round_["session_id"],)).fetchone()[0]
         identifier = str(uuid4())
@@ -941,7 +953,7 @@ class StateMachine:
             message["reasoning_content"] = redact_reasoning(reasoning_content)
         return message
 
-    def _round_messages(self, round_, *, reasoning_content=None):
+    def _round_messages(self, round_, *, reasoning_content=None, historical=False):
         calls, plan_summary = self.store.effective_calls(round_["id"])
         remaining = [step for step in self.store.steps(self.session_id, round_["id"])
                      if not private_history(step['tool'], json.loads(step['result_summary']))]
@@ -970,8 +982,14 @@ class StateMachine:
                 content = model_tool_content(call["name"], step["result_summary"])
                 if reviews and step['status'] == 'ok':
                     result = json.loads(content)
-                    if ('draft_changed' in result or call['name'] == 'experiments.inspect') and result.get('revision') in reviews:
-                        content = _json(dict(result, can_run=reviews[result['revision']], submitted=False))
+                    if (result.get('operation') != 'read' and ('draft_changed' in result or call['name'] == 'experiments.inspect')) and result.get('revision') in reviews:
+                        result.update(can_run=reviews[result['revision']], submitted=False)
+                        if result.get('operation') == 'preflight':
+                            result['preflight'] = 'rechecked'
+                        content = _json(result)
+                if historical:
+                    from .conversation import _historical_result
+                    content = _json(_historical_result(call['name'], json.loads(content)))
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
         rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
         if rejected:
@@ -996,7 +1014,7 @@ class StateMachine:
             if turn_id not in seen_turns:
                 messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
                 seen_turns.add(turn_id)
-            messages.extend(self._round_messages(prior_round))
+            messages.extend(self._round_messages(prior_round, historical=True))
             if prior_round.get("assistant_content") and not any(
                     step['tool'] in LOCAL_CARD_TEXT or 'task_window' in step['result_summary']
                     for step in self.store.steps(self.session_id, prior_round['id'])):
@@ -1074,6 +1092,7 @@ class StateMachine:
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
         started = perf_counter_ns()
+        returned = False
         try:
             if hasattr(self.tools, 'begin_call'):
                 self.tools.begin_call(round_, call)
@@ -1081,16 +1100,34 @@ class StateMachine:
             token = draft_binding.set(binding)
             try:
                 summary = self.tools.invoke(call["name"], call["arguments"])
-                if draft_context and 'revision' in summary and not summary.get('spatial_id'):
+                returned = True
+                if draft_context and not summary.get('spatial_id'):
                     from .experiment_receipts import saved_configuration
-                    record = draft_context.dialogue._read(draft_context.edit.owner)
-                    if record and record['revision'] == summary['revision']:
-                        summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
-                        if summary.get('can_review'):
-                            summary.pop('question', None)
-                        previous = {} if draft_context.edit.branch else draft_context.initial_training['record'].get('document') or {}
-                        summary.update(saved_configuration(record, previous))
-                        summary.setdefault('draft_changed', True)
+                    edit = draft_context.edit
+                    record = draft_context.dialogue._read(edit.owner)
+                    before = 0 if edit.branch else edit.revision
+                    if not record or record['revision'] != summary.get('revision') or record['revision'] < before:
+                        raise DataError('TOOL_RESULT_INVALID', '提交结果待核对')
+                    summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
+                    if summary.get('can_review'):
+                        summary.pop('question', None)
+                    previous = {} if edit.branch else draft_context.initial_training['record'].get('document') or {}
+                    summary.update(saved_configuration(record, previous))
+                    changed = record['revision'] > before
+                    summary.update(operation='write', previous_revision=before, committed=changed, draft_changed=changed,
+                                   object_ref='training' if edit.owner == self.session_id else 'new_training')
+                elif ((call['name'] == 'experiments.draft_get' and not call['arguments'].get('query'))
+                      or (call['name'] in ('experiments.inspect', 'experiments.request_run')
+                          and summary.get('flow') == 'training')):
+                    read = call['name'] == 'experiments.draft_get'
+                    summary.update(operation='read' if read else 'preflight', committed=False,
+                                   object_ref='new_training' if getattr(self.tools, 'training_target', None) else 'training')
+                    if read:
+                        summary.update(draft_changed=False)
+                        if summary.get('ready'):
+                            summary['preflight'] = 'existing'
+                    else:
+                        summary['preflight'] = 'requested'
             finally:
                 draft_binding.reset(token)
             from .tool_context import annotation_request
@@ -1116,6 +1153,13 @@ class StateMachine:
                     summary.update(latest_revision=current['record'].get('revision', 0), draft_changed=False)
             if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
+            if draft_context:
+                summary.update(operation='write', object_ref='new_training' if draft_context.edit.branch
+                               or draft_context.edit.owner != self.session_id else 'training')
+                if returned or summary.get('handler_completed') or error.code in ('TOOL_FAILED', 'WRITE_RESULT_UNKNOWN'):
+                    summary.update(write_status='unknown', next_action='check_request', retryable=False)
+                else:
+                    summary.update(committed=False, draft_changed=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000
         if status == 'ok' and call['name'] == 'experiments.workspace_split_preview' and summary.get('discarded'):
             # Closing the candidate IS the business mutation. Compare and append under one lock.

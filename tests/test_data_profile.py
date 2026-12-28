@@ -213,7 +213,11 @@ def test_draft_comparison_metrics_artifacts_and_private_receipt(csv_env,tmp_path
         steps = [row[0] for row in db.execute('SELECT result_summary FROM agent_step WHERE session_id=?',(owner,))]
     messages = model.requests[-1][0]
     facts = json.loads(next(json.loads(m['content'])['facts_json'] for m in messages if m['role']=='tool'))
-    assert facts['preprocessing_comparison']['metrics']==comp['metrics']
+    for metric, values in comp['metrics'].items():
+        projected = facts['preprocessing_comparison']['metrics'][metric]
+        assert 'pairs' not in projected
+        for key in ('mean_separability_before', 'mean_separability_after', 'delta_mean_separability'):
+            assert projected.get(key) == values[key]
     assert 'processed' not in facts['preprocessing_comparison']
     assert any('delta_mean_separability' in step for step in steps)
     for outbound in (json.dumps(messages),json.dumps(steps)):
@@ -311,8 +315,7 @@ def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv
     sid = caller.session_id
     dialogue = app.state.agent_tools.experiment_dialogue
     table, _ = publish_profile(csv_env, tmp_path, *spectra())
-    events = send(app, sid, ScriptedModel(tool(TOOL, {'source_kind': 'project_csv', 'table_id': table}),
-                  ChatResult(content='已完成。', finish_reason='stop')), content='查看差异波段')
+    events = send(app, sid, ui_action=dict(kind='data_profile_run', source_kind='project_csv', table_id=table))
     summary = receipt(events)
     assert set(summary) == {'profile_id', 'source_kind', 'total_count', 'valid_count'}
     report = data_service(app).summary(sid, summary['profile_id'])
@@ -328,7 +331,7 @@ def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv
                 'source': 'diff_bands', 'source_id': summary['profile_id'], 'top_n': 2}))
 
     missing = reuse(sid)
-    assert '还没有活跃训练方案' in missing[-1].get('question', ''), missing
+    assert any('还没有活跃训练方案' in str(item) for item in missing)
     other = app.state.agent_sessions.create(project_id=caller.project_id)['id']
     for owner in (sid, other):
         send(app, owner, ui_action={'kind': 'csv_start_training', 'table_id': table})
@@ -369,7 +372,7 @@ def test_scoped_http_summary_plot_and_local_action(csv_env,tmp_path):
         assert client.get(url+'/plots/%2E%2E%2Fsummary.json').status_code==404
 
 
-def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tables(csv_env,tmp_path):
+def test_conversation_requires_training_range_even_with_one_table(csv_env,tmp_path):
     app,worker,caller = csv_env
     X,y = spectra()
     X[0,0] = .1234567894321
@@ -382,18 +385,14 @@ def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tab
 
     def answer(messages):
         tool_data = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
-        facts = json.loads(tool_data['facts_json'])
-        assert facts['distances']['sam_deg']['closest']['first']=='A'
-        assert 'between' not in facts['distances']['sam_deg']
-        assert facts['distances']['sam_deg']['closest']['distance'] > 0
-        assert len(facts['distances']['euclidean']['within']) == 3
-        assert tool_data['valid_count']==12 and facts['top_bands'][0]['position']==1020.
-        return as_text('按光谱角看，A 与 B 目前最接近。')
+        assert tool_data['status'] == 'needs_source' and '训练' in tool_data['reason']
+        assert table not in str(tool_data)
+        return as_text('请先指定训练划分。')
 
     model = ScriptedModel(enable_kit('experiment'), tool(TOOL,{}), answer)
     events = send(app,caller.session_id,model,content='帮我做数据体检，哪些类别最接近？')
-    assert receipt(events)['valid_count']==12 and events[-1][0]=='done'
-    assert events[-1][1]['content']=='按光谱角看，A 与 B 目前最接近。'
+    assert events[-1][0]=='done' and '训练划分' in events[-1][1]['content']
+    assert not any(k == 'step' and v['tool'] == CARD for k, v in events)
     with connect_database(worker.database) as db:
         steps = [row[0] for row in db.execute('SELECT result_summary FROM agent_step WHERE session_id=?',(caller.session_id,))]
     for outbound in (json.dumps(model.requests,ensure_ascii=False),json.dumps(steps,ensure_ascii=False)):
@@ -405,15 +404,15 @@ def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tab
     def choose(messages):
         tool_data = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
         assert tool_data['status']=='needs_source'
-        assert {row['table_id'] for row in json.loads(tool_data['candidate_tables_json'])}=={table,second}
-        return as_text('项目有两张表。请指定要体检的 CSV。')
+        assert table not in str(tool_data) and second not in str(tool_data)
+        return as_text('请指定已绑定的训练划分。')
 
     model = ScriptedModel(enable_kit('experiment'),tool(TOOL,{}),choose)
     events = send(app,caller.session_id,model,content='看看项目里数据质量如何')
     assert '请指定' in events[-1][1]['content']
     assert all(event!='step' or data['tool']!=CARD for event,data in events)
     with connect_database(worker.database) as db:
-        assert db.execute('SELECT COUNT(*) FROM data_profile_run').fetchone()[0]==1
+        assert db.execute('SELECT COUNT(*) FROM data_profile_run').fetchone()[0]==0
 
 
 def test_workspace_and_draft_annotation_previews_and_standalone_html_export(csv_env, tmp_path):
@@ -647,7 +646,8 @@ def test_large_catalog_replans_as_one_profile(csv_env, tmp_path):
     app, _, _ = csv_env
     owner, _, _ = imported(app, tmp_path, count=18, prepare_training=False)
     many = tool('datasets.describe', {'dataset_id': 'D1'})
-    for i in range(2, 11):
+    from spectrumagent.agent.open_access import MAX_TOOL_CALLS
+    for i in range(2, MAX_TOOL_CALLS+2):
         many.tool_calls.extend(tool('datasets.describe', {'dataset_id': f'D{i}'}).tool_calls)
     model = ScriptedModel(tool('datasets.list', {}), many,
                           tool(TOOL, {'source_kind': 'workspace_annotations'}),
@@ -655,7 +655,7 @@ def test_large_catalog_replans_as_one_profile(csv_env, tmp_path):
     events = send(app, owner, model, content='查看数据差异')
     assert receipt(events, 'datasets.list')['count'] == 18
     assert not any(e == 'step' and d['tool'] == 'datasets.describe' for e, d in events)
-    assert receipt(events)['source_kind'] == 'workspace_annotations'
+    assert receipt(events, TOOL)['status'] == 'needs_source'
     assert TOOL in {t['function']['name'] for t in model.requests[2][1]}
     assert events[-1][0] == 'done'
 
@@ -678,7 +678,7 @@ def test_catalog_interrupted_after_workspace_summary(csv_env):
 
 def test_dialogue_parameter_error_can_continue_with_actual_profile(csv_env, tmp_path):
     app, _, _ = csv_env
-    owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
+    owner, _, _ = imported(app, tmp_path, count=2)
     app.state.agent_sessions.activate(owner)
     mixed = tool('experiments.draft_get', {'query': {'topic': 'extraction'}})
     mixed.tool_calls.extend(tool('experiments.draft_get', {'query': {'topic': 'invalid'}}).tool_calls)
@@ -691,13 +691,13 @@ def test_dialogue_parameter_error_can_continue_with_actual_profile(csv_env, tmp_
 
 def test_profile_after_workspace_summary(csv_env, tmp_path):
     app, _, _ = csv_env
-    owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
+    owner, _, _ = imported(app, tmp_path, count=2)
     app.state.agent_sessions.activate(owner)
     model = ScriptedModel(tool('experiments.session_summary', {}), tool('workspace.current', {}),
                           tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}),
                           ChatResult(content='已核对分布差异。', finish_reason='stop'))
     events = send(app, owner, model, content='核实已保存标注并分析类间差异')
-    assert receipt(events)['source_kind'] == 'workspace_annotations'
+    assert receipt(events)['source_kind'] == 'active_draft'
     assert events[-1][0] == 'done', events[-1]
     assert len(model.requests) == 4 and events[-1][1]['task_result'] == 'observed'
     assert events[-1][1]['content'] == '已核对分布差异。'
@@ -708,7 +708,8 @@ def test_profile_after_workspace_summary(csv_env, tmp_path):
 def test_repeated_oversize_descriptions_stop_without_execution(csv_env):
     app, _, caller = csv_env
     many = tool('datasets.describe', {'dataset_id': 'D1'})
-    for i in range(2, 11):
+    from spectrumagent.agent.open_access import MAX_TOOL_CALLS
+    for i in range(2, MAX_TOOL_CALLS+2):
         many.tool_calls.extend(tool('datasets.describe', {'dataset_id': f'D{i}'}).tool_calls)
     model = ScriptedModel(many, many)
     events = send(app, caller.session_id, model, content='核对各图尺寸')
@@ -742,10 +743,8 @@ def test_conversation_profile_cap_per_class(csv_env, tmp_path):
             args = {}
         if cap:
             args['cap_per_class'] = cap
-        model = ScriptedModel(tool(TOOL, args), ChatResult(content='体检完成', finish_reason='stop'))
-        events = send(app, owner, model, content='每类改成10万条' if cap == 100000 else '查看类别差异')
-        assert TOOL in {t['function']['name'] for t in model.requests[0][1]}
-        result = data_service(app).summary(owner, receipt(events)['profile_id'])
+        # Reuse of the last full-table source is confined to local actions.
+        result = data_service(app).summary(owner, data_service(app).run(owner, **args)['profile_id'])
         assert result['source_table_id'] == table
         assert result['cap_per_class'] == (cap or 20000)
         assert result['total_count'] == result['valid_count'] == 12

@@ -876,7 +876,9 @@ class ExperimentContext:
 
     def _scrub_message(self, message):
         clean = dict(message)
-        for key in ('content', 'reasoning_content'):
+        # Protocol replay is checked intact by the gateway. Never mask a
+        # private path piecemeal or transform a formula in that field.
+        for key in ('content',):
             value = clean.get(key)
             if isinstance(value, str):
                 clean[key] = self.scrub_json(value)

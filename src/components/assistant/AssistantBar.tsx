@@ -1,4 +1,5 @@
 import { manualRequest } from './chat-annotation';
+import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
@@ -688,9 +689,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
-                ? draftTitle+(inference?' · 修订 '+String(revision):card?.draft_changed===true?' · 已保存':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
+                ? draftTitle+(inference?' · 修订 '+String(revision):card?.turn_draft_changed||card?.draft_changed?' · 已保存至第 '+String(revision)+' 版':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
+                {(reply || entry.event === 'error') && draftFacts(state.entries,index).map(fact =>
+                  <p key={fact} className="assistant-hint">{fact}</p>)}
+                {card?.preflight === 'rechecked' && <small>本次已重新预检</small>}
                 {progress && <strong aria-label="计划进度">{progress}</strong>}
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
                   ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>

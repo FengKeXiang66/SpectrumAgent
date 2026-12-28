@@ -34,7 +34,7 @@ class DataProfileQuery(ToolInput):
 
 class ProfileSamplingQuery(DataProfileQuery):
     cap_per_class: int | None = Field(default=None, strict=True, ge=1, le=MAX_CAP,
-        description='仅本次体检的每类无放回抽样上限，默认20000，不足取全部。仅调整上限时省略来源，沿用本会话上次体检的表、当前训练侧或已保存标注。')
+        description='训练侧每类无放回抽样上限，默认20000，不足取全部。省略来源仍限当前训练侧。')
 
 
 class AdviceOnly(ToolInput):
@@ -928,15 +928,16 @@ def register_experiments(registry, dialogue):
 
     def data_profile(args):
         control = request_control.get()
-        return dialogue.data_profiles.run(owner_session.get(), args.source_kind, args.table_id,
-                                          cap_per_class=args.cap_per_class, check=control.check if control else lambda: None)
+        return dialogue.data_profiles.training_profile(
+            owner_session.get(), experiment_inputs.get(), args.source_kind, args.table_id,
+            cap_per_class=args.cap_per_class, check=control.check if control else lambda: None)
 
     registry.experiment_dialogue = dialogue
     registry.register('experiments.session_summary', NoArguments,
                       '只读查询本会话待办、审批、运行和阻断。已关闭草稿不计待办。查询不会推进计划。',
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', ProfileSamplingQuery,
-                      '仅明确要求时体检项目表、已保存标注或当前草稿训练侧的分布、质量和差异。', data_profile)
+                      '按需分析 active_draft 训练侧分布与质量。workspace_annotations 限已绑定的训练标注。不可传表编号或读取项目整表。', data_profile)
     registry.register('experiments.tables_list', TableQuery,
                       '查项目光谱表、目标、分组与波长。传归档 model_id 可逐表核对预测输入兼容性。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,

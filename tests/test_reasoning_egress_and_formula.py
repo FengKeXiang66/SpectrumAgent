@@ -123,5 +123,62 @@ def test_assistant_formula_note_in_multiturn_does_not_block_but_tool_path_does(a
         assert llm.blocked({'messages': [leak], 'tools': []}, key, request=True), f'{role} path must stay blocked'
 
 
+@pytest.mark.parametrize('formula', [r'“\bar{x}”', r'“\frac{x-\bar{x}}{\sigma}”', r'\frac{x-\bar{x}}{\sigma}'])
+def test_formula_mixed_paths_and_replay(application, owner, monkeypatch, formula):
+    db = application.state.experiments.paths.database
+    settings = llm.LLMSettings(base_url='https://mock.invalid/v1', model='mock')
+    llm._write_database(db, settings)
+    paths = [r'D:\Secret Lab\a.csv', r'\\server\Secret Lab\a', '/tmp/Secret/a']
+    text = formula + '，' + '，'.join('“' + path + '”' for path in paths)
+    events = list(stream(application, owner, {'content': '解释公式'},
+                         ScriptedModel(llm.ChatResult(content=text, finish_reason='stop')),
+                         str(__import__('uuid').uuid4()), reply_stream=True))
+    final = events[-1][1]['content']
+    assert formula in final and 'Secret' not in str(events)
+    sent = []
+    def respond(request):
+        sent.append(json.loads(request.content)['messages'])
+        return _sse_response(formula)
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond))
+    preview = []
+    msgs = [dict(role='assistant', content=text, reasoning_content=formula,
+                 tool_calls=[dict(id='a', type='function', function=dict(name='datasets.list', arguments='{}'))]),
+            dict(role='tool', tool_call_id='a', content='{}')]
+    assert client.chat(msgs, [], stream=True, on_delta=preview.append).content == formula
+    assert formula in ''.join(preview)
+    assert 'Secret' not in str(sent) and 'Secret' not in ''.join(preview)
+    from spectrumagent.agent.egress import ReplyPreview
+    for value in (text, r'\bar{D:\Secret\a}', r'\bar{api_key=Secret}', r'\bar{[[1,2],[3,4]]}'):
+        chunks = []
+        check = ReplyPreview(chunks.append, '')
+        for char in value:
+            check.feed(char)
+        check.finish()
+        assert 'Secret' not in ''.join(chunks) and '[[' not in ''.join(chunks)
+    assert sent[0][0]['reasoning_content'] == llm.redact_reasoning(formula) == formula
+    assert formula in sent[0][0]['content']
+    for path in paths + ['api_key=private_marker', '[[1,2],[3,4]]']:
+        for raw in (path, '“' + path + '”', r'\bar{' + path + '}'):
+            with pytest.raises(llm.LLMError) as err:
+                client.chat([dict(role='assistant', reasoning_content=raw)], [])
+            assert err.value.code == 'EGRESS_BLOCKED' and len(sent) == 1
+
+
+def test_provider_change_blocks_private_replay(application):
+    db = application.state.experiments.paths.database
+    calls = []
+    def respond(request):
+        calls.append(1)
+        return httpx.Response(200, json={'choices': [dict(message=dict(content='ok', reasoning_content='x'),
+                                                         finish_reason='stop')]})
+    client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond))
+    llm._write_database(db, llm.LLMSettings(base_url='https://a.invalid', model='m'))
+    reply = client.chat([], [])
+    llm._write_database(db, llm.LLMSettings(base_url='https://b.invalid', model='m'))
+    with pytest.raises(llm.LLMError) as err:
+        client.chat([dict(role='assistant', reasoning_content=reply.reasoning_content)], [])
+    assert err.value.code == 'EGRESS_BLOCKED' and len(calls) == 1
+
+
 def test_core_prompt_forbids_unreceipted_modification_claims():
     assert '回执' in CORE_PROMPT and '修订' in CORE_PROMPT

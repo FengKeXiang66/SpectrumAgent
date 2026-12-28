@@ -232,12 +232,21 @@ def test_real_kits_preserve_schema_and_references(application, monkeypatch):
             return httpx.Response(200, json={"choices": [dict(message=reply, finish_reason=finish)]})
 
         client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond), session_id=sid)
-        machine = machine_for(application, sid, client)
-        events = list(machine.message(content="你好"))
+        from test_model_planning import stream
+        events = list(stream(application, sid, {"content": "你好"}, client, str(uuid4())))
         assert events[-1][0] == "done" and len(calls) == (2 if kit else 1)
         assert len(native) == len(calls)
         expected = native[-1]
-        if kit:
+        if kit == "steps":
+            from spectrumagent.agent import step_plan
+            assert not KIT_MEMBERS[kit]
+            from spectrumagent.agent.tool_catalog import compact_schema
+            for expanded, offered in enumerate(native):
+                definition = step_plan.definition(None, expanded=bool(expanded))["function"]
+                actual_step, = [t["function"] for t in offered if t["function"]["name"] == step_plan.TOOL]
+                assert actual_step["parameters"] == compact_schema(definition["parameters"])
+                assert ("later" in actual_step["parameters"]["properties"]) == bool(expanded)
+        elif kit:
             assert {t["function"]["name"] for t in expected} & KIT_MEMBERS[kit]
         actual = calls[-1]["tools"]
         assert len(actual) == len(expected) > 0
@@ -370,7 +379,8 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
     invalid.tool_calls[0].arguments_json = '{"api_key":"' + third + '"'
     replies = iter([mixed, invalid, llm.ChatResult(content="密钥为" + third, finish_reason="stop"),
                     llm.LLMError("LLM_HTTP", "http_error", "Authorization: Bearer " + third),
-                    llm.ChatResult(content="完成", finish_reason="stop")])
+                    llm.ChatResult(content="完成", finish_reason="stop"),
+                    llm.ChatResult(content="请先选择待办。", finish_reason="stop")])
 
     class Script:
         def chat(self, messages, tools):
@@ -419,8 +429,13 @@ def test_session_admission_model_batch_and_replay(application, workspace, tmp_pa
         outputs.append(client.get(url + "/history").text)
         card(sessions.store, sid, "plan")
         card(sessions.store, sid, "check")
-        assert "event: clarify" in submit(dict(request_id=str(uuid4()), content="确认")).text
-        assert len(sessions.store.pending_candidates(sid)) == 2 and len(attempts) == 5
+        pending = sessions.store.pending_candidates(sid)
+        before = sessions.store.steps(sid)
+        answer = submit(dict(request_id=str(uuid4()), content="确认")).text
+        assert "event: done" in answer and "请先选择待办" in answer
+        assert len(pending) == 2 and pending == sessions.store.pending_candidates(sid)
+        assert len(attempts) == 6 and sessions.store.steps(sid) == before
+        outputs.append(client.get(url + "/history").text)
     with connect_database(db) as conn:
         for table in ("agent_session", "agent_session_event", "agent_session_request",
                       "agent_round", "agent_step", "agent_plan_action", "llm_call"):
@@ -452,10 +467,22 @@ def test_legacy_replay_goes_through_gateway(application):
                      "VALUES (?,1,'user',?,'2026-01-01','legacy_projection','legacy:input')",
                      (sid, json.dumps({"content": json.dumps({"api_key": token})})))
     sent = []
-    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(lambda r: sent.append(1)))
+    def respond(request):
+        assert_private(request.content, token)
+        sent.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [dict(message=dict(content="完成"), finish_reason="stop")]})
+
+    client = llm.OpenAICompatibleClient(db, session_id=sid, transport=httpx.MockTransport(respond))
     events = list(machine_for(application, sid, client).message(content="你好"))
-    assert events[-1][0] == "error"
-    assert events[-1][1]["code"] == "EGRESS_BLOCKED"
-    assert not sent
+    assert events[-1][0] == "done" and "完成" in str(events[-1])
+    assert len(sent) == 1 and "该条历史消息含未外发内容，已跳过" in str(sent[0])
+    assert sent[0][-1] == dict(role="user", content="你好")
+    last_call(client, "ok", None, 200)
+    with pytest.raises(llm.LLMError) as exc:
+        client.chat([dict(role="user", content=json.dumps({"api_key": token}))], [])
+    assert exc.value.code == "EGRESS_BLOCKED" and len(sent) == 1
     last_call(client, "blocked", "EGRESS_BLOCKED")
-    assert_private(events, token)
+    with connect_database(db) as conn:
+        audit = [tuple(r) for r in conn.execute("SELECT * FROM llm_call")]
+        new = [tuple(r) for r in conn.execute("SELECT * FROM agent_session_event WHERE seq>1")]
+    assert_private((events, audit, new, sent), token)

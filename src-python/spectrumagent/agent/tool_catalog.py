@@ -227,7 +227,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False):
+    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False, active_grid=False):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -270,6 +270,12 @@ class ToolOffer:
                 if name == 'experiments.study_adopt':
                     schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
+                    if active_grid:
+                        grid = props['comparison']
+                        shape = grid.get('anyOf', [grid])[0]
+                        shape.pop('required', None)
+                        shape['anyOf'] = [{'required': ['preprocessing']}, {'required': ['models']}]
+                        grid['description'] = '修改现有候选的一个或两个维度，省略的维度沿用当前修订。单独调用。'
                     if 'preprocess.adoption' in self.names:
                         fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
                     if empty_training and 'draft' not in self.groups:

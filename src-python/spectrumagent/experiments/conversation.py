@@ -282,18 +282,21 @@ def _validate_explicit_values(document, patch, edits):
             op = step.get('op')
             if op == 'savgol':
                 w, p, d, delta = step.get('window'), step.get('polyorder'), step.get('derivative'), step.get('delta_nm')
+                def invalid_sg(field, detail):
+                    return DataError('EXPERIMENT_CONFIG_INVALID', detail, sg_field=field, window=w,
+                                     polyorder=p, derivative=d)
                 if w is not None and (type(w) is not int or w < 3 or w > 513 or w % 2 == 0):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
+                    raise invalid_sg('window', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
                 if p is not None and (type(p) is not int or p < 0 or p > 32):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
                 if w is not None and p is not None and p >= w:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
                 if d is not None and (type(d) is not int or d not in (0, 1, 2)):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
                 if d is not None and p is not None and d > p:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
                 if delta is not None and delta <= 0:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
+                    raise invalid_sg('delta_nm', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
             elif op == 'pca':
                 n = step.get('n_components')
                 if n is not None and (type(n) is not int or n < 1):
