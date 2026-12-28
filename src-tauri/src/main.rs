@@ -353,7 +353,12 @@ async fn agent_stream(
     tauri::async_runtime::spawn_blocking(move || {
         let (generation, identity) = supervisor.dataset_identity()
             .map_err(|_| ForwardError::new("ENGINE_NOT_READY", "数据引擎尚未就绪"))?;
-        let request = parse_request(request)?;
+        // This validation runs before any event or HTTP call. Transport errors
+        // after this point still require journal reconciliation.
+        let request = parse_request(request).map_err(|mut err| {
+            err.context = serde_json::json!({"pre_execution": true});
+            err
+        })?;
         forward_stream(&identity, &request, |event| {
             let current = supervisor.snapshot()
                 .map_err(|_| ForwardError::new("ENGINE_NOT_READY", "无法核验当前引擎代次"))?;

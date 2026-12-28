@@ -132,8 +132,8 @@ def present_progress(service, sid, epoch, row):
     if row:
         from .automatic_chat import review_images
         if (row.get('ready') or row.get('empty')) and row['status'] not in ACTIVE:
-            ready, missing, saved_count = review_images(service,sid,row)
-            row = dict(row, images=ready, missing_images=missing, review_saved=saved_count)
+            ready, missing, saved = review_images(service,sid,row)
+            row = dict(row, images=ready, missing_images=missing, saved_images=saved, review_saved=len(saved))
         state = service.annotation_dialogue.get(sid) or session_state(service,sid)
         control = state.control
         if control and control[0]==row['job_ref']:
@@ -845,10 +845,16 @@ def task(turn,args):
         return result
     if args.action=='results':
         from .automatic_chat import RESULTS
-        if turn.text.strip(' 。！!') in RESULTS and p.get('images'):
-            result['message']=f"有 {len(p['images'])} 张候选图，请核对轮廓后确认保存。"
-            result['review_images']=True
-            return result
+        text = turn.text.strip(' 。！!')
+        if text in RESULTS:
+            if p.get('saved_images') and ('已保存' in text or not p.get('images')):
+                result.update(review_images=True, review_saved_images=True,
+                              message=f"已保存 {len(p['saved_images'])} 张，可逐张查看、修正标注。")
+                return result
+            if p.get('images') and '已保存' not in text:
+                result.update(review_images=True,
+                              message=f"有 {len(p['images'])} 张候选图，请核对轮廓后确认保存。")
+                return result
         with connect_database(turn.service.database) as db:
             db.execute('BEGIN')
             _,rows = read_rows(db,turn.sid,kind='session' if turn.machine.tools.work else 'project',

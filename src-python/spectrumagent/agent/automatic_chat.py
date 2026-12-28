@@ -3,7 +3,7 @@ import re
 import json
 
 from .annotation_dialogue import Review
-RESULTS = {'保存本批自动标注','核对并保存','保存自动标注结果','查看自动标注结果','查看本次自动标注结果'}
+RESULTS = {'保存本批自动标注','核对并保存','保存自动标注结果','查看自动标注结果','查看本次自动标注结果','查看已保存标注','查看已保存的标注','查看标注结果'}
 PROGRESS = {'自动标注进度','查看自动标注进度','自动标注完成了吗'}
 
 START = {'自动标注','开始自动标注','帮我自动标注','帮我开始自动标注','预览自动标注','修改标注范围','选择标注范围'}
@@ -109,28 +109,47 @@ def prompt(turn,stage,project,total=0,description=''):
 
 
 def review_images(service,sid,row):
-    """Only expose candidates of this session's latest verified job to the UI."""
+    """Bind candidates and confirmed images to the session's latest verified job."""
     from backend.database import connect_database
     from spectrumagent.annotation.progress import owned_batch_in
+    from spectrumagent.experiments.workspace_training import confirmed_cube_ids
     from spectrumagent.data import DataError
     from .reference_dialogue import allowed
     if row['status'] in ('queued','running','canceling'):
-        return [], [], 0
+        return [], [], []
     try:
         with connect_database(service.database) as db:
             db.execute('BEGIN')
             bound = owned_batch_in(db,sid,service.preparation,allowed(db,sid))
             if not bound or bound[0]['job_ref']!=row['job_ref']:
-                return [], [], 0
+                return [], [], []
             job,_ = bound
             saved = {r[0] for r in db.execute(
                 'SELECT cube_id FROM annotation_version WHERE cube_id IN (SELECT value FROM json_each(?))',
                 (json.dumps(job['request']['cube_ids']),))}
-            def group(status):
-                return [dict(id=item['cube_id'],name=item['display_name'],ref=item['auto_job_ref'])
-                        for item in job['items'] if item['status']==status and item.get('auto_job_ref')
-                        and item['cube_id'] not in saved]
-            saved_count = sum(item['status']=='ready' and item['cube_id'] in saved for item in job['items'])
-            return group('ready'), group('no_candidates'), saved_count
+            confirmed = set(confirmed_cube_ids(db, only=saved)) if saved else set()
+            # A corrected draft can coexist with the previous published version.
+            # Only resume edits for this exact round. Never substitute a later job.
+            rows = db.execute("""SELECT j.cube_id,j.ref,d.revision<>c.draft_revision
+                FROM annotation_auto_job j
+                LEFT JOIN annotation_draft d ON d.cube_id=j.cube_id
+                LEFT JOIN annotation_confirmation_state c ON c.cube_id=j.cube_id
+                WHERE j.cube_id IN (SELECT value FROM json_each(?))
+                AND j.rowid=(SELECT MAX(rowid) FROM annotation_auto_job WHERE cube_id=j.cube_id)""",
+                (json.dumps(job['request']['cube_ids']),))
+            latest = {cube: (ref,dirty) for cube,ref,dirty in rows}
+            ready, missing, published = [], [], []
+            for item in job['items']:
+                cube = item['cube_id']
+                ref, dirty = latest.get(cube,(None,False))
+                if (not ref or ref != item.get('auto_job_ref')
+                        or item['status'] not in ('ready','no_candidates')):
+                    continue
+                image = dict(id=cube,name=item['display_name'],ref=ref)
+                if cube in confirmed:
+                    published.append(image)
+                elif cube not in saved or dirty:
+                    (ready if item['status']=='ready' else missing).append(image)
+            return ready, missing, published
     except DataError:
-        return [], [], 0
+        return [], [], []

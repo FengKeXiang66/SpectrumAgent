@@ -31,6 +31,46 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('completed results open confirmed images; mixed batches keep separate actions', async () => {
+    const Task = await component('AutomaticTaskCard');
+    const initial = {operation:'start',status:'completed',scheme:'自动筛选单波段阈值',ready:14,
+      done:14,attempt:14,review_saved:14,errors:{},images:[],
+      saved_images:Array.from({length:14},(_,n)=>({id:String(n),ref:'job'+n,name:'图'+n}))};
+    const html = render(Task,{id:'s',initial,session});
+    assert.match(html,/查看已保存标注 · 14 张/);
+    assert.doesNotMatch(html,/查看结果|核对并保存|核对标注状态/);
+    const mixed = render(Task,{id:'s',initial:{...initial,images:[{id:'15',ref:'new',name:'其他'}]},session});
+    assert.match(mixed,/核对并保存 · 1 张/);
+    assert.match(mixed,/查看已保存标注 · 14 张/);
+  });
+  await t.test('outdated desktop and rejected input never send or lock the session', async () => {
+    const {agentClient}=await server.ssrLoadModule('/src/components/assistant/api.ts');
+    const runtime={assistant_transport:{protocol:1,cancel:true,progress:true,annotation_actions:2},
+      desktop_transport:{protocol:1,stream:true}};
+    const calls=[];
+    const rejected={error:'INVALID_REQUEST',context:{pre_execution:true}};
+    const client=agentClient(async (op,{request})=>{
+      if(op==='agent_forward' && request.op==='get_runtime')return runtime;
+      calls.push(op);
+      throw rejected;
+    });
+    const send=kind=>client.sendMessage('s',{ui_action:{kind,intake_id:'batch'},request_id:'r'},()=>{});
+    for(const kind of ['intake_preview_folders','intake_preview_auto'])
+      await assert.rejects(send(kind),{error:'ASSISTANT_RUNTIME_MISMATCH',pre_execution:true});
+    assert.equal(calls.length,0);
+    const oldWindow=globalThis.window;
+    try {
+      globalThis.window={__TAURI_INTERNALS__:{transformCallback:()=>42}};
+      runtime.desktop_transport.annotation_actions=2;
+      await assert.rejects(send('intake_preview_folders'),{error:'ASSISTANT_ACTION_REJECTED',pre_execution:true});
+      rejected.context={};
+      await assert.rejects(send('intake_preview_folders'),err=>err===rejected);
+      assert.deepEqual(calls,['agent_stream','agent_stream']);
+    } finally {
+      if(oldWindow===undefined)delete globalThis.window;
+      else globalThis.window=oldWindow;
+    }
+  });
   await t.test('a missing draft receipt can refill only the original user request', async () => {
     const {unsavedWorkspacePrompt} = await server.ssrLoadModule('/src/components/assistant/workflow-guide.ts');
     const original = '使用当前项目中全部18张图片，建立分类训练方案。只建稿不启动训练。';

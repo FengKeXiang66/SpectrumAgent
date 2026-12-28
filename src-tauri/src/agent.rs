@@ -1482,7 +1482,7 @@ pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, Fo
         &[],
     )?;
     if matches!(request, AgentRequest::GetRuntime {}) {
-        result["desktop_transport"] = json!({"protocol":1,"stream":true});
+        result["desktop_transport"] = json!({"protocol":1,"stream":true,"annotation_actions":2});
     }
     Ok(result)
 }

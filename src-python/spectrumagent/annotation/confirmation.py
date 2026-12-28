@@ -357,6 +357,13 @@ def finish(db, cube, state, job, ticket, result):
                                        for c in job['candidates'] if c['status'] == 'accepted'},
                        saved_revision=state.revision)
         updated['sample_binding'] = image_class.samples(db, cube)
+        check = job.get('folder_check') or {}
+        if check.get('mode') == 'expected' and db.execute(
+                'SELECT 1 FROM folder_item WHERE batch_id=? AND cube_id=? AND label_id=? AND live=1',
+                (check.get('batch_id'), cube, check.get('label_id'))).fetchone():
+            # Any later loss of this link is a real invalidation, even if
+            # another process reinserts identical sample values.
+            updated['expectation_kept'] = True
         updated['restore_binding'] = {k: updated.get(k) for k in ('image_label_id','mode','folder_check','mapping_binding')}
         updated.pop('prior_open', None)
         update(db, cube, job, updated)

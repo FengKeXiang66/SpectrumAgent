@@ -29,7 +29,7 @@ def test_automatic_chat(application,tmp_path,monkeypatch,online,repair):
             res=client.post(f'/api/v1/agent/sessions/{sid}/messages',json={**({'content':text} if isinstance(text,str) else {'ui_action':text}),'request_id':str(uuid4())})
             assert res.status_code==200,res.text
             events=[json.loads(line[6:]) for line in res.text.splitlines() if line.startswith('data: ')]
-            if text=='核对并保存':
+            if text in ('核对并保存','查看已保存标注') or isinstance(text,dict) and text.get('operation')=='results':
                 assert any(e.get('result_summary',{}).get('review_images') and
                            e['result_summary'].get('receipt_ref')==job['job_ref'] for e in events),events
             print(text,events[-1].get('content',events[-1].get('detail')))
@@ -39,7 +39,11 @@ def test_automatic_chat(application,tmp_path,monkeypatch,online,repair):
         def card():
             return service.annotation_dialogue[sid].card or {}
         say(f'导入 "{images}"')
-        say('按文件夹创建标签')
+        if repair:
+            intake = client.get(f'/api/v1/agent/sessions/{sid}').json()['current_intake']
+            say(dict(kind='intake_preview_folders',intake_id=intake['id']))
+        else:
+            say('按文件夹创建标签')
         say('确认设置标签')
         if online:
             model = ScriptedModel(tool('workspace.current', {}), enable_kit('annotation'),
@@ -166,7 +170,34 @@ def test_automatic_chat(application,tmp_path,monkeypatch,online,repair):
         with connect_database(dbpath) as db:
             assert db.execute('select count(*) from annotation_version').fetchone()[0]==len(ids)
         assert not progress(service,sid)['images']
-        assert progress(service,sid)['review_saved'] == job['ready']
+        final = progress(service,sid)
+        assert final['review_saved'] == job['ready']
+        assert [image['id'] for image in final['saved_images']] == ids
+        assert '已保存 2 张' in say('查看已保存标注')
+        assert '已保存 2 张' in say(dict(kind='annotation_task',operation='results',control_ref=final['control_ref']))
+        for image in final['saved_images']:
+            endpoint=f"/api/v1/datasets/{image['id']}/annotations/auto/"
+            read=client.post(endpoint+'read',json={'job_ref':image['ref']}).json()
+            assert not read.get('needs_refresh'),read.get('needs_refresh')
+            overlay=client.post(endpoint+'preview',json={'job_ref':image['ref']}).json()
+            assert overlay.get('erase_key') and overlay['revision']==read['saved_revision']
+        from spectrumagent.annotation import image_class, mapping_store, review
+        from spectrumagent.data import DataError
+        with connect_database(dbpath) as db:
+            cube=ids[0]
+            saved_job=review.latest(db,cube)
+            assert mapping_store.expectation(db,cube)['status']=='mapped'
+            db.execute('UPDATE folder_item SET live=0 WHERE cube_id=?',(cube,))
+            assert mapping_store.expectation(db,cube)['status']=='stale'
+            with pytest.raises(DataError):
+                image_class.verify_job(db,cube,saved_job,service.automatic)
+            # Simulate an earlier build that retired an expected-only link on save.
+            assert saved_job.pop('expectation_kept')
+            image_class.verify_job(db,cube,saved_job,service.automatic)
+            db.execute("UPDATE sample_label SET created_at='changed' WHERE cube_id=?",(cube,))
+            with pytest.raises(DataError):
+                image_class.verify_job(db,cube,saved_job,service.automatic)
+            db.rollback()
         say('开始自动标注')
         say('本批全部')
         say('自动筛选单波段阈值')
@@ -181,8 +212,19 @@ def test_automatic_chat(application,tmp_path,monkeypatch,online,repair):
             else:
                 assert mask.sum()==36*36
 
+        # After correcting a saved image, reopening the task must resume the
+        # draft separately from the other, still confirmed images.
+        if repair:
+            url=f'/api/v1/datasets/{ids[0]}/annotations/'
+            decide('erase',erase_runs=[[21,17,6]])
+            updated=progress(service,sid)
+            assert [i['id'] for i in updated['images']]==[ids[0]]
+            assert [i['id'] for i in updated['saved_images']]==[ids[1]]
+            assert updated['review_saved']==1
 
-def test_intake_previews_bind_batch_without_starting_work(application, tmp_path):
+
+@pytest.mark.parametrize('reopen', [None, 'button', 'text'])
+def test_intake_previews_bind_batch_without_starting_work(application, tmp_path, reopen):
     from test_model_planning import run, stream, steps
 
     sessions = application.state.agent_sessions
@@ -201,17 +243,54 @@ def test_intake_previews_bind_batch_without_starting_work(application, tmp_path)
     def click(name, batch):
         return list(stream(application,sid,{'ui_action':dict(kind=name,intake_id=batch)},model,str(uuid4())))
 
+    if reopen:
+        sessions.activate(None)
+        sessions.activate(sid)
+        assert sessions.store.context(sid)['annotation_scope_expired']
     for name in ('intake_preview_folders','intake_preview_auto'):
         stale = click(name,str(uuid4()))
         assert not set(steps(stale)) & {'mapping.plan','automatic.plan'}
         assert '失效' in str(stale)
-    mapping = click('intake_preview_folders',intake['id'])
+    if reopen:
+        assert sessions.store.context(sid)['annotation_scope_expired']
+    mapping = (run(application,sid,'按文件夹创建标签',None) if reopen=='text'
+               else click('intake_preview_folders',intake['id']))
     assert 'mapping.plan' in steps(mapping), mapping[-1]
     assert sessions.annotation_dialogue[sid].card['kind']=='mapping'
+    assert not sessions.store.context(sid).get('annotation_scope_expired')
     run(application,sid,'确认设置标签',None)
+    if reopen:
+        sessions.activate(None)
+        sessions.activate(sid)
     preview = click('intake_preview_auto',intake['id'])
     actual = sessions.annotation_dialogue[sid].card
     assert actual['kind']=='automatic' and actual['total']==2 and actual['guide']=='method', preview[-1]
     assert not sessions.preparation.read(None,owner=sid) and not model.requests
     with connect_database(sessions.database) as db:
         assert not db.execute('SELECT 1 FROM annotation_version').fetchone()
+
+
+def test_dense_threshold_keeps_every_component_within_memory_budget():
+    from types import SimpleNamespace
+    from spectrumagent.annotation import contours, spectral_index
+    from spectrumagent.data import DataError
+
+    mask = np.zeros((180, 200), dtype=bool)
+    for i in range(147):
+        y, x = 4 + (i//15)*16, 4 + (i%15)*12
+        mask[y:y+8,x:x+8] = True
+    proposal = spectral_index.Proposal(mask.astype(float), np.ones_like(mask), mask, None, {})
+    settings = spectral_index.ComponentParameters(min_area=16)
+    with pytest.raises(DataError, match='128'):
+        spectral_index.segment(proposal, settings, lambda:None)
+    proposal.evidence.update(screen_score=1, id='auto_single_threshold')
+    parts = spectral_index.segment(proposal, settings, lambda:None)
+    masks = spectral_index.refine(parts, spectral_index.SpatialParameters(), lambda:None)
+    assert all('bits' in m and 'segmentation' not in m for m in masks)
+    inset = spectral_index.relative_inset(parts, spectral_index.InsetParameters(fraction=.3), lambda:None)
+    assert len(inset)==147 and all(contours.decode(m,mask.shape).sum()==m['area'] < 64 for m in inset)
+    request = SimpleNamespace(points_per_side=16, edge_trim_radius=1, min_pixels=16)
+    candidates, stats = contours.filter_masks(masks, np.ones_like(mask), request, lambda:None)
+    assert len(candidates)==147 and stats['unprocessed']==0 and stats['expanded']
+    assert 147 <= contours.screened_limit(640*1175) <= contours.EXPANDED_LIMIT
+    assert contours.screened_limit(2_000_000) == contours.LIMIT

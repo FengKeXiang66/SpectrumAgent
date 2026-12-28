@@ -135,12 +135,24 @@ def restore_change(db, cube, label):
         db.execute('UPDATE annotation_class_change SET label_id=? WHERE cube_id=?', (label, cube))
 
 
-def sync(db, cube, project, label):
+def sync(db, cube, project, label, job=None):
+    # A validated expected-only mapping owns no sample link. Publishing its
+    # first same-class sample must not invalidate that mapping via folder_link_insert.
+    check = (job or {}).get('folder_check') or {}
+    keep = None
+    if (check.get('mode') == 'expected' and check.get('label_id') == label
+            and not samples(db, cube)):
+        keep = db.execute("""SELECT batch_id FROM folder_item WHERE batch_id=? AND cube_id=?
+            AND label_id=? AND live=1 AND inserted=0 AND same_class=0""",
+            (check.get('batch_id'), cube, label)).fetchone()
     # Same-value links keep their original source and folder ownership.
     db.execute('UPDATE folder_item SET live=0 WHERE cube_id=? AND label_id<>?', (cube, label))
     db.execute('DELETE FROM sample_label WHERE cube_id=? AND label_id<>?', (cube, label))
     db.execute("""INSERT OR IGNORE INTO sample_label(project_id,cube_id,label_id,source,created_at)
                   VALUES (?,?,?,'manual',?)""", (project, cube, label, now()))
+    if keep:
+        db.execute('UPDATE folder_item SET live=1 WHERE batch_id=? AND cube_id=? AND label_id=?',
+                   (keep[0], cube, label))
     db.execute('DELETE FROM annotation_class_change WHERE cube_id=?', (cube,))
 
 

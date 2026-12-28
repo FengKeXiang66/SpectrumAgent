@@ -1442,7 +1442,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             "skill_version_id": skill["id"],
             "skill_version_no": skill["version_no"],
             "sessions_by_skill": by_skill,
-            "assistant_transport": {"protocol": 1, "progress": True, "cancel": True, "context": "journal-v1"},
+            "assistant_transport": {"protocol": 1, "progress": True, "cancel": True, "context": "journal-v1", "annotation_actions": 2},
         })
         return info
 

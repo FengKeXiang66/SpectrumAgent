@@ -268,6 +268,7 @@ export type WorkflowState = {
 export type AutomaticProgress = {
   images?:{id:string;name:string;ref:string}[];
   review_saved?:number;
+  saved_images?:{id:string;name:string;ref:string}[];
   missing_images?:{id:string;name:string;ref:string}[];
   job_ref:string; control_ref:string; scheme:string; description:string; operation:'start'|'retry'|'verify'|'resegment';
   status:'queued'|'running'|'canceling'|'completed'|'failed'|'canceled'|'interrupted';
@@ -312,8 +313,8 @@ export type HistoryPage = { session_id: string; events: HistoryEvent[]; watermar
 export type Session = { id: string; title: string; skill_version_id: string; created_at: string;
   skill_name: string; skill_version_no: number; runtime: RuntimeInfo };
 export type RuntimeInfo = { skill_name: string | null; skill_version_id: string | null; skill_version_no: number | null;
-  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string};
-  desktop_transport?:{protocol:number;stream:boolean};
+  assistant_transport?:{protocol:number;progress:boolean;cancel:boolean;context:string;annotation_actions?:number};
+  desktop_transport?:{protocol:number;stream:boolean;annotation_actions?:number};
   tool_catalogue_version: number; tool_count: number; sessions_by_skill: Record<string, number>;
   sessions_upgraded?: number };
 export type Steps = { session_id: string; steps: { seq: number; tool: string; status: string; arguments_json: string;
@@ -446,6 +447,13 @@ export function agentClient(send: InvokeAgent = invoke) {
         ||runtime.desktop_transport?.protocol!==1||!runtime.desktop_transport.stream){
         throw {error:'ASSISTANT_RUNTIME_MISMATCH',pre_execution:true};
       }
+      const action='ui_action' in body ? body.ui_action : undefined;
+      const requiresUpdatedBridge = action && (action.kind==='intake_preview_folders' ||
+        action.kind==='intake_preview_auto' || (action.kind==='annotation_card' && action.operation==='trim'));
+      if(requiresUpdatedBridge && (runtime.desktop_transport.annotation_actions!==2 ||
+          runtime.assistant_transport.annotation_actions!==2)){
+        throw {error:'ASSISTANT_RUNTIME_MISMATCH',pre_execution:true};
+      }
       if(shouldProceed&&!shouldProceed())throw {error:'REQUEST_NOT_SENT',pre_execution:true};
       const channel = new Channel<StreamFrame>();
       let end!:()=>void,streamFailure:unknown;
@@ -457,6 +465,10 @@ export function agentClient(send: InvokeAgent = invoke) {
       let result:EventBatch;
       try {result=await send<EventBatch>('agent_stream', {request: requests.sendMessage(id, body), onEvent: channel});}
       catch(error){
+        const failure=error as {error?:string;context?:{pre_execution?:boolean}} | null;
+        if(failure?.error==='INVALID_REQUEST' && failure.context?.pre_execution===true){
+          throw {error:'ASSISTANT_ACTION_REJECTED',pre_execution:true};
+        }
         const message=typeof error==='string'?error:error instanceof Error?error.message:'';
         if(/command\s+[`'"]?agent_stream[`'"]?\s+not found|agent_stream.*(?:not allowed|denied)/i.test(message)){
           throw {error:'ASSISTANT_COMMAND_UNAVAILABLE',pre_execution:true};

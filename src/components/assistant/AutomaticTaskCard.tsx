@@ -72,7 +72,11 @@ export default function AutomaticTaskCard({id,initial,session}:{
         {!!task.failed && <button onClick={()=>act('errors')}>查看失败原因</button>}
         {!running && !warning && !!task.missing_images?.length && <button
           onClick={()=>session.openChatScope({items:task.missing_images!})}>手动补标未检出的 {task.missing_images.length} 张</button>}
-        {!running && !task.images?.length && !task.missing_images?.length && <button onClick={()=>act('results')}>查看结果</button>}
+        {!running && !warning && !!task.saved_images?.length &&
+          <button className={task.images?.length?undefined:'draft-primary'}
+            onClick={()=>session.openChatScope({items:task.saved_images!,saved:true})}>查看已保存标注 · {task.saved_images.length} 张</button>}
+        {!running && !warning && !!task.ready && !task.images?.length && !task.missing_images?.length &&
+          !task.saved_images?.length && <button onClick={()=>act('results')}>核对标注状态</button>}
         {!running && !warning && <>
           {!!task.failed && <button onClick={()=>act('retry_failed')}>重试失败项</button>}
           {!!task.untouched && <button onClick={()=>act('resume')}>继续未尝试</button>}

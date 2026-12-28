@@ -1,5 +1,5 @@
 export type ChatImage = {id:string; name:string; ref?:string};
-export type ChatScope = { items:ChatImage[]; batch?:string; start?:number };
+export type ChatScope = { items:ChatImage[]; batch?:string; start?:number; saved?:boolean };
 export type EditMode = 'move'|'brush'|'polygon'|'erase'|'remove';
 export const tools: Record<EditMode,string> = {
   move:'查看', brush:'手绘补标', polygon:'多边形', erase:'橡皮', remove:'删除区域',

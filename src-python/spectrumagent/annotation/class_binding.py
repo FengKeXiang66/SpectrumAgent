@@ -7,8 +7,8 @@ VERSION = 'image-class-v1'
 EXPECTED = 'expected'
 STALE = '预期映射、来源或核对条件已变化，请重新准备'
 
-def mapping(db, cube, checked=None):
-    row = expectation(db, cube, checked)
+def mapping(db, cube, checked=None, *, saved_job=None):
+    row = expectation(db, cube, checked, saved_job=saved_job)
     if not row:
         return None
     status = row['status']
@@ -72,6 +72,8 @@ def live(db, cube, job, expected, checked=None, *, current=None):
         return dict(expected, reason=STALE)
     if expected['mode'] == EXPECTED:
         current = dict(current) if current else _expectation(db, cube, checked)
+        if current.get('status') == 'stale' and job.get('saved_revision') is not None:
+            current = mapping(db, cube, checked, saved_job=job)
         if not available(current):
             return dict(expected, reason=STALE)
         current['source_hash'] = job['baseline']

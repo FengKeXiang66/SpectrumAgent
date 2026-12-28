@@ -429,7 +429,28 @@ def _request(store, request, guard, check, renew, staged):
         return result
 
 
-def expectation(db, cube, checked=None):
+def _saved_expectation(db, cube, job, batch, label):
+    """Recover only the original saved job's own expectation, never a new assignment."""
+    if not job or job.get('expectation_kept') or job.get('mode') != 'expected' or job.get('saved_revision') is None:
+        return False
+    check = job.get('folder_check') or {}
+    if (check.get('batch_id') != batch or check.get('label_id') != label
+            or job.get('image_label_id') != label or job.get('restore_ref') != job.get('job_ref')
+            or (job.get('restore_binding') or {}).get('folder_check') != check):
+        return False
+    # Older saves inserted a manual sample and the ownership trigger also
+    # retired the expected-only row. Require the exact post-save association.
+    from .image_class import samples
+    links = samples(db, cube)
+    return (len(links) == 1 and links[0][:2] == [label, 'manual'] and links == job.get('sample_binding')
+            and db.execute("""SELECT 1 FROM annotation_confirmation_state c
+                JOIN folder_item i ON i.cube_id=c.cube_id
+                WHERE c.cube_id=? AND c.draft_revision=? AND i.batch_id=? AND i.label_id=?
+                    AND i.inserted=0 AND i.same_class=0""",
+                (cube, job['saved_revision'], batch, label)).fetchone() is not None)
+
+
+def expectation(db, cube, checked=None, *, saved_job=None):
     """Read the newest expected value, including unresolved and stale states.
 
     'checked' may be shared within one read transaction to hash each table once.
@@ -451,7 +472,9 @@ def expectation(db, cube, checked=None):
     detail, config = json.loads(row[0]),cache[config_key]
     result = dict(detail,batch_id=row[3],mapping=config)
     try:
-        if detail['status']=='mapped' and (not row[5] or (row[6],row[7])!=(detail['name'],detail['label_code'])):
+        if detail['status']=='mapped' and (
+                (row[6],row[7])!=(detail['name'],detail['label_code'])
+                or not row[5] and not _saved_expectation(db,cube,saved_job,row[3],detail['label_id'])):
             raise stale()
         root = Path(detail['root'])
         store = LabelStore(db.execute('PRAGMA database_list').fetchone()[2])

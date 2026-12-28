@@ -757,9 +757,8 @@ class AutomaticAnnotation:
                 if c['status'] not in UNRESOLVED or c.get('parent_ref') or not c['pixel_count']:
                     continue
                 check()
-                core = decode_rle(c['rows'], blank.shape)
                 c['clear_foreground'] = (indexed or background_view is not None and c['status'] == 'pending'
-                                         or contours.clear_foreground(rgb, border, core))
+                                         or contours.clear_foreground(rgb, border, decode_rle(c['rows'], blank.shape)))
                 image_class.geometry_quality(c, stats['at_limit'])
                 if index % 8 == 0:
                     progress(index+1, '核对候选轮廓', len(candidates))

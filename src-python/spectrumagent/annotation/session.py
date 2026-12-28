@@ -426,7 +426,7 @@ class SessionStore:
                         raise AnnotationConflict("样品关联已改变，请刷新后核对图片类别")
                     image_class.check_target(db, cube_id, label)
                     db.execute('INSERT OR REPLACE INTO annotation_class_change VALUES (?,?,?)',
-                               (cube_id, label, previous))
+                               (str(cube_id), label, previous))
                 else:
                     image_class.restore_change(db, str(cube_id), None)
             self.drafts._change_checked(cube_id, state.revision, lambda *_: (json.loads(document), {}),
@@ -588,7 +588,7 @@ class SessionStore:
                                 dict(cube_id=cube_id, saved_at=timestamp, document_sha256=document_hash,
                                      raster_index_sha256=raster_hash, files_sha256=files),
                                 [Use('confirmed_draft', draft)], live=True)
-                    image_class.sync(db, cube_id, project, target)
+                    image_class.sync(db, cube_id, project, target, job)
                     result = dict(id=version_id, cube_id=cube_id, version_no=version_no,
                                   snapshot_ref=relative, created_at=created, note=note, quality=quality,
                                   elapsed_seconds=perf_counter()-started,

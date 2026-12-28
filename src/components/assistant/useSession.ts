@@ -896,9 +896,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
               result.events.some(event=>event.event==='step' && event.data.tool==='experiments.inference_presentation' &&
                 event.data.status==='ok' && event.data.result_summary.adjustment_saved===true))setInferenceEdit();
           const task=detail.automatic_task;
-          if(!chatScope && reviewImages?.event==='step' && task?.images?.length &&
+          if(!chatScope && reviewImages?.event==='step' && task &&
             reviewImages.data.result_summary.receipt_ref===task.job_ref){
-            openChatScope({batch:task.job_ref,items:task.images});
+            if(reviewImages.data.result_summary.review_saved_images===true){
+              if(task.saved_images?.length)openChatScope({items:task.saved_images,saved:true});
+            } else if(task.images?.length)openChatScope({batch:task.job_ref,items:task.images});
           }
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
           hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);

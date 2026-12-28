@@ -282,7 +282,14 @@ def plan(turn,args):
         project = projects.current(db)
         if turn.intake.get('label_project_id',project)!=project:
             raise projects.denied()
-        full_batch(db,turn.service,turn.sid,turn.intake,turn.check)
+        # Session activation retires all image selections, including when a
+        # user simply reopens the app. Only a new, explicit full-intake preview
+        # may start here. Subsets, pending edits and old confirmations stay closed.
+        turn.fresh_batch = bool(args.operation=='basis' and args.basis=='directory'
+            and turn.intake.get('stage')=='imported' and turn.memory.get('annotation_scope_expired')
+            and not turn.memory.get('annotation_chosen') and not turn.memory.get('annotation_selection')
+            and FOLDER_LABELS.fullmatch(turn.text.strip(' 。！!')))
+        full_batch(db,turn.service,turn.sid,turn.intake,turn.check,preview=turn)
         scope = Scope(db,store,project,turn.sid,intake,turn.check)
     try:
         old = seed(scope,turn.sid,store.database)

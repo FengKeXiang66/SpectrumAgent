@@ -179,7 +179,7 @@ _CAPABILITIES = (
     Capability('sam_purify', 'refine', 'sam_masks', 'candidates', _filter_masks, Purification,
                requires_sam=True, cpu='medium'),
     Capability('auto_single_threshold', 'propose', 'image', 'index_mask',
-               spectral_index.screen_single, spectral_index.ScreenParameters, cpu='medium'),
+               spectral_index.screen_single, spectral_index.ScreenParameters, version='2', cpu='medium'),
     Capability('spectral_index_threshold', 'propose', 'image', 'index_mask',
                spectral_index.propose, spectral_index.IndexParameters, version=spectral_index.VERSION, cpu='medium'),
     Capability('connected_components', 'segment', 'index_mask', 'components', spectral_index.segment,
@@ -192,6 +192,10 @@ _CAPABILITIES = (
       for key in ('manual', 'folder', 'folder_spectral')),
 )
 REGISTRY = {(c.id, c.version): c for c in _CAPABILITIES}
+# Previously confirmed plans keep their original algorithm and cache identity.
+REGISTRY['auto_single_threshold', '1'] = Capability(
+    'auto_single_threshold', 'propose', 'image', 'index_mask',
+    spectral_index.screen_single_v1, spectral_index.ScreenParameters, cpu='medium')
 EGG_ID = TRANSMISSION_EGG['id']
 
 
@@ -256,6 +260,7 @@ def screened(source, *, polarity='auto', minimum=16, single=False):
         ('auto_single_threshold',dict(polarity=polarity)),
         ('connected_components',dict(min_area=minimum,components='largest' if single else 'all')),
         ('spatial_check',{}),(source,{}))]
+    steps[0]['version'] = '2'
     return freeze(dict(id='auto_single',version=1,name='自动筛选单波段阈值',
                        class_source=source,steps=steps),source)
 

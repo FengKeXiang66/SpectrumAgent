@@ -73,6 +73,10 @@ def store(db, cube, fingerprint, payload):
           fingerprint=excluded.fingerprint, payload=excluded.payload""", (cube, fingerprint, payload))
 
 
+def pack_mask(mask):
+    return base64.b64encode(zlib.compress(np.packbits(mask), 1)).decode()
+
+
 def decode(item, shape):
     if 'bits' in item:
         try:
@@ -96,7 +100,7 @@ def serialize(items, shape, density, check, search_key):
         mask = decode(item, shape)
         if mask.shape != shape:
             raise DataError('AUTO_MASK_SHAPE', '分割结果尺寸不符，请重新生成')
-        bits = base64.b64encode(zlib.compress(np.packbits(mask), 1)).decode()
+        bits = pack_mask(mask)
         size += len(bits) + 256
         if size > CACHE_LIMIT:
             return None
@@ -229,11 +233,27 @@ def single_subject(items, view, minimum, check, target=None):
     return best[1:] if best else (None, None)
 
 
+def screened_limit(pixels):
+    """Bound full-frame component checks; dense masks are bit-packed below."""
+    return max(LIMIT, min(EXPANDED_LIMIT, 256_000_000 // max(1, pixels)))
+
+
 def candidate_limit(density, expanded=False):
     # Old adaptive jobs may still have more than 512 cached candidates.
     if density == 32:
         return 1024
     return EXPANDED_LIMIT if expanded or density in (24, 48, 64) else LIMIT
+
+
+def _trim_cell(mask, radius):
+    # Erosion sees constant zero beyond the bounding box. The result stays
+    # in image coordinates for undo, overlap checks and cached replays.
+    ys = np.flatnonzero(mask.any(axis=1))
+    xs = np.flatnonzero(mask.any(axis=0))
+    box = np.s_[ys[0]:ys[-1]+1, xs[0]:xs[-1]+1]
+    result = np.zeros_like(mask)
+    result[box] = trim_mask(mask[box], radius)
+    return result
 
 
 def filter_masks(items, blank, request, check, previous=(), references=None, *,
@@ -242,6 +262,11 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
     """Largest first. Keep decided candidates immutable, including manual subdivisions."""
     stats = dict(density=request.points_per_side, raw=len(items), small=0, large=0, strip=0,
                  duplicate=0, covered=0, overlap=0, unprocessed=0)
+    # Screened components have already passed the per-image memory guard.
+    # Keep the same limit when replaying cached masks after manual edits.
+    if len(items) > LIMIT and all((item.get('evidence') or {}).get('id') == 'auto_single_threshold'
+                                  for item in items):
+        expanded = True
     limit = candidate_limit(request.points_per_side, expanded)
     if expanded:
         stats['expanded'] = True
@@ -301,7 +326,8 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
         if reason:
             stats[reason] += 1
             continue
-        trimmed = trim_mask(mask, request.edge_trim_radius)
+        cell = (item.get('evidence') or {}).get('split_method') == 'watershed'
+        trimmed = (_trim_cell if cell else trim_mask)(mask, request.edge_trim_radius)
         if index in fixed_ids:
             if not (trimmed & blank).any() and any(
                     c.get('mask_index') == index and c['status'] in ('later', 'trim') for c in fixed):

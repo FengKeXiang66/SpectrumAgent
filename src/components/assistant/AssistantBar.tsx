@@ -796,7 +796,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
-          {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.batch??canvas.items[0].id)}>
+          {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.saved?'saved:':'')+(canvas.batch??canvas.items[0].id)}>
             <Suspense fallback={<p>正在打开标注…</p>}>
               <ChatCanvas session={session} scope={canvas} command={canvasCommand}/>
             </Suspense>

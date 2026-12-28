@@ -152,7 +152,7 @@ def live(service, sid, facts, memory, base):
                     target['target_id']==(memory.get('annotation_pending_target') or {}).get('target_id') else None)
 
 
-def scope_ref(db, service, sid, check=lambda:None, *, required=False, project_labels=False):
+def scope_ref(db, service, sid, check=lambda:None, *, required=False, project_labels=False, fresh_batch=False):
     row = db.execute('''SELECT context_json FROM agent_session s WHERE id=? AND project_id=?
                         AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)''',
                      (sid,projects.current(db))).fetchone()
@@ -160,9 +160,9 @@ def scope_ref(db, service, sid, check=lambda:None, *, required=False, project_la
         raise projects.denied()
     memory = json.loads(row[0])
     selection = memory.get('annotation_chosen') or memory.get('annotation_selection')
-    if project_labels and not required and not selection:
-        # A project label is independent of any expired image scope.
-        # A real selection, when present, is still resolved and pinned.
+    if (project_labels or fresh_batch) and not required and not selection:
+        # Project labels and an explicit new intake preview do not reuse
+        # expired selections. A real selection is still resolved and pinned.
         return None, []
     if memory.get('annotation_scope_expired'):
         raise invalid('原范围已失效，请重新查询选择，或明确回复“选择整个导入批次”。')
@@ -175,8 +175,9 @@ def scope_ref(db, service, sid, check=lambda:None, *, required=False, project_la
     return ref,[cube for cube,_ in item.members]
 
 
-def full_batch(db,service,sid,intake,check):
-    ref,ids = scope_ref(db,service,sid,check)
+def full_batch(db,service,sid,intake,check,*,preview=None):
+    fresh = bool(preview and preview.fresh_batch and preview.intake == intake)
+    ref,ids = scope_ref(db,service,sid,check,fresh_batch=fresh)
     if ref and set(ids) != set(intake['imported_ids']):
         raise invalid(f"已选 {len(ids)} 张。映射只能更新整个导入批次（{len(intake['imported_ids'])} 张）。"
                       '未扩大范围。如需全批，请明确回复“选择整个导入批次”。')
@@ -208,7 +209,7 @@ def mapping_request(service,store,request,*,check=lambda:None, staged=None):
                 raise invalid('这张映射卡已失效，请核对最新方案。')
             if state.mapping_paused:
                 raise invalid('已取消本方案。请重新提出分类要求或选择整个导入批次。')
-            return full_batch(db,service,sid,intake,check)
+            return full_batch(db,service,sid,intake,check,preview=staged)
         try:
             result = mapping_store.request_mapping(store,request,guard=guard,check=check,
                 renew=bool(staged or state.editing or not old or old.kind!='mapping'),
@@ -385,6 +386,7 @@ class Turn:
     def __init__(self,machine,text,*,control_only=False):
         self.machine,self.text = machine,text
         self.ui_action = None
+        self.fresh_batch = False
         self.service,self.sid = machine.tools.service,machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.check()

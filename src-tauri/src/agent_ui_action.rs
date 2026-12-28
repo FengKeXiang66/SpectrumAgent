@@ -662,6 +662,12 @@ mod annotation_tests {
         use serde_json::json;
         let valid = |body| serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok());
         let id = "a".repeat(32);
+        for kind in ["intake_preview_folders", "intake_preview_auto", "intake_enter_annotation"] {
+            let batch = "38e42c68-9b43-4a85-9566-0c075decc2e3";
+            assert!(valid(json!({"kind":kind,"intake_id":batch})));
+            assert!(!valid(json!({"kind":kind,"intake_id":"stale"})));
+            assert!(!valid(json!({"kind":kind,"intake_id":batch,"extra":true})));
+        }
         assert!(valid(json!({"kind":"annotation_card","operation":"start","card_ref":id,"declare":true})));
         for op in ["scope", "intake", "chosen", "project", "screen", "sam", "bright", "dark", "auto"] {
             assert!(valid(json!({"kind":"annotation_card","operation":op,"card_ref":id})));

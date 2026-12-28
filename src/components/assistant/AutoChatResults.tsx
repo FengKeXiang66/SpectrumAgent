@@ -59,7 +59,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [changed,setChanged]=useState<string[]>([]);
-  const [saved,setSaved]=useState<string[]>([]);
+  const [saved,setSaved]=useState<string[]>(()=>scope.saved ? items.map(i=>i.id) : []);
   const [reload,setReload]=useState(0);
   const [newLabel,setNewLabel]=useState('');
   const [creating,setCreating]=useState(false);
@@ -91,7 +91,11 @@ export default function AutoChatResults({scope,session,command}:Props) {
     setFrame(undefined);setOriginal(false);setPending(undefined);setSave(undefined);
     setMode('move');setSelected('');setError('');setNotice('');setCreating(false);setNewLabel('');
     void loadImage(item,project).then(value=>{
-      if(ticket.current===n) setFrame(value);
+      if(ticket.current!==n)return;
+      if(value.job.saved_revision!==value.revision){
+        setSaved(prev=>prev.filter(id=>id!==item.id));
+      }
+      setFrame(value);
     }).catch(e=>{if(ticket.current===n)setError(detail(e));});
     return ()=>{ticket.current++;};
   },[item,project,reload]);
@@ -177,7 +181,10 @@ export default function AutoChatResults({scope,session,command}:Props) {
     }
     setSave(next);
   }
-  function close(){session.openChatScope();}
+  function close(){
+    session.openChatScope();
+    if(changed.length)void session.refreshSession().catch(()=>{});
+  }
   const undo=()=>void edit(()=>annotations.undo(item.id),'已撤销上一步。');
   useEffect(()=>{
     command.current=text=>{
@@ -235,7 +242,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
     deletePoint?'点击要删除的区域，再确认删除。':'沿要删除的范围逐点圈选，点回起点闭合。';
   return <section className="chat-canvas" ref={root} aria-label="对话标注">
     <div className="cc-line cc-heading">
-      <strong>{batch?'核对标注':'手动标注'}</strong>
+      <strong>{scope.saved?'查看与修正标注':batch?'核对标注':'手动标注'}</strong>
       <select aria-label="选择图片" value={position} disabled={locked} onChange={e=>go(+e.target.value)}>
         {items.map((i,k)=><option key={i.id} value={k}>{k+1} / {items.length} · {i.name}{saved.includes(i.id)?' · 已保存':changed.includes(i.id)?' · 草稿':''}</option>)}
       </select>
@@ -308,10 +315,11 @@ export default function AutoChatResults({scope,session,command}:Props) {
               setNotice('已保存并导出 '+ids.length+' 张。');
               setBusy(true);
               try {
-                const next=await loadImage(item,project,current.base);
+                const [next]=await Promise.all([loadImage(item,project,current.base),session.annotationSaved(ids)]);
                 if(live())setFrame(next);
-                await session.annotationSaved(ids);
-              } catch {if(live())setError('已写入，刷新失败，请重新加载。');}
+              } catch {if(live()){
+                setFrame(undefined);setError('标注已保存，请刷新画布查看。');
+              }}
               finally {if(live())setBusy(false);}
             }else if(ids.length)session.annotationChanged(ids);
           }}/>
@@ -319,7 +327,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
       </>}
     </> : !error && <p role="status">正在读取标注和原图…</p>}
     {notice && <p role="status">{notice}</p>}
-    {saved.length===items.length && !save && !pending && <div className="cc-line">
+    {current && saved.length===items.length && !save && !pending && !session.active?.workflow_state?.training_draft?.active && <div className="cc-line">
       <button disabled={disabled} onClick={()=>{close();void session.sendAction({kind:'annotation_complete',cube_ids:items.map(i=>i.id)});}}>
         用已保存的 {saved.length} 张配置训练
       </button>

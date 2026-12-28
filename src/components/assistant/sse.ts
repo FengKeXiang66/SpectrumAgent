@@ -168,6 +168,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   AGENT_BUDGET_EXCEEDED: '本轮已达到连续执行上限，进度已保留，请查看执行日志后继续。',
   REQUEST_INTERRUPTED: '本次回复中断，已完成操作保留。',
   REQUEST_STOPPED: '已停止本次回复，已完成操作保留。',
+  ASSISTANT_ACTION_REJECTED: '桌面程序未发送这次操作。请使用当前批次的最新卡片重试。',
   ASSISTANT_RUNTIME_MISMATCH: '助手前端、桌面程序与 Python 后端版本不匹配。请使用配套更新后的程序重新启动；本次请求未执行。',
   ASSISTANT_RUNTIME_UNAVAILABLE: '无法核对助手运行版本，请检查引擎状态后重试；本次请求尚未发送。',
   ASSISTANT_COMMAND_UNAVAILABLE: '当前桌面程序不支持新版助手接口，请重新构建并启动配套程序；本次请求未执行。',

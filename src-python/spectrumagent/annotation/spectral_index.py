@@ -280,8 +280,14 @@ def segment(proposal: Proposal | None, params: ComponentParameters, check) -> Se
     if params.fill and not largest:
         mask = ndi.binary_fill_holes(mask)
     labels, ids = _components(mask & proposal.valid, params, ndi, largest=largest)
-    if ids.size > 128:
-        raise DataError('AUTO_COMPLEX', '光谱指数选区超过 128 个连通域，请调大最小区域或调整阈值')
+    from .contours import LIMIT, screened_limit
+    limit = screened_limit(labels.size) if 'screen_score' in proposal.evidence else LIMIT
+    if ids.size > limit:
+        raise DataError('AUTO_COMPLEX', f'本图有 {ids.size} 个独立区域，超过 {limit} 个，请调大最小区域或调整阈值')
+    if not largest and proposal.evidence.get('screen_version') == '2':
+        from .band_screening import split_touching
+        from .contours import EXPANDED_LIMIT
+        labels, ids = split_touching(proposal, labels, ids, params, check, EXPANDED_LIMIT)
     return Segmented(proposal, labels, ids, params)
 
 
@@ -341,6 +347,29 @@ def refine(segmented: Segmented | None, params: SpatialParameters, check) -> lis
     if segmented is None:
         return result
     from scipy import ndimage as ndi
+    from .contours import LIMIT, pack_mask
+    # Keep the original allocation budget even for hundreds of targets.
+    # 512 packed masks occupy less than 128 full-frame boolean arrays.
+    dense = len(segmented.component_ids) > LIMIT
+    # Watershed cells are disjoint subsets of the threshold mask. For the
+    # default spatial check the only remaining test is minimum component size,
+    # applied above. Pack one reusable canvas instead of holding N full masks.
+    if (dense and segmented.proposal.evidence.get('split_method') == 'watershed'
+            and params == SpatialParameters() and not segmented.settings.fill
+            and not segmented.settings.closing and not segmented.settings.opening):
+        boxes = ndi.find_objects(segmented.labels)
+        canvas = np.zeros(segmented.labels.shape, dtype=bool)
+        for i in segmented.component_ids:
+            check()
+            box = boxes[i-1]
+            tile = canvas[box]
+            np.equal(segmented.labels[box], i, out=tile)
+            area = int(tile.sum())
+            evidence = dict(segmented.proposal.evidence, support=1., ring=None, retained=1.,
+                            original_pixels=area, final_pixels=area)
+            result.append(dict(bits=pack_mask(canvas), area=area, bright_edge=False, evidence=evidence))
+            tile.fill(False)
+        return result
     for i in segmented.component_ids:
         check()
         body = segmented.labels == i
@@ -348,6 +377,8 @@ def refine(segmented: Segmented | None, params: SpatialParameters, check) -> lis
             body = ndi.binary_fill_holes(body) & segmented.proposal.valid
         candidate = _validate(body, segmented.proposal, params, segmented.settings, ndi)
         if candidate is not None:
+            if dense:
+                candidate['bits'] = pack_mask(candidate.pop('segmentation'))
             result.append(candidate)
     return result
 
@@ -363,9 +394,10 @@ def relative_inset(segmented, params: InsetParameters, check):
     if not candidates:
         return result
     from scipy import ndimage as ndi
+    from .contours import decode, pack_mask
     for item in candidates:
         check()
-        mask = item['segmentation']
+        mask = decode(item, segmented.labels.shape)
         (window,) = ndi.find_objects(mask, max_label=1)
         # Explicit background padding makes edge-touching objects symmetric.
         distance = ndi.distance_transform_edt(np.pad(mask[window], 1))[1:-1, 1:-1]
@@ -377,6 +409,8 @@ def relative_inset(segmented, params: InsetParameters, check):
         if area < segmented.settings.min_area or retained < params.min_retention:
             continue
         evidence.update(inset_radius=radius, retained=retained, final_pixels=area)
+        if 'bits' in item:
+            item['bits'] = pack_mask(mask)
         item.update(area=area, bright_edge=retained < params.warn_retention)
         result.append(item)
     return result
@@ -420,6 +454,11 @@ def _repeated(labels, sizes, minimum):
 
 
 def screen_single(ds, params: ScreenParameters, indices, check):
+    from .band_screening import screen
+    return screen(ds, params, indices, check)
+
+
+def screen_single_v1(ds, params: ScreenParameters, indices, check):
     """Rank channels on a bounded grid and recompute Otsu at native resolution."""
     from scipy import ndimage as ndi
     h,w = ds.shape[:2]

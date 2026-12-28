@@ -30,7 +30,7 @@ def _verify(turn, db, review):
         (slot, previous, candidate, identity), = turn.mapping
         if mapping_store.current_preview(*slot) is not previous or candidate.expires <= monotonic():
             raise invalid()
-        selection = dialogue.full_batch(db, turn.service, turn.sid, turn.intake, turn.check)
+        selection = dialogue.full_batch(db, turn.service, turn.sid, turn.intake, turn.check, preview=turn)
         scope = mapping_store.Scope(db, LabelStore(turn.service.database), project, turn.sid,
                                     data['intake_id'], turn.check)
         _, _, _, current = scope.run(MappingPlan.model_validate(candidate.plan))
@@ -103,6 +103,7 @@ def publish(turn, row, name, arguments, summary, answer, latency=0, call_id=None
                                              dict(summary, review_ref=candidate.ref), row['id'])
                     if turn.range:
                         memory['annotation_chosen'] = turn.chosen
+                    if turn.range or (candidate.kind=='mapping' and turn.fresh_batch):
                         memory.pop('annotation_scope_expired', None)
                     store.save_context_in(db, sid, memory)
                 step = store.add_step_in(db, row, name, arguments, 'ok', summary, latency, call_id)
