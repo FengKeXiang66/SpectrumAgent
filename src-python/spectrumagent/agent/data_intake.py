@@ -16,7 +16,7 @@ import numpy as np
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.api.registry import candidates, read_header
-from spectrumagent.annotation.labels import LabelStore, now
+from spectrumagent.annotation.labels import now
 from spectrumagent.annotation.raster import encode_rle
 from spectrumagent.experiments.language import PATHS, plain_csv_request
 from spectrumagent.experiments.inputs import roi_maps, sha256
@@ -111,9 +111,13 @@ class DatasetIntake:
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
         local = not machine.tools.online
+        # Even with an online planner, an explicit request for an empty
+        # form is a local UI operation. No labels are written by opening it.
+        label_names = LABEL_NAMES.fullmatch(content.strip())
+        open_form = label_names is not None and not label_names[1].strip()
         # No local import parser for ordinary chat. Preserve the versioned
         # intake commands and replies to an actual open collection.
-        if not local and not paths and not (command or LABEL_COMMAND.fullmatch(content.strip()) or state):
+        if not local and not paths and not (open_form or command or LABEL_COMMAND.fullmatch(content.strip()) or state):
             return None
         current = dialogue._read(machine.session_id) if local and dialogue else None
         if local and (text == OPEN or workspace_training_requested(text, explicit_only=True)):
@@ -163,8 +167,6 @@ class DatasetIntake:
             return self.generate(machine,content,'collect',state,paths=paths)
         label_command = LABEL_COMMAND.fullmatch(content.strip())
         planning = getattr(machine, 'allow_annotation_planning', False)
-        label_names = LABEL_NAMES.fullmatch(content.strip())
-        # Opening an empty label form is local even when a planner is configured.
         if label_names and label_names[1].strip():
             if local and planning and state and state['stage']!='cancelled' and not re.search(
                     r'按|依据|根据|对应表|[?？]|不要|如何|是否|怎么|[/\\]',label_names[1]):
@@ -172,7 +174,6 @@ class DatasetIntake:
                 names=[n.strip(' “”—"‘’') for n in re.split(r'[、,，;；\r\n]+',label_names[1].strip('。！! ')) if n.strip()]
                 if 0<len(names)<=100:
                     return generate(machine,content,explicit_labels=names,expected_intake=state['id'])
-            label_names = None
         if label_command:
             from .annotation_dialogue import generate
             from .ui_actions import IntakeLabels
@@ -184,16 +185,14 @@ class DatasetIntake:
             except ValueError:
                 return self.generate(machine, content, 'invalid_labels', state, expected_id=label_command[1])
             return generate(machine, content, explicit_labels=action.names, expected_intake=action.intake_id)
-        if label_names and not re.search(r'^(?:需要|怎么|如何|能否|是否|有什么|是什么意思)|[?？]$', label_names[1].strip()):
+        if open_form:
             if not state or state['stage'] not in {'imported', 'labels'}:
                 # Labels can be prepared before importing images. Use a real
                 # current project, and never guess when several are available.
                 context = json.loads(machine.store.session(machine.session_id)['context_json'] or '{}')
-                projects = LabelStore(self.database).projects()
-                with connect_database(self.database) as db:
-                    selected = db.execute('SELECT project_id FROM dataset_registry WHERE id=?', (context.get('selected_cube_id'),)).fetchone()
                 from spectrumagent.projects import current as current_project
                 with connect_database(self.database) as db:
+                    selected = db.execute('SELECT project_id FROM dataset_registry WHERE id=?', (context.get('selected_cube_id'),)).fetchone()
                     project = selected[0] if selected else current_project(db)
                 if state and state['stage'] in {'review', 'need_annotations', 'need_images', 'choose_mode'}:
                     state['label_project_id'] = project
@@ -205,6 +204,11 @@ class DatasetIntake:
             return self.generate(machine, content, 'list', state)
         if command:
             return self.generate(machine, content, command[1], state, command=command)
+        # Match the desktop's explicit manual entry even with a planner. Bind
+        # only the current intake, never a guessed selection from a paged catalog.
+        if (not paths and state and state['stage'] != 'cancelled' and state['imported_ids']
+                and text in {'进入人工标注','开始人工标注','进入手动标注','开始手动标注','下一步进入人工标注','下一步：超像素人工标注'}):
+            return self.generate(machine, content, '进入人工标注', state)
         if not local and (csv_request or not paths and state and state['stage'] in ('imported', 'cancelled', 'labels')):
             return None
         explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
@@ -221,8 +225,7 @@ class DatasetIntake:
         if active and not new_request and (state['stage'] != 'choose_mode'
                 or not (UNLABELED.fullmatch(text) or LABELED.fullmatch(text))):
             choice = None
-        if state and state['imported_ids'] and (text in {
-                '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
+        if state and state['imported_ids'] and not paths and (text == '开始预处理'
                 or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
@@ -748,7 +751,7 @@ class DatasetIntake:
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'本批 {len(targets)} 张。选好类别后直接在图上补画或擦除，核对后保存。')
+                answer = finish(f'本批 {len(targets)} 张图片。可在对话工作台补画、擦除并保存，也可先预览自动标注方案。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return
