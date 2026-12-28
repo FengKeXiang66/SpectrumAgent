@@ -11,6 +11,7 @@ from pydantic import TypeAdapter
 from spectrumagent.contracts import schema_v3 as v3
 from spectrumagent.contracts.schema_v2 import OperationIdentity
 from spectrumagent.data import DataError
+from spectrumagent.csv_store.progress import counted
 from spectrumagent.exports import region_map
 from spectrumagent.annotation.raster import rasterize
 
@@ -225,7 +226,7 @@ def sampled_groups(groups, extraction, block_bytes):
     from sklearn.cluster import KMeans
     from threadpoolctl import threadpool_limits
     result=[]
-    for g in groups:
+    for g in counted(groups,'区域聚类','个区域'):
         values=np.concatenate([a for _,a in blocks(g,block_bytes=block_bytes)]).astype(np.float64)
         keep=np.isfinite(values).all(axis=1)
         if not p.finite_spectrum and not keep.all():fail('区域 '+g.region_id+' 存在非有限光谱，请启用有限值筛选')
@@ -258,7 +259,7 @@ def compute(groups, extraction, *, expanded=None,block_bytes=BLOCK_BYTES,median_
     groups=sampled_groups(groups,extraction,block_bytes)
     if expanded is not None:expanded.extend(groups)
     X=[];supports=[]
-    for group in groups:
+    for group in counted(groups,'计算光谱','条'):
         selected=[];n=0;acc=np.zeros(group.raster.dataset.shape[2],dtype=np.float64);matrix=[]
         if extraction.method=='region_median' or (extraction.method=='region_cluster' and extraction.params.representative=='median'):
             with median_workspace((len(group.pixels),len(acc)),group.raster.dataset.dtype,

@@ -266,6 +266,11 @@ class PreviewContext:
         from time import monotonic
 
         with dialogue.LOCK:
+            # Discovery runs on every model round, even for unrelated project work.
+            # Drop stale canvas options. An already selected plan must still fail closed.
+            if not self.target and (self.service.active_session != self.sid
+                                    or self.service.annotation_epoch != self.epoch):
+                return set(), set()
             self.check()
             text = annotation_text(self.text)
             state = self.state

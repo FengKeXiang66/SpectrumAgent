@@ -110,10 +110,10 @@ def _history_in(db, workflow):
     sid, tables = workflow.session_id, workflow.tables
     request, result, watermark = None, None, 0
     if 'agent_session_request' in tables:
-        row = db.execute("""SELECT request_id,status,boot_id,events_complete FROM agent_session_request
+        row = db.execute("""SELECT request_id,status,boot_id,events_complete,created_at FROM agent_session_request
             WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1""", (sid,)).fetchone()
         if row:
-            request = dict(zip(('request_id','status','boot_id','events_complete'), row))
+            request = dict(zip(('request_id','status','boot_id','events_complete','created_at'), row))
     if 'agent_session_event' in tables:
         watermark = db.execute('SELECT COALESCE(MAX(seq),0) FROM agent_session_event WHERE session_id=?',
                                (sid,)).fetchone()[0]

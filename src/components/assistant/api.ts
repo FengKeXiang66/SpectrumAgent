@@ -304,7 +304,7 @@ export type SessionDetail = Availability & { workflow_state?: WorkflowState; pro
   selected_cube_id: string | null; canvas_focus?: WorkspaceContext; selected_ordinal?: number | null; effective_tool_count: number; history_watermark: number;
   pending: ((Extract<AgentEvent, { event: 'human_check' }>['data'] & {kind: 'human_check'}) |
     (Extract<AgentEvent, {event: 'plan'}>['data'] & {kind: 'plan'})) | null;
-  request: { request_id: string; status: 'running' | 'completed' | 'failed' | 'interrupted'; events_complete: number; boot_id: string } | null };
+  request: { request_id: string; status: 'running' | 'completed' | 'failed' | 'interrupted'; events_complete: number; boot_id: string; created_at?: string } | null };
 export type SessionSummary = Pick<SessionDetail, 'id' | 'title' | 'created_at' | 'updated_at' | 'request' | 'history_watermark'>
   & { pending: boolean };
 export type SessionListPage = { sessions: SessionSummary[]; next_cursor: string | null };

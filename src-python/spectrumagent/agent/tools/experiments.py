@@ -1030,7 +1030,7 @@ def register_experiments(registry, dialogue):
                       '在训练侧准备寻优预览。仅续改寻优预览用 edit_study。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
+    registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。缺方式、块边长或簇数时只传已知字段，系统会追问。可加存 export_npz。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
                       lambda args: dialogue.sampling.draft(owner_session.get(), args,
                           request_id=getattr(request_control.get(), 'request_id', None)))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',

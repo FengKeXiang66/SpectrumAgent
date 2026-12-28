@@ -619,9 +619,10 @@ def test_pending_annotation_excluded_from_sampling_and_counts(application, tmp_p
     cube = state['imported_ids'][0]
     service = application.state.extraction
     caller = service.sampling.caller(sid)
-    from spectrumagent.extraction.sampling import Open, Confirm
+    from spectrumagent.extraction.sampling import SamplingDraft, Confirm
     from spectrumagent.data import DataError
-    card = service.sampling.action(caller, Open(kind='sampling_open'))
+    service.sampling.draft(sid,SamplingDraft(method='stride'))
+    card = service.sampling.read(caller)['card']
     for pending, expected in [(True, 1), (False, 2)]:
         with connect_database(service.database) as db:
             if pending:

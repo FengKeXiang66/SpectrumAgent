@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from io import BytesIO
 import time
 
@@ -192,8 +193,14 @@ def test_sampling_review_enables_experiment_on_reopen(saved):
     assert name not in cold
     initial = service.sampling.read(caller)['card']
     assert initial['status'] == 'review'
+    assert initial['missing'] == 'method'
+    assert all(option in initial['question'] for option in ('单像元','5×5','每区域一条','聚类','CSV','NPZ'))
+    detail=app.state.agent_sessions.detail(caller.session_id)
+    item=next(row for row in detail['workflow_actions']['objects'] if row['domain']=='sampling' and row['kind']=='draft')
+    assert item['status']=='input' and '对话' in item['note']
+    assert 'confirm' not in {a['action'] for a in item['actions']}
     summary = session_summary(app.state.agent_tools.experiment_dialogue, caller.session_id)
-    assert summary['pending_count'] == 1 and '采样 · 待确认' in summary['pending_json']
+    assert summary['pending_count'] == 1 and '采样 · 待补充' in summary['pending_json']
     assert initial['review_token'] not in str(summary)
     assert initial['review_token'] not in str(first.requests)
 
@@ -231,7 +238,10 @@ def test_empty_sampling_form_preserves_training_draft(saved):
     assert card['status'] == 'review' and card['images'] == 1
     assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
     assert events[-1][0] == 'clarify'
-    assert '点击「确认执行采样」才会开始计算' in events[-1][1]['question']
+    assert '请选择取谱方式' in events[-1][1]['question']
+    assert card['missing']=='method'
+    with pytest.raises(DataError,match='请选择取谱方式'):
+        service.sampling.action(caller,confirm(card))
     after = dialogue._read(owner)
     assert (after['revision'], after['document']) == (before['revision'], before['document'])
 
@@ -369,6 +379,10 @@ def test_native_workspace_patch(saved,client):
     url="/api/v1/agent/spectral-tables/"+card['table_id']+"/files/"
     response = client.get(url+'readable.csv')
     assert response.status_code == 200
+    assert set(card['exports'])=={'csv'},card
+    csv=Path(card['exports']['csv'])
+    assert csv.parent==service.store.root()/'exports'/'光谱采样'
+    assert csv.read_bytes()==response.content
     assert response.headers['content-type'] == 'application/octet-stream'
     assert response.headers['content-disposition'] == 'attachment; filename="readable.csv"'
     from hashlib import sha256
@@ -550,3 +564,229 @@ def test_measurements_follow_effective_pixels_not_roi_order():
     raster.parts['source/data']='d'
     raster.paths['source/header']='b/x.hdr'
     assert set(a.values()).isdisjoint(refs([0,0,1,1]).values())
+
+
+def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
+    app,service,caller,cube,*_=saved
+    sampling=service.sampling
+    sid=caller.session_id
+    app.state.agent_sessions.activate(sid)
+    name='experiments.sampling_draft'
+    first=ScriptedModel(enable_kit('experiment','sampling'),tool(name,dict(
+        method='patch_mean',max_per_class=4,export_npz=True,cube_ids=[cube])))
+    events=list(machine_for(app,sid,first).message(content='指定图片用块均值，每类最多四条，同时保存 NPZ'))
+    card=sampling.read(caller)['card']
+    assert card['missing']=='patch_size' and '边长' in events[-1][1]['question']
+    with pytest.raises(DataError,match='边长'):
+        sampling.action(caller,confirm(card))
+    second=ScriptedModel(tool(name,dict(patch_size=3)))
+    events=list(machine_for(app,sid,second).message(content='用三乘三'))
+    review=sampling.read(caller)['card']
+    assert 'missing' not in review and '点击「确认执行采样」' in events[-1][1]['question']
+    assert review['spec']['max_per_class']==4 and review['spec']['cube_ids']==[cube]
+    assert review['spec']['export_npz'] and review['spec']['patch_size']==3
+    assert 'patch_size' in str(second.requests) and card['review_token'] not in str(second.requests)
+    assert sampling.action(caller,confirm(review))['status']=='running'
+    with pytest.raises(DataError):sampling.action(caller,confirm(review))
+    for _ in range(600):
+        result=sampling.read(caller)['card']
+        if result['status']!='running':break
+        time.sleep(.05)
+    assert result['status']=='succeeded' and set(result['exports'])=={'csv','npz'},result
+    table=service.store.read(result['table_id'])
+    with np.load(result['exports']['npz'],allow_pickle=False) as data:
+        np.testing.assert_array_equal(data['X'],table.X)
+    csv=Path(result['exports']['csv'])
+    assert csv.read_bytes()==service.store.export_readable_csv(result['table_id'])
+    # The table remains valid when a file already exists, and the file is not replaced.
+    copy=dict(result)
+    sampling.export(copy,table)
+    assert copy['status']=='succeeded' and copy['export_failed']==['CSV','NPZ']
+    assert csv.read_bytes()==service.store.export_readable_csv(result['table_id'])
+    sampling.draft(sid,SamplingDraft(method='region_cluster'))
+    incomplete=sampling.read(caller)['card']
+    assert incomplete['missing']=='n_clusters'
+    sampling.draft(sid,SamplingDraft(n_clusters=2))
+    revised=sampling.read(caller)['card']
+    assert 'missing' not in revised
+    from spectrumagent.extraction.sampling import Cancel
+    with pytest.raises(DataError):
+        sampling.action(caller,Cancel(kind='sampling_cancel',review_token=incomplete['review_token']))
+    assert call(client,'prepare',dict(session_id=sid,ui_action=dict(kind='sampling_cancel',
+        review_token=revised['review_token'])))=={'status':'cancelled'}
+    assert not sampling.read(caller).get('card')
+    assert app.state.agent_sessions.detail(sid)['workflow_state']['sampling'] is None
+    assert csv.is_file() and service.store.read(result['table_id']).X.shape==table.X.shape
+
+
+def test_sampling_progress_while_confirming_computing_and_exporting(saved,client,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from spectrumagent.extraction import inputs, kernel
+
+    _,service,caller,*_=saved
+    sampling=service.sampling
+    card=sampling.prepare(caller,SamplingDraft(method='region_mean'))
+    query=dict(session_id=caller.session_id,sampling=True)
+    def read():
+        return call(client,'current',query)['card']
+
+    def pause(obj,name):
+        original=getattr(obj,name)
+        started,release=Event(),Event()
+        def blocked(*args,**kwargs):
+            started.set()
+            assert release.wait(20)
+            return original(*args,**kwargs)
+        monkeypatch.setattr(obj,name,blocked)
+        return started,release
+
+    verify=pause(inputs,'digest')
+    extract=pause(kernel,'add_spectrum')
+    export=pause(service.store,'write_readable_csv')
+    with ThreadPoolExecutor(1) as pool:
+        pending=pool.submit(sampling.action,caller,confirm(card))
+        try:
+            assert verify[0].wait(10)
+            progress=read()['progress']
+            assert progress['stage']=='verify' and progress['completed']==0 and progress['total']==1
+            assert not pending.done()
+            verify[1].set()
+            assert pending.result(timeout=15)['status']=='running'
+            assert extract[0].wait(15)
+            progress=read()['progress']
+            assert progress['stage']=='extract' and progress['total']==1
+            assert 'progress' not in sampling.read(caller)['card']
+            extract[1].set()
+            assert export[0].wait(15)
+            assert read()['progress']['stage']=='export'
+        finally:
+            for _,release in (verify,extract,export):
+                release.set()
+    for _ in range(200):
+        result=read()
+        if result['status']!='running':break
+        time.sleep(.05)
+    assert result['status']=='succeeded' and 'progress' not in result
+    assert Path(result['exports']['csv']).is_file()
+    assert not sampling.progress
+
+
+@pytest.mark.parametrize('return_before_read',[False,True])
+def test_sampling_project_read_survives_chat_switch(saved,return_before_read):
+    app,service,caller,*_=saved
+    sessions=app.state.agent_sessions
+    sid=caller.session_id
+    other=sessions.create(project_id=caller.project_id)['id']
+    sessions.activate(sid)
+    def switch(messages):
+        sessions.activate(other)
+        if return_before_read:
+            sessions.activate(sid)
+        return tool('workspace.current', {})
+    model=ScriptedModel(tool('datasets.list',{}),switch,enable_kit('experiment','sampling'),
+                        tool('experiments.sampling_draft',{}))
+    from test_model_planning import run
+    epoch=sessions.annotation_epoch
+    events=run(app,sid,'核对工作台标注后提取光谱',model)
+    assert any(k=='step' and v['tool']=='workspace.current' and v['status']=='ok' for k,v in events)
+    assert service.sampling.read(caller)['card']['missing']=='method'
+    assert sessions.active_session==(sid if return_before_read else other)
+    assert not service.sampling.read(service.sampling.caller(other))
+    # Transient annotation references still expire even when switching back.
+    with pytest.raises(DataError,match='会话已切换'):
+        sessions.require_active(sid,epoch)
+
+
+def test_sampling_hashes_raw_once_per_locked_phase(saved,monkeypatch):
+    app,service,caller,*_,folder=saved
+    from spectrumagent.csv_store import store as csv_store
+    from dataclasses import replace
+    verified=[]
+    original_check=csv_store.verify_support
+    def check(doc,support):
+        verified.append(doc.identity.artifact_id)
+        return original_check(doc,support)
+    monkeypatch.setattr(csv_store,'verify_support',check)
+    raw=folder/'image.dat'
+    opens=[]
+    original=Path.open
+    def observe(path,mode='r',*args,**kwargs):
+        if mode=='rb' and path==raw:
+            opens.append(path)
+        return original(path,mode,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',observe)
+    sampling=service.sampling
+    card=sampling.prepare(caller,SamplingDraft(method='region_mean'))
+    draft_reads=len(opens)
+    sampling.action(caller,confirm(card))
+    for _ in range(400):
+        result=sampling.read(caller)['card']
+        if result['status']!='running':break
+        time.sleep(.05)
+    assert result['status']=='succeeded'
+    assert (draft_reads,len(opens)-draft_reads)==(1,2)
+    # Viewing and copying the published table do not reread the image. A
+    # scientific read still detects a same-size edit outside the lock window.
+    from spectrumagent.spectral_tables import SpectralTables
+    from spectrumagent.spectral_viewer import TableViewerRequest, view_table
+    table=result['table_id']
+    store=service.store
+    assert verified==[table]
+    folder=store.root()/'spectra'/table
+    bundle=store._bundle(folder,store.plan(table))
+    with csv_store.sampling_publication():
+        store.validate(bundle)
+        store.validate(bundle)
+        assert verified==[table,table]
+        changed=json.loads(bundle.evidence)
+        changed['support'][0]['pixels']=[]
+        with pytest.raises(ValueError):
+            store.validate(replace(bundle,evidence=csv_store.json_bytes(changed)))
+        assert len(verified)==3
+    with raw.open('r+b') as stream:
+        stream.write(b'changed')
+    opens.clear()
+    view=view_table(SpectralTables(app.state.experiments.paths),TableViewerRequest(mode='viewer',table_id=table))
+    assert view['stats']['n_rows']==result['shape'][0]
+    assert store.export_readable_csv(table)==Path(result['exports']['csv']).read_bytes()
+    with np.load(BytesIO(store.export_npz(table))) as arrays:
+        assert list(arrays['X'].shape)==result['shape']
+    assert not opens
+    with pytest.raises(DataError) as error:
+        store.read(table)
+    assert error.value.code=='CSV_SOURCE_CHANGED'
+    published=store.root()/'spectra'/table/'data.csv'
+    published.write_bytes(published.read_bytes()+b' ')
+    with pytest.raises(DataError) as error:
+        store.read_snapshot(table)
+    assert error.value.code=='CSV_AUTHORITY_CHANGED'
+
+
+def test_sampling_rechecks_do_not_restart_progress():
+    from spectrumagent.csv_store.progress import inputs,stage,tracking
+    active={}
+    with tracking(active,'review','检查采样方案',input_label='锁定本次采样输入'):
+        source=[1,2]
+        assert list(inputs(source,'张'))==source
+        assert 'completed' not in active['review']
+        stage('publish','校验并保存光谱表')
+        assert list(inputs(source,'张'))==source
+        assert active['review']==dict(stage='publish',label='校验并保存光谱表')
+    assert not active
+
+
+def test_sampling_digest_scope_is_exclusive_and_released_on_error(tmp_path):
+    from spectrumagent.exports.common import digest,pinned_source_digests
+    from spectrumagent.extraction.inputs import readonly_pin
+    raw=tmp_path/'raw.dat'
+    raw.write_bytes(b'first')
+    with pytest.raises(RuntimeError):
+        with pinned_source_digests():
+            expected=digest(raw,pin=readonly_pin)
+            with pytest.raises(PermissionError):
+                raw.write_bytes(b'other')
+            assert digest(raw)==expected
+            raise RuntimeError('cancel')
+    raw.write_bytes(b'other')
+    assert digest(raw)!=expected

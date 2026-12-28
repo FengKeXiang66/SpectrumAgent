@@ -84,7 +84,7 @@ def _sampling(request):
     names, add = request.names, request.add
     add('sampling', '采样导出与训练取谱分开。外部来源绑定已核对的 S 引用和用途，不能借用工作台图片编号。工作台或外部配对的逐区域实测值用 target_kind=regression，仅在本地审阅卡填写。')
     if 'experiments.sampling_draft' in names:
-        add('sampling.card', '每次要求提取、采样或重设都用 experiments.sampling_draft 打开新卡。续改继承审阅卡，仅传变化项。首次参数不全可传 {}，默认全部已保存标注，指定图片先核对 ID。外部 ENVI 与 JSON 用 image_refs/annotation_refs。1×1 用 stride，3×3/5×5 用 patch_mean 和 patch_size，每区域一条用 region_mean、region_median 或 eroded_mean，每区域 K 条用 region_cluster 和 n_clusters。提示在卡片调整方式并确认执行。')
+        add('sampling.card', '单独提取光谱表用 experiments.sampling_draft，训练或寻优取谱修改走各自草稿。仅传用户指定项，续改继承，缺参数可传 {} 让本机说明选项，勿猜方式/块大小/簇数。默认项目全部已保存标注，指定图片先核对 cube_ids，外部配对用 image_refs/annotation_refs。单像元 stride 可指定 step，完整块 patch_mean 需奇数 patch_size≥3，可设 max_per_class/max_per_region。每区域一条 region_mean、region_median 或 eroded_mean，聚类 region_cluster 需 n_clusters≥2。默认自动保存 CSV，加存 NPZ 用 export_npz=true。更换目录用本地另存，不传路径。只在卡片确认一次才执行。')
     if 'experiments.pairing_preview' in names:
         add('sampling.pair', '外部原图与标注用 experiments.pairing_preview 核对配对、训练与测试角色和异常。可分轮补齐，不猜同名对应。')
     if 'experiments.group_split_preview' in names:

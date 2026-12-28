@@ -196,3 +196,56 @@ def test_snapshot_uses_only_sqlite_and_tracks_live_tasks(application, tmp_path, 
     with connect_database(db_path) as db:
         db.execute("UPDATE project_resource SET project_id=? WHERE resource_id=?", (other,experiment))
     assert read()['latest_experiment_id'] is None and read()['inference'] is None
+
+
+def test_request_owner_recovery_with_live_peer(application, monkeypatch):
+    from spectrumagent import execution_owner
+    from spectrumagent.data import DataError
+
+    service = application.state.agent_sessions
+    history = SessionHistory(service)
+    store = AgentStore(service.database)
+    monkeypatch.setattr(service, 'exclusive_startup', False)
+    dead = {'100:lost'}
+    monkeypatch.setattr(execution_owner, 'may_be_active', lambda owner: owner not in dead)
+    def detached(owner):
+        sid = store.create_session()['id']
+        origin = SessionHistory(service)
+        if owner != 'current':
+            origin.boot_id = str(uuid4())
+            if owner is not None:
+                with connect_database(service.database) as db:
+                    db.execute('INSERT INTO engine_instance VALUES (?,?)', (origin.boot_id,owner))
+        rid, _ = origin.start(sid, {'content':'读取数据'})
+        origin.append(sid, 'user', {'content':'读取数据'}, rid, rid+':input')
+        store.new_round(sid, '读取数据', [], turn_id=rid)
+        return sid, rid
+    stale = detached('100:lost')
+    live = detached('200:live')
+    unknown = detached(None)
+    current = detached('current')
+    history.startup()
+    history.startup()
+    assert history.request_state(*stale)['status']=='interrupted'
+    assert history.request_state(*stale)['events_complete']==0
+    assert history.page(stale[0])['watermark']==1
+    for item in (live,unknown,current):
+        assert history.request_state(*item)['status']=='running'
+    with connect_database(service.database) as db:
+        for sid, _ in (stale,live,unknown,current):
+            assert db.execute('SELECT status FROM agent_round WHERE session_id=?',(sid,)).fetchone()[0] == (
+                'error' if sid==stale[0] else 'running')
+    with TestClient(application) as client:
+        authorize(client, application)
+        detail = client.get(f'{URL}/{live[0]}').json()['request']
+        listing = client.get(URL).json()['sessions']
+        assert detail['created_at'] and detail == next(row['request'] for row in listing if row['id']==live[0])
+        assert client.get(f'{URL}/{stale[0]}').json()['request']['status']=='interrupted'
+    with pytest.raises(DataError) as exc:
+        history.cancel(*live)
+    assert exc.value.code == 'REQUEST_NOT_CANCELABLE'
+    dead.add('200:live')
+    assert history.cancel(*live)['status']=='interrupted'
+    assert history.cancel(*live)['status']=='interrupted'
+    assert history.start(stale[0], {'content':'新消息'})[1] is None
+    assert store.new_round(stale[0], '新消息', [])['status']=='running'

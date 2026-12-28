@@ -389,6 +389,7 @@ class WorkflowFacts:
     imports: list[CsvImport] = field(default_factory=list)
     intake: Intake | None = None
     intake_document: dict | None = None
+    sampling_missing: str | None = None
     sampling_spec: dict | None = field(default=None, repr=False)
     has_project_tables: bool = False
     has_saved_annotations: bool = False
@@ -557,12 +558,14 @@ def _imports_in(db, facts, tables, *, include_document=False):
         row = db.execute("""SELECT json_extract(state_json,'$.card.status'),
             json_extract(state_json,'$.card.review_token'),
             CASE WHEN ? AND json_extract(state_json,'$.card.status')='review'
-                 AND json_type(state_json,'$.card.spec')='object' THEN json_extract(state_json,'$.card.spec') END
+                 AND json_type(state_json,'$.card.spec')='object' THEN json_extract(state_json,'$.card.spec') END,
+            json_extract(state_json,'$.card.missing')
             FROM sampling_review WHERE session_id=?""",
             (include_document, sid)).fetchone()
         if row:
             facts.sampling = row[0]
             facts.sampling_review = row[1]
+            facts.sampling_missing = row[3]
             if row[2]:
                 facts.sampling_spec = json.loads(row[2])
             if row[1] and {'csv_intake_request','csv_user_operation','configuration_draft'} <= tables:

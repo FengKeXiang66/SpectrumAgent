@@ -2,11 +2,11 @@ import {useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {objectFor,showInteraction} from './workflow-actions';
 import {draftAccess} from './ActiveActionDock';
-import {guideCards,inferenceDraft,samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,experimentGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type Destination,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
+import {guideCards,inferenceDraft,samplingLabel,samplingExample,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,experimentGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type Destination,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 
 export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction[];onSampling?():void;disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}
-  {onSampling&&<button type="button" disabled={disabled} onClick={onSampling}>{samplingLabel}</button>}
+  {onSampling&&<button type="button" disabled={disabled} onClick={()=>fill(samplingExample)}>{samplingLabel}</button>}
  </div>;
 }
 type GuideProps={onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?(mode?:'resume'):void;samplingHidden?:boolean};
@@ -105,7 +105,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
      <button type="button" key={label} disabled={disabled} onClick={()=>onNavigate?.(destination)}>
        <span>{destination==='training'?'查看训练方案':destination==='inference'?'查看推理方案':destination==='study'?'查看寻优方案':label}</span>
      </button>)}
-     {sampling&&!session.state.pending&&<button type="button" disabled={disabled} onClick={()=>sampling()}>{samplingLabel}</button>}
+     {sampling&&!session.state.pending&&<button type="button" disabled={disabled} onClick={()=>fill(samplingExample)}>{samplingLabel}</button>}
    </div>
    {!!examples.length&&<details><summary>填入示例</summary><GuideActions items={examples} disabled={disabled} fill={fill}/></details>}
  </>;
