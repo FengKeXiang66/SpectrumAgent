@@ -32,6 +32,16 @@ FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺
           '原请求明确要求预览、建稿或修改时，可根据回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
 
 
+def tool_progress(call):
+    name, args = call['name'], call['arguments']
+    event = dict(phase='tool', tool=name)
+    if name == 'experiments.tables_list' and args.get('model_id'):
+        event['activity'] = 'compatibility'
+    if name == 'experiments.pairing_preview' and args.get('verify_preview_id'):
+        event['activity'] = 'center_replay'
+    return event
+
+
 def _task_query(machine, args, previous):
     """Resolve model filters against the displayed receipt, never a freshly sorted ordinal."""
     domain = args.get('domain', 'any')
@@ -60,7 +70,7 @@ def _task_query(machine, args, previous):
         elif prior.get('choices') or domain and prior.get('query_domain') != domain:
             obs.deny('target')
     return obs.Inquiry('model', 'task', domain, tool=obs.TASKS, previous=prior, basis=basis,
-                       detail=args.get('detail', prior.get('detail', 'progress')),
+                       detail=args.get('detail', 'progress' if prior.get('control_offer') else prior.get('detail', 'progress')),
                        page=args.get('page', 1), ordinal=args.get('ordinal'), revision=args.get('revision'),
                        source_hint=args.get('source') or '', letter=args.get('letter') or '')
 
@@ -155,6 +165,7 @@ class ReadPlan:
     def __init__(self, machine):
         self.machine = machine
         self.cache = {}
+        self.diagnostics = {}
         self.answers = {}
         self.issues = {}
         self.argument_errors = set()
@@ -203,6 +214,11 @@ class ReadPlan:
                 bindings[raw.id] = q
             except (DataError, ValueError) as error:
                 code = getattr(error, 'code', 'TOOL_ARGS_INVALID')
+                if isinstance(error, DataError):
+                    from .argument_debug import record_rejection
+                    from spectrumagent.data.validation import safe_error
+                    record_rejection(raw, error)
+                    self.diagnostics[raw.id] = safe_error(error)
                 if isinstance(error, DataError) and error.payload.detail == obs.CHANGED:
                     self.target_changed = True
                 # Never put unvalidated input into model history or executable plans.
@@ -267,7 +283,7 @@ class ReadPlan:
                 failed.add(name)
                 if q == 'TOOL_ARGS_INVALID':
                     self.argument_errors.add(name)
-                step = machine.store.add_step(row,name,{},'rejected',{'error':q},0,tool_call_id=cid)
+                step = machine.store.add_step(row,name,{},'rejected',self.diagnostics.pop(cid, {'error':q}),0,tool_call_id=cid)
                 route_trace.observation('denied',tool=name,reason='arguments' if q=='TOOL_ARGS_INVALID' else 'target')
                 self.issues[name] = LABELS[name]+('的查询条件不完整。' if q=='TOOL_ARGS_INVALID' else '的对象或可用范围需重新核对。')
                 yield machine._step_event(step)
@@ -287,7 +303,7 @@ class ReadPlan:
                 route_trace.observation('reused',tool=name,topic=q.topic)
                 error = None
             else:
-                yield 'progress', {'phase':'tool','tool':name}
+                yield 'progress', tool_progress(call)
                 step,error = execute(call, query=q)
             if error:
                 failed.add(name)
@@ -324,4 +340,5 @@ class ReadPlan:
         if not lines:
             lines.append('还没有取得可核实的结果，请说明要查看的对象。')
         needs = note or self.issues or not self.answers or any(o=='needs_input' for _,o in self.answers.values())
-        return '\n'.join(lines), 'needs_input' if needs else 'succeeded', 'needs_input' if needs else 'observed'
+        status = 'needs_input' if needs else 'observed'
+        return '\n'.join(lines), status, status

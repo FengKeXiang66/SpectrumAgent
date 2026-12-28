@@ -265,6 +265,19 @@ def labels_snapshot(db,project):
 
 
 def labels_plan(session,args):
+    if args.rename_from is not None:
+        from .intake_support import rename
+        machine = session.machine
+        intake = machine.tools.data_intake
+        batch = intake.read(session.sid)
+        if (not batch or batch != session.intake or batch['stage'] == 'cancelled' or machine.tools.work
+                or len(args.names) != 1 or args.rename_from not in session.text or not args.names[0].strip()
+                or len(args.names[0]) > 100 or re.search(r'[\x00-\x1f\x7f]', args.names[0])):
+            raise invalid('请核对当前批次和要改名的标签。')
+        answer = rename(machine, batch, session.text, (args.rename_from, args.names[0].strip()))
+        session.check()
+        session.rename_preview = batch.get('rename_preview')
+        return dict(stage='rename' if session.rename_preview else 'clarify', kind='labels', message=answer)
     # Match LabelStore.ensure_names: the first spelling wins within a batch.
     unique = {}
     for name in args.names:
@@ -325,6 +338,8 @@ def apply_labels(session,data):
 
 
 class LabelIntent(ToolInput):
+    rename_from: str | None = Field(default=None, min_length=1, max_length=100,
+                                    description='改名预览的原标签，names 只传一个新名称')
     names: list[str] = Field(default_factory=list,max_length=100)
     page: int = Field(default=1,ge=1)
 
@@ -402,6 +417,7 @@ class Turn:
         self.intake = machine.tools.data_intake.read(self.sid) or {}
         self.steps = []
         self.business = None
+        self.rename_preview = None
         self.labels_updated = False
         self.facts = {}
         self.fallback = ''
@@ -740,16 +756,16 @@ def route(machine, content, *, online=False):
     text = content.strip()
     from . import automatic_dialogue as auto
     with LOCK:
-        bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id))
+        bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id),online=online)
         if bound:
             return generate(machine,text,bound)
-        if text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:
+        if not online and text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:
             current = machine.tools.service.annotation_dialogue.get(machine.session_id)
             pending = current.current() if current else None
             if pending and pending.kind in ('labels','mapping'):
                 return generate(machine,text,('取消当前方案',pending.ref))
     decision = DECISION.fullmatch(text)
-    if decision:
+    if decision and (not online or decision[2]):
         with LOCK:
             command,ref = decision.groups()
             state = machine.tools.service.annotation_dialogue.get(machine.session_id)

@@ -156,7 +156,7 @@ class BandPreview(ToolInput):
     polarity: Literal['bright', 'dark'] | None = None
     min_area: int | None = Field(default=None, ge=1, le=2**31-1)
     fill: bool | None = None
-    keep_picks: bool = False
+    keep_picks: bool | None = Field(default=None, strict=True, description='省略沿用画布已有点选，true 要求有点选，false 比较全部达标连通域')
     preserve: list[Literal['polarity', 'min_area', 'fill', 'threshold']] = Field(default_factory=list, max_length=4)
     small_limit: int = Field(default=64, ge=1, le=2**31-1)
     inspect: list[Literal['A', 'B', 'C']] | None = Field(default=None, min_length=1, max_length=3,

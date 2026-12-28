@@ -57,8 +57,7 @@ export default function OperatorPromptTemplate({session,onClose}:{session:Assist
     if(!record?.verified||!record.verification_id||text!==record.text||disabled)return;
     const definition=record.final_definition;
     if(definition?.project_id!==session.projectId||definition.session_id!==session.activeSessionId){invalidate();setError('项目或会话已变化，请重新预览。');return;}
-    void session.request({content:text,operator_prompt:{prompt_id:record.prompt_id,verification_id:record.verification_id}},
-      {preserveComposer:true});
+    void session.request({content:text,operator_prompt:{prompt_id:record.prompt_id,verification_id:record.verification_id}});
     setSent(true);setRecord({...record,verified:false,verification_id:null});
   }
   return <section className="preprocessing-editor" aria-label="算子提示词模板">

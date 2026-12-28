@@ -104,14 +104,17 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
-        csv_request = plain_csv_request(text, paths)
+        csv_request = bool(paths and plain_csv_request(text, paths))
         # Give explicit workbench actions priority over generic CSV intake.
 
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
-        from .annotation_planner import enabled
-        local = not enabled(getattr(machine, 'llm', None))
+        local = not machine.tools.online
+        # No local import parser for ordinary chat. Preserve the versioned
+        # intake commands and replies to an actual open collection.
+        if not local and not paths and not (command or LABEL_COMMAND.fullmatch(content.strip()) or state):
+            return None
         current = dialogue._read(machine.session_id) if local and dialogue else None
         if local and (text == OPEN or workspace_training_requested(text, explicit_only=True)):
             return self.generate(machine, content, '统一训练', state)
@@ -119,12 +122,13 @@ class DatasetIntake:
                 and re.fullmatch(r'(?:接下来|下一步|然后)?(?:请|帮我)?(?:对(?:这批)?数据)?(?:进行|开始)?预处理', text)):
             return self.generate(machine, content, '统一训练', state)
         if state and not paths and not command:
-            if text in {'放弃导入','结束导入','取消本次导入','取消数据导入','取消导入','停止导入','不导了'}:
+            if local and text in {'放弃导入','结束导入','取消本次导入','取消数据导入','取消导入','停止导入','不导了'}:
                 return self.generate(machine,content,'取消数据导入',state)
             if state['stage'] != 'cancelled':
                 if text=='取消改名':
                     return self.generate(machine,content,'cancel_rename',state)
-                if support.rename_request(content.strip(' 。！!')) or support.CONFIRM.fullmatch(text):
+                if ((local and support.rename_request(content.strip(' 。！!')))
+                        or support.CONFIRM.fullmatch(content.strip(' 。！!'))):
                     return self.generate(machine,content,'rename',state)
                 if text in {'只导原图','只导入原图','不使用这些标注','不用这些标注','跳过标注导入','按未标注直接导入'}:
                     return self.generate(machine,content,'选择导入方式',state,choice='unlabeled')
@@ -145,8 +149,11 @@ class DatasetIntake:
                     return self.generate(machine,content,'suggest',state)
                 if local and state['stage']=='imported' and text in {'帮我自动分类','AI自动创建标签','建议标签','帮我建议标签'}:
                     return self.generate(machine,content,'suggest',state)
-            if text in {'继续上次导入','只重试失败项','重试失败项','重试导入'} and state.get('images'):
-                return self.generate(machine,content,'resume',state)
+            if local and state.get('images'):
+                if text in {'继续上次导入','重试导入'}:
+                    return self.generate(machine,content,'resume',state)
+                if text in {'只重试失败项','重试失败项'}:
+                    return self.generate(machine,content,'retry_failed',state)
         if state and not paths and state.get('preview_only') and text in {'确认导入','开始导入','导入'}:
             state['preview_only']=False
             state['mode']=None
@@ -196,13 +203,17 @@ class DatasetIntake:
             return self.generate(machine,content,'open_labels',state)
         if local and VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
+        if command:
+            return self.generate(machine, content, command[1], state, command=command)
+        if not local and (csv_request or not paths and state and state['stage'] in ('imported', 'cancelled', 'labels')):
+            return None
         explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}
         preview_only = bool(paths and re.search('先看看|先检查|只检查|仅检查|只预览|仅预览',text))
-        new_request = bool(IMPORT_REQUEST.search(text) or preview_only or
-                           re.match('^(?:再加一批|再导一批|追加数据|继续导入|再导入|再加两张|追加导入)', text))
+        new_request = bool((local or paths or not state) and (IMPORT_REQUEST.search(text) or preview_only or
+                           re.match('^(?:再加一批|再导一批|追加数据|继续导入|再导入|再加两张|追加导入)', text)))
         discussion = bool(re.search(r'为什么|为何|如何|怎么|是否|能否|能不能|不要(?:再)?导入|先不导入', text))
         start = bool((new_request or paths and re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I))
                      and not explicit_experiment and not discussion)
@@ -210,16 +221,14 @@ class DatasetIntake:
         if active and not new_request and (state['stage'] != 'choose_mode'
                 or not (UNLABELED.fullmatch(text) or LABELED.fullmatch(text))):
             choice = None
-        if command:
-            return self.generate(machine, content, command[1], state, command=command)
         if state and state['imported_ids'] and (text in {
                 '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
                 or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
             return None  # Let the main loop inspect the CSV.
-        if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注', '取消数据导入'}):
-            action = '检查同目录标注' if '同目录' in text else '取消数据导入' if text == '取消数据导入' else 'collect'
+        if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注'}):
+            action = '检查同目录标注' if '同目录' in text else 'collect'
             return self.generate(machine, content, action, state, paths=paths, choice=choice)
         if start or (paths and not explicit_experiment and (not text or preview_only)):
             # Supplying an annotation path to the active intake must not discard
@@ -521,6 +530,19 @@ class DatasetIntake:
                        'source_path=excluded.source_path,source_sha256=excluded.source_sha256,header_sha256=excluded.header_sha256',
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
+    def attach(self, machine, content, cube):
+        from spectrumagent import projects
+        with connect_database(self.database) as db:
+            projects.require(db, 'cube', cube)
+        record, _ = self.registry.get(cube)
+        state = self.read(machine.session_id)
+        if state and state['stage'] not in ('imported', 'cancelled'):
+            raise DataError('INVALID_REQUEST', '请先完成或关闭本对话中正在核对的导入。')
+        state = dict(id=str(uuid4()), stage='need_annotations', mode='labeled',
+                     images=[str(record.header_path)], annotations=[], created_at=now(),
+                     preview_only=False, issues=[], pairs=[], imported_ids=[], ready_ids=[])
+        return self.generate(machine, content, 'collect', state)
+
     def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, expected_id=None, completed_cube_ids=None):
         from spectrumagent.projects import session_project
         sid, store = machine.session_id, machine.store
@@ -644,6 +666,9 @@ class DatasetIntake:
             if not state or command and command[2] != state['id'] or expected_id and expected_id != state['id']:
                 yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)
                 return
+            if expected_id and self.read(sid) != state:
+                yield finish('原导入批次已更新，请使用最新卡片。', card=False)
+                return
             self.refresh_annotations(state)
             # A new import supersedes the old directory-role draft, but never
             # discards its local source references or any completed results.
@@ -651,12 +676,15 @@ class DatasetIntake:
                 with connect_database(self.database) as db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_pairing_intake'").fetchone():
                         db.execute('DELETE FROM experiment_pairing_intake WHERE session_id=?', (sid,))
-            if action == 'resume':
-                retry = state.get('failed_headers') if '失败' in content else None
-                if '失败' in content and not retry:
+            if action in ('resume', 'retry_failed'):
+                retry = state.get('failed_headers') if action == 'retry_failed' else None
+                if action == 'retry_failed' and not retry:
                     yield finish('没有需要重试的登记失败项。')
                     return
                 sources = retry or state.get('headers') or state['images']
+                if not sources:
+                    yield finish('原导入批次不可用，请重新选择数据。', card=False)
+                    return
                 state = dict(id=str(uuid4()), stage='need_images', mode=None, images=list(sources),
                              annotations=[],created_at=now(), issues=[], pairs=[], imported_ids=[],
                              ready_ids=[], label_project_id=state['label_project_id'])

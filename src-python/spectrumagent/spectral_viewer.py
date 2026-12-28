@@ -454,7 +454,7 @@ def prediction_page(reader, req):
     regression = 'prediction' in columns
     if 'index' not in columns or (not regression and not {'class_id', 'class_name'} <= set(columns)):
         fail('无法识别逐条预测文件的列。', 'INFERENCE_ARTIFACT_CHANGED')
-    numeric = [k for k in columns if k == 'prediction' or k.startswith('response_')]
+    numeric = [k for k in columns if k in ('prediction','measured','residual') or k.startswith('response_')]
     searchable = [k for k in columns if k not in numeric and k != 'class_id']
     sort = regression and req.sort_by != 'row'
     query = (req.search or '').strip().casefold()

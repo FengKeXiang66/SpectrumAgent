@@ -11,7 +11,7 @@ from spectrumagent.data import DataError
 class TaskObserve(ToolInput):
     domain: Literal['any', 'training', 'study', 'inference', 'annotation', 'operator',
                     'preprocess', 'operation', 'adoption'] = 'any'
-    detail: Literal['progress', 'errors', 'empty', 'results', 'stop', 'retry'] = 'progress'
+    detail: Literal['progress', 'errors', 'empty', 'results', 'stop', 'retry', 'propose_stop', 'reconcile'] = 'progress'
     basis: Literal['active', 'current', 'latest', 'history', 'request', 'prior',
                    'earlier', 'original', 'retry'] = Field(default='active', description=(
         '在运行 active，本次草稿 current，最近一次 latest，任务列表 history，断线或上条提交 request，'

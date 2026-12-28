@@ -18,7 +18,7 @@ def end():
     return ChatResult(content='核对完成。', finish_reason='stop')
 
 
-def stream(app, owner, body, model, request_id):
+def stream(app, owner, body, model, request_id, *, reply_stream=False):
     state = app.state
 
     def make_machine(request):
@@ -26,7 +26,7 @@ def stream(app, owner, body, model, request_id):
                                    engine=state.superpixel_engine, annotations=state.annotation_sessions,
                                    batch=state.annotation_batch, tasks=state.agent_sessions.annotation_tasks)
         return StateMachine(AgentStore(state.experiments.paths.database), owner, model, tools)
-    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id)
+    return SessionHistory(state.agent_sessions).execute(owner, body, make_machine, request_id, reply_stream=reply_stream)
 
 
 def run(app, owner, content, model):
@@ -53,7 +53,10 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
                                       sam_intent, task_intent, training_handoff)
     def unexpected(*args, **kwargs):
         pytest.fail('ordinary online input must reach the model before intent selection')
-    for module, method in ((router, 'inquiry'), (task_intent, 'hint'), (training_handoff, 'intent'),
+    # The retired entry is absent on current builds. Trap any use of it
+    # while still requiring all existing guards to resolve.
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
+    for module, method in ((task_intent, 'hint'), (training_handoff, 'intent'),
                            (band_trials, 'restricted'), (sam_intent, 'relevant'),
                            (preprocess_intent, 'relevant'), (foreground_intent, 'relevant')):
         monkeypatch.setattr(module, method, unexpected)
@@ -71,7 +74,8 @@ def test_model_chooses_tools_after_feedback(application, owner, monkeypatch):
 
 @pytest.mark.parametrize('text', ['现在我能做什么？', '查看当前训练方案', '查询推理进度',
                                   '对比一下 SAM 内缩和波段阈值这两种方法的原理，不计算',
-                                  '列出已导入的数据', '帮我建立训练方案'])
+                                  '列出已导入的数据', '帮我建立训练方案', '确认修改训练草稿',
+                                  '确认开始自动标注', '确认创建标签', '导入数据'])
 def test_free_text_reaches_model_without_a_forced_tool(application, owner, text):
     answer = '你希望了解哪一部分？'
     model = ScriptedModel(ChatResult(content=answer, finish_reason='stop'))
@@ -124,11 +128,11 @@ def test_task_read_locks_down_replanning_and_drops_write_tail(application, owner
     events = run(application, owner, text, model)
     assert steps(events) == ['tasks.observe'], events
     assert model.requests[0][0][-1]['content'] == text
-    assert offered(model, 1) <= observations.READS | {
-        'tools.enable_kit', 'datasets.list', 'datasets.resolve', 'datasets.describe', 'experiments.data_profile'}
+    assert {'tasks.observe','experiments.draft_update','experiments.inspect'} <= offered(model, 1)
     assert '不应写入' not in str(model.requests[1][0])
     assert not application.state.agent_tools.experiment_dialogue._read(owner)
-    assert '未查到' in events[-1][1]['content']
+    assert not any(event=='step' and d['tool']=='experiments.draft_update' and d['status']=='ok'
+                   for event,d in events)
 
 
 def test_followup_pins_displayed_order_across_discovery(application, owner, monkeypatch):
@@ -275,7 +279,7 @@ def test_interrupted_model_read_restores_the_recorded_call(application, owner, m
     def unexpected(*args):
         pytest.fail('a recorded read must not be reclassified from the original message')
 
-    monkeypatch.setattr(router, 'inquiry', unexpected)
+    monkeypatch.setattr(router, 'inquiry', unexpected, raising=False)
     original = str(uuid4())
     model = ScriptedModel(tool('tasks.observe', {'domain': 'training', 'basis': 'history'}))
     pending = stream(application, owner, {'content': '把前面折腾过的那些活儿列一下'}, model, original)
@@ -289,7 +293,7 @@ def test_interrupted_model_read_restores_the_recorded_call(application, owner, m
     resumed = ScriptedModel(end())
     events = list(stream(application, owner, {'recover_request_id': original}, resumed, str(uuid4())))
     assert steps(events) == ['tasks.observe'], events
-    assert offered(resumed) <= observations.READS and events[-1][0] == 'done'
+    assert len(resumed.requests) == 1 and offered(resumed) <= observations.READS and events[-1][0] == 'done'
 
 
 def test_model_timeout_does_not_reinterpret_request(application, owner):
@@ -308,8 +312,12 @@ def test_model_prose_is_not_a_receipt(application, owner, claim, read_first):
     sequence = [tool('workspace.current', {})] if read_first else []
     model = ScriptedModel(*sequence, ChatResult(content=claim, finish_reason='stop'))
     events = run(application, owner, '看看当前项目', model)
-    assert claim not in str(events)
-    assert events[-1][1]['task_result'] == 'needs_input'
+    assert len(model.requests) == 1 + read_first
+    assert events[-1][1]['content'] == claim
+    assert events[-1][1].get('task_result') == ('observed' if read_first else None)
+    base = application.state.agent_tools.experiment_dialogue
+    assert not base.tasks.latest(owner) and not base.study.latest(owner)
+    assert not base._read(owner) and not base.inference.read(owner)
     assert steps(events) == (['workspace.current'] if read_first else [])
     assert not AgentStore(application.state.experiments.paths.database).pending(owner)
 
@@ -338,6 +346,32 @@ def test_selectors_cannot_claim_authority(arguments):
         TaskObserve.model_validate(arguments)
 
 
+@pytest.mark.parametrize('picks,options,expected', [
+    ([], {}, 0), ([], {'keep_picks':True}, None), ([], {'keep_picks':False}, 0),
+    ([[2,3]], {}, 1), ([[2,3]], {'keep_picks':True}, 1), ([[2,3]], {'keep_picks':False}, 0),
+])
+def test_band_preview_uses_canvas_and_structured_selection(monkeypatch, picks, options, expected):
+    from types import SimpleNamespace
+    from spectrumagent.agent import band_trials
+    from spectrumagent.agent.tools.band_trials import BandPreview
+    call = SimpleNamespace(name='annotations.band_preview', arguments_json=json.dumps(options))
+    band_trials.validate_input(call, options)
+    args = BandPreview.model_validate(options)
+    snapshot = dict(canvas={'selection':{'picks':picks}}, ds=None, info={'reading':'raw'}, before_read=None)
+    monkeypatch.setattr(band_trials.trials, 'resolve', lambda *a: {'index':1})
+    monkeypatch.setattr(band_trials.band_snapshot, 'occupancy', lambda *a: (b'', ''))
+    def compute(ds, plans, configs, *a, **kw):
+        assert configs['A']['picks'] == (picks if expected else [])
+        return {'common':1}, {'A':{}}
+    monkeypatch.setattr(band_trials.trials, 'compute', compute)
+    if expected is None:
+        with pytest.raises(band_trials.trials.Problem, match='点选'):
+            band_trials.preview(args, snapshot, [1], 1, None)
+    else:
+        result, _ = band_trials.preview(args, snapshot, [1], 1, None)
+        assert result['selection']['picks'] == expected
+
+
 def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
     import json
     from types import SimpleNamespace
@@ -348,13 +382,9 @@ def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
         return SimpleNamespace(arguments_json=json.dumps(payload, ensure_ascii=False))
 
     args = {'mode': 'compare', 'plans': [{'radius': 1}, {'radius': 3}]}
-    for text in ('SAM 的边往里让 1 和 3 个像素，各给一版', '缩进一点对比一下'):
-        sam_intent.precheck(text, call_for(args), None)
-        sam_intent.validate(text, args, None)
+    sam_intent.precheck(call_for(args))
     args['plans'] = [{'minimum': 24, 'radius': r} for r in (1, 3)]
-    for text in ('边缘留 1 或 3，面积统一 24', '面积 24 缩 1，面积 24 缩 3'):
-        sam_intent.precheck(text, call_for(args), None)
-        sam_intent.validate(text, args, None)
+    sam_intent.precheck(call_for(args))
     for bad in (
         {'mode': 'compare', 'plans': [{'density': 24}]},
         {'mode': 'compare', 'plans': [{'radius': 1.5}]},
@@ -363,4 +393,4 @@ def test_sam_comparison_accepts_paraphrases_and_enforces_real_bounds():
         {'mode': 'compare', 'note': 'x' * 4100},
     ):
         with pytest.raises(DataError):
-            sam_intent.precheck('比较 SAM 轮廓', call_for(bad), None)
+            sam_intent.precheck(call_for(bad))

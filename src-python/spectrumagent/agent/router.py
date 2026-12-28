@@ -49,11 +49,6 @@ def _answer(machine, content, note, *, clarify=True):
         'task_result': 'needs_input' if clarify else 'succeeded'}
 
 
-def inquiry(content, machine=None):
-    """Natural-language queries stay in the main loop instead of regex pre-hijacking."""
-    return None
-
-
 def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
     """Resolve once before streaming. Explicit requests retain the original receipt path."""
     from .foreground_intent import pending_review
@@ -119,8 +114,7 @@ def direct(machine, dialogue, content):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
-    from .annotation_planner import enabled
-    local = not enabled(getattr(machine, 'llm', None))
+    local = not machine.tools.online
     if local and re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
         from backend.database import connect_database
         from .rebuild import link
@@ -146,14 +140,15 @@ def direct(machine, dialogue, content):
         if re.fullmatch(r'(?:请)?(?:查看|展示|显示|看看)(?:原来?的?|之前的|当前|历史)?训练(?:方案|草稿|方案草稿)', bare):
             return experiment(machine, content, view_training=True)
     if (wavelength_proposal.ADOPT.fullmatch(text)
-            or wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
+            or local and wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
-    if study.CONFIRM.fullmatch(text):
+    if local and study.CONFIRM.fullmatch(text):
         return confirmation_route(machine, dialogue, content, 'study')
-    if bare == pairing.TRAIN_COMMAND:
+    if local and bare == pairing.TRAIN_COMMAND:
         return experiment(machine,content,paired_training='load')
-    train_confirmation, infer_confirmation = CONFIRM.fullmatch(text), infer.CONFIRM.fullmatch(text)
-    if (train_confirmation and infer_confirmation) or bare == '确认':
+    train_confirmation = local and CONFIRM.fullmatch(text)
+    infer_confirmation = local and infer.CONFIRM.fullmatch(text)
+    if local and (train_confirmation and infer_confirmation or bare == '确认'):
         if bare == '确认':
             from .workflow_display import choice_note
             from .workflow_rules import decide
@@ -163,7 +158,7 @@ def direct(machine, dialogue, content):
         return confirmation_route(machine, dialogue, content)
     if infer_confirmation:
         return confirmation_route(machine, dialogue, content, 'inference')
-    if not getattr(machine.tools,'work',False) and (bare in infer.PROBE_ACTIONS or local and bare in {'探查前景','前景探查'}):
+    if local and not getattr(machine.tools,'work',False) and (bare in infer.PROBE_ACTIONS or bare in {'探查前景','前景探查'}):
         from .band_eligibility import previous
         probe_id = previous(machine.tools,'experiments.foreground_probe').get('probe_id')
         action = {'采用前景建议':'adopt','关闭前景筛选':'disable'}.get(bare,'probe')
@@ -177,24 +172,24 @@ def direct(machine, dialogue, content):
     if (local and not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
             and text.removeprefix('请').startswith('打开')):
         return inference(machine, content, ui_action={'kind':'inference_view_latest'})
-    if not getattr(machine.tools, 'work', False) and bare == '新建推理方案':
+    if local and not getattr(machine.tools, 'work', False) and bare == '新建推理方案':
         draft = dialogue.inference.read(owner)
         if draft and (draft['run_id'] or not draft['active']) and not dialogue.inference.service.has_active(owner):
             card = dialogue.inference.view(owner, structured=True).get('presentation') or {}
             if card.get('restart_token'):
                 return inference(machine, content, view_draft=True)
             return inference(machine, content, ui_action={'kind': 'inference_restart', 'revision': draft['revision']})
-    if not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
+    if local and not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'inference_cancel'})
     if train_confirmation:
         return confirmation_route(machine, dialogue, content, 'experiment')
-    if not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
+    if local and not getattr(machine.tools, 'work', False) and bare in ('取消训练草稿', '取消训练方案', '取消寻优预览', '取消寻优'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'study_cancel' if '寻优' in bare else 'experiment_cancel'})
-    if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:
+    if pairing.PAGE.fullmatch(text) or local and (pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY):
         return experiment(machine,content,pairing=True)
-    if bare.startswith('配对预览') and PATHS.search(text):
+    if local and bare.startswith('配对预览') and PATHS.search(text):
         pairing_intake.save(dialogue.database,owner,{})
         return experiment(machine,content,pairing=True)
     if bare == group_split.CONFIRM or group_split.INDIVIDUAL.fullmatch(bare):
@@ -209,7 +204,7 @@ def direct(machine, dialogue, content):
                 or bare in {'查看划分方案','按实物划分','按批次划分','自动选择测试组'}
                 or group_split.HOLD.fullmatch(bare) or re.fullmatch(r'(?:提供分组表|调整划分[，, ].+)', semantic)):
             return experiment(machine,content,group_split=True)
-    if (bare in {pairing.APPROVE,pairing.EDIT,'配对预览'}
+    if local and (bare in {pairing.APPROVE,pairing.EDIT,'配对预览'}
             or len(bare) > 2 and (pairing.ACCEPT.fullmatch(bare) or pairing.DISMISS.fullmatch(bare))):
         action = pairing_intake.route(dialogue,owner,content)
         if action:

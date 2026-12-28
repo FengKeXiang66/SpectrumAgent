@@ -7,7 +7,7 @@ from uuid import uuid4
 from spectrumagent import projects
 from spectrumagent.csv_preprocessing import adoption as csv
 from spectrumagent.experiments import (admission, csv_usage, image_preview, workspace_evidence,
-                                       workspace_parameters, workspace_plan, workspace_training)
+                                       workspace_parameters, workspace_plan)
 from spectrumagent.experiments.source_use import digest
 from spectrumagent.preprocess import drafts, preview, spectral_preview, submissions
 from .spectral_snapshot import require
@@ -191,7 +191,7 @@ def training_edit(db, tools, meta, entry, letter):
         final = training_steps([s.model_dump(mode='json') for s in config.preprocessing])
         require(final[:len(effective)] == effective and len(final)==len(chain))
         if getattr(config.model,'kind','') in ('plsda','plsr'):
-            width = entry['stages'][letter][-1][0].shape[1]
+            width = entry.get('width') or entry['stages'][letter][-1][0].shape[1]
             require(config.model.n_components <= width,'原模型潜变量超过处理后维数，请核对全链。')
     except preview.Invalid:
         raise
@@ -239,7 +239,7 @@ def persist(db,tools,edit):
     if source=='training':
         dialogue = tools.experiment_dialogue
         require(dialogue._read(owner,db)==edit['original'])
-        workspace_training.persist_edit(dialogue,db,owner,edit['original'],edit['document'])
+        dialogue.persist_edit(db,owner,edit['original'],edit['document'])
     elif source=='table':
         csv.persist(db,tools.clarification_drafts,edit,tools.request_id)
     else:

@@ -8,7 +8,7 @@
   max-width: none;
   padding: 0;
   height: 100%;
-  min-height: 408px;
+  min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 12px;
@@ -268,6 +268,18 @@
   .aw-inspector .aw-intro { margin-bottom: 9px; }
 }
 
+/* Keep the tools at their full hit size. The inspector already explains drawing. */
+@media (max-height: 580px) {
+  [data-current-screen="s05"] .p-body { padding-block: 6px; }
+  .app .ui-page.aw-workspace { gap: 5px; }
+  .aw-header { padding-block: 4px; }
+  .aw-tools { padding: 3px 5px; gap: 2px; }
+  .aw-notices { padding-block: 1px; }
+  .aw-workspace .annotation-canvas-foot { padding-block: 2px; gap: 4px; min-height: 24px; }
+  .aw-workspace .annotation-canvas-foot .aw-brush-help { display: none; }
+  .aw-workspace .annotation-layers { padding-block: 2px; }
+}
+
 /* Retain the assistant and keyboard focus without taking three rows from the image. */
 [data-current-screen="s05"] .composer form { flex-wrap: nowrap; }
 [data-current-screen="s05"] .composer .composer-context { flex-basis: min(23%, 285px); }
@@ -489,7 +501,8 @@
 .ap-result-list li > div { min-width:0; }
 .ap-result-list small { display:block; }
 .ap-result-list small b { color:#985800; }
-.ap-result-list li > :is(small,button) { flex:none; }
+.ap-result-list li > div:first-child { overflow-wrap:anywhere; }
+.ap-row-actions { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; flex:none; max-width:55%; }
 .aw-workspace .ap-panel dialog.ap-editor {
   width:min(590px,92vw); max-height:88vh; border:0; border-radius:16px; padding:0;
   background:white; color:var(--aw-ink); box-shadow:0 18px 64px #09223533; scrollbar-width:thin;

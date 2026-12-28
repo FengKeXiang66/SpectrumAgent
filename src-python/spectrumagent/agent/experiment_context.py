@@ -9,7 +9,11 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.language import PATHS
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .experiment_arguments import IMAGE_PREVIEW
-from .session_summary import draft_status, workflow_facts, workflow_state
+from .session_summary import draft_status, workflow_facts
+from spectrumagent.experiments.session_state import project_workflow
+
+
+ROW_HOLDOUT = '按行留出，未验证跨独立样品、来源或批次的泛化。'
 
 
 def source_path_key(path):
@@ -46,12 +50,12 @@ def _pick(data, *keys):
     return {key: data[key] for key in keys if key in data}
 
 
-def _numbered(rows, requested, more):
+def _numbered(rows, requested, more, *, limit=64):
     # Never slice and re-enumerate. Include explicit references outside the first page.
-    shown = [row for i, row in enumerate(rows) if i < 64 or row['number'] in requested]
+    shown = [row for i, row in enumerate(rows) if i < limit or row['number'] in requested]
     meta = dict(total=len(rows), shown=len(shown), truncated=len(shown) < len(rows))
     if meta['truncated']:
-        meta.update(first_items=64, additional_numbers=[r['number'] for r in shown[64:]], more=more)
+        meta.update(first_items=limit, additional_numbers=[r['number'] for r in shown[limit:]], more=more)
     return shown, meta
 
 
@@ -60,11 +64,14 @@ def image_summary(document, *, with_selection=False):
     if not rows:
         return {'image_count': 0}
     by_ref = {row['roi_ref']: row['number'] for row in rows}
-    result = {'image_count': len(rows), 'independence': '数据独立性未验证'}
+    reserved = [r['number'] for r in document.get('inference_reserve', [])]
+    result = {'image_count': len(rows) + len(reserved), 'independence': '数据独立性未验证'}
+    if reserved:
+        result.update(inference_count=len(reserved), inference_numbers=reserved[:64])
     if report := document.get('workspace_audit'):
         result.update(independence=report['summary'], goal=report['goal'], group_count=len(report['groups']),
                       mapping_version=report['mapping_version'], missing_objects=len(report['unknown']))
-    result['valid_range'] = [min(by_ref.values()), max(by_ref.values())]
+    result['valid_range'] = [min([*by_ref.values(), *reserved]), max([*by_ref.values(), *reserved])]
     if not with_selection:
         result['classes_by_number'] = {str(r['number']): list(r['counts']) for r in rows[:64]}
     for role in ('train', 'test'):
@@ -144,17 +151,28 @@ def _training_fields(document, requested=()):
     return result
 
 
-def _draft_header(facts):
-    train = facts.training
-    return dict(revision=facts.training_revision, state=draft_status(train),
-                active=bool(train and train.active), ready=bool(train and train.ready),
-                run_status=train.run_status if train else 'idle',
-                **({'experiment_id': train.experiment_id} if train and train.experiment_id else {}))
+def _draft_header(train):
+    if not train:
+        return dict(revision=0, state='absent', active=False, ready=False, run_status='idle')
+    return dict(revision=train.revision, state=draft_status(train), active=train.active, ready=train.ready,
+                run_status=train.run_status, submitted=bool(train.task_id), input_kind=train.input_kind,
+                task_type=train.task_type, **({'experiment_id': train.experiment_id} if train.experiment_id else {}))
+
+
+EMPTY_PLAN = '当前会话尚无已保存的训练草稿。如需建立方案，请调用建稿工具保存。'
 
 
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
     facts = facts or workflow_facts(dialogue, owner, include_document=True)
-    state = workflow_state(dialogue, owner, facts=facts)
+    train = project_workflow(facts).training_draft
+    summary = _draft_header(train)
+    if not train or summary['state'] == 'closed':
+        if not compact:
+            if train:
+                summary['next_step'] = dialogue.resume_hint
+            else:
+                summary['plan_summary'] = EMPTY_PLAN
+        return summary
     document = facts.training_document or {}
     if document.get('workspace_selection'):
         from spectrumagent.experiments.workspace_audit import refresh
@@ -166,22 +184,12 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         # Class and grouping names may be literal CSV cells. Keep display values local.
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
-    train = state['training_draft']
-    if compact and draft_status(train) in ('closed', 'absent'):
-        header = _draft_header(facts)
-        if train:
-            header.update(input_kind=train['input_kind'], task_type=train['task_type'])
-        return header
-    summary = {'revision': facts.training_revision, 'run_status': train['run_status'] if train else 'idle',
-               'active': bool(train and train['active']), 'ready': bool(train and train['ready']),
-               'state': draft_status(train),
-               **({} if compact else {'plan': dialogue.describe_plan(document)}),
-               **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'classes', 'test_usage') if key in document}}
+    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage'))
+    if not compact:
+        summary['plan'] = dialogue.describe_plan(document)
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
-    if summary['state'] == 'closed':
-        summary['next_step'] = dialogue.resume_hint
-    elif document.get('workspace_selection'):
+    if document.get('workspace_selection'):
         summary['image_split'] = image_summary(document, with_selection=compact)
         if not compact:
             summary['plan'] = '\n'.join(line for line in summary['plan'].splitlines() if '：HDR ' not in line)
@@ -199,11 +207,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
     if compact:
         if facts.training_missing:
             summary['missing'] = list(facts.training_missing)
-        if train:
-            summary['task_type'] = train['task_type']
-            summary['input_kind'] = train['input_kind']
-            if train['active'] and dialogue.can_undo_draft(dialogue._read(owner)):
-                summary['can_undo'] = True
+        if train.active and dialogue.can_undo_draft(dialogue._read(owner)):
+            summary['can_undo'] = True
         if 'preprocessing' in summary:
             summary['preprocessing'] = _pipeline(summary['preprocessing'])
         summary.update(_training_fields(document, refs))
@@ -211,23 +216,39 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         def counts(values):
             return {labels.get(name, '观测'): count for name, count in values.items()}
         # Holdout membership and provenance stay local, including compressed masks.
-        csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256','test_table_id')}
-        summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
-            'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
+        csv = {k:v for k,v in csv.items() if k not in (
+            'test_mask_hex','test_partition_sha256','split_group_counts','split_method')}
+        from .experiment_receipts import partition_facts
+        partition = partition_facts(document)
+        if 'evaluation_scope' in partition:
+            summary['evaluation_scope'] = partition['evaluation_scope']
         if compact:
-            selection = summary['csv_selection']
-            selection['groups'], selection['group_page'] = _numbered(
-                selection['groups'], requested, '查看项目表划分清单或指定原组号核对。')
-    waves = document.get('wavelengths_nm') or (document.get('axis') or {}).get('wavelengths_nm')
-    if not waves:
-        waves = dialogue.native_wavelengths(document)
+            # The compact view already carries group_kind and both row counts.
+            partition = _pick(partition, 'external_test', 'split_method', 'split_basis', 'train_groups', 'test_groups')
+        summary['partition'] = partition
+        selection = summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts'])}
+        groups = selection.pop('groups')
+        if compact and selection.get('split_counts') and not requested:
+            if groups:
+                selection['group_count'] = len(groups)
+        else:
+            if compact:
+                groups, selection['group_page'] = _numbered(
+                    groups, requested, '查看项目表划分清单或指定原组号核对。', limit=12)
+            selection['groups'] = [dict(number=g['number'], counts=counts(g['counts'])) for g in groups]
+        if compact:
+            # Internal frozen train/test files are not editable source references.
+            summary.pop('train', None)
+            summary.pop('test', None)
+    from spectrumagent.experiments.conversation import draft_wavelengths
+    waves = draft_wavelengths(document)
     if waves is not None and len(waves):
         summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
-        if csv and len(waves) > 1:
+        if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
             uniform = not grid_hint(waves)
             summary['wavelength_uniform'] = uniform
-            if uniform:
+            if uniform and csv:
                 last_grid = next((op for op in reversed(csv.get('axis_operations', []))
                                   if op['kind'] == 'resample'), None)
                 summary['current_grid'] = dict(kind='grid', start_nm=float(waves[0]), stop_nm=float(waves[-1]),
@@ -244,28 +265,46 @@ def redact_values(value, redact):
     return redact(value) if isinstance(value, str) else value
 
 
-def recent_form(store, owner):
-    """Recover the latest verified report target from the preceding turn."""
-    for batch in reversed(store.rounds(owner, limit=1)):
-        for step in reversed(store.steps(owner, batch['id'])):
-            if step['status'] != 'ok' or step['tool'] not in {
-                'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update',
-                'experiments.sample_evaluation_form',
-            }:
-                continue
-            result = json.loads(step['result_summary'])
-            if result.get('experiment_id') and 'revision' in result:
-                return {key: result[key] for key in ('experiment_id', 'revision', 'applicable') if key in result}
-    return None
+def recent_results(store, owner):
+    """Keep references across plain Q&A until the next tool turn. A list never selects a model."""
+    form = lookup = None
+    listed = False
+    with connect_database(store.database) as db:
+        rows = db.execute("""SELECT s.tool,s.result_summary,
+            COALESCE(r.turn_id,r.id)=(SELECT COALESCE(turn_id,id) FROM agent_round
+                WHERE session_id=? AND status='done' ORDER BY seq DESC LIMIT 1)
+            FROM agent_step s
+            JOIN agent_round r ON r.id=s.round_id AND r.session_id=s.session_id
+            WHERE s.session_id=? AND r.status='done' AND s.status='ok'
+            AND COALESCE(r.turn_id,r.id)=(SELECT COALESCE(a.turn_id,a.id) FROM agent_round a
+                WHERE a.session_id=? AND a.status='done' AND EXISTS (
+                    SELECT 1 FROM agent_step step WHERE step.round_id=a.id)
+                ORDER BY a.seq DESC LIMIT 1)
+            AND s.tool IN ('experiments.sample_evaluation_get','experiments.sample_evaluation_update',
+                           'experiments.sample_evaluation_form','experiments.history_list',
+                           'experiments.explain_result','experiments.tables_list')
+            ORDER BY r.seq DESC,s.seq DESC""", (owner, owner, owner))
+        for name, raw, latest in rows:
+            result = json.loads(raw)
+            if name == 'experiments.history_list':
+                listed |= bool(result.get('count'))
+            elif name in ('experiments.explain_result', 'experiments.tables_list'):
+                lookup = lookup or result.get('checked_model_id') or result.get('experiment_id')
+            elif latest and not form and result.get('experiment_id') and 'revision' in result:
+                form = _pick(result, 'experiment_id', 'revision', 'applicable')
+    return form, lookup, listed
+
 
 class ExperimentContext:
     def __init__(self, machine, tools, content, workflow, *, observation=False):
         self.observation = observation
         self.dialogue = machine.tools.experiment_dialogue
         self.inference = self.dialogue.inference
-        self.owner = machine.session_id
+        self.owner = workflow.session_id
         self.names = {tool['function']['name'] for tool in tools}
-        self.form = recent_form(machine.store, self.owner) if 'experiments.sample_evaluation_get' in self.names else None
+        self.form, self.lookup, self.listed = None, None, False
+        if 'experiments.sample_evaluation_get' in self.names or 'experiments.inference_update' in self.names:
+            self.form, self.lookup, self.listed = recent_results(machine.store, self.owner)
         self.study = None
         self.archive_info = {}
         self.paths = [m['quoted'] or m['bare'] for m in PATHS.finditer(content or '')]
@@ -278,6 +317,7 @@ class ExperimentContext:
         self.requested_refs = {ref.upper() for ref in re.findall(r'(?<![a-z0-9])[si]\d+(?![a-z0-9])',
                                                                  text, re.I)}
         self.csv_names = set()
+        self.probed_csv = {}
         self.captured = set()
         self.image_read_only = False
         self.edit = self.initial_training = None
@@ -363,10 +403,10 @@ class ExperimentContext:
             self.blocked.add('experiments.draft_cancel')
         selected_archive = (self.initial_training['selected'][0]
                             if self.initial_training and self.initial_training['selected'] else None)
+        focus = bool(facts.focus and facts.focus[0] == 'experiment')
         has_explicit_uuid = bool(re.search(
             r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', PATHS.sub(' ', self.raw)))
-        if (not document and not (facts.focus and facts.focus[0] == 'experiment')
-                and not selected_archive and not has_explicit_uuid):
+        if not document and not focus and not selected_archive and not has_explicit_uuid:
             self.blocked.add('experiments.draft_resume')
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
@@ -379,11 +419,12 @@ class ExperimentContext:
             self.groups.add(group)
             self.reasons.add(reason)
 
-        focus = facts.focus and facts.focus[0] == 'experiment'
         if (focus or selected_archive) and not document:
             # A selected archive is an editable source in its own right. The
             # service still validates ownership and restores a new revision.
             select('draft', 'archive_focus')
+        if not document and facts.has_saved_annotations and not self.paths and not (focus or selected_archive):
+            select('inputs', 'saved_annotations')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -400,6 +441,10 @@ class ExperimentContext:
             select('sampling', 'sampling' if facts.sampling == 'review' else 'external')
         if any(card.pending for card in facts.imports):
             select('inputs', 'csv_import')
+        # A successful re-probe invalidates the old card. Keep discovery only
+        # for this request and only while the verified local reference survives.
+        if any(self.sources['experiment'].get(ref) == path for ref, path in self.probed_csv.items()):
+            select('inputs', 'csv_probe')
         if not document and any(not path.lower().endswith('.csv') for path in self.sources['experiment'].values()):
             select('inputs', 'inspection')
         if self.paths:
@@ -414,7 +459,7 @@ class ExperimentContext:
         if self.form or facts.focus or train and train.experiment_id and not train.active:
             self.kits.add('results')
             self.reasons.add('result')
-        if self.infer and not self.closed_inference:
+        if self.listed or self.lookup or self.infer and not self.closed_inference:
             self.kits.add('inference')
             self.reasons.add('inference')
         # The same local attachment can supply training or inference. Offer
@@ -424,14 +469,18 @@ class ExperimentContext:
 
         # Keep archive restoration and diagnostic reads available. Service-level
         # checks still decide whether a particular mode, source or revision is valid.
+        if document or not facts.has_saved_annotations:
+            self.blocked.add('experiments.workspace_training_prepare')
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
-        if not (editable and document.get('csv_selection')):
-            self.blocked.add('experiments.csv_split')
+        # The preceding call in the same batch can create the CSV draft.
+        # split_csv checks the live selection and verifies its revision on save.
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
         if not self.paths and not self.sources['experiment']:
-            self.blocked.update({'experiments.input_inspect', 'experiments.archive_split', 'experiments.pairing_preview'})
+            self.blocked.update({'experiments.input_inspect', 'experiments.archive_split'})
+            if not facts.pairing_ready:
+                self.blocked.add('experiments.pairing_preview')
             if not facts.split_available:
                 self.blocked.add('experiments.group_split_preview')
         if not any(p.lower().endswith('.csv') for p in [*self.paths, *self.sources['experiment'].values()]):
@@ -452,6 +501,15 @@ class ExperimentContext:
                     self.sources['inference'] = self.projected['sources']
         self.csv_names.update(PureWindowsPath(path).name for refs in self.sources.values()
                               for path in refs.values() if path.lower().endswith('.csv'))
+
+    def verify_sources(self, db):
+        from .experiment_authorization import snapshot
+        if snapshot(db, self.dialogue, self.owner) != self.initial_training:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '输入或方案已更新，请重新核对。')
+
+    def sources_bound(self, db):
+        from .experiment_authorization import snapshot
+        self.initial_training = snapshot(db, self.dialogue, self.owner)
 
     def bind(self, name, arguments):
         """Called only for an admitted source operation, after batch and scope checks."""
@@ -479,7 +537,8 @@ class ExperimentContext:
         if name in TRAINING_INPUT_TOOLS:
             refs = self.sources['experiment']
             if any(refs.get(ref) in self.paths for ref in input_references(arguments)):
-                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs, edit=self.edit)
+                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs, edit=self.edit,
+                                      binding=None if self.edit else self)
                 self.captured.add('experiment')
 
     def _candidate(self):
@@ -540,7 +599,8 @@ class ExperimentContext:
     def _experiment(self, request, facts):
         groups, names = request.offer.groups, request.names
         data = {}
-        if groups & {'workspace', 'draft', 'study'} and names & {'experiments.draft_get', 'experiments.draft_update'}:
+        if ((groups & {'workspace', 'draft', 'study'} and names & {'experiments.draft_get', 'experiments.draft_update'})
+                or 'inputs' in groups and 'experiments.csv_split' in names and (facts.training_document or {}).get('csv_selection')):
             view = draft_metadata(self.dialogue, self.owner, facts=facts, compact=True,
                                   requested=self.requested, refs=self.requested_refs, workspace='workspace' in groups)
             if 'workspace' in groups and view.get('workspace_selection'):
@@ -552,12 +612,7 @@ class ExperimentContext:
                         view['spatial_preview'] = json.loads(card['spatial_json'])
             data['experiment_draft'] = view
         elif 'inputs' in groups:
-            data['experiment_draft'] = _draft_header(facts)
-            if facts.training:
-                data['experiment_draft']['input_kind'] = facts.training.input_kind
-                if 'experiments.csv_split' in names and (facts.training_document or {}).get('csv_selection'):
-                    data['experiment_draft'] = draft_metadata(self.dialogue, self.owner, facts=facts,
-                                                              compact=True, requested=self.requested)
+            data['experiment_draft'] = _draft_header(facts.training)
         if 'inputs' in groups and names & {'experiments.csv_probe','experiments.csv_import_draft',
                                             'experiments.workspace_training_prepare'}:
             intake = {}
@@ -583,6 +638,8 @@ class ExperimentContext:
             data['sampling_state'] = dict(status=facts.sampling, pairing_pending=facts.pairing_pending,
                                           pairing_ready=facts.pairing_ready, split_pending=facts.split_pending,
                                           split_available=facts.split_available)
+            if facts.pairing_ready and facts.pairing_preview_id:
+                data['sampling_state'].update(pairing_preview_id=facts.pairing_preview_id, replay_id=facts.replay_id)
             if facts.sampling_spec and 'experiments.sampling_draft' in names:
                 spec = facts.sampling_spec
                 plan = _pick(spec, 'target_kind', 'method', 'step', 'patch_size', 'max_per_class', 'max_per_region',
@@ -615,10 +672,17 @@ class ExperimentContext:
             if result.get('status') != 'succeeded':
                 return {}
             config = result['config']
+            train = config.get('train') or {}
+            from spectrumagent.experiments.archive import holdout_summary
+            capabilities = holdout_summary(config)
+            if reserved := (config.get('workspace_evidence') or {}).get('inference_reserve'):
+                capabilities.update(reserved_images_available=True, reserved_image_count=len(reserved))
             self.archive_info[identifier] = dict(
                 experiment_id=result['experiment_id'], kind=config['model'].get('kind', 'plsda'),
                 task_type=config.get('task_type', 'classification'),
-                train=_pick(config.get('train') or {}, 'neighborhood', 'evaluation_unit', 'input_stage',
+                preprocessing=_pipeline(config.get('preprocessing', [])),
+                capabilities=capabilities,
+                train=_pick(train, 'neighborhood', 'evaluation_unit', 'input_stage',
                             'wavelength_unit', 'mapping_window_nm', 'nearest_tolerance_nm', 'quality'))
         return self.archive_info[identifier]
 
@@ -649,11 +713,19 @@ class ExperimentContext:
         if facts.inference and facts.inference.revision == view['revision']:
             view.update(ready=facts.inference.ready, run_status=facts.inference.run_status,
                         missing=list(facts.inference_missing))
+            if facts.inference.ready and row.get('review') and row['reviewed_revision'] == view['revision']:
+                inputs = json.loads(row['review']).get('csv_inputs', [])
+                if inputs:
+                    view.update(reviewed_tables=len(inputs), tables_with_matching_truth=sum(
+                        item['has_truth'] for item in inputs))
+                    if len(inputs) == 1:
+                        view.update(inputs[0].get('row_counts', {}))
         model = self._archive(view['model_id'])
         if model:
             train = model['train']
             view.update(task_type=model['task_type'], model_neighborhood=train.get('neighborhood'),
                         model_evaluation_unit=train.get('evaluation_unit'))
+            view['archived_preprocessing'] = model['preprocessing']
         elif view['model_id']:
             view['model_issue'] = '归档模型当前无法核验，先核对原模型，不自动替换。'
         if spec := doc.get('input'):
@@ -673,6 +745,7 @@ class ExperimentContext:
                 else:
                     if probe['current']:
                         view['foreground_suggestion'] = probe['suggestion']
+                        view['probe_id'] = probe['probe_id']
             for key in ('spectral_columns', 'wavelengths_nm'):
                 if key in spec and spec[key] is not None:
                     if key == 'wavelengths_nm' and len(spec[key]) <= 64:
@@ -691,13 +764,25 @@ class ExperimentContext:
         # Report each source separately. A selected report and the last
         # training run need not identify the same model.
         choices = {}
+        if self.lookup:
+            choices['last_queried'] = self.lookup
         if facts.focus:
             choices['focused'] = facts.focus[1]
         if facts.training and facts.training.experiment_id:
             choices['session_training'] = facts.training.experiment_id
         if choices:
-            data['model_references'] = {role: identifier for role, identifier in choices.items()
-                                        if self._archive(identifier)}
+            refs, capabilities = {}, {}
+            for role, identifier in choices.items():
+                info = self._archive(identifier)
+                if not info:
+                    continue
+                refs[role] = identifier
+                if info['capabilities']:
+                    capabilities[role] = info['capabilities']
+            if refs:
+                data['model_references'] = refs
+            if capabilities:
+                data['model_inference_sources'] = capabilities
         if self.projected:
             data['input_revision'] = self.projected['revision']
             if (projected_model := self.projected['document'].get('model_id')) != view['model_id']:
@@ -726,8 +811,9 @@ class ExperimentContext:
             self._experiment(request, facts)
             if request.offer.groups & {'inputs', 'sampling', 'draft'}:
                 refs = self.sources['experiment']
-                if (facts.training_document or {}).get('workspace_selection') and not (
-                        request.offer.groups & {'inputs', 'sampling'}):
+                if (facts.training_document or {}).get('csv_selection') or (
+                        (facts.training_document or {}).get('workspace_selection')
+                        and not request.offer.groups & {'inputs', 'sampling'}):
                     refs = {ref: path for ref, path in refs.items()
                             if path in self.paths or ref in self.requested_refs}
                 if refs:

@@ -198,7 +198,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.doesNotMatch(html, /下一步：选择标注方式|请选择标注方式/);
       assert.match(html, />进入人工标注</);
       assert.doesNotMatch(html, /采样提取为轻数据|配置预处理与训练/);
-      assert.match(render({...card,ready_count:1}), /采样提取为轻数据（CSV \/ NPZ）/);
+      assert.match(render({...card,ready_count:1}), />打开采样卡</);
       assert.doesNotMatch(html, /<button[^>]*>进入预处理<\/button>/);
       assert.doesNotMatch(html, /aria-label="批量创建标签"/);
       assert.match(html, /<details><summary>已有区域标注文件？/);
@@ -304,7 +304,18 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         return renderToStaticMarkup(createElement(Probe));
       }
       const html = render(prefix);
-      assert.doesNotMatch(render(prefix,false,null), /<button[^>]*>确认训练<\/button>/);
+      const workspace = {...review, draft_workspace:true, draft_image_roles:[
+        {number:1, name:'PE_01', label:'PE', role:'train'},
+        {number:2, name:'PP_01', label:'PP', role:'test'},
+        {number:3, name:'PP_02', label:'PP', role:'inference'},
+      ]};
+      for (const detail of [undefined, {train_total:1,test_total:1,train_items:[],test_items:[]}]) {
+        const current = render([user('选择图片'), receipt('experiments.draft_presentation',
+          {...workspace,draft_split_detail:detail}), reply]);
+        assert.match(current,/在对话中改参<\/button><button[^>]*>另选图片建新方案/);
+        assert.match(current,/设置图片用途 · 训练 1 \/ 测试 1 \/ 仅推理 1/);
+      }
+      assert.doesNotMatch(render(prefix,false,null), /<button[^>]*>开始训练<\/button>/);
       const read = receipt('experiments.study_result', {study_id:id, show_card:false});
       const open = receipt('experiments.study_result', {study_id:id, show_card:true});
       const run = receipt('experiments.study', {study_id:id});
@@ -313,7 +324,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.equal(studies(read,open),1);
       assert.equal(studies(read,run,run,read),1);
       assert.equal(studies(run,read,open),2);
-      assert.match(html, /<button class="draft-primary">确认训练<\/button>/);
+      assert.match(html, /<button class="draft-primary">开始训练<\/button>/);
       assert.match(html, /编辑预处理参数/);
       assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);
       assert.match(html, /本轮变更/);
@@ -323,22 +334,25 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       }), reply]);
       assert.match(blocked, /class="draft-unapplied".*本轮请求未生效（原方案保持不变）.*class="draft-summary".*class="draft-advice"/s);
       assert.doesNotMatch(blocked, /class="draft-changes"/);
-      assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
+      assert.match(render(prefix, true), /<button class="draft-primary" disabled="">开始训练<\/button>/);
       const combined = [...prefix, user('配置推理'), receipt('experiments.inference_presentation', {
         inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true, review_token:'inference-review'}),
       }), reply];
-      assert.match(render(combined), />取消草稿<.*>取消推理</s);
-      assert.doesNotMatch(render([...combined,receipt('experiments.draft_cancelled')]), />取消草稿</);
-      assert.match(render(combined), /class="draft-primary">确认训练<.*class="draft-primary">确认推理</s);
-      assert.match(render([...combined, receipt('experiments.inference_run')]), /class="draft-primary">确认训练</);
+      assert.match(render(combined), />关闭训练方案<.*>关闭推理方案</s);
+      const closed=render([...combined,receipt('experiments.draft_cancelled')]);
+      assert.equal(closed.match(/>关闭推理方案</g)?.length,1);
+      assert.doesNotMatch(closed,/>开始训练</);
+      assert.match(closed,/>确认推理</);
+      assert.match(render(combined), /class="draft-primary">开始训练<.*class="draft-primary">确认推理</s);
+      assert.match(render([...combined, receipt('experiments.inference_run')]), /class="draft-primary">开始训练</);
       assert.match(render([...combined, receipt('experiments.run')]), /class="draft-primary">确认推理</);
       for (const terminal of ['experiments.run', 'experiments.draft_cancelled']) {
         const submitted=render([...prefix, receipt(terminal)]);
         assert.match(submitted, /data-draft="history"/);
-        assert.doesNotMatch(submitted, /<button[^>]*>确认训练<\/button>/);
+        assert.doesNotMatch(submitted, /<button[^>]*>开始训练<\/button>/);
       }
       assert.match(render([user('生成方案'), receipt('experiments.draft_presentation', {...review, study_folds:3}), reply]),
-        /<button class="draft-primary">直接运行当前方案<\/button>/);
+        /<button class="draft-primary">开始训练<\/button>/);
       const inf = {revision:1, envi:true, editable:true, ready:false, probe_id:'probe-a',
         todo:'选择前景', groups:[], changes:[], raw:'{}', science:''};
       const present = card => receipt('experiments.inference_presentation',{inference_card_json:JSON.stringify(card)});

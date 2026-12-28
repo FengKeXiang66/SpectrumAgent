@@ -250,7 +250,7 @@ def machine_facts(machine, *, include_document=False, query=False):
                 projects.require(db, 'session', machine.session_id)
                 workflow = WorkflowFacts(projects.current(db), machine.session_id, set())
             return SessionFacts(workflow, (), None, None, None, (), None, None, None, None, 0)
-        return read_session_in(db, machine.store, machine.session_id,
+        return read_session_in(db, machine.store, getattr(tools, 'training_target', machine.session_id),
             drafts=getattr(tools, 'clarification_drafts', None),
             plans=getattr(getattr(tools, 'base', tools), 'regression_plans', None),
             include_document=include_document)

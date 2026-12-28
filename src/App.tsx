@@ -17,7 +17,6 @@ import type { CatalogRecord, DatasetRecord, DatasetReference } from './component
 import { describeError } from './components/datasets/types';
 import { createCatalogController, emptyCatalog } from './components/datasets/catalog';
 import { recordsInOrder } from './components/datasets/selection.ts';
-import { preprocessingPrompt } from './components/assistant/preprocessing-navigation';
 import AppShell from './shell/AppShell';
 import { SCREEN_TITLE, type Screen } from './shell/screens';
 import type { WorkspaceContext, BatchScope } from './components/assistant/api';
@@ -82,6 +81,7 @@ export default function App() {
     return records.filter(row => targets.has(row.id));
   }, [records, annotationBatch, batch, annotationTargets]);
   const annotationRecords = useMemo(() => overviewRecords.filter(row=>row.available), [overviewRecords]);
+  const [autoSetup,setAutoSetup]=useState(false);
   const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('automatic');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
@@ -90,7 +90,7 @@ export default function App() {
   const [assistantCanvas,setAssistantCanvas]=useState<string>();
   const [focusDatasetSearch, setFocusDatasetSearch] = useState(false);
   const clearDatasetSearchFocus = useCallback(() => setFocusDatasetSearch(false), []);
-  const [assistantTab, setAssistantTab] = useState<'guide' | 'tables'>('guide');
+  const [assistantTab, setAssistantTab] = useState<'guide' | 'tables' | 'recipe'>('guide');
   const [workbenchProject,setWorkbenchProject]=useState<string|null>(null);
   const [openingProject,setOpeningProject]=useState<string|null>(null);
   const workbenchOpening=useRef(false);
@@ -130,9 +130,9 @@ export default function App() {
       annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); setNavigation(selection);
     },
     onBatchReset: () => { annotationBatchRef.current = null; setAnnotationBatch(null); },
-    onAnnotationOverview: () => {
+    onAnnotationOverview: (automatic=false) => {
       if (annotationNavigationBlocked.current) { setNavigationError('请先完成或清除当前未提交区域。'); return; }
-      openScreen('s05');
+      openScreen('s05');setAutoSetup(automatic);
     },
     onAnnotationOpen: (cubeIds, method) => {
       if (annotationNavigationBlocked.current) { setNavigationError('请先完成或清除当前未提交区域。'); return; }
@@ -303,8 +303,7 @@ export default function App() {
     if (!navigation) return;
     if (navigation.stage !== 'annotation' && navigation.stage !== 'preprocess') { setNavigation(null); return; }
     if (navigation.stage === 'preprocess') {
-      setScreen('s01');
-      sessionRef.current.setContent(current => preprocessingPrompt(navigation.cube_id, current));
+      if(screen==='s01')setAssistantTab('recipe');
       setNavigation(null);
       return;
     }
@@ -400,7 +399,7 @@ export default function App() {
     if (next === 's10') { setScreen('s03'); return; }
     if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); }
     if (next === 's05') {
-      setAnnotationMethod('automatic');
+      setAutoSetup(false);setAnnotationMethod('automatic');
       if (!record) { setSelected(null); setScreen('s05'); return; }
     }
     if (next==='s08') setResultSelection(run?{kind:'legacy_model',id:run}:null);
@@ -414,7 +413,7 @@ export default function App() {
   };
   const renderScreen = (destination=screen) => {
     switch (destination) {
-      case 's01': return <S01 session={session} initialTab={assistantTab} onResults={run=>openScreen('s08',undefined,run)} />;
+      case 's01': return <S01 session={session} initialTab={assistantTab} onData={()=>openScreen('s03')} onResult={openProjectResult} onResults={run=>openScreen('s08',undefined,run)} />;
       case 's03': return <>
         {!session.projectId ? <section className="model-panel" aria-label="项目数据">
           <h2>项目数据</h2><p>创建或打开项目后即可导入图像和光谱表。</p>
@@ -435,11 +434,17 @@ export default function App() {
             await catalogController.refreshNames();
           }} onOpen={openScreen} onAttachAnnotations={record => {
             setScreen('s01');
-            session.setContent(`导入已有标注的数据，原图 "${record.source_path}"`);
+            void session.sendAction({kind:'attach_annotations',cube_id:record.id});
           }} onConfigurePreprocess={record => {
             if (!navigationCurrent() || annotationNavigationBlocked.current) return;
-            setScreen('s01');
-            session.setContent(current => preprocessingPrompt(record.id, current));
+            void (async()=>{
+              const epoch=session.currentEpoch();
+              await session.ensureSession();
+              const current=sessionRef.current;
+              if(current.isCurrentEpoch(epoch)&&await current.selectCube(record.id)){
+                setAssistantTab('recipe');setScreen('s01');
+              }
+            })().catch(()=>setNavigationError('无法打开当前图片，请核对项目后重试。'));
           }} />}
       </>;
       case 's04': return selected ? <S04 key={selected.id} record={selected} api={datasets} onClose={() => setScreen('s03')} />
@@ -448,7 +453,7 @@ export default function App() {
         {rebuildReturn&&rebuildReturn.project===session.projectId&&rebuildReturn.session===navigationSession
           &&rebuildReturn.cube===selected?.id&&session.active?.regression_rebuild?.source===rebuildReturn.run&&
           <button onClick={()=>openScreen('s08',undefined,rebuildReturn.run)}>返回原训练任务，重新核对保存后的范围</button>}
-        <AnnotationOverview key={session.projectId} projectId={session.projectId} projects={session.projects}
+        <AnnotationOverview autoSetup={autoSetup} key={session.projectId} projectId={session.projectId} projects={session.projects}
           detail={selected?.id} records={overviewRecords}
           datasets={datasets} onReviewQueue={setReviewQueue} versions={overviewChanges} onSaved={annotationsSaved}
           catalogError={catalog.error || session.projectError} onReload={()=>void catalogController.load()}
@@ -493,7 +498,7 @@ export default function App() {
             current.dispatch({ type: 'failed', detail: '标注已保存，暂时无法打开预处理配置。' + (current.sendBlockedReason ?? '请先处理当前对话中待确认的事项。') });
             return;
           }
-          void current.request({ ui_action: { kind: 'annotation_complete', cube_ids: completedCubeIds } }, { preserveComposer: true });
+          void current.request({ ui_action: { kind: 'annotation_complete', cube_ids: completedCubeIds } });
         }}
         onWorkspaceChange={next => { if (navigationCurrent()) changeWorkspace(next); }} refreshVersion={refreshVersions[selected.id] ?? 0}
         previewCandidateRef={previewCandidates[selected.id]}

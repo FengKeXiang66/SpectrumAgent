@@ -186,7 +186,7 @@ def metadata(db, tools, spec, check, *, admitted=False):
                     and any(u.role == 'source_table' and u.source == provenance.ref('csv_table', selection['table_id'])
                             for u in book.upstream(frozen).items),
                     '冻结训练侧缺少与项目表对应的来源凭据，不能改读原表。')
-            require(document['train'] == csv_training._archive_spec(info['ref'], selection['group_kind'])
+            require(document['train'] == csv_training._archive_spec(info['ref'], selection['group_kind'], manifest.get('spectrum'))
                     and manifest['project_id'] == project and np.array_equal(axis, manifest['wavelengths_nm'])
                     and manifest.get('axis_operations', []) == selection.get('axis_operations', []))
             csv = csv_usage.metadata(store, selection['table_id'], pins=meta['pins'])

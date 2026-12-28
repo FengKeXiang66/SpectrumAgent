@@ -90,9 +90,14 @@ def test_chat_handoff_uses_verified_output_and_requires_review(tmp_path, applica
             db.execute('INSERT INTO experiment_pairing(session_id,report_json) VALUES (?,?)',
                        (sid,json.dumps(report)))
         assert 'prepare_training' in message('核验中心取谱')
-        assert '确认执行' in message('用本次取谱结果新建训练方案')
+        response = message('用本次取谱结果新建训练方案')
+        card = next(json.loads(line[6:])['result_summary'] for line in response.splitlines()
+                    if line.startswith('data: ') and json.loads(line[6:]).get('tool') == 'experiments.draft_presentation')
+        assert card['draft_ready'] and card['draft_review_token']
         assert not list(service.root.iterdir())
         dialogue = application.state.agent_tools.experiment_dialogue
+        assert dialogue.confirmation(sid, 'experiment')[2] == card['draft_review_token']
+        assert not dialogue.tasks.latest(sid)
         config = dialogue._config(dialogue._read(sid))
         assert config.test_usage == 'development_regression'
         assert all(str(service.paths.exports) in spec.paths[0] for spec in (config.train, config.test))

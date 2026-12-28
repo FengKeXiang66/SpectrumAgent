@@ -6,41 +6,51 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
-from . import context as memory, observations, route_trace
-from .llm import validate_tool_response
-from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
+from . import context as memory, observations, route_trace, step_plan
+from .llm import ABSOLUTE_FRAGMENT, _mask_drive_paths, validate_tool_response
+from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
-from .execution import RequestCancelled, confirmation_for, display_only, plan_summary
+from .execution import RequestCancelled, confirmation_for, display_only
 from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, SCOPES, Effect, call_is_read_only, validated_arguments
-from . import preprocess_intent as image_trial, foreground_intent as foreground
+from . import preprocess_adoption, preprocess_intent as image_trial, foreground_intent as foreground
 from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
 from .tool_context import experiment_inputs
+from .argument_debug import record_rejection
+from .experiment_receipts import saved_configuration
 from .effects import check_repeat, decide_group, prior_effect, review_calls
-from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, preview_call
-from .task_evidence import artifacts, draft_parameter_stall, unsupported_reply
+from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, bind_revision, preview_call
+from .task_evidence import artifacts, draft_parameter_stall
 from .workflow_messages import RequestMessages, instructions, readable, request_hints
 
 
 def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, offer, facts,
-              context, planning, correction, inquiry=None, prior_query=None):
+              context, planning, correction, inquiry=None, prior_query=None, edit_target=None):
     from . import sam_intent
     request = RequestMessages(offer, read_only=offer.observation or bool(context and context.image_read_only))
-    if context and not offer.observation:
+    step = step_plan.current_request(machine.session_id)
+    # Leave business parameters to the selected read or released step.
+    choosing_step = bool(edit_target)
+    if context and not offer.observation and offer.names:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
+    from .session_summary import business_line
+    request.add('business', business_line(facts), 'business')
     if prior_query and observations.READS & request.names:
         request.fact('query.prior', {'previous_query': prior_query})
         request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
                     '列表第几项传 ordinal。标注目录翻页用 follow_up=true。过期、指代有歧义时先澄清。')
-    if observations.READS & request.names and not offer.observation:
-        request.add('queries', '标注完成须核对保存状态和已有草稿。仅声明完成时只建议下一步。建稿前核对范围，保留已有方案。训练摘要用 experiments.draft_get 空参，推理用 inference，归档用 results。')
+    if observations.READS & request.names and not offer.observation and not choosing_step:
+        request.add('queries', '标注完成须核对保存状态、范围和已有草稿。仅声明完成时只建议下一步。')
     if 'datasets.describe' in request.names and 'experiments.data_profile' in request.names:
-        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，可与 datasets.list 同批核对。'
-                    'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
-                    'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
+        request.add('catalog', f'每批最多 {MAX_TOOL_CALLS} 次调用。独立查询可并行，光谱体检单独调用。')
+    if not offer.observation:
+        from .workflow_messages import trial_context
+        trial_context(request, machine.tools)
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
+    if preprocess_adoption.APPLIED in request.names:
+        preprocess_adoption.instructions(request, machine.tools)
     if image_trial.TOOL in request.names:
         image_trial.instructions(request, machine.tools, facts)
     if sam_intent.TOOL in request.names:
@@ -50,12 +60,17 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         band_instructions(request, machine.tools)
     if offer.observation and not request.names & TRIAL_READS:
         observations.instructions(request, facts, inquiry)
-    elif context and not offer.observation:
+    elif context and not offer.observation and offer.names and not choosing_step:
+        if step and step.released_input and step_plan.kind(step.record) == 'query' and observations.DRAFT in request.names:
+            # Replace the normal draft advice to skip reads of known parameters.
+            request.add('draft', 'draft_get 空参核对一次版本，同版参数直接用 experiment_draft 回答。')
         context.system(request, facts.workflow)
     if request.previews:
         from .annotation_planner import instructions as planning_instructions
         planning_instructions(request, planning, state, facts)
-    if not offer.observation:
+    # A released paragraph already has an authoritative source. Earlier
+    # discussion (including assistant paraphrases) is not a plan amendment.
+    if not offer.observation and not edit_target and not (step and step.online and step.released_input):
         from .experiment_authorization import history_for_model
         history = machine._history_messages(version, exclude_turn_id=turn_id)
         request.extend(history_for_model(history), 'history')
@@ -64,13 +79,29 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         # filenames, member questions and previous choices off the wire.
         content = '按已绑定的条件核实任务状态。' + ('同时核对工作台标注。' if '工作台' in content else '') + (
             '同时核对训练草稿。' if '草稿' in content else '') + ('同时核对会话待办。' if '待办' in content else '')
-    else:
+    elif not choosing_step and not (step and step.released_input and step_plan.kind(step.record) == 'answer'):
         request_hints(request, state, content, facts)
     if planning or observations.READS & request.names:
         from .conversation import reference_message
         content = reference_message(content)
+    if step and step.online and step.record and not edit_target:
+        if not step.released_input:
+            position = step_plan.summary(step.record)
+            request.fact('steps', {'step_plan': position})
+        else:
+            from .llm import _hide_user_paths
+            preamble = step.record['document'].get('preamble', '')
+            extra = ('' if step.record['document'].get('source_request') == machine.tools.request_id
+                     or step_plan.numbered(step.released_input)
+                     else step.released_input)
+            constraints = '\n'.join(filter(None, (preamble, extra)))
+            if constraints:
+                request.extend(_hide_user_paths([{'role': 'user', 'content': constraints}]), 'input')
+            request.add('released', '只处理当前步骤，不延伸其他主题。进度和等待提示由系统显示。')
+            if step_plan.kind(step.record) == 'query':
+                request.add('query.step', '本步需实际调用查询工具核实后回答。')
     request.extend([{'role': 'user', 'content': content}], 'input')
-    if turn_id:
+    if turn_id and not edit_target:
         for row in machine.store.turn_rounds(machine.session_id, turn_id):
             reasoning = reasoning_by_round.get(row["id"])
             request.extend(machine._round_messages(row, reasoning_content=reasoning), 'feedback')
@@ -82,7 +113,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
 
 
 def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None,
-             planning=None, inquiry=None, trial_only=False, edit_action=None, read_only=False):
+             planning=None, inquiry=None, trial_only=False, edit_action=None, proposal=None, read_only=False):
     from . import experiment_authorization as edits
     from . import sam_intent
     from .state import State
@@ -97,6 +128,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     from .single_loop import SingleLoop
     from .task import evaluate_task, RECOVERABLE, REVISION_CONFLICTS, SOURCE_ERRORS
     store, session_id = machine.store, machine.session_id
+    step_request = step_plan.current_request(session_id)
+    from .plan_rules import kind as step_kind
+    released_scope = step_kind(step_request.record) if step_request and step_request.released_input else None
+    interactive = bool(step_request and step_request.online and not (step_request.released_input or continuation
+                       or inquiry or read_only or trial_only or edit_action))
+    edit_target = None
+    preview_messages = []
     row, turn_id, creation_attempted = None, None, False
     reasoning_by_round = {}
     workspace_sent = None
@@ -106,22 +144,27 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     model_note = ''
     control = getattr(machine, 'control', None)
     check_request = control.check if control else None
+
+    def settle_round(destination='process'):
+        # Nested step releases share the control and hence the model counter.
+        if machine.streaming:
+            yield 'round_state', dict(seq=control.model_seq, state=destination)
+            control.check()
+
     correction, correction_used, write_attempted = None, False, False
-    prepared = None
-    prepared_reads = set()
-    prepared_text_retry = False
+    prepared = False
+    native_calls = 0
     describe_replanned = False
     discovery_replanned = False
     unavailable_replanned = False
-    recovering_edit = False
     revision_retry = None
     range_options = None
     retried_revisions = set()
     enabled_kits, enabled_groups, expansions = set(), set(), set()
     recovered = set()
-    from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP
+    from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP, tool_progress
     reads = ReadPlan(machine)
-    catalogue_seen = False
+    catalogues = set()
     observing = inquiry is not None or trial_only or read_only
     requested_read = None  # Only isolated trials have a single admissible mode.
     trial_correction = None
@@ -134,13 +177,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 yield from respond(machine,content)
                 machine.state = State.DONE
                 return
-        elif getattr(machine.tools, 'adoption_turn', False) or image_trial.relevant(content, machine.tools):
+        elif image_trial.relevant(content, machine.tools):
             requested_read = image_trial.TOOL
-            if getattr(machine.tools, 'adoption_control', None):
-                from .preprocess_adoption import respond
-                yield from respond(machine, content)
-                machine.state = State.DONE
-                return
         elif sam_intent.relevant(content, machine.tools):
             requested_read = sam_intent.TOOL
         elif band_validation.relevant(content, machine.tools):
@@ -148,16 +186,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         elif band_eligibility.relevant(content, tools=machine.tools):
             requested_read = band_eligibility.TOOL
     business_started = False
+    training_saved = False
+    write_completed = False
     context_pending = False
 
-    def commit_context():
+    def commit_context(batch=()):
         """Commit a provisional workspace only on a non-query path, never on discovery."""
         nonlocal context_pending
         if context_pending:
             context_pending = False
             machine.tools.check_workspace(workspace)
             try:
-                machine.tools.capture_intent(content, workspace, state)
+                if planning or getattr(machine.tools, 'online', False):
+                    machine.tools.capture_intent(content, workspace, state, batch=batch)
+                else:
+                    machine.tools.capture_intent(content, workspace, state)
             finally:
                 store.save_context(session_id, state)
 
@@ -184,44 +227,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             options = dict(planning=eligible, preferred=preferred, expanded='annotation' in enabled_kits)
             if planning.sam_transfer:
                 return ToolOffer(tools, (), only={'automatic.plan'}, **options)
-        if not single:
-            offer = ToolOffer(tools, active, **options)
-            offer.names.update(offer.eligible & observations.READS)
-            return offer
-        context = single.context
-        only = IMAGE_READS if context.image_read_only else None
-        blocked = context.blocked
-        if reads.answers or reads.issues:
-            blocked = blocked | {'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'}
-        groups = enabled_groups | context.groups
-        if catalogue_seen or any(key[0] == 'experiments.tables_list' for key in reads.answers):
-            # Only advertise related definitions. A catalogue receipt never
-            # selects a table, authorizes an edit or queues a write.
-            active.add('experiment')
-            groups.add('inputs')
-            if facts.workflow.focus or (facts.workflow.training and facts.workflow.training.experiment_id):
-                active.add('inference')
-        offer = ToolOffer(tools, active | context.kits, groups,
-                          blocked=blocked, only=only, **options)
-        if ('csv_draft' in context.reasons and 'inputs' not in enabled_groups and not context.paths
-                and not catalogue_seen and not any(key[0]=='experiments.tables_list' for key in reads.answers)):
-            # Frozen CSV training snapshots are internal NPZ files, not new user attachments.
-            offer.names.difference_update({'experiments.archive_split','experiments.input_inspect'})
-            if not facts.workflow.intake:
-                offer.names.discard('experiments.workspace_training_prepare')
-        # A verified form already has a focused result kit, workspace and task reads.
-        # Expanding another kit restores the general cross-workflow queries.
-        focused_form = context.form and offer.kits == {'results'}
-        if not context.image_read_only and not focused_form:
-            offer.names.update(offer.eligible & observations.READS)
-            offer.names.update(offer.eligible & {'experiments.data_profile'})
-            if facts.workflow.has_project_tables:
-                offer.names.update(offer.eligible & {'experiments.tables_list'})
-            if (not reads.issues and 'experiments.sampling_draft' in offer.eligible
-                    and any(type(result.get(key)) is int and result[key] > 0
-                            for result in reads.cache.values() for key in ('saved', 'annotated_count'))):
-                offer.names.add('experiments.sampling_draft')
-        return offer
+        if prepared:
+            edits.require(edits.pin(single.context) == single.context.initial_training)
+        return ToolOffer.for_turn(
+            tools, active, enabled_groups, single.context if single else None, facts.workflow, reads,
+            catalogues=catalogues, adoption=bool(preprocess_adoption.available(machine.tools)), **options)
 
     def expand(target):
         kit, group = target
@@ -245,10 +255,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             checkpoint(machine,'acting')
         business_started |= call['name'] != ENABLE_KIT and not query and call['name'] not in DISCOVERY_READS
         token = experiment_inputs.set(single.context if single and not observing and not query else None)
-        band_token = band_request.set(machine.tools if trial_only else None)
+        band_token = band_request.set(machine.tools if trial_only or call['name'] == preprocess_adoption.APPLIED else None)
         read_token = observation_request.set((machine, query) if query else None)
         plan_token = annotation_request.set(planning if call['name'] in PLANNING else None)
         try:
+            if single and not requested_edit and call['name'] in edits.TRAINING_WRITES:
+                return machine._execute(row, call, pending, binding=binding, draft_context=single.context)
             return machine._execute(row, call, pending, binding=binding)
         finally:
             band_request.reset(band_token)
@@ -318,12 +330,36 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         route_trace.planning('finished', status['reply_status'])
         yield 'done', dict(content=answer, step_count=turn_step_count(), request_status='finished', **status)
 
-    def prepared_card(note):
-        origin, receipt = prepared
-        # A stale or concurrently replaced draft must never receive a new review token.
-        edits.require(edits.pin(single.context) == single.context.initial_training)
-        yield from present(single.after_tool(origin, receipt, None, last=True,
-                                            turn=turn_id, note=note, check=check_request))
+    def conflict():
+        state = edits.pin(single.context)
+        edits.require(state == single.context.initial_training)
+        summary = saved_configuration(state['record'])
+        return dict(summary, error='EXPERIMENT_DRAFT_CONFLICT', latest_revision=summary['revision'],
+                    retryable=False, next_action='read_revision', draft_changed=False,
+                    detail='版本已变化，未写入。核对当前参数后可按最新修订重新提交。')
+
+    def refresh_training(call, result, note=''):
+        """Publish the current card, then bind the next edit to the reviewed revision."""
+        nonlocal prepared, training_saved, single
+        if single.context.owner != getattr(machine.tools, 'training_target', single.context.owner):
+            # Keep the source journal and lease. Rebuild aliases, review state and facts for the new draft.
+            target = machine_facts(machine, include_document=True)
+            single = SingleLoop(machine, tools, '', target.workflow)
+            training_saved = True
+        single.context.edit = None
+        yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
+                                            note=note, check=check_request, display_only=True))
+        pinned = edits.pin(single.context)
+        edits.require(pinned['record'].get('revision') == result['revision'])
+        before = (single.context.initial_training or {}).get('record') or {}
+        training_saved |= (call['name'] in edits.TRAINING_WRITES
+                           and result['revision'] > before.get('revision', 0))
+        single.context.initial_training = pinned
+        # A write by this turn invalidates its old trial snapshot. Retain
+        # external-change checks for the newly pinned revision.
+        if hasattr(machine.tools, 'preview_sources'):
+            del machine.tools.preview_sources
+        prepared = True
 
     def present(events=None):
         """Persist projections in order. They have no native call id or execution effect."""
@@ -336,13 +372,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             events = single.receipts.restart(turn_id, check_request)
         for item in events:
             if isinstance(item, DisplayStep):
+                if single.context.owner != session_id and item.tool == 'experiments.draft_presentation':
+                    from .experiment_receipts import publish_csv_card
+                    item = publish_csv_card(machine.tools, item.summary)
                 yield machine._step_event(store.add_step(row, item.tool, {}, 'ok', item.summary, 0))
                 continue
             store.save_answer(row['id'], item.text)
             store.round_status(row['id'], 'done')
             yield ('clarify' if item.clarify else 'done'), {
                 'question' if item.clarify else 'content': item.text, 'step_count': turn_step_count(),
-                'task_result': 'needs_input' if item.clarify else 'succeeded',
+                'task_result': 'needs_input' if item.clarify else (
+                    'succeeded' if write_completed or training_saved else 'observed'),
             }
             return True
         return False
@@ -351,13 +391,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         nonlocal row, turn_id
         row = store.new_round(session_id, content, [], 'running', turn_id=turn_id)
         turn_id = row['turn_id']
-        store.add_step(row, edits.REVIEW, edit.proposal, 'ok', {'proposed': True}, 0)
+        summary = dict(offer_id=edit.proposal['offer_id'], revision=edit.revision, expires=edit.expires,
+                       label='重置训练方案' if edit.name == edits.UPDATE else edits.LABELS[edit.name])
+        yield machine._step_event(store.add_step(row, edits.REVIEW, edit.proposal, 'ok', summary, 0))
         from .experiment_receipts import Reply
         yield from present([Reply(edit.question, True)])
 
     def parameter_reply(error):
-        # End this request immediately. A later user correction is a new request;
-        # no model retry can repeat an invalid call or run dependent writes.
+        # Reserved for hard boundaries and local, read-only previews.
         if error.payload.detail == '续改请引用当前候选。':
             answer = '未能关联当前预检卡。请重新预检，或先放弃旧预览。训练草稿未因此修改。'
         elif error.payload.detail.startswith('当前草稿已有 '):
@@ -374,7 +415,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     def task_result():
         evidence = artifacts(store.database, session_id, turn_id, state,
                              last_status=observed.last_status, batch_status=observed.batch_status)
-        return evaluate_task(state, evidence)
+        outcome = evaluate_task(state, evidence)
+        if outcome in ('working', 'succeeded', 'modeling_succeeded') and not evidence['batch_prepare_status']:
+            if training_saved:
+                return 'succeeded'
+            if not write_completed and not state.get('last_error'):
+                return 'observed'
+        return outcome
 
     def reference_answer(reply):
         answer, clarify = reply.text, reply.clarify
@@ -400,9 +447,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def observe_step(call, effect, step, error):
         """Consume exactly one newly executed native step, including a claimed pending slot."""
-        nonlocal state, followup_kit, catalogue_seen
-        if call['name'] == 'experiments.tables_list' and not error:
-            catalogue_seen = True
+        nonlocal state, followup_kit, write_completed
+        if not error and call['name'] in ('experiments.tables_list', 'experiments.history_list'):
+            catalogues.add(call['name'])
+        if call['name'] == 'experiments.csv_probe' and single and not error:
+            ref = call['arguments']['source_ref']
+            if path := single.context.sources['experiment'].get(ref):
+                single.context.probed_csv[ref] = path
         if followup_kit and not error and followup_kit not in tool_kits(call['name']):
             followup_kit = None
         if call['name'] == ENABLE_KIT and not error:
@@ -413,6 +464,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return None, False
 
         result = json.loads(step['result_summary'])
+        if not error and effect.writes and call['name'] not in edits.TRAINING_WRITES:
+            write_completed |= result.get('draft_changed') is not False
         state = observed.observe(state, call, result, effect, not error, row['id'])
         # A preview must still verify the original session snapshot. Publishing
         # a transient catalogue page here invalidates that snapshot ourselves.
@@ -457,7 +510,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         if not observing and not continuation:
             # Capture once, before any discovery or query round changes the journal tip.
             reads.previous = observations.recent(machine)
-        if not trial_only and not continuation and not edit_action and not getattr(machine.tools,'recovery_root',None):
+        if not trial_only and not continuation and not (edit_action or proposal) and not getattr(machine.tools,'recovery_root',None):
             from .request_recovery import checkpoint
             checkpoint(machine,'planning')
         if trial_only:
@@ -493,20 +546,33 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.observation('resolved', topic=inquiry.topic, reason=(
                     'multiple' if len(inquiry.options) > 1 else 'unique' if inquiry.options else 'absent'))
         prior_steps = [] if observing else store.steps(session_id)
-        single = review = requested_edit = None
+        # Restore discovery from this session's journal, never from chat prose.
+        # The live scoped registry still intersects every restored capability.
+        for previous in prior_steps:
+            if previous['tool'] == ENABLE_KIT and previous['status'] == 'ok':
+                args = json.loads(previous['arguments_json'])
+                kit, group_name = args.get('kit'), args.get('group')
+            elif previous['status'] == 'rejected':
+                result = json.loads(previous['result_summary'])
+                kit, group_name = result.get('reload_kit'), result.get('reload_group')
+            else:
+                continue
+            if kit:
+                enabled_kits.add(kit)
+                if group_name:
+                    enabled_groups.add(group_name)
+        single = review = None
+        requested_edit = edit_action
         source_text = continuation[0]['user_message'] if continuation else content
-        if not observing and not continuation:
-            if name := edits.confirmation(content):
-                review, source_text = edits.previous(machine, name)
-                requested_edit = name, review['arguments']
-            elif edit_action:
-                requested_edit = edit_action
+        if proposal:
+            review, source_text = proposal
+            requested_edit = review['name'], review['arguments']
         if not trial_only and not task_read and not (planning and planning.sam_transfer) and getattr(machine.tools, 'experiment_dialogue', None):
             single = SingleLoop(machine, tools, source_text, facts.workflow, observation=observing)
         state = {} if observing else memory.upgrade_context(store.context(session_id))
         if not observing and hasattr(machine.tools, 'hydrate'):
             state = machine.tools.hydrate(state)
-            if not (planning and planning.sam_transfer) and not machine.tools.defer_context(content):
+            if not planning and not machine.tools.defer_context(content):
                 machine.tools.check_workspace(workspace)
         last_tool = next((step["tool"] for step in reversed(prior_steps) if step["status"] in {"ok", "error"}), None)
         prior_rounds = [] if observing else store.rounds(session_id)
@@ -538,10 +604,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             calls, offset = [call], 0
             group = decide_group(machine.tools, calls, experiment=True)
             edit = edits.Edit(machine, single.context, call, content, review=review,
-                              ui=bool(edit_action and machine.tools.annotation_original is None))
-            if not edit.authorized:
-                yield from propose(edit)
-                return
+                              ui=bool(review or edit_action and machine.tools.annotation_original is None))
             single.context.edit = edit
             row = store.new_round(session_id, content, calls, 'running')
             turn_id = row['turn_id']
@@ -564,11 +627,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 yield from conclude(reason)
                 return
             calls, offset, followup_kit = None, 0, None
+        elif released_scope:
+            # A stored paragraph cannot grant canvas permissions.
+            calls, offset, followup_kit = None, 0, None
+        elif continuation is None and step_request and step_request.online:
+            # Project the actual canvas without extracting a command or a grant from prose.
+            state.pop('preprocess_selection', None)
+            if workspace and workspace.get('cube_id'):
+                state['canvas_focus'] = dict(workspace)
+            context_pending = True
+            calls, offset = None, 0
         elif continuation is None and planning and planning.sam_transfer:
             context_pending = True
             calls, offset, followup_kit = None, 0, None
         elif continuation is None:
-            action = workbench.initial_action(machine.tools, state, content, workspace)
+            action = None if planning else workbench.initial_action(machine.tools, state, content, workspace)
             if isinstance(action, workbench.Answer):
                 yield from reference_answer(action)
                 return
@@ -634,7 +707,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 # Reapply explicit task-local permission AFTER the reference
                 # is hydrated, so resolving a new cube cannot inherit old consent.
                 state = memory.remember_user(state, content, last_tool=last_tool, recent_round_ids=recent_ids)
-            if hasattr(machine.tools, 'defer_context') and machine.tools.defer_context(content):
+            if planning or hasattr(machine.tools, 'defer_context') and machine.tools.defer_context(content):
                 context_pending = True
                 state.pop('preprocess_selection', None)
             elif hasattr(machine.tools, 'capture_intent'):
@@ -696,9 +769,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 group = decide_group(machine.tools, saved_calls, resumed=resumed, start=start,
                                      steps=prefix, experiment=bool(single))
                 if pending:
-                    blocked = authorization.request_refusal(state, resumed['user_message'], {
+                    blocked = authorization.request_refusal(state, {
                         'name': pending['tool'], 'arguments': json.loads(pending['arguments_json'])
-                    }, open_access=OPEN_ACCESS)
+                    })
                     if blocked:
                         raise DataError('OPERATION_NOT_AUTHORIZED', blocked)
                 offset = store.claim_confirmation(session_id, continuation, plan=plan, group=group,
@@ -727,6 +800,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         retried_revisions.add(step['tool'])
                     previous = prior_effect(batch, step, steps)
                     write_attempted |= previous.writes
+                    write_completed |= previous.writes and step['status'] == 'ok' and result.get('draft_changed') is not False
                     business_started |= step['tool'] != ENABLE_KIT
                     observed.batch(step['tool'], result, previous, step['status']=='ok')
             calls = group.calls
@@ -735,7 +809,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 call, effect = calls[offset - 1], group.effects[offset - 1]
                 check_repeat(machine, turn_id, call, effect)
                 if getattr(machine, 'control', None) is not None:
-                    yield 'progress', {'phase': 'tool', 'tool': call['name']}
+                    yield 'progress', tool_progress(call)
                 write_attempted |= effect.writes
                 binding = group.binding(offset - 1, completed)
                 step, error = execute(call, pending=pending, binding=binding)
@@ -758,23 +832,32 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if single and not trial_only:
                         single.context.refresh(facts.workflow)
                 offer = current_offer()
-                if prepared:
-                    edits.require(edits.pin(single.context) == single.context.initial_training)
-                    offer.names.intersection_update({edits.UPDATE, 'experiments.draft_get', 'preprocess.operators'})
-                    offer.names.difference_update(prepared_reads)
-                if recovering_edit or range_options or revision_retry:
-                    edits.require(edits.UPDATE in offer.names, edits.NO_PROPOSAL)
-                    offer.names = {edits.UPDATE}
-                table_bound = bool(single and not single.context.paths and 'draft' not in enabled_groups
-                                   and (facts.workflow.training_document or {}).get('csv_selection'))
+                expanded_steps = 'steps' in enabled_kits
+                can_plan = interactive and not (single and single.context.image_read_only)
+                if can_plan and not (step_request.record or expanded_steps) and ENABLE_KIT in offer.names:
+                    offer.allowed.add('steps')
+                if can_plan:
+                    definition = step_plan.definition(step_request.record,
+                                                      expanded=expanded_steps, edit_target=edit_target)
+                    offer.steps(definition)
+                table = (single and not single.context.paths
+                         and (facts.workflow.training_document or {}).get('csv_selection'))
                 offered_tools = offer.snapshot(
                     workspace_parameters=bool(single and single.context.workspace_revision is not None),
-                    table_bound=table_bound,
-                    empty_pipeline=bool(table_bound and not facts.workflow.training_document.get('preprocessing')))
+                    table_task=facts.workflow.training.task_type if table else None,
+                    empty_training=bool(single and not (facts.workflow.training_document or single.context.paths
+                        or any(not path.lower().endswith('.csv') for path in single.context.sources['experiment'].values())
+                        or facts.workflow.has_saved_annotations
+                        or facts.workflow.focus or (single.context.initial_training or {}).get('selected'))))
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
-                                    correction=correction, inquiry=inquiry, prior_query=reads.prior_summary())
+                                    correction=None if preview_messages else correction, inquiry=inquiry, prior_query=reads.prior_summary(),
+                                    edit_target=edit_target)
+                if preview_messages:
+                    request.extend(preview_messages, 'feedback')
+                    if correction:
+                        request.add('correction', correction, 'feedback')
                 if image_trial.TOOL in offer.names:
                     image_trial.narrow(offered_tools, machine.tools)
                 reasons = {'observation'} if observing else set(single.context.reasons) if single else set()
@@ -789,12 +872,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.offered(offered_tools, offer=offer, reasons=reasons or {'core'})
                 route_trace.context(request, offered_tools)
                 try:
-                    reply = machine._chat(request.messages, offered_tools, available_names=available_names)
+                    reply = yield from machine._chat(request.messages, offered_tools, available_names=available_names,
+                                                     filenames=tuple(single.context.csv_names) if single else ())
                     validate_tool_response(reply)
                 except RequestCancelled:
                     raise
                 except Exception as error:
+                    yield from settle_round()
+                    if getattr(error, 'code', None) == 'EGRESS_BLOCKED':
+                        raise
                     import structlog
+                    route_trace.decision('model_failure')
                     structlog.get_logger().warning(
                         'agent_chat_error',
                         error_type=type(error).__name__,
@@ -807,9 +895,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         continue
                     if check_request:
                         check_request()
-                    if prepared and getattr(error, 'code', '').startswith('LLM_'):
-                        yield from prepared_card('建稿后模型请求中断，后续配置未完成。可继续修改当前草稿。')
-                        return
                     if (observing and not trial_only or reads.answers) and not write_attempted:
                         if (not reads.issues and not observing
                                 and any(key[0] == observations.WORKSPACE for key in reads.answers)):
@@ -823,21 +908,84 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
+                if selected:
+                    yield from settle_round()
+                if preview_messages and not selected:
+                    yield from settle_round()
+                    yield 'done', dict(content=preview_note, step_count=1)
+                    return
+                if released_scope == 'query' and not (selected or reads.answers or reads.issues or correction_used):
+                    yield from settle_round()
+                    correction_used = True
+                    correction = '尚无查询回执。需要核实数据时请调用对应工具。'
+                    continue
+                if step_plan.TOOL in selected:
+                    if (can_plan and not correction_used and len(selected) > 1
+                            and selected - {step_plan.TOOL} <= observations.READS):
+                        correction_used = True
+                        correction = step_plan.mixed_feedback(reply.tool_calls, step_plan.numbered(content))
+                        continue
+                    if not can_plan or len(reply.tool_calls) != 1 or selected != {step_plan.TOOL}:
+                        raise DataError('PLAN_STEP_BOUNDARY', '分步操作必须单独提交，未执行。')
+                    call = reply.tool_calls[0]
+                    try:
+                        record, result = step_plan.commit(machine, content, call, edit_target=edit_target)
+                    except step_plan.PlanInputError as error:
+                        if correction_used:
+                            raise
+                        correction_used = True
+                        edit_target = error.payload.context.get('step', edit_target)
+                        correction = error.payload.detail
+                        continue
+                    if result['action'] == 'together':
+                        interactive = False
+                        correction = '按本轮普通请求处理，未建立计划，未执行任何写入。'
+                        continue
+                    if row:
+                        store.round_status(row['id'], 'done')
+                    count = 2 if preview_messages else 1
+                    yield 'step', dict(seq=count, tool=step_plan.TOOL, status='ok', operation_receipt=True,
+                                       result_summary=result)
+                    if result['action'] == 'preview':
+                        from .llm import _hide_user_paths
+                        edit_target = result['step']
+                        body = record['document']['steps'][edit_target - 1]
+                        preview_note = f"第{edit_target}步预览：{body}（未执行）"
+                        if facts.approvals:
+                            yield 'done', dict(content=preview_note, step_count=1)
+                            return
+                        # Keep the observation local to this turn. Only the inspected item can be edited.
+                        safe = _hide_user_paths([dict(role='user', content=body)])[0]['content']
+                        inspected = dict(id=call.id, name=call.name, arguments=json.loads(call.arguments_json))
+                        preview_messages = [
+                            machine._assistant_tool_message([inspected], reply.reasoning_content),
+                            dict(role='tool', tool_call_id=call.id, content=json.dumps(
+                                dict(step=edit_target, text=safe), ensure_ascii=False))]
+                        continue
+                    if result['action'] == 'edit':
+                        yield 'done', dict(content=step_plan.edit_note(result), step_count=count)
+                        return
+                    if not record:
+                        yield 'done', dict(content='逐步计划已取消。', step_count=1)
+                        return
+                    released = record['document']['steps'][record['step']]
+                    from .router import confirmation_command
+                    from .regression_plan import PREFIX
+                    if (step_kind(record) in ('regression', 'experiment', 'inference', 'study')
+                            or confirmation_command(released) or released.startswith(PREFIX)):
+                        yield 'clarify', dict(question='已进入当前步骤。请核对对应方案并独立确认运行，尚未提交。',
+                                              reply_status='needs_input')
+                        return
+                    # Start with a fresh tool offer and history. Never dispatch
+                    # stored text through user confirmation or command handlers.
+                    yield from generate(machine, content=released, workspace=workspace)
+                    return
                 # Catalogue lookups may be batched. Never admit a write from a mixed batch.
                 lookup = ('preprocess.operators' in selected & offer.names
                           and len(reply.tool_calls) <= MAX_TOOL_CALLS
                           and (prepared or (selected & edits.LABELS.keys() and not observing and not write_attempted)))
-                if prepared and not selected and not prepared_text_retry and edits.UPDATE in offer.names:
-                    # The model requested further configuration. Text alone has no write receipt.
-                    prepared_text_retry = True
-                    correction = (f"已核实草稿修订 {prepared[1]['revision']}。尚未应用后续配置。"
-                                  "如原请求已给出参数，请用 draft_update 一次提交。缺少必要信息则停止。")
-                    continue
-                if prepared and (not selected or not selected <= offer.names or
-                                 (len(reply.tool_calls) != 1 and not lookup and not selected & observations.READS)):
-                    yield from prepared_card('已核实草稿，未收到可应用的后续参数。请核对当前草稿。')
-                    return
-                if recovering_edit or ((range_options or revision_retry) and reply.tool_calls):
+                if reply.tool_calls and (range_options or (
+                        revision_retry and selected != {'experiments.draft_get'})):
                     edits.require(len(reply.tool_calls) == 1 and selected == {edits.UPDATE}, edits.NO_PROPOSAL)
                 if getattr(machine.tools, 'work', False) and any(SCOPES.get(name) == 'global' for name in selected):
                     raise DataError('SESSION_SCOPE_MISMATCH', '工作会话不提供全局工具，整组未执行。')
@@ -853,6 +1001,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                   '仅需形状时分批查询。光谱差异请改用一次数据体检，工作台已保存标注用 '
                                   'source_kind=workspace_annotations；训练侧用 active_draft。')
                     continue
+                if reply.tool_calls:
+                    native_calls += len(reply.tool_calls)
+                    if native_calls > MAX_TOOL_CALLS:
+                        raise DataError('AGENT_BUDGET_EXCEEDED', '本轮工具调用已达上限，已保留进度。')
                 if (selected and not selected & available_names and not trial_only and not write_attempted
                         and not continuation and not correction_used and not unavailable_replanned):
                     # No arguments were admitted and no handler ran. Correcting a
@@ -866,6 +1018,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         lookup or selected & observations.READS or observing
                         or (reads.answers or reads.issues) and not selected and not (reply.content or '').strip()):
                     if not lookup and not selected & observations.READS:
+                        if not selected:
+                            yield from settle_round()
                         if selected and not reads.stalls:
                             reads.stalls += 1
                             correction = '只核实当前目标。请按本次可用的查询补充依据。'
@@ -893,19 +1047,20 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     # Provider reasoning can contain discarded actions and private selectors.
                     # Only the validated call/receipt pairs are returned to the planner.
                     yield from reads.run(row,batch,bindings,inquiry,execute,facts,on_expand=expand)
-                    if prepared and (reads.issues or reads.stalls):
-                        yield from prepared_card('已建稿，后续查询没有取得新的配置依据，请核对当前方案。')
+                    if (not prepared and not reads.issues and not reads.split and len(batch) == 1
+                            and batch[0]['name'] == observations.TASKS
+                            and batch[0]['arguments'].get('detail') in ('propose_stop', 'reconcile')):
+                        yield from conclude()
                         return
                     if reads.target_changed or reads.stalls >= 2 or len(reply.tool_calls)>limit:
                         yield from conclude(note='还有部分请求未完成。' if reads.split or len(reply.tool_calls)>limit else '')
                         return
-                    if prepared:
-                        prepared_reads.update(c["name"] for c in batch)
-                        correction = f'已核对修订 {prepared[1]["revision"]}。只提交原请求中尚未应用的设置，缺少必要参数时请指出。'
-                    elif reads.argument_errors:
+                    if reads.argument_errors:
                         failed_tools = '、'.join(sorted(reads.argument_errors))
                         correction = (f'{failed_tools} 查询参数未通过校验。请根据工具定义只重试未成功的查询，'
                                       '省略无关的可选字段。成功的查询仍有效，核实前不执行写入。')
+                    elif can_plan and step_request.record and not reads.issues:
+                        correction = '本轮已查询，计划未改。请依据实际回执继续。'
                     else:
                         correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
                     calls = None
@@ -914,28 +1069,39 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         selected <= {ENABLE_KIT}
                         or not observing and all(call_is_read_only(c, exclude=observations.READS) for c in reply.tool_calls)
                         and selected <= offer.eligible
-                        or len(reply.tool_calls)==1 and (
+                        or selected <= edits.REVERSIBLE and selected <= offer.eligible
+                        or prepared and selected == {image_trial.TOOL} and not reads.issues
+                        or len(reply.tool_calls) == 1 and (
                             selected <= edits.LABELS.keys() and selected <= offer.eligible and not (
                                 edits.IMAGE_PREVIEW in selected and not preview_call(reply.tool_calls[0])) or
                             not observing and not write_attempted and not continuation
                             and selected <= offer.eligible and (
                                 selected <= PLANNING or single and selected <= FOLLOW_UP))):
+                    if (ENABLE_KIT in selected and len(reply.tool_calls) > 1 and not discovery_replanned
+                            and not (observing or continuation or business_started or write_attempted)):
+                        discovery_replanned = True
+                        correction = '请先单独调用 tools.enable_kit 展开所需工具组，不要与后续操作混在同一批；收到新工具定义后再执行后续步骤。'
+                        calls = None
+                        continue
+                    route_trace.decision('permission_denied' if selected - offer.eligible else 'mixed_after_read',
+                                         selected)
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
                 if planning and planning.sam_transfer and (selected != {'automatic.plan'} or len(reply.tool_calls)!=1):
                     raise DataError('OPERATION_NOT_AUTHORIZED','请单独指定要带入的 SAM 方案与范围。本轮未提交。')
+                if preprocess_adoption.APPLIED in selected and (
+                        len(reply.tool_calls) != 1 or observing or continuation or write_attempted or business_started
+                        or content != machine.tools.annotation_original):
+                    observations.deny('mixed')
                 selected_plan = selected & PLANNING
                 if trial_only and trial_correction is None and requested_read == image_trial.TOOL and selected == {image_trial.CATALOG}:
                     requested_read = image_trial.CATALOG
                 if selected & TRIAL_READS or trial_only and requested_read == image_trial.CATALOG:
-                    if (len(reply.tool_calls) != 1 or continuation or business_started or write_attempted
+                    if (len(reply.tool_calls) != 1 or continuation or (business_started or write_attempted) and not prepared
                             or not trial_only and (observing or single and single.context.image_read_only)
-                            or requested_read and selected != {requested_read}
-                            or content != machine.tools.annotation_original):
+                            or requested_read and selected != {requested_read}):
                         observations.deny('mixed')
-                    if observations.PRIVATE_HANDLE.search(content):
-                        observations.deny('arguments')
                     observing = trial_only = True
                     requested_read = reply.tool_calls[0].name
                     trial_topic = 'foreground' if requested_read == foreground.TOOL else 'preprocess' if requested_read in image_trial.READS else 'sam' if requested_read == sam_intent.TOOL else 'bands'
@@ -951,33 +1117,42 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     planning.target = reply.tool_calls[0].name
                     route_trace.planning('selected')
                 if trial_only and not selected:
+                    yield from settle_round()
                     yield from finish_query('未取得试算结果，请核对当前对象。', 'needs_input', 'needs_input')
                     return
-                if single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS):
+                if (single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS)
+                        and not selected <= edits.REVERSIBLE):
                     route_trace.discovery('mixed_experiment_edit')
-                    if selected & {'experiments.draft_cancel','experiments.study_cancel','experiments.inference_cancel'}:
+                    if selected & edits.HIGH_IMPACT_CANCELS:
                         raise DataError('EXPERIMENT_TOOL_PROTOCOL', '取消操作须单独发起，本组未执行。')
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
-                if single and any(preview_call(c) for c in reply.tool_calls):
+                preview_locked_this_batch = bool(single and not single.context.image_read_only
+                                                 and any(preview_call(c) for c in reply.tool_calls))
+                if preview_locked_this_batch:
                     single.context.image_read_only = True
-                # A text-only draft invitation is not an edit. Give the model
-                # one chance to supply a preview from the original user turns.
-                reserved = edits.reserved_commands(reply.content)
-                if reserved and not reply.tool_calls:
-                    edits.require(single and reserved == {edits.UPDATE} and edits.UPDATE in offer.names
-                                  and not (observing or trial_only or continuation or write_attempted
-                                           or correction_used or reads.issues or single.context.image_read_only
-                                           or getattr(machine.tools, 'recovery_root', None)), edits.NO_PROPOSAL)
-                    recovering_edit = correction_used = True
-                    correction = ('刚才只有文字，尚未修改。仅调用一次 experiments.draft_update 提交结构化预览。'
-                                  '合并用户在本轮和上文明确指定的参数，以最新更正为准。保留未要求修改的设置。'
-                                  '此调用只生成预览，由系统展示真实变更并询问确认。缺少依据时不要猜测。')
+                if (not selected and single and not (discovery_replanned or write_attempted or business_started
+                        or observing or trial_only or continuation or correction_used or reads.issues
+                        or single.context.image_read_only or getattr(machine.tools, 'recovery_root', None))
+                        and (released_scope == 'draft' and not step_request.draft_revision
+                             or reads.split & {edits.UPDATE, 'experiments.workspace_training_prepare',
+                                           'experiments.csv_training_prepare'} & offer.names
+                             or ('experiments.workspace_training_prepare' in offer.names
+                                 and not facts.workflow.training_document and (
+                                     'inputs' in enabled_groups or any(
+                                         key[0] == 'experiments.draft_get' for key in reads.answers))))):
+                    discovery_replanned = True
+                    yield from settle_round()
+                    correction = ('本轮尚无保存或执行回执。若用户要求操作且信息充分，'
+                                  '现在调用相应工具。仅查询、预览或缺少必要信息时直接回答。')
                     continue
-                model_note = '' if reserved else (reply.content or '').strip()
+                model_text = (single.context.redact(reply.content or "") if single
+                              else ABSOLUTE_FRAGMENT.sub('本地输入源', reply.content or ""))
+                # Keep formula backslashes and slashes in user-facing prose. Explicit
+                # drive paths are masked locally instead of erasing the entire answer.
+                model_text = _mask_drive_paths(model_text)
+                model_note = model_text.strip()
                 if not reply.tool_calls:
-                    if not write_attempted and unsupported_reply(reply.content):
-                        yield from conclude(note='本轮没有对应的操作回执，无法确认变更或执行结果。请核对当前状态。')
-                        return
+                    yield from settle_round('answer')
                     if not (single and single.context.image_read_only):
                         commit_context()
                     if row is None:
@@ -986,19 +1161,24 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         turn_id = row["turn_id"]
                     else:
                         store.round_status(row["id"], "done")
-                    answer = readable(single.context.redact(reply.content or "") if single else reply.content or "", state)
+                    answer = readable(model_text, state)
                     if mapping:
                         answer = mapping + "\n" + answer
                     store.save_answer(row["id"], answer)
+                    if step_request and step_request.released_input and not reads.issues:
+                        step_request.answered = bool((reply.content or '').strip() and answer.strip()
+                                                     and (released_scope != 'query' or reads.answers))
                     count = turn_step_count()
                     machine.state = State.DONE
-                    # Discovery is part of the transcript, not evidence of a
-                    # running task. Keep the displayed step count independent.
+                    # A successful table/archive lookup is a read receipt.
+                    # Kit discovery alone still has no business outcome.
                     has_work = business_started or write_attempted or bool(reads.answers or reads.issues)
-                    outcome = (reads.final()[1] if not business_started and (reads.answers or reads.issues)
-                               else task_result() if has_work else None)
+                    if not business_started and (reads.answers or reads.issues):
+                        outcome = reads.final()[1]
+                    else:
+                        outcome = task_result() if has_work else 'observed'
                     yield "done", {"content": answer, "step_count": count, 'request_status':'finished',
-                                   **observed.reply_status(machine.tools, state, count if has_work else 0, outcome)}
+                                   **observed.reply_status(machine.tools, state, count if has_work or catalogues else 0, outcome)}
                     return
                 batches = store.turn_rounds(session_id, turn_id) if turn_id else []
                 step_count = sum(len(store.steps(session_id, batch["id"])) for batch in batches)
@@ -1006,6 +1186,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     raise DataError("AGENT_BUDGET_EXCEEDED", "本次任务达到连续执行上限，已保留进度，请检查执行记录后继续")
                 names = [call.name for call in reply.tool_calls]
                 calls, rejected = [], []
+                sequential = (len(names) > 1 and single and not (observing or continuation or single.context.image_read_only)
+                              and selected <= edits.REVERSIBLE and selected <= offer.names
+                              and len(names) <= min(MAX_TOOL_CALLS, MAX_WORKFLOW_STEPS - step_count))
+                invalid_calls = {}
                 missing, requested_expansions = {}, set()
                 repeated_expansion = None
                 for index, call in enumerate(reply.tool_calls):
@@ -1032,29 +1216,28 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                 if inf_running:
                                     raise DataError('INFERENCE_RUNNING', '后台推理正在运行，请在推理任务卡点击“取消推理”。')
                             missing[call.name] = missing_kit(call.name, offer)
-                            raise DataError('TOOL_KIT_NOT_ENABLED', '该工具未展示，整组未执行。')
+                            raise DataError('TOOL_KIT_NOT_ENABLED', '本次未执行，正在展开对应工具。')
                         if selected_plan:
                             raw_plan = planning.validate(call)
                         if call.name == sam_intent.TOOL:
-                            sam_intent.precheck(content, call, machine.tools)
-                        arguments = validated_arguments(machine.tools, call.name, call.arguments_json)
+                            sam_intent.precheck(call)
+                        raw_args = bind_revision(single.context, call) if single else call.arguments_json
+                        arguments = validated_arguments(machine.tools, call.name, raw_args)
                         if edits.reserved_commands(arguments.get('advice')):
                             # Model advice can also reach a later presentation card.
                             # It cannot issue local controls, even alongside a valid call.
                             arguments.pop('advice')
-                        if call.name == sam_intent.TOOL:
-                            sam_intent.validate(content, arguments, machine.tools)
-                        elif call.name == foreground.TOOL:
-                            foreground.validate(content,arguments,machine.tools)
+                        if call.name == foreground.TOOL:
+                            foreground.validate(arguments, machine.tools)
                         elif call.name == image_trial.TOOL:
-                            image_trial.validate(content,arguments,machine.tools)
+                            image_trial.validate(arguments, machine.tools)
                         elif trial_only and call.name == image_trial.CATALOG:
                             arguments.setdefault('adapter', 'preprocess.image_run')
                             if arguments['adapter'] not in ('experiments.pipeline','csv.preprocess','preprocess.image_run'):
                                 raise DataError('TOOL_ARGS_INVALID','当前仅查询真实可试算的预处理适配器。')
                         elif trial_only:
                             from .band_trials import validate_input
-                            validate_input(content, call, arguments, machine.tools)
+                            validate_input(call, arguments, machine.tools)
                         if call.name == ENABLE_KIT:
                             target = offer.expansion(arguments)
                             if target[1]:
@@ -1065,7 +1248,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                     repeated_expansion = target
                                 raise DataError('AGENT_NO_PROGRESS', '本轮已经展开该能力，请直接使用已展示的工具。')
                             requested_expansions.add(target)
-                        if single and not trial_only:
+                        if single and not trial_only and not sequential:
                             single.prepare(call.name, arguments, content, offer)
                             if (call.name == 'experiments.inference_inspect' and single.context.closed_inference
                                     and single.context.paths and len(names) != 1):
@@ -1081,77 +1264,134 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                 'SESSION_SCOPE_MISMATCH': 'scope', 'TOOL_GROUP_UNAVAILABLE': 'precondition',
                                 'AGENT_NO_PROGRESS': 'repeated', 'TOOL_ARGS_INVALID': 'invalid',
                             }.get(error.code, 'unavailable'))
+                        record_rejection(call, error)
                         raw = call.arguments_json.encode("utf-8")
                         rejected.append((call.name, {"_raw_sha256": sha256(raw).hexdigest(),
                             "_raw_bytes": len(raw)}, error,
                             (perf_counter_ns() - started) // 1_000_000))
+                        if sequential:
+                            invalid_calls[call.id] = error
+                            calls.append(dict(id=call.id, name=call.name, arguments=rejected[-1][1]))
                 if row is not None:
                     store.round_status(row["id"], "done")
                 if any(error.code == 'SESSION_SCOPE_MISMATCH' for _, _, error, _ in rejected):
                     raise DataError('SESSION_SCOPE_MISMATCH','本组包含范围外操作，整组未执行')
-                # Never recalculate the offer in the middle of validating a model batch.
-                # Recover at most two distinct expansions per turn, only before a write.
-                reload_target = None
-                if missing:
-                    targets = set(missing.values())
-                    if (not write_attempted and len(targets) == 1 and len(recovered) < 2
-                            and not targets & recovered and all(e.code == 'TOOL_KIT_NOT_ENABLED' for _, _, e, _ in rejected)):
-                        reload_target = next(iter(targets))
-                        expand(reload_target)
-                        if not missing.keys() <= current_offer().names:
-                            reload_target = None
-                    if reload_target:
-                        recovered.add(reload_target)
-                        route_trace.discovery('reloaded', kit=reload_target[0], group=reload_target[1])
+                if sequential:
+                    # One journal slot per call. Each tool consumes its own scoped edit,
+                    # never a blanket authorization for the rest of the batch.
+                    row = store.new_round(session_id, content, calls, 'running', turn_id=turn_id)
+                    turn_id = row['turn_id']
+                    if reply.reasoning_content is not None:
+                        reasoning_by_round[row['id']] = reply.reasoning_content
+                    failures = []
+                    for index, item in enumerate(calls, 1):
+                        name, args = item['name'], item['arguments']
+                        try:
+                            if item['id'] in invalid_calls:
+                                raise invalid_calls[item['id']]
+                            if edits.is_high_impact(name, args, single.context):
+                                raise DataError('OPERATION_NOT_AUTHORIZED', '覆盖现有方案需要独立确认。')
+                            effect = decide_group(machine.tools, [item], experiment=True).effects[0]
+                            check_repeat(machine, turn_id, item, effect)
+                            # Never carry the source revision into a dependent edit in this same batch.
+                            if (name == edits.UPDATE and edits.CSV_PREPARE in names[:index-1]
+                                    and 'expected_revision' not in json.loads(reply.tool_calls[index-1].arguments_json)):
+                                args['expected_revision'] = single.context.initial_training['record'].get('revision', 0)
+                            single.prepare(name, args, content, offer)
+                            single.context.edit = edits.Edit(machine, single.context, item, content)
+                        except DataError as error:
+                            if item['id'] not in invalid_calls:
+                                record_rejection(reply.tool_calls[index-1], error)
+                            summary = safe_error(error)
+                            summary['latest_revision'] = single.context.initial_training['record'].get('revision', 0)
+                            if args.get('expected_revision', summary['latest_revision']) != summary['latest_revision']:
+                                summary = conflict()
+                            summary.setdefault('detail', '本项未执行，请核对当前对象及操作权限。')
+                            yield machine._step_event(store.add_step(row, name, args, 'rejected', summary, 0,
+                                                                     tool_call_id=item['id']))
+                            failures.append(f'{index} {name} 未执行，{summary["detail"]}')
+                            if name == edits.CSV_PREPARE:
+                                break
+                            continue
+                        if control:
+                            yield 'progress', tool_progress(item)
+                        step, error = execute(item)
+                        result, stop = yield from observe_step(item, effect, step, error)
+                        if stop:
+                            return
+                        edit, single.context.edit = single.context.edit, None
+                        if error:
+                            record_rejection(reply.tool_calls[index-1], error)
+                            failures.append(f'{index} {name} 失败，{result.get("detail", error.code)}')
+                            if name == edits.CSV_PREPARE:
+                                break
+                            continue
+                        edit.readback(result)
+                        write_attempted = True
+                        yield from refresh_training(item, result)
+                    if failures:
+                        correction = '\n'.join(failures + ['按逐项回执继续，只修正未成功项。'])
+                    calls = None
+                    continue
+                reload_targets = set(missing.values()) - recovered
+                if reload_targets:
+                    for target in reload_targets:
+                        expand(target)
+                    if missing.keys() <= current_offer().names:
+                        recovered.update(reload_targets)
+                        for kit, group_name in reload_targets:
+                            route_trace.discovery('reloaded', kit=kit, group=group_name)
                     else:
-                        route_trace.discovery('reload_blocked' if write_attempted or len(recovered) >= 2 else 'conflict')
+                        reload_targets.clear()
+                        route_trace.discovery('conflict')
                 retryable_parameter = SingleLoop.correction_error(rejected) if (single or observing) and not missing else None
                 if rejected:
                     calls = []
                 if (not observing and not selected_plan and not (single and single.context.image_read_only)
                         and not any(edits.protected(c['name'], c['arguments']) for c in calls)
                         and any(call['name'] != ENABLE_KIT and call['name'] not in DISCOVERY_READS for call in calls)):
-                    commit_context()
+                    commit_context(calls)
                 group = decide_group(machine.tools, calls, experiment=bool(single) or observing)
                 if calls and edits.protected(calls[0]['name'], calls[0]['arguments']):
-                    chaining = prepared and len(calls) == 1 and calls[0]['name'] == edits.UPDATE
-                    edits.require(single and not (observing or continuation or (write_attempted and not chaining) or
+                    edits.require(single and not (observing or continuation or (write_attempted and not prepared) or
                                   single.context.image_read_only), edits.DENIED)
-                    if chaining:
-                        args = calls[0]['arguments']
-                        if args.get('expected_revision') != prepared[1]['revision'] or args.get('reset'):
-                            yield from prepared_card('后续参数未引用刚建立的修订或要求重建，已保留原草稿。')
-                            return
-                    # Only a future revision can be a model mistake without
-                    # rebasing a stale edit. Keep the original request snapshot
-                    # and enforce the exact same patch on the one allowed retry.
+                    # Do not rebase silently. A corrected revision is a new model call
+                    # against the same pinned object, never a grant for a different patch.
                     call = calls[0]
                     pinned = single.context.initial_training
                     if revision_retry:
                         if call['arguments']['expected_revision'] != revision_retry['expected_revision']:
                             raise DataError('EXPERIMENT_DRAFT_CONFLICT', edits.STALE)
                         edits.require(call['arguments'] == revision_retry, edits.STALE)
-                    elif (call['name'] == edits.UPDATE and pinned and not recovering_edit and not range_options
-                          and len(calls) == 1 and not correction_used):
+                    if call['name'] == edits.UPDATE and pinned:
                         revision = pinned['record'].get('revision', 0)
-                        if (call['arguments']['expected_revision'] > revision
-                                and facts.workflow.training_revision == revision):
+                        if call['arguments']['expected_revision'] != revision:
                             revision_retry = dict(call['arguments'], expected_revision=revision)
-                            correction_used = True
                             row = store.new_round(session_id, content, calls, 'running', turn_id=turn_id)
                             turn_id = row['turn_id']
                             if reply.reasoning_content is not None:
                                 reasoning_by_round[row['id']] = reply.reasoning_content
-                            summary = dict(error='EXPERIMENT_DRAFT_CONFLICT', latest_revision=revision)
+                            record_rejection(reply.tool_calls[0], DataError('EXPERIMENT_DRAFT_CONFLICT', edits.STALE))
                             yield machine._step_event(store.add_step(row, call['name'], call['arguments'],
-                                'error', summary, 0, tool_call_id=call['id']))
-                            correction = (f'未修改草稿。最新 expected_revision 为 {revision}。'
-                                          '仅可修正版本号后重试一次，其他参数保持原样。')
+                                'error', conflict(), 0, tool_call_id=call['id']))
+                            correction = f'请核对最新 expected_revision 为 {revision}。重新提交时仅修正版本号。'
                             calls = None
                             continue
-                    needs_proposal = (recovering_edit
-                                      or edits.is_high_impact(calls[0]['name'], calls[0]['arguments'], single.context))
-                    edit = edits.Edit(machine, single.context, calls[0], content, preview_only=needs_proposal)
+                    needs_proposal = edits.is_high_impact(call['name'], call['arguments'], single.context)
+                    try:
+                        edit = edits.Edit(machine, single.context, call, content, preview_only=needs_proposal)
+                    except DataError as error:
+                        if error.code != 'EXPERIMENT_CONFIG_INVALID':
+                            raise
+                        record_rejection(reply.tool_calls[0], error)
+                        row = store.new_round(session_id, content, calls, 'running', turn_id=turn_id)
+                        turn_id = row['turn_id']
+                        if reply.reasoning_content is not None:
+                            reasoning_by_round[row['id']] = reply.reasoning_content
+                        yield machine._step_event(store.add_step(row, call['name'], call['arguments'],
+                            'error', safe_error(error), 0, tool_call_id=call['id']))
+                        calls = None
+                        continue
                     if range_options:
                         edits.require(calls[0]['arguments'] in range_options,
                                       '纠正波长范围时其他参数也发生变化，本轮未写入。请核对原设置。')
@@ -1170,10 +1410,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         yield from propose(edit)
                         return
                     single.context.edit = edit
-                    prepared = None
-                needs_plan = authorization.plan_required(group, open_access=OPEN_ACCESS)
                 creation_attempted = True
-                row = store.new_round(session_id, content, calls, "plan_check" if needs_plan else "running",
+                row = store.new_round(session_id, content, calls, "running",
                                       turn_id=turn_id, draft_bindings=group.bindings)
                 turn_id = row["turn_id"]
                 if not observing and not selected_plan and not context_pending and hasattr(machine.tools, 'bind_annotation_turn'):
@@ -1182,28 +1420,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
                     summary = safe_error(error)
+                    if name == edits.UPDATE and single and single.context.initial_training:
+                        summary.update(latest_revision=single.context.initial_training['record'].get('revision', 0),
+                                       draft_changed=False)
+                    if name in missing:
+                        route_trace.decision('not_offered', [name])
                     route_trace.experiment('not_offered' if name in missing else 'invalid_arguments', name)
                     if selected_plan:
                         from spectrumagent.parameter_feedback import issue_summary
                         summary.update(issue_summary(getattr(planning, 'issues', [])))
                         route_trace.planning('denied', 'arguments' if not missing else 'unavailable')
-                    if reload_target:
-                        summary.update(reload_kit=reload_target[0], reload_group=reload_target[1],
+                    if reload_targets and name in missing:
+                        kit, group_name = missing[name]
+                        summary.update(reload_kit=kit, reload_group=group_name,
                                        detail='整组未执行。已展开所需工具，请根据新定义重新选择。')
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
-                if prepared and rejected:
-                    if single.context.image_read_only:
-                        yield from prepared_card('工作台组合修改需要预检。已保留当前草稿，未应用后续参数。')
-                        return
-                    if (not correction_used and len(rejected)==1 and retryable_parameter
-                            and retryable_parameter.code == 'TOOL_ARGS_INVALID'
-                            and retryable_parameter.payload.detail != '模型不得提供服务端操作身份或授权上下文'):
-                        correction_used = True
-                        correction = SingleLoop.correction_hint(retryable_parameter)
-                        calls = None
-                        continue
-                    yield from prepared_card('后续参数未通过校验，已保留刚建立的草稿。')
-                    return
                 if repeated_expansion:
                     if discovery_replanned:
                         from .experiment_receipts import Reply
@@ -1218,9 +1449,18 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     correction = offer.discovery_hint(repeated_expansion)
                     calls = None
                     continue
-                if reload_target:
-                    correction = (f'TOOL_KIT_NOT_ENABLED kit={reload_target[0]}。业务操作未执行。'
-                                  '请只用本次展示的工具继续原任务，重新核对参数和授权。')
+                if (not discovery_replanned and not (observing or continuation or business_started or write_attempted)
+                        and len(rejected) == 1 and rejected[0][0] == ENABLE_KIT
+                        and rejected[0][2].code == 'TOOL_GROUP_UNAVAILABLE' and offer.options):
+                    discovery_replanned = True
+                    available = '、'.join(sorted(offer.options))
+                    correction = (f'所选实验工具组当前不可用，业务操作未执行。'
+                                  f'当前可用的实验组为 {available}，请展开所需工具组后继续原任务。')
+                    calls = None
+                    continue
+                if reload_targets:
+                    labels = '、'.join(sorted(group or kit for kit, group in reload_targets))
+                    correction = f'已开启 {labels} 工具包，本组尚未执行，请继续调用。'
                     if edits.UPDATE in missing and single and single.context.initial_training:
                         revision = single.context.initial_training['record'].get('revision', 0)
                         if facts.workflow.training_revision == revision:
@@ -1279,17 +1519,26 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         'TOOL_GROUP_UNAVAILABLE', 'AGENT_NO_PROGRESS'}), None):
                     raise blocked
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
-                    # Never retry a typed preview with different user-supplied values.
-                    if IMAGE_PREVIEW in names and not (
+                    # Never retry a typed preview with different user-supplied values;
+                    # allow one structural correction for extra_forbidden fields or wrong spatial tool.
+                    param_fields = retryable_parameter.payload.context.get('fields') or []
+                    extra_only = bool(param_fields) and all(
+                        isinstance(f, dict) and f.get('rule') == 'extra_forbidden' for f in param_fields)
+                    wrong_spatial_tool = extra_only and any(
+                        '改用 experiments.workspace_split' in f.get('message', '') for f in param_fields)
+                    if IMAGE_PREVIEW in names and not extra_only and not (
                             len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。'):
                         yield from parameter_reply(retryable_parameter)
                         return
-                    if correction_used or write_attempted or any(
+                    if ((correction_used or write_attempted) and (
+                            observing or continuation or single and single.context.image_read_only)) or any(
                             err.code != 'TOOL_ARGS_INVALID'
                             or err.payload.detail == '模型不得提供服务端操作身份或授权上下文'
                             for _, _, err, _ in rejected):
                         yield from parameter_reply(retryable_parameter)
                         return
+                    if wrong_spatial_tool and preview_locked_this_batch and single:
+                        single.context.image_read_only = False
                     correction_used = True
                     correction = SingleLoop.correction_hint(retryable_parameter)
                     if observing:
@@ -1310,18 +1559,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if rejected and not retryable_parameter:
                     raise rejected[0][2]
-                if needs_plan:
-                    machine.state = State.PLAN_CHECK
-                    yield "plan", {"plan_id": row["id"], "steps": [
-                        {"seq": i, "tool": call["name"], "summary": plan_summary(call),
-                         "gpu": machine.tools.resolve(call["name"]).gpu,
-                         "estimate_ms": machine.tools.resolve(call["name"]).estimate_ms}
-                        for i, call in enumerate(calls, 1)], "reason": (mapping + "\n" if mapping else "") + "执行计划待确认"}
-                    return
                 offset = 0
             for index in range(offset, len(calls)):
                 call, effect = calls[index], group.effects[index]
-                if answer := authorization.request_refusal(state, content, call, open_access=OPEN_ACCESS):
+                if answer := authorization.request_refusal(state, call):
                     if mapping:
                         answer = mapping + "\n" + answer
                     store.save_answer(row["id"], answer)
@@ -1340,11 +1581,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 machine.state = State.CALL_TOOL
                 if getattr(machine, 'control', None) is not None:
-                    yield 'progress', {'phase': 'tool', 'tool': call['name']}
+                    yield 'progress', tool_progress(call)
                 binding = group.binding(index, store.steps(session_id, row['id'])) if group.bindings else None
                 step, error = execute(call, binding=binding)
+                if error and single and not requested_edit and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}:
+                    record_rejection(reply.tool_calls[index], error)
+                    if safe_error(error).get('retryable'):
+                        single.context.edit = None
+                        yield machine._step_event(step)
+                        break
                 if effect.writes and not (error and error.code in REVISION_CONFLICTS):
                     write_attempted = True
+                if call['name'] == preprocess_adoption.APPLIED:
+                    yield machine._step_event(step)
+                    result = json.loads(step['result_summary'])
+                    answer = error.payload.detail if error else result['local_answer']
+                    yield from finish_query(answer, 'needs_input' if error else 'observed', 'adoption')
+                    return
                 if trial_only:
                     result = json.loads(step['result_summary'])
                     yield machine._step_event(step)
@@ -1354,10 +1607,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         else '本次试算未完成，请核对画布与参数后重试。')
                     outcome = 'needs_input' if failed else 'observed'
                     route_trace.observation('executed', tool=call['name'], topic=trial_topic, conclusion=outcome)
+                    if (prepared and requested_read == image_trial.TOOL and not failed
+                            and result.get('preview_source') == 'training' and result.get('paired')):
+                        # This read belongs to a live configuration turn. Return
+                        # its sanitized receipt, without granting adoption.
+                        observing = trial_only = False
+                        requested_read = None
+                        break
                     yield from finish_query(answer, outcome, outcome)
                     return
                 if call['name'] in PLANNING:
-                    from .llm import ABSOLUTE_FRAGMENT
                     result = json.loads(step['result_summary'])
                     if error:
                         answer = ABSOLUTE_FRAGMENT.sub('本地来源', getattr(planning, 'failure', error.payload.detail))[:500]
@@ -1374,12 +1633,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                edit.name, edit.revision)
                     else:
                         edit.readback(json.loads(step['result_summary']))
-                    if prepared_text_retry or prepared_reads:
-                        model_note = ''
-                    elif reads.answers:
-                        model_note = reads.final()[0]
-                    elif unsupported_reply(model_note):
-                        model_note = ''
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
@@ -1405,24 +1658,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break
                 if error and error.code in SOURCE_ERRORS and effect is Effect.READ:
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
-                if (not error and single and single.context.edit and not continuation
-                        and call['name'] in edits.CONTINUABLE
-                        and call['arguments'].get('continue_planning') is True):
-                    # The prior write stays accounted for. Pin only its verified result, never a
-                    # later replacement. The next edit must pass the full request checks again.
-                    pinned = edits.pin(single.context)
-                    edits.require(pinned['record'].get('revision') == result['revision'])
-                    single.context.initial_training = pinned
-                    single.context.edit = None
-                    prepared = call, result
-                    correction = f"已核实训练草稿修订 {result['revision']}。只继续原请求的配置，不重建、不启动训练。"
-                    break
+                if (not error and single and not requested_edit and not continuation and not result.get('spatial_id')
+                        and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}):
+                    yield from refresh_training(call, result, model_note)
+                    revision_retry = range_options = None
+                    continue
                 if single and (yield from present(single.after_tool(
                         call, result, error, last=index==len(calls)-1, turn=turn_id, note=model_note, check=check_request))):
-                    return
-                if ((reads.answers or reads.issues) and call['name'] == 'experiments.data_profile'
-                        and not error and result.get('status') == 'succeeded'):
-                    yield from finish_query('数据体检已完成，分布与差异见体检卡。', 'succeeded', 'observed')
                     return
                 if error and error.code in INPUT_ERRORS:
                     yield from parameter_reply(error)
@@ -1444,8 +1686,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             store.cancel_running(row["id"])
         raise
     except Exception as exc:
-        if reads.answers and not write_attempted and row and not continuation:
-            note = exc.payload.detail if isinstance(exc,edits.EditDenied) else '后续操作未完成，请核对当前目标和授权。'
+        if isinstance(exc, edits.EditDenied) or getattr(exc, 'code', None) in (
+                'OPERATION_NOT_AUTHORIZED', 'SESSION_SCOPE_MISMATCH'):
+            route_trace.decision('permission_denied')
+        if (reads.answers and not write_attempted and row and not continuation
+                and getattr(exc, 'code', None) != 'EGRESS_BLOCKED'):
+            if isinstance(exc, DataError):
+                detail = single.context.redact(exc.payload.detail) if single else exc.payload.detail
+                note = ABSOLUTE_FRAGMENT.sub('本地来源', detail)
+            else:
+                import structlog
+                import traceback
+                frames = traceback.extract_tb(exc.__traceback__)
+                structlog.get_logger().error('agent_unhandled_after_read', error_type=type(exc).__name__,
+                    function=frames[-1].name if frames else '', line=frames[-1].lineno if frames else 0)
+                note = '后续操作未完成，请核对当前目标和授权。'
             yield from finish_query(note, 'needs_input', 'needs_input')
             return
         if isinstance(exc, edits.EditDenied):

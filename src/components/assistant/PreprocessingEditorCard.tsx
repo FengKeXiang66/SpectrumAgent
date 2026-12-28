@@ -25,8 +25,8 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
   const saved = buffers.get(bufferKey);
   const [data, setData] = useState<EditorState | null>(saved?.data ?? null);
   const [steps, setSteps] = useState<EditorState['steps']>(saved?.steps ?? []);
-  const [axisId, setAxisId] = useState(saved?.axisId ?? ''), [recipeId, setRecipeId] = useState(saved?.recipeId ?? ''), [name, setName] = useState(saved?.name ?? '');
-  const [targets, setTargets] = useState<string[]>([]);
+  const [axisId, setAxisId] = useState(saved?.axisId ?? (kind==='recipe'?session.workspace?.cube_id:'') ?? ''), [recipeId, setRecipeId] = useState(saved?.recipeId ?? ''), [name, setName] = useState(saved?.name ?? '');
+  const [targets, setTargets] = useState<string[]>(axisId?[axisId]:[]);
   const [dirty, setDirty] = useState(!!saved), [stale, setStale] = useState(false), [busy, setBusy] = useState(false);
   useEffect(() => {
     if (dirty && data) buffers.set(bufferKey, {data, steps, axisId, recipeId, name});
@@ -111,7 +111,7 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
         ...(action === 'update' ? { steps: submitted, ...(kind === 'recipe' ? { ...(axisId ? { axis_cube_id: axisId } : {}), ...(name.trim() ? { name: name.trim() } : {}) } : {}) }
           : { recipe_id: data?.recipe_id, name: name.trim() || data?.name }),
       }) };
-      await session.request({ content: formCommand(body) }, { preserveComposer: true });
+      await session.request({ content: formCommand(body) });
       const next = await read();
       if (!next) return;
       const applied = next.last_form_id === formId && next.last_form_ok;
@@ -142,14 +142,14 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
       <p>参考样品用于波段校验；未选择时仅检查参数格式，裁剪和重采样必须选择参考。实际执行时仍逐个校验所选样品。</p>
     </fieldset>}
     {data?.draft_id ? <form onSubmit={event => { event.preventDefault(); void submit('update'); }}>
-      <p>当前草稿修订 {data.revision}</p>
+      <p>{kind==='classification'?'训练方案':'配方草稿'} · 修订 {data.revision}</p>
       {kind === 'classification' ? <ClassificationFields steps={steps as ExperimentStep[]} disabled={disabled || !!data.busy} operators={data.operators && editorNames(data.operators)}
         onChange={next => { setSteps(next); setDirty(true); }} /> : <>
         <label>{data.recipe_id ? '当前配方名称' : '新配方名称'}<input value={name} disabled={disabled || !!data.recipe_id} maxLength={80} onChange={event => { setName(event.target.value); setDirty(true); }} /></label>
         <PipelineEditor steps={steps as Step[]} initialAxis={data.axis} bands={axisId ? data.bands : Number.MAX_SAFE_INTEGER} disabled={disabled} operators={data.operators && editorNames(data.operators)}
           onChange={next => { setSteps(next); setDirty(true); }} />
       </>}
-      <button type="submit" disabled={disabled || stale || !dirty || !!data.busy}>提交参数到当前草稿</button>
+      <button type="submit" disabled={disabled || stale || !dirty || !!data.busy}>{kind==='classification'?'保存并重新预检':'提交参数到当前草稿'}</button>
       {kind==='recipe'&&data.recipe_id&&<><button type="button" disabled={disabled||stale||recipeId!==data.recipe_id}
         onClick={()=>void previewImpact()}>预览当前参数的保存影响</button>
         {impact&&<ImpactSummary data={impact} preview/>}</>}
@@ -162,10 +162,10 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
         {row.display_name ?? row.id} · {{ ready: '此配方结果可用', need_annotation: '待保存标注', need_preprocess: '待按此配方处理' }[recipeMemberStatus(data, row.id)]}
       </label>)}
       <p>本次选择 {scopeTargets.length} 个样品；{scopeTargets.filter(id => recipeMemberStatus(data, id) !== 'ready').length} 个尚无此配方的可用结果。</p>
-      <button type="button" disabled={dirty || !data?.recipe_id || !scopeTargets.length} onClick={() => {
+      <button type="button" disabled={dirty || !data?.recipe_id || !scopeTargets.length || !!session.content || !!session.pendingAttachments.length} onClick={() => {
         session.setContent(current => current.trim() ? current : `使用配方“${data!.name}”，对样品 ${scopeTargets.join('、')} 执行预处理，请先查询并核对该配方和样品范围。`);
         setMessage('处理请求已填入对话，核对范围后点击发送。');
-      }}>将处理请求填入对话</button>
+      }}>填入示例 · 处理所选样品</button>
     </fieldset>}
   </section>;
 }

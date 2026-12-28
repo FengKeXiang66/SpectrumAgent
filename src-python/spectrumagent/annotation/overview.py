@@ -24,6 +24,7 @@ from .raster import polygon_mask, rle_window
 
 class OverviewRead(Input):
     cube_ids: Annotated[list[UUIDText], Field(min_length=1, max_length=200)]
+    for_training: bool = False
 
 
 def _status(job, revision, saved, dirty):
@@ -259,11 +260,35 @@ def _rows(db, ids, *, thumbnail_only=False, cache=None):
         yield summary, job
 
 
+def training_rows(db, ids):
+    """Apply the same selection checks to the picker and named chat scopes."""
+    confirmed = set(image_class.confirmed_cube_ids(db, only=set(ids)))
+    cache = {}
+    for offset in range(0, len(ids), 200):
+        for row, _ in _rows(db, ids[offset:offset+200], cache=cache):
+            if not row['available']:
+                issue = '来源不可用'
+            elif row['status'] == 'read_only':
+                issue = '历史标注只读'
+            elif row['dirty']:
+                issue = '标注未保存'
+            elif row['needs_review']:
+                issue = '标注待核对'
+            elif row['status'] != 'saved':
+                issue = '标注未就绪'
+            elif not row['folder'] or row['cube_id'] not in confirmed:
+                issue = '类别或保存版本需核对'
+            else:
+                issue = None
+            yield dict(row, training_issue=issue)
+
+
 def overview(service, identifier, request):
     with connect_database(service.paths.database) as db:
         db.execute('BEGIN')
         projects.require(db, 'cube', str(identifier))
-        items = [summary for summary, _ in _rows(db, request.cube_ids)]
+        items = list(training_rows(db, request.cube_ids)) if request.for_training else [
+            summary for summary, _ in _rows(db, request.cube_ids)]
         if len(items) != len(set(request.cube_ids)):
             raise projects.denied()
         return dict(items=items)

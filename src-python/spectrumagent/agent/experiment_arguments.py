@@ -31,6 +31,24 @@ def validate_result_topic(topic, experiment_id):
         raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT)
 
 
+def bind_revision(context, call):
+    """Supply an omitted lock from the same snapshot used to build this offer."""
+    raw = call.arguments_json
+    if call.name == 'experiments.draft_update' and context.initial_training:
+        record = context.initial_training['record']
+    elif call.name == 'experiments.inference_update':
+        record = context.projected or context.infer or {}
+    else:
+        return raw
+    try:
+        args = json.loads(raw)
+    except ValueError:
+        return raw  # Report malformed input through the strict registry adapter.
+    if not isinstance(args, dict) or 'expected_revision' in args:
+        return raw
+    return dict(args, expected_revision=record.get('revision', 0))
+
+
 def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.explain_result':
         validate_result_topic(arguments.get('topic'), arguments.get('experiment_id'))
@@ -74,7 +92,11 @@ def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.inference_update':
         from spectrumagent.experiments.inference_dialogue import READ_ONLY
         draft = context.inference.read(context.owner)
-        if draft and (draft['run_id'] or not draft['active']):
+        if arguments.get('clone_closed'):
+            if (not context.closed_inference or context.paths or not draft or draft != context.infer
+                    or draft['revision'] != arguments['expected_revision']):
+                raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+        elif draft and (draft['run_id'] or not draft['active']):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
         if arguments.get('model_id') and not context.inference.archived_model(context.owner, arguments['model_id']):
             raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)
@@ -89,10 +111,10 @@ def validate_arguments(context, name, arguments, raw):
             and not arguments.get('reset') and not arguments.get('replace_preprocessing')):
         document = ((context.initial_training or {}).get('record') or {}).get('document') or {}
         existing = document.get('preprocessing') or []
-        if existing:
+        if existing and not document.get('comparison'):
             steps_text = '、'.join(f'{i}:{step.get("op", "?")}' for i, step in enumerate(existing, 1))
             raise DataError(
                 'TOOL_ARGS_INVALID',
                 f'当前草稿已有 {len(existing)} 步预处理（{steps_text}）。局部修改、新增、移除或调整顺序请用 '
-                'preprocessing_edit / preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
+                'preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
             )

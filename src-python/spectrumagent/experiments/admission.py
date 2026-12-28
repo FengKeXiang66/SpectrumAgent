@@ -28,8 +28,8 @@ class Submission:
     record: dict | None
 
     @classmethod
-    def capture(cls, db, owner, flow):
-        request = step_plan.current_request(owner)
+    def capture(cls, db, owner, flow, *, draft=False):
+        request = step_plan.current_request(owner, draft=draft)
         if request is None:  # Standalone domain call. Pin facts before acquiring write access.
             return cls(owner, flow, projects.current(db), desktop(db), scope(db, owner),
                        None, step_plan.read_in(db, owner))
@@ -50,7 +50,7 @@ class Submission:
             raise DataError('SESSION_ARCHIVED', '会话已从列表移除')
         # Independently bound local services may serve a non-default project.
         # Desktop requests must still be in the project selected at admission.
-        if (step_plan.current_request(self.owner) is not self.request or not self.same_session(db)
+        if (step_plan.current_request(self.owner, draft=True) is not self.request or not self.same_session(db)
                 or not self.selected or desktop(db) != self.selected
                 or self.request and self.request.control and self.project != self.selected):
             raise DataError('SESSION_SCOPE_MISMATCH', '项目或会话范围已变化，请重新核对。')
@@ -58,7 +58,7 @@ class Submission:
             self.request.control.check()
             if not db.execute("""SELECT 1 FROM agent_session_request
                     WHERE session_id=? AND request_id=? AND status='running'""",
-                    (self.owner, self.request.control.request_id)).fetchone():
+                    (self.request.session_id, self.request.control.request_id)).fetchone():
                 raise DataError('REQUEST_INTERRUPTED', '请求已结束，请重新核对。')
 
     def check_step(self, db):

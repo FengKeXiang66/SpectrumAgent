@@ -72,8 +72,7 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
         try:
             model_sources = read_json(archive.artifact(model, 'sources.json', check=check))
         except (DataError, OSError, ValueError):
-            # Original paths may still identify the model member. Never fall back to a full image.
-            model_sources = None
+            raise DataError('INFERENCE_SOURCE_CHANGED', '无法读取训练原图摘要，无法继承模型留出区域。')
     binding = source_use.digest([meta,record['config'],artifacts['config.json']['sha256'],
                                  preset,config.model_dump(mode='json'),incomplete,model_sources])
     supplied = row['document']['input'].get('foreground')
@@ -116,10 +115,10 @@ def pin(path, check):
     return dict(path=str(path), stat=before, sha256=digest)
 
 
-def inference_window(path, dataset, frozen):
+def inference_window(path, dataset, frozen, check=None):
     region = resolve_envi_region(path, dataset, frozen['config'].input,
                                  frozen['model_record'], frozen['model_sources'],
-                                 neighborhood=frozen['meta']['neighborhood'])
+                                 neighborhood=frozen['meta']['neighborhood'], check=check)
     return EnviWindow(dataset, region) if region else dataset
 
 
@@ -136,9 +135,9 @@ def open_scene(path, frozen, check, *, representative=True):
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')
     require(np.isfinite(dataset.wavelengths).all(), '原图波长轴包含非有限值。')
     binary = Path(dataset.data_path).resolve()
-    dataset = inference_window(path, dataset, frozen)
     if representative:
         require(file_snapshot(binary, check)['size'] <= LIMIT, '单图二进制超过 2 GiB，请换较小的代表图。')
+    dataset = inference_window(path, dataset, frozen, check)
     return dataset, weights, hdr, binary
 
 

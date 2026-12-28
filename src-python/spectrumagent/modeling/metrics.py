@@ -38,6 +38,12 @@ def _finite(value):
     return float(value) if np.isfinite(value) else None
 
 
+def _rmse(true, predicted):
+    from sklearn.metrics import mean_squared_error
+
+    return float(np.sqrt(mean_squared_error(true, predicted)))
+
+
 def _score(true, predicted, task):
     from sklearn.metrics import accuracy_score, cohen_kappa_score, confusion_matrix, r2_score
 
@@ -46,7 +52,7 @@ def _score(true, predicted, task):
         return {"oa": float(accuracy_score(true, predicted)), "kappa": _finite(cohen_kappa_score(true, predicted, weights=None)),
                 "confusion": confusion_matrix(true, predicted, labels=labels).tolist(), "labels": labels.tolist()}
     if task == "regression":
-        rmse = float(np.sqrt(mean_squared_error(true, predicted)))
+        rmse = _rmse(true, predicted)
         return {"rmse": rmse, "rmsep": rmse, "r2": _finite(r2_score(true, predicted))}
     raise ModelingError("INVALID_METRIC_INPUT", "未知指标任务")
 
@@ -89,7 +95,7 @@ def summarize_folds(predictions, *, task, leak_report=None):
             for true, predicted, groups in vectors:
                 if scope == "sample":
                     true, predicted = _sample(true, predicted, groups)
-                scores.append(float(np.sqrt(mean_squared_error(true, predicted))))
+                scores.append(_rmse(true, predicted))
                 weights.append(len(true))
             result[scope]["rmse"] = result[scope]["rmsep"] = float(np.average(scores, weights=weights))
     _gap(result, task, leak_report)

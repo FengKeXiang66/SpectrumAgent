@@ -22,6 +22,18 @@ from spectrumagent.modeling.cv import plan_folds
 from spectrumagent.data import DataError
 
 
+def test_legacy_regression_scores_preserve_scope_and_fold_weights():
+    from spectrumagent.modeling.metrics import score_predictions, summarize_folds
+    a = dict(y_true=[0,0,1], y_pred=[1,1,2], groups=[1,1,2])
+    b = dict(y_true=[2,3], y_pred=[5,6], groups=[3,4])
+    first = score_predictions(**a, task='regression')
+    assert first['pixel']['rmse'] == first['sample']['rmsep'] == 1
+    result = summarize_folds([a,b], task='regression')
+    assert result['pixel']['rmse'] == result['pixel']['rmsep'] == pytest.approx(9/5)
+    assert result['sample']['rmse'] == result['sample']['rmsep'] == pytest.approx(2)
+    assert result['sample']['r2'] == pytest.approx(1-20/5)
+
+
 def data_for(steps):
     x = np.random.default_rng(45).uniform(.2, 2, (40, 9))
     ids = np.array([f'sample-{i:02}' for i in range(len(x))])

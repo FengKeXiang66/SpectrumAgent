@@ -24,8 +24,8 @@ def test_register_skip_reimport_and_append(application,tmp_path):
     again=send(f'再导入 "{images}"')[0]
     assert '新增 0' in again['content'],again
     assert application.state.agent_tools.data_intake.read(sid)['imported_ids']==first
-    assert '2 张' in send('放弃导入')[0]['content']
-    assert '已有 2' in send('继续上次导入')[0]['content']
+    assert '2 张' in send('放弃导入', offline=True)[0]['content']
+    assert '已有 2' in send('继续上次导入', offline=True)[0]['content']
     assert application.state.dataset_registry.catalog()['total']==2
     with connect_database(application.state.experiments.paths.database) as db:
         assert db.execute('select count(*) from label').fetchone()[0]==0

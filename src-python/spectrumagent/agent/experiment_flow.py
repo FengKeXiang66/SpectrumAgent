@@ -1,5 +1,4 @@
 """Conversational collection with deterministic review and execution boundaries."""
-import re
 from time import perf_counter_ns
 
 from spectrumagent.data import DataError
@@ -8,8 +7,8 @@ from .workflow_rules import receipt_outcome, task_phase, training_editable
 from .llm import _json
 from spectrumagent.experiments.conversation import CONFIRM, PATHS
 from spectrumagent.experiments.inputs import split_check_text
-
-
+from spectrumagent.experiments.archive import evaluation_label, prediction_goal, score_summary
+from spectrumagent.experiments.schema import EVALUATION_UNITS
 
 
 def number(value):
@@ -25,11 +24,11 @@ def archive_summary(result):
         return '实验 ' + result['experiment_id'] + '：' + label + '。已完成产物保留，不自动续训或宣称完整结果。'
     has_test = 'test' in result['metrics']
     score = result['metrics']['test'] if has_test else result['metrics']['train']
-    unit = {'region':'标注区域','center_pixel': '中心像元', 'spectrum': '光谱样本'}.get(score['evaluation_unit'], '观测')
-    purpose = ({'independent_test': '独立测试', 'development_regression': '开发复现核验'}.get(score['purpose'], '测试')
-               if has_test else '训练集拟合（无留出测试集）')
+    unit = EVALUATION_UNITS.get(score['evaluation_unit'], '观测')
+    purpose = evaluation_label(result) if has_test else '训练集拟合（无留出测试集）'
     lines = [f"实验 {result['experiment_id'][:8]} 已持久归档。{training_method(result['config'])}"]
     if 'rmse' in score:
+        lines.append(prediction_goal(result['config']))
         values = '，'.join(f'{label} {number(score[key])}' for key, label in
                           (('r2', 'R²'), ('rmse', 'RMSE'), ('mae', 'MAE')))
         lines.append(f"{purpose}（{score['n']} 个{unit}）{values}。")
@@ -61,7 +60,8 @@ def archive_summary(result):
 def regression_answer(result):
     has_test = 'test' in result['metrics']
     lines = [('训练与测试已完成。' if has_test else '仅训练拟合已完成（无留出测试集）。') + '实验编号：' + result['experiment_id']]
-    for role, name in (('train', '训练集拟合'), ('test', '测试集')):
+    lines.append(prediction_goal(result['config']))
+    for role, name in (('train', '训练集拟合'), ('test', evaluation_label(result) if has_test else '')):
         if role not in result['metrics']:
             continue
         metrics = result['metrics'][role]
@@ -96,11 +96,7 @@ def comparison_answer(summary):
 
 
 def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False):
-    focus = dialogue.focus(session)
-    if experiment_id:
-        focus = ('experiment', experiment_id, None)
-    elif identifier := re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b',content):
-        focus = ('experiment', identifier[0], None)
+    focus = ('experiment', experiment_id, None) if experiment_id else dialogue.focus(session)
     if not focus or (inference_only and focus[0] != 'inference'):
         draft = dialogue.inference.read(session)
         if draft and draft['run_id']:
@@ -118,10 +114,13 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
             from .study_lineage import inference_origin
             source = '推理来源：' + _json(inference_origin(dialogue, session, model, run)) + '\n'
         if result.get('task_type') == 'regression':
-            return source+result['note']+'。预测分布：'+str(result['distribution'])
+            from spectrumagent.experiments.report import regression_text
+            evaluation = regression_text(result['metrics']) if result.get('metrics') else ''
+            return source + prediction_goal(result) + '。' + result['note'] + '。预测分布：' + str(result['distribution']) + evaluation
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
-        lines = [source + f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
+        evaluation = (score_summary(result) if result.get('metrics') else '当前关联的是无真值推理，判断错分需要真值。')
+        lines = [source + evaluation + f' 已分类 {classified}/{total}。']
         if total:
             lines.append(f'覆盖率 {classified / total:.2%}，不代表准确率。')
         if classified:
@@ -147,14 +146,11 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         return regression_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
-    unit = {'region':'标注区域','center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])
-    title = '已归档测试结果' if has_test else '已归档训练拟合结果（无留出测试集）'
+    unit = EVALUATION_UNITS.get(score['evaluation_unit'], score['evaluation_unit'])
+    title = '已归档' + evaluation_label(result) + '结果' if has_test else '已归档训练拟合结果（无留出测试集）'
     lines = [f"{title} {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
-    requested = [] if experiment_id else [i for i,label in enumerate(labels) if re.search(
-        (r'(?<![A-Za-z0-9])' + re.escape(names[label]) + r'(?![A-Za-z0-9])')
-        if names[label].isascii() else re.escape(names[label]), content, re.I)]
-    for index in requested or range(len(labels)):
+    for index in range(len(labels)):
         actual, correct = matrix[index], matrix[index][index]
         predicted = [row[index] for row in matrix]
         name = names[labels[index]]
@@ -169,7 +165,7 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
 
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False,
-             confirmation=None, confirmation_question=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,
+             confirmation=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,
              ui_action=None, view_training=False):
     from .state import State
     dialogue, store, session = machine.tools.experiment_dialogue, machine.store, machine.session_id
@@ -180,10 +176,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     if kind == 'wavelength_adopt':
         wavelength_action = True
     elif kind == 'pairing_action':
-        if ui_action['action'] == 'train':
-            paired_training = 'load'
-        else:
-            pairing_intake_action = {'approve': 'accept', 'edit': 'edit'}[ui_action['action']]
+        pairing_intake_action = {'approve': 'accept', 'edit': 'edit'}[ui_action['action']]
     elif kind and kind.startswith('study_'):
         study = True
     elif kind == 'experiment_explain':
@@ -254,7 +247,6 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         yield from finish('实验任务已受理，最新进度和结果见任务卡。可说“停止这次训练”。停止回复不会取消训练。', outcome='working')
 
     try:
-        from spectrumagent.experiments.pairing import TRAIN_COMMAND
         from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP
         if kind == 'workspace_repreview':
             from spectrumagent.experiments import image_preview
@@ -305,6 +297,13 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 workspace_training.split(dialogue, session, spatial_id=ui_action['preview_id'])
                 yield from present({'draft_changed': True})
             return
+        if kind == 'workspace_image_roles':
+            from .tools.experiments import DraftUpdate
+            row = store.new_round(session, content, [], 'running')
+            update = DraftUpdate(expected_revision=ui_action['revision'], test_numbers=ui_action['test_numbers'],
+                                 inference_numbers=ui_action['inference_numbers'])
+            yield from present(dialogue.update(session, update, check=check))
+            return
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')
@@ -321,8 +320,13 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             from spectrumagent.experiments.csv_training import prepare_from_csv
             row = store.new_round(session, content, [], 'running')
             yield 'progress', {'phase': 'tool', 'tool': 'experiments.csv_start_training'}
-            prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
-                             test_table_id=ui_action.get('test_table_id'))
+            if ui_action.get('revision') is not None:
+                from spectrumagent.experiments.csv_training import split_csv
+                split_csv(dialogue, dialogue.service.paths, session, test_table_id=ui_action['test_table_id'],
+                          expected_source=(ui_action['revision'], ui_action['table_id']))
+            else:
+                prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
+                                 test_table_id=ui_action.get('test_table_id'))
             yield from present({'draft_changed': True})
             return
         if kind == 'experiment_confirm':
@@ -346,16 +350,8 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             return
         if paired_training:
             row = store.new_round(session,content,[],'running')
-            if paired_training == 'offer':
-                step = store.add_step(row, 'experiments.pairing_review', {}, 'ok',
-                                      {'paired_training_available': True, 'pairing_preview_id': dialogue.pairing_preview_id(session)}, 0)
-                yield machine._step_event(step)
-                yield from finish(f'可以沿用本次配对的训练和测试来源。请发送“{TRAIN_COMMAND}”或点击下方按钮建立草稿，再设置波长、模型或寻优。',clarify=True)
-                return
             try:
                 yield 'progress', {'phase':'tool','tool':'experiments.paired_training'}
-                if ui_action and ui_action.get('preview_id') and dialogue.pairing_preview_id(session) != ui_action['preview_id']:
-                    raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
                 dialogue.prepare_paired_baseline(session, check)
                 yield from present()
             except (OSError, ValueError, KeyError, TypeError, DataError) as error:
@@ -365,15 +361,11 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         if pairing_intake_action:
             from spectrumagent.experiments.pairing_intake import respond
             row = store.new_round(session, content, [], 'running')
-            answer, ready = respond(dialogue,store,session,content,pairing_intake_action,from_card=bool(ui_action))
-            scanned = answer.startswith('ENVI 原图与标注配对预览')
-            if ready or scanned:
+            answer, result = respond(dialogue,store,session,content,pairing_intake_action,from_card=bool(ui_action))
+            scanned = isinstance(result, dict)
+            if result:
                 operation = 'pairing_preview' if scanned else 'pairing_review'
-                summary = {'pairing_ready':ready, 'paired_training_available':scanned and TRAIN_COMMAND in answer}
-                if scanned:
-                    summary['pairing_preview_id'] = dialogue.pairing_preview_id(session)
-                if scanned and '可发送“核验中心取谱”' in answer:
-                    summary['center_action'] = 'verify_centers'
+                summary = result if scanned else {'pairing_ready': True}
                 step = store.add_step(row,'experiments.'+operation,{},'ok',summary,0)
                 yield machine._step_event(step)
             yield from finish(answer,clarify=not scanned and pairing_intake_action!='cancel',
@@ -445,12 +437,9 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 message = error.payload.detail if isinstance(error,DataError) else str(error)
                 yield from study_clarification('寻优 · ' + message)
             return
-        if explain or confirmation_question:
+        if explain:
             row = store.new_round(session, content, [], 'running')
-            if confirmation_question:
-                yield from finish(confirmation_question, clarify=True)
-            else:
-                yield from finish(explain_result(dialogue, session, content, experiment_id=ui_action['experiment_id'] if ui_action else None), outcome='succeeded')
+            yield from finish(explain_result(dialogue, session, content, experiment_id=ui_action['experiment_id']), outcome='succeeded')
             return
         if group_split:
             from spectrumagent.experiments.group_split import BASELINE, answer, current_split_id
@@ -482,35 +471,43 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                               outcome='needs_input' if status == 'needs_input' else 'succeeded')
             return
         if pairing:
-            from spectrumagent.experiments.pairing import PREPARE_REPLAY, REPLAY
+            from pathlib import Path
+            from spectrumagent.experiments import pairing as pairs
             row = store.new_round(session, content, [], 'running')
-            if ui_action and ui_action.get('preview_id') and dialogue.pairing_preview_id(session) != ui_action['preview_id']:
-                raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
-            if (ui_action and ui_action['action'] == 'train') or (not ui_action and content.strip(' 。！!') == PREPARE_REPLAY):
+            if not ui_action and content.strip(' 。！!') == pairs.PREPARE_REPLAY:
                 dialogue.prepare_replay(session)
                 yield from present()
                 return
-            operation = 'center_replay' if ui_action or REPLAY.match(content) else 'pairing_preview'
-            yield 'progress', {'phase': 'tool', 'tool': 'experiments.' + operation}
+            if not ui_action and (page := pairs.PAGE.fullmatch(content.strip())):
+                report = dialogue.pairing_report(session)
+                yield from finish(pairs.details(report, page[1], int(page[2] or 1)) if report else '当前会话还没有配对预览。')
+                return
+            match = None if ui_action else pairs.REPLAY.match(content)
+            verify = bool(ui_action or match)
+            operation = 'experiments.center_replay' if verify else 'experiments.pairing_preview'
+            yield 'progress', {'phase': 'tool', 'tool': operation}
             started = perf_counter_ns()
-            answer = dialogue.pairing_answer(session, content, check or (lambda: None),
-                                             verify_centers=bool(ui_action), preview_id=ui_action.get('preview_id') if ui_action else None)
-            action = None
-            if answer.startswith('ENVI 原图与标注配对预览') and '可发送“核验中心取谱”' in answer:
-                action = 'verify_centers'
-            elif answer.startswith('中心取谱核验通过') and PREPARE_REPLAY in answer:
-                action = 'prepare_training'
-            scanned = answer.startswith('ENVI 原图与标注配对预览')
-            if scanned or action or TRAIN_COMMAND in answer:
-                summary = {'paired_training_available':TRAIN_COMMAND in answer}
-                if scanned or action:
-                    summary['pairing_preview_id'] = dialogue.pairing_preview_id(session)
-                if action:
-                    summary['center_action'] = action
-                step = store.add_step(row, 'experiments.' + operation, {}, 'ok', summary,
-                                      (perf_counter_ns() - started) // 1_000_000)
-                yield machine._step_event(step)
-            yield from finish(answer, outcome='succeeded' if answer.startswith('中心取谱核验通过') else 'needs_input')
+            if verify:
+                tail = content[match.end():].strip(' ，,：:；;。！!\n\t') if match else ''
+                location = PATHS.fullmatch(tail) if tail else None
+                if tail and not location:
+                    yield from finish('请核对发布目录。', clarify=True)
+                    return
+                release = Path(location['quoted'] or location['bare']) if location else None
+                preview = ui_action['preview_id'] if ui_action else dialogue.pairing_preview_id(session)
+                summary = dialogue.verify_centers(session, preview, check or (lambda: None), release)
+                answer = summary.pop('answer')
+            else:
+                try:
+                    report = dialogue.preview_pairs(session, pairs.directories(content, PATHS))
+                except (OSError, ValueError) as error:
+                    yield from finish('未生成新的配对预览。' + str(error), clarify=True)
+                    return
+                summary = pairs.preview_summary(report)
+                answer = pairs.overview(report, legacy=True)
+            step = store.add_step(row, operation, {}, 'ok', summary, (perf_counter_ns() - started) // 1_000_000)
+            yield machine._step_event(step)
+            yield from finish(answer, outcome='succeeded')
             return
         row = store.new_round(session, content, [], 'running')
         if view_training:

@@ -4,19 +4,19 @@ import type { PreparationItem, PreparationJob } from './preparation-api.ts';
 
 const statuses = { queued:'排队中', running:'正在准备', canceling:'正在停止', canceled:'已停止',
   completed:'准备完成', failed:'准备失败', interrupted:'准备中断', empty:'尚未准备' };
-const rowStatus = { pending:'等待', processing:'处理中', ready:'可核对', no_candidates:'未检出', failed:'失败', not_attempted:'未处理' };
+const rowStatus = { pending:'等待', processing:'处理中', ready:'可核对', no_candidates:'未检出', failed:'失败', not_attempted:'未尝试' };
 const glare = (r:PreparationItem) => !!r.statistics?.subject?.bright_edge;
 type Props = {
   job:PreparationJob; running:boolean; working:boolean; following?:boolean; currentId?:string; previewCube?:string;
   recordIds:Set<string>; disabled:boolean; children:ReactNode;
-  onOpen(id:string):void; onFollow?():void; onCancel():void; onRetry?():void;
+  onOpen(id:string):void; onFollow?():void; onCancel():void; onRetry?():void; onRetryOne?(id:string):void; onAdjust?(row:PreparationItem):void;
 };
 
 function details(row:PreparationItem, indexed:boolean) {
   const stats=row.statistics;
   return [
     indexed && row.error?.code==='AUTO_CACHE_MISSING'
-      ? '上次无法核实原始轮廓，核查与草稿已保留。可先重试本批次。' : row.error?.detail,
+      ? '原轮廓不可用，已保留核查与草稿。请核对本图或用单波段方案重新选择范围。' : row.error?.detail,
     row.candidate_count===0 && row.covered_count ? '已有标注覆盖' :
       row.candidate_count!=null ? row.candidate_count+' 个候选' : '',
     stats?.large && '已过滤面积过大的轮廓 '+stats.large+' 个',
@@ -32,7 +32,7 @@ function details(row:PreparationItem, indexed:boolean) {
 }
 
 export default function PreparationResults({job,running,working,following,currentId,previewCube,recordIds,
-  disabled,onOpen,onCancel,onRetry,onFollow,children}:Props) {
+  disabled,onOpen,onCancel,onRetry,onRetryOne,onAdjust,onFollow,children}:Props) {
   const [filter,setFilter]=useState<'all'|'glare'|'pending'|'untrimmed'>('all');
   const [query,setQuery]=useState('');
   const [showProgress,setShowProgress]=useState(false);
@@ -42,14 +42,16 @@ export default function PreparationResults({job,running,working,following,curren
   const current=rows.find(row=>row.cube_id===job.current_cube_id);
   const ready=rows.filter(row=>row.status==='ready');
   const pending=rows.filter(row=>row.status!=='ready');
+  const untouched=rows.filter(r=>r.status==='not_attempted');
+  const candidates=ready.filter(r=>r.candidate_count).length;
   const warnings=rows.filter(glare);
   const untrimmed=rows.filter(r=>r.statistics?.purification?.skipped.length);
   const purifying=job.scheme?.steps[2]?.id==='sam_purify';
   const subset=filter==='glare'?warnings:filter==='pending'?pending:filter==='untrimmed'?untrimmed:rows;
   const search=query.trim().toLowerCase();
   const visible=search ? subset.filter(r=>r.display_name.toLowerCase().includes(search)) : subset;
-  const next=ready.find(r=>glare(r) && recordIds.has(r.cube_id) && r.cube_id!==currentId) ??
-    ready.find(r=>recordIds.has(r.cube_id) && r.cube_id!==currentId);
+  const next=visible.filter(r=>r.status==='ready').find(r=>glare(r) && recordIds.has(r.cube_id) && r.cube_id!==currentId) ??
+    visible.find(r=>r.status==='ready' && recordIds.has(r.cube_id) && r.cube_id!==currentId);
   const name=job.scheme?.name??(job.inner_dark?'亮环内暗区':job.method==='sam'?'SAM 自动选区':'超像素');
   const source=purifying?'按文件夹赋类':assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
   const step=job.detail;
@@ -59,6 +61,7 @@ export default function PreparationResults({job,running,working,following,curren
   const limit=Number(job.scheme?.steps[2]?.params.max_mask_fraction??.85);
   const title=job.status==='completed' && job.failed_count
     ? (job.failed_count===count?'全部失败':'部分失败') : statuses[job.status];
+  const batchRetry=onRetry && !search && filter==='all' && (pending.length>1 || !pending[0]?.retry_single);
   const reason=job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET')?'部分图片超出内存预算，释放内存后可重试。':
     job.items.some(r=>r.error?.code==='REFERENCE_INVALID')?'参考来源或目标状态有变，请重新核对范围。':'';
   return <section className="ap-results" aria-label="批次结果">
@@ -71,9 +74,12 @@ export default function PreparationResults({job,running,working,following,curren
         {step && sam && step.total>0 && ' · '+step.completed+' / '+step.total+(step.phase==='核对候选轮廓'?' 个区域':' 个搜索点')}
       </p>}
     </div>
-    {!running && <small>以下为生成时的批次快照。当前待核查数量见标注总览。</small>}
+    {!running && <small>生成时快照（张） · 当前待核查和正式保存张数见标注总览。</small>}
+    {job.attempt_count && <small>本次仅重试 {job.attempt_count} 张，以上进度含原批已处理图片。</small>}
     <div className="ap-counts">
-      <span><b>{ready.length}</b>{job.method==='sam'?'检出':'就绪'}</span>
+      <span><b>{job.method==='sam'?candidates:ready.length}</b>{job.method==='sam'?'有候选':'就绪'}</span>
+      {job.method==='sam' && ready.length>candidates && <span><b>{ready.length-candidates}</b>已有区域</span>}
+      {!!untouched.length && <span><b>{untouched.length}</b>未尝试</span>}
       {job.method==='sam' && <span><b>{job.empty_count??0}</b>未检出</span>}
       <span><b>{job.failed_count??0}</b>失败</span>
     </div>
@@ -81,7 +87,6 @@ export default function PreparationResults({job,running,working,following,curren
     {job.status==='canceling' && <p>已完成的结果会保留。</p>}
     {!running && reason && <p className="annotation-warning">{reason}</p>}
     {!running && large && <p className="annotation-warning">部分轮廓超过整图面积的 {Number((limit*100).toFixed(6))}%，已过滤。请先检查目标明暗和阈值，确认目标确实较大后可提高轮廓面积上限。</p>}
-    {!running && !!job.empty_count && !indexed && <small>未检出的图片可调整方案后重新开始，或在工作台手动选区。</small>}
     {!running && !!untrimmed.length && <p className="annotation-warning">{untrimmed.length} 张有候选保留原轮廓，保存前请查看逐图原因。</p>}
     {!running && !!warnings.length && <p className="ap-glare">{warnings.length} 张有局部强光，建议优先检查边界。</p>}
     {!running && job.method==='sam' && !!ready.length && <small>核对后可在标注总览批量保存，也可打开图片逐张保存。</small>}
@@ -90,13 +95,13 @@ export default function PreparationResults({job,running,working,following,curren
       {running && onFollow && <button onClick={onFollow}>跟随进度</button>}
       {!following && next && <button className="annotation-primary" disabled={disabled}
         onClick={()=>onOpen(next.cube_id)}>{glare(next)?'优先核对强光图片':'核对已就绪图片'}</button>}
-      {!following && !running && !!pending.length && (onRetry
-        ? <button disabled={disabled} onClick={onRetry}>重试未就绪项（{pending.length}）</button>
-        : <small>重试前请切回原处理范围。</small>)}
+      {!following && !running && !!pending.length && (job.dialogue_owned
+        ? <small>请回原对话核对重试范围。</small>
+        : !onRetry ? <small>整批重试需切回原处理范围。</small>
+        : batchRetry &&
+          <button disabled={disabled} onClick={onRetry}>重试未就绪项（{pending.length}）</button>)}
     </div>
-    {!running && !!pending.length && (indexed
-      ? <small>重试沿用本批参数。如需修改波段或阈值，请在标注设置中重新开始自动标注。</small>
-      : job.mode && <small>重试会沿用本轮目录和取样设置。</small>)}
+    {!running && !job.dialogue_owned && !!pending.length && <small>重试沿用本批参数。{batchRetry && '整批操作会核验全部 '+count+' 张，包含未检出图片。'}</small>}
     {children}
     {running && !following && !!rows.length && <button type="button" className="aw-link"
       aria-expanded={showProgress} onClick={()=>setShowProgress(value=>!value)}>
@@ -113,14 +118,24 @@ export default function PreparationResults({job,running,working,following,curren
       <ul className="ap-result-list" key={filter+query}>
         {visible.map(r=>{
           const here=r.cube_id===currentId;
-          const canOpen=recordIds.has(r.cube_id) && ['ready','no_candidates'].includes(r.status);
+          const available=recordIds.has(r.cube_id);
+          const empty=r.status==='no_candidates';
+          const canOpen=available && (r.status==='ready' || empty || (!running && r.status==='failed'));
+          const retry=available && !running && r.retry_single && (r.status==='failed'||r.status==='not_attempted');
+          const open=empty?'手工补标':'核对';
           const detail=details(r,indexed);
           return <li key={r.cube_id}>
             <div><strong>{r.display_name}</strong>
-              <small>{rowStatus[r.status]}{glare(r) && <b> · 强光</b>}{detail && ' · '+detail}</small>
+              <small>{rowStatus[r.status]}{glare(r) && <b> · 强光</b>}{detail && detail.length<=60 && ' · '+detail}</small>
+              {detail.length>60 && <details><summary>{detail.slice(0,36)}…</summary><small>{detail}</small></details>}
             </div>
-            {canOpen && (here?<small>当前图</small>:<button disabled={disabled} aria-label={'打开核对 '+r.display_name}
-              onClick={()=>onOpen(r.cube_id)}>核对</button>)}
+            <div className="ap-row-actions">
+              {retry && onRetryOne && <button className="annotation-primary" disabled={disabled}
+                onClick={()=>onRetryOne(r.cube_id)}>{r.status==='failed'?'重试本图':'继续本图'}</button>}
+              {available && empty && !running && onAdjust && <button disabled={disabled} onClick={()=>onAdjust(r)}>仅调本图参数</button>}
+              {canOpen && (here?<small>当前图</small>:<button disabled={disabled} aria-label={'打开'+open+' '+r.display_name}
+                onClick={()=>onOpen(r.cube_id)}>{open}</button>)}
+            </div>
           </li>;
         })}
         {!visible.length && <li>没有匹配的图片</li>}

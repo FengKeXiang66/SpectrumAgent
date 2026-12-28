@@ -75,10 +75,12 @@ def respond(dialogue, store, owner, content, action, *, from_card=False):
     sources = (dialogue._read(owner) or {}).get('sources', {})
     def inspect():
         paths = {key:[Path(sources[ref]).resolve() for ref in values] for key,values in fields.items()}
-        result = dialogue.pairing_answer(owner, content, fields=paths)
-        if result.startswith('ENVI 原图与标注配对预览'):
-            save(dialogue.database, owner, {})
-        return result, False
+        try:
+            report = dialogue.preview_pairs(owner, pairing.validate_directories(paths))
+        except (OSError, ValueError) as error:
+            return '未生成新的配对预览。' + str(error), False
+        save(dialogue.database, owner, {})
+        return pairing.overview(report, legacy=not from_card), pairing.preview_summary(report)
     if action == 'accept' and state.get('ready'):
         return inspect()
 

@@ -26,7 +26,7 @@ from test_spectral_extraction import saved, body as extraction_body
 AXIS = np.arange(1200., 1690., 5.)
 
 
-def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=None, unit='nm', axis=AXIS):
+def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=None, unit='nm', axis=AXIS, quantity='reflectance', target_unit=None):
     rng = np.random.default_rng(seed)
     X = rng.uniform(.36, .48, size=(48, len(axis)))
     X[1::2] += .07*np.sin(np.arange(len(axis))*.17)
@@ -35,7 +35,9 @@ def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=Non
     config = mapping(target=kind)
     config.update(feature_columns=features, sample_column='id' if group=='sample' else None,
                   source_column='id' if group=='source' else None, batch_column='id' if group=='batch' else None)
-    config['values'].update(stage='reflectance',quantity='reflectance')
+    config['values'].update(stage=quantity,quantity=quantity)
+    if target_unit:
+        config['target_unit'] = target_unit
     config['axis'].update(axis_kind='wavelength', feature_count=len(axis), wavelength_unit=unit,
                           wavelengths=(axis/(1000 if unit=='um' else 1)).tolist())
     stream = StringIO(newline='')
@@ -478,14 +480,18 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
         rows = json.loads(json.loads(messages[-1]['content'])['tables_json'])
         assert len(rows) == 1
         row = rows[0]
-        assert set(row) == {'table_id','name','n_samples','n_bands','stage','has_target','target_kind',
-                            'storage_kind','wavelength_range_nm','sample_grouped','group_kind','created_at'}
+        assert set(row) == {'table_id','name','spectrum_rows','n_bands','stage','has_target','target_kind',
+                            'storage_kind','wavelength_range_nm','sample_grouped','group_kind','created_at',
+                            'unit','quantity','processing','fit_scope','origin','class_count','target_field',
+                            'source_count','missing_targets'}
+        assert row['target_field'] == 'y' and row['class_count'] == 2 and row['source_count'] == 6
         assert row['group_kind'] == 'source' and row['sample_grouped'] is False
         assert row['table_id'] == table and row['target_kind'] == 'classification'
-        assert row['wavelength_range_nm'] == [1200, 1685] and row['n_samples'] == 48
+        assert row['wavelength_range_nm'] == [1200, 1685] and row['spectrum_rows'] == 48
         assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
         return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
-    model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare)
+    model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare,
+                          ChatResult(content='已保存。', finish_reason='stop'))
     app.state.agent_sessions.activate(owner)
     events = run_dialogue(app, owner, '用项目光谱表建立训练方案', model)
     assert step(events,'experiments.draft_presentation')['csv_selection']
@@ -517,3 +523,61 @@ def test_inference_tool_rejects_complete_but_uncovered_wavelengths(csv_env, tmp_
     assert '尚未通过' in read['question'] and '单独回复' not in read['question']
     assert '尚未通过' in str(model.requests[1][0])
     assert not base.confirmation(owner, 'inference')
+
+
+def test_regression_study_retains_input_and_target_units(csv_env,tmp_path):
+    from spectrumagent.agent.tools.experiments import study_candidate_summary
+    app,worker,caller = csv_env
+    base,owner = app.state.agent_tools.experiment_dialogue,caller.session_id
+    table = publish(csv_env,tmp_path,kind='regression',target_unit='g',group='source',unit='um')
+    prepare_from_csv(base,worker.paths,owner,table,test_fraction=1/3)
+    text,card = base.study.prepare_structured(owner,str(uuid4()),dict(
+        folds=2,profiles=['raw'],normalizations=['none'],model_kinds=['plsr'],
+        components_min=1,components_max=2),structured=True)
+    assert '预测y（g）' in text and 'RMSE' in text and 'PLS-DA' not in text
+    sid = base.study.submit_action(owner,str(uuid4()),card['study_preview_id'])['study_id']
+    assert until(base.study,owner,sid)['status']=='succeeded'
+    result = base.study.result(owner,sid)
+    assert result['target_unit']=='g' and result['goal']=='预测y（g）'
+    assert '交叉验证 RMSE' in study_candidate_summary(result['candidates'][0],result['evaluation_target'])['metrics']
+    base.study.adopt(owner,sid,result['recommended'])
+    cfg = base._config(base._read(owner))
+    assert cfg.train.spectrum.quantity=='reflectance' and cfg.train.spectrum.wavelength_unit=='um'
+    assert cfg.target_unit=='g' and cfg.train.wavelength_unit=='nm'
+    model = base.service.run(cfg)['model_id']
+    metadata = base.service.archive.model_metadata(model)
+    assert metadata['spectrum']['quantity']=='reflectance' and metadata['target_unit']=='g'
+    html = base.service.artifact(model,'report.html').read_text(encoding='utf-8')
+    assert all(label in html for label in ('反射率','回归目标 y g','残差','训练集拟合','独立测试'))
+    assert '准确率' not in html and '混淆矩阵' not in html
+
+
+@pytest.mark.parametrize('ranking', ['best','recommended'])
+def test_choose_regression_study_by_ids(csv_env, tmp_path, ranking):
+    from test_model_planning import run, steps
+    from test_experiment_conversation import ScriptedModel, tool
+    app, worker, caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    app.state.agent_sessions.activate(owner)
+    table = publish(csv_env, tmp_path, kind='regression', target_unit='g', group='source', seed=8)
+    prepare_from_csv(base, worker.paths, owner, table, test_fraction=1/3)
+    _, card = base.study.prepare_structured(owner, str(uuid4()), dict(
+        folds=2, profiles=['raw','sg1'], normalizations=['none','l2'], model_kinds=['plsr'],
+        components_min=1, components_max=4), structured=True)
+    sid = base.study.submit_action(owner, str(uuid4()), card['study_preview_id'])['study_id']
+    assert until(base.study,owner,sid)['status']=='succeeded'
+    result = base.study.result(owner,sid)
+    assert result['best'] != result['recommended']
+    before = base._read(owner)
+    for invalid in ({}, dict(study_id=sid), dict(candidate_id=result['best']),
+                    dict(study_id=str(uuid4()), candidate_id=result['best']), dict(study_id=sid, candidate_id=999)):
+        rejected = run(app,owner,'把推荐方案用上',ScriptedModel(tool('experiments.study_adopt', invalid)))
+        assert not any(k=='step' and p['status']=='ok' for k,p in rejected)
+        assert base._read(owner)==before and not base.tasks.latest(owner)
+    text = '就按误差最低的来' if ranking=='best' else '用一倍标准误规则推荐的那套'
+    selected = dict(study_id=sid, candidate_id=result[ranking])
+    events = run(app, owner, text, ScriptedModel(tool('experiments.study_adopt', selected)))
+    assert 'experiments.study_adopt' in steps(events), events
+    saved = base._read(owner)
+    assert saved['document']['study_selection']['candidate_id']==selected['candidate_id']
+    assert saved['revision']==before['revision']+1 and not base.tasks.latest(owner)

@@ -131,7 +131,7 @@ def test_local_preview_and_pages(tmp_path, application):
     store = AgentStore(application.state.experiments.paths.database)
     first, other = (store.create_session()['id'] for _ in range(2))
     def answer(sid, text):
-        events = list(machine_for(application, sid, ScriptedModel()).message(content=text))
+        events = list(machine_for(application, sid, None).message(content=text))
         assert events[-1][0] == 'done'
         return events[-1][1]['content']
     assert '异常记录 0 条' in answer(first, message)
@@ -161,7 +161,7 @@ def test_pairing_view_uses_session_snapshot_and_only_reads_paired_text(tmp_path,
     store = AgentStore(application.state.experiments.paths.database)
     owner, other = (store.create_session()['id'] for _ in range(2))
     def scan():
-        events = list(machine_for(application,owner,ScriptedModel()).message(content=message))
+        events = list(machine_for(application,owner,None).message(content=message))
         return next(step['result_summary']['pairing_preview_id'] for kind,step in events if kind=='step')
     with TestClient(application) as client:
         client.headers['Authorization'] = 'Bearer ' + application.state.testing_identity.token
@@ -231,17 +231,18 @@ def test_collect_directories_across_turns_and_cancel(tmp_path, application):
     roots = inputs(tmp_path)
     for index, (name, paths) in enumerate(roots.items(), 1):
         ask = ChatResult(content='已记录目录用途。', finish_reason='stop')
-        model = ScriptedModel(enable_kit('experiment'), ask)
-        list(machine_for(application, owner, model).message(content=f'{name}：“{paths[0]}”'))
+        model = ScriptedModel(enable_kit('experiment'),
+                              tool('experiments.input_inspect', {'source_ref': f'S{index}'}), ask)
+        events = list(machine_for(application, owner, model).message(content=f'{name}：“{paths[0]}”'))
+        assert events[-1][0] == 'done', events
         assert dialogue._read(owner)['sources'][f'S{index}'] == str(paths[0])
         assert str(paths[0]) not in str(model.requests)
     assert not dialogue.pairing_preview_id(owner)
 
     # Explicit cancellation also works for a review that was pending before the upgrade.
     pairing_intake.save(dialogue.database, owner, {'listening':True, 'ready':True})
-    model = ScriptedModel()
-    events = list(machine_for(application, owner, model).message(content='取消检查'))
-    assert '已取消' in events[-1][1]['content'] and not model.requests
+    events = list(machine_for(application, owner, None).message(content='取消检查'))
+    assert '已取消' in events[-1][1]['content']
     assert pairing_intake.route(dialogue, owner, '对，先检查') is None
 
 

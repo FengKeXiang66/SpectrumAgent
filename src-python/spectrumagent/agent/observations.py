@@ -90,7 +90,7 @@ def recent(machine):
             return {'expired': True}
         # Local names and rendered answers never become follow-up input.
         keys = ('query_binding', 'query_domain', 'query', 'choices', 'topic', 'source_binding',
-                'page_binding', 'page', 'pages', 'task_window', 'detail', 'pending_control', 'control_proof')
+                'page_binding', 'page', 'pages', 'task_window', 'detail', 'pending_control', 'control_proof', 'control_offer')
         return dict({k: result[k] for k in keys if k in result}, arguments=arguments)
     except (ValueError, TypeError, AttributeError):
         return {'expired': True}
@@ -255,7 +255,6 @@ def deny(reason):
 
 def check_resume(batches, steps):
     """Pure reads never require approval. A legacy pause cannot give one write access."""
-    from .router import inquiry
     from .experiment_arguments import IMAGE_PREVIEW
 
     from .experiment_authorization import protected
@@ -280,7 +279,7 @@ def check_resume(batches, steps):
                 and all(s['tool'] in READS for s in steps[batch['id']])):
             continue
         text = batch['user_message'] or ''
-        if (trial_request(text) or inquiry(text) or image_trial(text) or band_only(text) or sam_read(text) or sam_plan(text) or text.strip(' 。？！!?') in ('下一页', '上一页') or any(
+        if (trial_request(text) or image_trial(text) or band_only(text) or sam_read(text) or sam_plan(text) or text.strip(' 。？！!?') in ('下一页', '上一页') or any(
                 restricted(c['name'], c['arguments']) for c in json.loads(batch['calls_json']))):
             deny('restore')
         for step in steps[batch['id']]:
@@ -300,7 +299,6 @@ def instructions(request, facts, inquiry):
     if SUMMARY in request.names:
         pending, running = work_items(facts)
         context.update(pending=len(pending), running=len(running), has_plan=bool(facts.plan))
-        request.add('query.session', '待办、下一步和需确认的事项用 experiments.session_summary 核实。')
     if INFERENCE in request.names:
         context.update(active_inference_draft=bool(w.inference and w.inference.active),
                        linked_inference_task=bool(w.inference_task))

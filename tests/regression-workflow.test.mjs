@@ -37,8 +37,11 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.match(render(InferenceSummary,{result:{task_type:'regression',distribution:{n:1,min:1,p5:1,median:1,p95:1,max:1,mean:1,std:0}}}),/连续预测分布/);
     // Train-only regression metrics without test set render train row cleanly without crashing.
     const trainOnlyHtml=render(RegressionScores,{metrics:{train:score}});
-    assert.match(trainOnlyHtml,/<th>训练<\/th>/);
-    assert.doesNotMatch(trainOnlyHtml,/<th>测试<\/th>/);
+    assert.match(trainOnlyHtml,/<th>训练集拟合<\/th>/);
+    assert.doesNotMatch(trainOnlyHtml,/测试|开发复现/);
+    for(const [purpose,label] of [['independent_test','独立测试'],['development_regression','开发复现核验']]){
+      assert.ok(render(RegressionScores,{metrics:{train:score,test:{...score,purpose}}}).includes(label));
+    }
     // ENVI sub-region inference viewer renders crop bounds and training-overlap audit.
     const {default:InferenceViewer}=await load('InferenceResultsView.tsx');
     const subRegionResult={
@@ -56,6 +59,11 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.match(viewerHtml,/与模型训练标注区无重叠/);
     const overlapResult={...subRegionResult,files:[{...subRegionResult.files[0],region:{...subRegionResult.files[0].region,training_overlap_pixels:16}}]};
     assert.match(render(InferenceViewer,{sessionId:'s1',result:overlapResult,fileIndex:0}),/注意：与模型训练标注区重叠 16 像元/);
+    const unknown=structuredClone(subRegionResult);
+    delete unknown.files[0].region.training_overlap_pixels;
+    const unknownHtml=render(InferenceViewer,{sessionId:'s1',result:unknown,fileIndex:0});
+    assert.match(unknownHtml,/重叠情况未核验/);
+    assert.doesNotMatch(unknownHtml,/无重叠/);
     const regionNote='模型训练按区域均值 · 每标注区域 1 条光谱，本次 ENVI 染色按逐像元（1×1）独立预测（单像元噪声高于训练时的区域汇总谱）。';
     assert.match(render(InferenceSummary,{result:{...subRegionResult,evaluation_unit:'region',training_unit_note:regionNote}}),/逐像元（1×1）独立预测/);
   } finally {await server.close();}

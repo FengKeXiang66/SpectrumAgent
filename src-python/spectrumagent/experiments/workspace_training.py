@@ -11,10 +11,10 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent.annotation import image_class
+from spectrumagent.annotation.image_class import confirmed_cube_ids as confirmed_cube_ids
 from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.data import DataError
 from spectrumagent.api.registry import safe_name
-from spectrumagent.projects import current as current_project
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
 from .class_order import class_key
@@ -22,16 +22,6 @@ from . import workspace_audit, workspace_evidence
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
-
-
-def confirmed_cube_ids(db, *, only=None):
-    return [row[0] for row in db.execute(
-        'SELECT c.cube_id FROM annotation_confirmation_state c '
-        'JOIN dataset_registry r ON r.id=c.cube_id '
-        'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
-        'JOIN annotation_version v ON v.id=c.annotation_version_id '
-        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))
-        if (only is None or row[0] in only) and image_class.eligible(db, row[0])]
 
 
 @contextmanager
@@ -108,7 +98,8 @@ def _label_map(snapshot):
 
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
-            fit_only=False, authorize=None, request_id=None, refresh=None):
+            fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation",
+            checkpoint=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -169,6 +160,14 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                     raise DataError('LABEL_MAPPING_INVALID', '已保存标注引用的类别不存在，请核对后重新保存。')
                 catalog[identifier] = labels[identifier]
             dataset, _ = registry.readable(cube, raw=True, db=db)
+            if class_source == 'folder':
+                from spectrumagent.annotation.folders import norm
+                from spectrumagent.annotation.mapping_store import expectation
+                mapped = expectation(db, cube)
+                matches = (mapped.get('status') == 'mapped' and mapped.get('label_id') == label
+                           if mapped else norm(Path(dataset.header_path).parent.name) == norm(labels[label][0]))
+                if not matches:
+                    raise DataError('LABEL_MAPPING_INVALID', '原图所在文件夹与已保存的前景类别不一致，请先核对类别映射。')
             source_version = workspace_evidence.registry_version(db, cube)
             if raster.shape != dataset.shape[:2]:
                 raise DataError('INVALID_LABEL_MAP', '已保存标注尺寸与原图不一致。')
@@ -250,15 +249,21 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                     test_usage='none' if fit_only else 'development_regression',
                     workspace_selection=summaries, mapping_version=0,
                     notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
-    if no_defaults:
+    if no_defaults and not (initial and initial.model):
         document.pop('preprocessing', None)
         document['model'] = {}
         document['notes'] = '仅接入用户指定的已保存标注；未替用户选择预处理或模型参数。'
+    if initial:
+        document['notes'] = '使用已保存的原图区域标注。'
+    if class_source == 'folder':
+        document['notes'] = '原图 ROI 按文件夹分类，已核对保存的标注类别。'
     omitted = sorted({name for key, name in declared.items() if key not in used})
     if omitted:
         document['notes'] += '无前景标注像素的标签未纳入：'+'、'.join(omitted)+'。'
     if axes and len(axes[0]) >= 2 and all(np.array_equal(axis, axes[0]) for axis in axes) and np.all(np.diff(axes[0]) > 0):
         document['axis'] = dict(kind='saved_native', wavelengths=axes[0].tolist(), declared_unit=settings.get('wavelength_unit'))
+    if initial:
+        document = dialogue.configure_workspace(owner, document, sources, initial, check)
     if refresh:
         # Rebuild the saved pixel masks, never the user's model or preprocessing.
         old = refresh['document'].copy()
@@ -290,7 +295,9 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                    "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False), owner))
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-        if request_id:
+        if checkpoint:
+            checkpoint(db, dialogue._read(owner, db)['revision'])
+        elif request_id:
             db.execute("""UPDATE agent_request_progress SET phase='draft', revision=(
                 SELECT revision FROM experiment_dialogue WHERE session_id=?)
                 WHERE session_id=? AND request_id=?""",(owner,owner,request_id))
@@ -346,6 +353,59 @@ def region_holdout(document):
                    for m, other in zip(train, test))):
         raise DataError('INVALID_SPLIT', '图内留出须使用配套的训练与测试区域清单，不能声明为独立测试。')
     return True
+
+
+def reserve_images(document, numbers, test_numbers):
+    """Remove reserved whole images from the working set before any file checks or training."""
+    if region_holdout(document):
+        raise DataError('INVALID_SPLIT', '当前为图内区域划分，请先切换到整图划分再指定仅推理图片。')
+    reserved = set(numbers)
+    old = {r['number']: r for r in document.get('inference_reserve', [])}
+    rows = {r['number']: r for r in document['workspace_selection']}
+    if len(reserved) != len(numbers) or not reserved <= rows.keys() | old.keys():
+        raise DataError('INVALID_SPLIT', '仅推理图片编号重复或超出当前方案范围。')
+    if reserved.intersection(test_numbers or []):
+        raise DataError('INVALID_SPLIT', '同一张图片不能同时用于测试和仅推理。')
+    if reserved == old.keys() and (test_numbers != [] or not document.get('test')):
+        return
+    members = workspace_audit.members(document)
+    test_refs = {m['roi_ref'] for m in (document.get('test') or {}).get('members', [])}
+    for number in old.keys() - reserved:
+        row = old.pop(number)
+        if 'member' not in row:
+            raise DataError('INVALID_SPLIT', '归档仅保留推理清单，需另选图片建新方案才能把原留出图片用于训练。')
+        members[row['roi_ref']] = row.pop('member')
+        rows[number] = row
+    for number in reserved - old.keys():
+        row = rows.pop(number)
+        if not all(row.get(k) for k in ('header_hash', 'source_hash', 'registry_version')):
+            raise DataError('INVALID_SPLIT', '旧方案缺少原图校验信息，请另选图片建新方案再预留推理图片。')
+        old[number] = dict(row, member=members[row['roi_ref']])
+    active = [rows[n] for n in sorted(rows)]
+    tests = set(test_numbers) if test_numbers is not None else {
+        r['number'] for r in active if r['roi_ref'] in test_refs}
+    if not active or not rows.keys() - tests:
+        raise DataError('INVALID_SPLIT', '请至少保留一张训练图片。')
+    labels = {name for r in active if r['number'] not in tests for name in r['counts']}
+    if missing := {c['name'] for c in document['classes']} - labels:
+        raise DataError('INVALID_SPLIT', '训练集缺少类别：' + '、'.join(sorted(missing)) + '。请保留对应训练图片。')
+    document['workspace_selection'] = active
+    if old:
+        document['inference_reserve'] = [old[n] for n in sorted(old)]
+    else:
+        document.pop('inference_reserve', None)
+    document.pop('study_selection', None)
+    document.pop('split_seed', None)
+    for role in ('train', 'test'):
+        if not document.get(role):
+            continue
+        # A simultaneous test_numbers update is partitioned by image_plan below.
+        keep = [members[r['roi_ref']] for r in active
+                if (test_numbers != [] and r['roi_ref'] in test_refs) == (role == 'test')]
+        if role == 'test' and not keep:
+            document.pop('test')
+        else:
+            document[role]['members'] = keep
 
 
 def image_plan(document, test_numbers, *, goal=None, exposed=()):
@@ -437,7 +497,7 @@ def _partition(original, selected, plans, *, no_test=False):
     return document
 
 
-def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None):
+def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None, checkpoint=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner) or (record and record['run_status'] == 'running'):
@@ -498,7 +558,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         if any(file_snapshot(path) != stamp for path, (stamp, _) in files.items()):
             raise DataError('EXPERIMENT_INPUT_CHANGED', workspace_evidence.CHANGED)
 
-    saved = save_split(dialogue, owner, original, record, document, verify=verify)
+    saved = save_split(dialogue, owner, original, record, document, verify=verify, checkpoint=checkpoint)
     receipt = dict(revision=saved['revision'], draft_changed=saved != original)
     if plans:
         if no_test:
@@ -512,7 +572,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     return {**receipt, 'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 
-def save_split(dialogue, owner, original, record, document, *, verify=None):
+def save_split(dialogue, owner, original, record, document, *, verify=None, checkpoint=None):
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         if verify:
@@ -536,22 +596,12 @@ def save_split(dialogue, owner, original, record, document, *, verify=None):
         document.pop('resume_pending_revision', None)
         if record is not original:
             dialogue._save_resumed_training(db, owner, original, record)
-        persist_edit(dialogue, db, owner, record, document)
+        dialogue.persist_edit(db, owner, record, document)
 
-        return dialogue._read(owner, db)
-
-
-def persist_edit(dialogue, db, owner, record, document):
-    """Persist one preflighted revision, keeping the original for draft recovery."""
-    updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
-        "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1,run_status='idle',experiment_id=NULL "
-        "WHERE session_id=? AND revision=?",
-        (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
-         owner, record['revision']))
-    if not updated.rowcount:
-        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
-    dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-    dialogue.study.discard_preview(db, owner)
+        saved = dialogue._read(owner, db)
+        if checkpoint:
+            checkpoint(db, saved['revision'])
+        return saved
 
 
 def sides(document, sources):

@@ -1,10 +1,11 @@
 import { displayName as recordName } from '../datasets/types';
+import { composeOutgoingMessage, type Attachment } from './chat-drop';
 import type { ChatScope } from './chat-annotation';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
-import { liveTask } from './workflow-actions';
+import { canPrepareCsv, liveTask } from './workflow-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
-import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
+import { initialChat, reduceChat, requestError, validateWorkspaceEvent, createReplyStream, isPreview, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
 import { catalogChanged, changedCubes, datasetChoices, proposedCandidates, parseBatchSummary } from './presentation.ts';
 import type { DatasetReference } from '../datasets/types.ts';
 import { recipesChanged, draftsChanged } from '../preprocess/recipe-events.ts';
@@ -28,6 +29,14 @@ function rememberSession(id: string | null) {
   try { if (id) localStorage.setItem(activeSessionKey, id); else localStorage.removeItem(activeSessionKey); }
   catch { /* Backend session discovery remains available. */ }
 }
+
+type MessageDraft = {
+  text:string; files:Attachment[];
+  selection?:[number,number,'forward'|'backward'|'none'];
+};
+type ComposerBuffer = {draft:MessageDraft; unsent?:MessageDraft[]};
+const emptyMessage = ():MessageDraft => ({text:'',files:[]});
+const hasMessage = (draft:MessageDraft) => Boolean(draft.text || draft.files.length);
 
 const SESSION_PAGE_SIZE = 20;
 
@@ -56,29 +65,62 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onBatchOpen?(scope: BatchScope): void;
   onBatchReset?(): void;
   onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic'): void;
-  onAnnotationOverview?():void;
+  onAnnotationOverview?(automatic?:boolean):void;
   onPreviewCandidate?(cubeId: string, candidateRef: string): void;
   onDataChanged?(cubeIds: string[]): void;
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
 }) {
   const [state, dispatch] = useReducer(reduceChat, initialChat);
+  const [replyStream]=useState(createReplyStream);
   // Unsaved form values are local to this app instance. Do not send them with chat turns.
   type Editor = import('./preprocessing-form').EditorState;
   const editorBuffers = useRef(new Map<string, {
     data: Editor; steps: Editor['steps']; name: string; axisId: string; recipeId: string;
   }>());
   const [inferenceEdits,setInferenceEdits] = useState<Record<string,import('./InferenceAdjustmentForm').InferenceEdit>>({});
-  const [content, updateContent] = useState('');
-  // Suggestions, retry drafts and history edits never arm a local command.
-  // Clear a prefilled draft before typing a command from scratch.
+  // A request retains its original buffer even while a different chat is visible.
+  const buffers = useRef(new Map<string,ComposerBuffer>());
+  const composer = useRef<ComposerBuffer>({draft:emptyMessage()});
+  const [,redraw] = useReducer(n=>n+1,0);
   const typedInput = useRef<string | null>('');
-  const setContent = useCallback((next: Parameters<typeof updateContent>[0]) => {
-    typedInput.current = next === '' ? '' : null;
-    updateContent(next);
-  }, []);
-  const editComposer = (text: string) => {
-    if (!text || typedInput.current !== null) typedInput.current = text;
-    updateContent(text);
+  const disarm = useCallback(()=>{typedInput.current=composer.current.draft.text?null:'';},[]);
+  function showComposer(project?:string, id?:string, adopt=false) {
+    const key=JSON.stringify([project,id]);
+    const buffer=adopt ? composer.current : buffers.current.get(key) ?? {draft:emptyMessage()};
+    if(adopt)buffers.current.delete(JSON.stringify([project,null]));
+    if(project)buffers.current.set(key,buffer);
+    composer.current=buffer;
+    disarm();
+    redraw();
+  }
+  const {draft,unsent}=composer.current;
+  const {text:content,files:pendingAttachments}=draft;
+  const attachmentsRef=useMemo(()=>({get current(){return composer.current.draft.files;}}),[]);
+  const replaceAttachments=useCallback((items:Attachment[])=>{
+    composer.current.draft.files=items;
+    redraw();
+  },[]);
+  const setContent=useCallback((next:string|((text:string)=>string))=>{
+    const current=composer.current.draft;
+    current.text=typeof next==='string'?next:next(current.text);
+    current.selection=undefined;
+    disarm();
+    redraw();
+  },[disarm]);
+  const editComposer=(text:string)=>{
+    if(!text||typedInput.current!==null)typedInput.current=text;
+    composer.current.draft.text=text;
+    redraw();
+  };
+  const restoreUnsent=()=>{
+    const buffer=composer.current;
+    if(!buffer.unsent?.length)return;
+    const previous=buffer.draft;
+    buffer.draft=buffer.unsent.shift()!;
+    if(hasMessage(previous))buffer.unsent.push(previous);
+    if(!buffer.unsent.length)buffer.unsent=undefined;
+    disarm();
+    redraw();
   };
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>('');
@@ -91,6 +133,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   callbacks.current = { onBatchOpen, onBatchReset, enabled, generation, bootId };
   const sessionId = useRef<string | null>(null);
   const creatingSession=useRef<Promise<string>|null>(null);
+  // A lost create/activate response must not allocate another empty conversation on retry.
+  const pendingCreation=useRef<{origin:string|null;body:CreateSessionInput;id?:string} | null>(null);
   const restoringSession=useRef<Promise<void>|null>(null);
   const latestRequest = useRef<string | null>(null);
   // Requests outlive the visible session. Only their sidebar summaries may change after switching.
@@ -98,6 +142,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const inFlight = useRef(false);
   const epoch = useRef(0);
   const [active, setActive] = useState<SessionDetail | null>(null);
+  const [trainingPicker,setTrainingPicker]=useState(false);
   const [annotationLocked,setAnnotationLocked]=useState(false);
   const [chatScope,setChatScope] = useState<ChatScope>();
   const openChatScope = (scope?:ChatScope) => {
@@ -121,7 +166,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const stopRequested = useRef(false);
   const stopInFlight = useRef(false);
   const refreshing = useRef(false);
@@ -195,21 +239,40 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const refreshSessions=()=>fetchSessions();
   const loadMoreSessions=()=>sessionsCursor ? fetchSessions(sessionsCursor) : Promise.resolve(undefined);
 
+  async function createGlobal(ticket:number) {
+    const project=projectRef.current, origin=sessionId.current;
+    let attempt=pendingCreation.current;
+    if (!attempt || attempt.origin!==origin || attempt.body.project_id!==project) {
+      attempt=pendingCreation.current={origin,body:{scope:{kind:'global'},request_id:crypto.randomUUID(),project_id:project}};
+    }
+    const created=await agent.createSession(attempt.body);
+    if(!currentTicket(ticket) || project!==projectRef.current || sessionId.current!==origin ||
+       !created.id || created.id===origin || created.project_id && created.project_id!==project)
+      throw new Error('新对话归属已变化，请重新选择项目和光谱表。');
+    attempt.id=created.id;
+    updateSessionRow(created.id,newSessionSummary(created));
+    return created.id;
+  }
+  async function activate(id:string) {
+    const result=await agent.activateSession(id);
+    if(result.session_id!==id)throw new Error('激活的对话与所选对话不一致，请重新选择。');
+  }
   const ensureSession=async()=>{
+    const ticket=epoch.current;
     if (!projectRef.current) throw new Error('请先新建项目');
     if (sessionOperation.current) throw new Error('请等待会话切换或移除完成');
     if(restoringSession.current) await restoringSession.current;
+    if(!currentTicket(ticket))throw new Error('项目或会话已切换，请重新选择。');
     if(sessionId.current)return sessionId.current;
     if(creatingSession.current)return creatingSession.current;
-    const ticket=epoch.current;
-    const creation=agent.createSession({scope:{kind:'global'},request_id:crypto.randomUUID(), ...(projectRef.current?{project_id:projectRef.current}:{})}).then(async created=>{
+    const creation=createGlobal(ticket).then(async id=>{
+      await activate(id);
       if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
-      await agent.activateSession(created.id);
-      if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
-      sessionId.current=created.id;
-      rememberSession(created.id);
-      updateSessionRow(created.id,newSessionSummary(created));
-      return created.id;
+      pendingCreation.current=null;
+      sessionId.current=id;
+      showComposer(projectRef.current,id,true);
+      rememberSession(id);
+      return id;
     });
     creatingSession.current=creation;
     try{return await creation;}finally{if(creatingSession.current===creation)creatingSession.current=null;}
@@ -248,14 +311,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       break;
     }
   };
-  const hydrate = (detail: SessionDetail, rows: HistoryEvent[]) => {
+  const hydrate = (detail: SessionDetail, rows: HistoryEvent[], automatic=false) => {
     if (pendingBand.current) {
       for (const row of rows) if (row.kind==='step' && row.request_id===pendingBand.current?.request)
         reconcileBand(detail.id,row.request_id,[{event:'step',data:row.payload} as AgentEvent]);
     }
     if (detail.request?.status!=='running') setBandApplying(false);
     const pending = detail.pending;
-    dispatch({ type: 'hydrate', entries: displayEntries(rows), busy:detail.request?.status==='running', pending: pending ?
+    dispatch({ type: 'hydrate', automatic, entries: displayEntries(rows), busy:detail.request?.status==='running', pending: pending ?
       ('check_id' in pending ? {check_id: pending.check_id, tool: pending.tool, summary: pending.summary, reason: pending.reason, blocked:pending.blocked}
         : {plan_id: pending.plan_id, steps: pending.steps, reason: pending.reason, blocked:pending.blocked}) : null });
     const restored:TaskCard[]=rows.flatMap(row=>{
@@ -273,6 +336,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       .map(card=>[card.taskId,{...current.find(old=>old.taskId===card.taskId),...card}])).values()]);
   };
   function clearSession() {
+    replyStream.reset();
     const id=sessionId.current;
     const requestId=id && submitted.current.get(id)?.requestId;
     const row=sessionRows.current.find(item=>item.id===id);
@@ -285,16 +349,16 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     setRecoveryFailed(false); setSyncError(null); setStopError(null); setStopping(false);
     stopRequested.current=false; stopInFlight.current=false; refreshing.current=false;
     sessionId.current=null; activeRef.current=null; setActive(null);
-    openChatScope();
-    dispatch({type:'reset'}); setContent(''); setBatchCards([]); setTaskCards([]);
+    openChatScope(); setTrainingPicker(false);
+    dispatch({type:'reset'}); showComposer(); setBatchCards([]); setTaskCards([]);
     callbacks.current.onBatchReset?.(); onWorkspaceChange?.({}); onSessionReset?.();
     historyRows.current=[]; localEntries.current=[]; setHistoryBefore(null);
     return ticket;
   }
-  const openSession = async (id: string, ticket = clearSession()): Promise<boolean> => {
+  const openSession = async (id: string, ticket = clearSession(), fromReceipt = false): Promise<boolean> => {
     setLoading(true);
     try {
-      await agent.activateSession(id);
+      await activate(id);
       if (!currentTicket(ticket)) return false;
       const detail = await agent.getSession(id);
       if (!currentTicket(ticket)) return false;
@@ -304,11 +368,13 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const page = await agent.getHistory(id);
       if (!currentTicket(ticket)) return false;
       if (page.session_id !== id) throw new Error('会话返回范围不一致');
+      if (fromReceipt) ticket=clearSession();
       const pending=submitted.current.get(id);
       if(pending && detail.request?.status!=='running') {
         detail.request={request_id:pending.requestId,status:'running',events_complete:0,boot_id:detail.boot_id};
       }
-      sessionId.current=id; setSessionDetail(detail);
+      if(pendingCreation.current?.id===id)pendingCreation.current=null;
+      sessionId.current=id; showComposer(projectRef.current,id); setSessionDetail(detail);
       latestRequest.current = detail.request?.status==='running' ? detail.request.request_id : null;
       historyRows.current = page.events; setHistoryBefore(page.next_before); hydrate(detail, page.events);
       if (detail.canvas_focus?.cube_id) onWorkspaceChange?.(detail.canvas_focus);
@@ -316,7 +382,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       return true;
     } catch (error) {
       if (currentTicket(ticket)) {
+        if (fromReceipt) {
+          setSyncError('新方案已保存，打开失败。请从本条回执或会话列表打开。');
+          return false;
+        }
         if (error && typeof error === 'object' && 'error' in error && ['SESSION_NOT_FOUND','SESSION_ARCHIVED'].includes(String(error.error))) {
+          if(pendingCreation.current?.id===id)pendingCreation.current=null;
           rememberSession(null);
           updateSessionRow(id,null);
           try {
@@ -344,7 +415,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return operation;
   }
   function endSessionChange(operation: symbol) {
-    if (sessionOperation.current===operation) sessionOperation.current=null;
+    if (sessionOperation.current===operation) {sessionOperation.current=null;redraw();}
   }
   const clearSessionsError = () => setSessionsError(null);
   const switchSession = async (id: string): Promise<boolean> => {
@@ -358,18 +429,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const createSession = async () => {
     if (!projectRef.current) return;
     const current=activeRef.current;
-    if (!state.busy && !inFlight.current && current && !current.regression_rebuild && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
+    if (!hasMessage(composer.current.draft) && !composer.current.unsent && !state.busy && !inFlight.current && current && !current.regression_rebuild && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
         !state.entries.length && !state.pending && (!current.workflow_state || current.workflow_state.stage==='empty')) return;
     const operation=beginSessionChange(true);
     if (!operation) return;
     const ticket=epoch.current;
     setLoading(true);
     try {
-      const body: CreateSessionInput = {scope:{kind:'global'},request_id:crypto.randomUUID(), ...(projectRef.current?{project_id:projectRef.current}:{})};
-      const created=await agent.createSession(body);
-      if (!currentTicket(ticket)) return;
-      updateSessionRow(created.id,newSessionSummary(created));
-      if (await openSession(created.id)) return created.id;
+      const id=await createGlobal(ticket);
+      if (await openSession(id) && sessionId.current===id) return id;
     } catch (error) {
       if (currentTicket(ticket)) setSessionsError(requestError(error));
     } finally {
@@ -379,7 +447,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const openProject = async (id:string|null) => {
     clearSession(); rememberSession(null);
-    projectRef.current=id ?? ''; setProjectId(id ?? '');
+    projectRef.current=id ?? ''; setProjectId(id ?? ''); showComposer(id??undefined);
     setSessionRows([]); setSessionsCursor(null);
     const ticket=epoch.current;
     const [rows]=await Promise.all([refreshSessions(), onCatalogChanged?.(true)]);
@@ -457,13 +525,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const startNew = () => { void createSession(); };
   async function prepareSelection(ids: string[], inNewSession: boolean) {
-    const project = projectRef.current;
-    if (!project || state.pending || activeRef.current?.id !== active?.id) return;
-    if (inNewSession) {
-      const id = await createSession();
-      if (!id || id !== sessionId.current || project !== projectRef.current) return;
-    }
-    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}}, {preserveComposer:true});
+    if (state.pending || activeRef.current?.id !== active?.id || !currentTicket(actionEpoch)) return;
+    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}}, {newTraining:inNewSession});
   }
   const archiveSession = async (id: string): Promise<boolean> => {
     if (submitted.current.has(id) || sessionRows.current.some(row=>row.id===id && row.request?.status==='running') ||
@@ -532,7 +595,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   // A new engine invalidates transient cards, then restores the explicit last id.
   useEffect(() => {
     ++epoch.current;
-    openChatScope();
+    showComposer();
+    openChatScope(); setTrainingPicker(false);
     localEntries.current=[];
     pendingBand.current=null;setBandApplying(false);setBandRevision(undefined);
     latestRequest.current = null;
@@ -550,6 +614,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const listing=agent.listProjects().then(page=>{
       if(!currentTicket(ticket))return;
       setProjects(page.projects);setProjectId(page.current_project_id ?? '');projectRef.current=page.current_project_id ?? '';
+      showComposer(projectRef.current);
       if (!projectRef.current) rememberSession(null);
       return refreshSessions();
     });
@@ -565,14 +630,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     })();
     restoringSession.current=restoration;
     void restoration.finally(()=>{if(restoringSession.current===restoration)restoringSession.current=null;});
-    return ()=>{epoch.current++;};
+    return ()=>{epoch.current++;replyStream.reset();};
   }, [enabled,generation]);
-  useEffect(()=>{
-    if(!state.busy){setElapsedSeconds(0);return;}
-    const started=Date.now();
-    const timer=setInterval(()=>setElapsedSeconds(Math.floor((Date.now()-started)/1000)),1000);
-    return()=>clearInterval(timer);
-  },[state.busy]);
 
   const refreshSession = async () => {
     const id=sessionId.current,ticket=epoch.current;
@@ -658,6 +717,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const ticket=epoch.current;
     const pending=sessionId.current && submitted.current.get(sessionId.current);
     if(pending)pending.stopped=true;
+    replyStream.discard();
     stopRequested.current=true;stopInFlight.current=true;setStopping(true);setStopError(null);
     try {
       // Session creation/HTTP admission can race the first stop click.
@@ -699,14 +759,19 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     callbacks.current.onBatchOpen?.({ result: card.result, epoch: card.epoch, generation: card.generation });
   };
   const retryBatch = (card: BatchCard) => {
-    if (!isBatchActive(card) || state.busy || inFlight.current || !card.result?.batchRef) return false;
+    if (hasMessage(composer.current.draft) || !isBatchActive(card) || state.busy || inFlight.current || !card.result?.batchRef) return false;
     // The server restores the exact scope from the parent receipt. No version
     // id and no restated member list belong in a segmentation retry.
     setContent('仅重试本次范围的未就绪项：annotations.prepare_batch ' + JSON.stringify({
       retry_of: card.result.batchRef }));
     return true;
   };
-  const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void; fromComposer?: boolean } = {}) => {
+  const actionEpoch=epoch.current;
+  const sendAction = (ui_action:UiAction) => {
+    if (ui_action.kind==='csv_start_training' && !currentTicket(actionEpoch)) return Promise.resolve();
+    return request({ui_action});
+  };
+  const request = async (body: MessageBody, options: { fromComposer?: boolean; newTraining?:boolean } = {}) => {
     if (annotationLocked) {setSyncError('请先完成或取消画布中的操作。');return;}
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
@@ -736,16 +801,40 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       ? body.ui_action : null;
     if (bandAction && (!requestWorkspace.band_canvas || requestWorkspace.band_canvas.unfinished || !sessionId.current)) return;
     if(sessionId.current && submitted.current.has(sessionId.current))return;
+    // Only an unversioned CSV action creates a plan. A versioned action edits its external test set.
+    const action='ui_action' in body ? body.ui_action : undefined;
+    const origin=activeRef.current;
+    const creating=action?.kind==='csv_start_training' && action.revision===undefined;
+    if (creating && (state.pending || origin?.pending || !canPrepareCsv(origin?.workflow_actions))) {
+      setSyncError('请先在当前对话核对待办或运行中的任务，再新建训练方案。');
+      return;
+    }
+    if (options.newTraining || (creating && origin?.workflow_state?.training_draft)) {
+      const project=projectRef.current;
+      const id=await createSession();
+      if (!id || id!==sessionId.current || project!==projectRef.current || callbacks.current.generation!==generation) return;
+      const target=activeRef.current;
+      if (target?.id!==id || target.project_id!==project || target.pending || target.request ||
+          !target.workflow_state || target.workflow_state.training_draft || !canPrepareCsv(target.workflow_actions) ||
+          target.history_watermark || inFlight.current || sessionOperation.current) {
+        setSyncError('新对话状态已变化，请核对当前方案后重新选择光谱表或图片。');
+        return;
+      }
+    }
     let submittedId:string|undefined;
     const requestEpoch = epoch.current;
     const requestId = crypto.randomUUID();
     latestRequest.current = requestId;
+    replyStream.reset(requestId);
     const requestGeneration = generation;
     const requestProject = projectRef.current;
     inFlight.current = true;
     stopRequested.current=false;setStopping(false);setStopError(null);
     const displayedInput='content' in body ? localInputLabel(body.content) : '';
-    if('content' in body && !options.preserveComposer)setContent('');
+    const owner=composer.current;
+    const outgoing=options.fromComposer?owner.draft:undefined;
+    let accepted=false;
+    if(outgoing){owner.draft=emptyMessage();disarm();redraw();}
     if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
     else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
     else if ('recover_request_id' in body) dispatch({type:'recover'});
@@ -766,6 +855,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             return false;
           }
         };
+        accepted=true;
         let answer:Awaited<ReturnType<typeof executeLocalCommand>>;
         try {answer=await executeLocalCommand(body.content, undefined, requestProject);}
         catch {
@@ -781,7 +871,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
         const recorded=await persistLocal(answer.content,false,answer.summary?.view_kind==='settings'?'settings':undefined);
         if(currentTicket(requestEpoch)) {
-          const events:AgentEvent[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
+          const events:Extract<AgentEvent,{event:'step'|'done'}>[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
             {event:'done',data:{content:answer.content,step_count:0,request_status:'finished',reply_status:'replied'}}];
           if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
             {event:'user',data:{content:displayedInput},requestId},...events.map(event=>({...event,requestId}))]});
@@ -790,7 +880,16 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         return;
       }
       const requestSessionId=await ensureSession();
-      if(epoch.current!==requestEpoch)return;
+      // A different client may have saved a plan since the apparently empty chat was rendered.
+      const first=creating && !origin?.workflow_state?.training_draft;
+      const latest=first ? await agent.getSession(requestSessionId) : undefined;
+      if(!currentTicket(requestEpoch) || callbacks.current.generation!==requestGeneration ||
+         requestProject!==projectRef.current || requestSessionId!==sessionId.current)return;
+      if (latest && (latest.id!==requestSessionId || latest.project_id!==requestProject ||
+          !latest.boot_id || callbacks.current.bootId && latest.boot_id!==callbacks.current.bootId || !latest.workflow_state || latest.workflow_state.training_draft ||
+          latest.pending || latest.request?.status==='running' || !canPrepareCsv(latest.workflow_actions))) {
+        throw new Error('当前对话已变化，请核对方案后再用此表新建。');
+      }
       if(stopRequested.current){dispatch({type:'failed',detail:'请求已停止，尚未提交执行。'});setStopping(false);return;}
       submittedId=requestSessionId;
       const pending={requestId,stopped:false};
@@ -804,10 +903,18 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
         ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
-          if(epoch.current!==requestEpoch||callbacks.current.generation!==requestGeneration)return;
+          if(['done','clarify','human_check','plan'].includes(event.event))accepted=true;
+          if(!currentTicket(requestEpoch)||callbacks.current.generation!==requestGeneration||
+             sessionId.current!==requestSessionId||submitted.current.get(requestSessionId)!==pending)return;
+          if(isPreview(event)){
+            if(!pending.stopped||event.event==='round_state')replyStream.receive(requestId,event);
+            return;
+          }
+          const stoppedText=['done','clarify','error','human_check','plan'].includes(event.event)
+            ? replyStream.finish(requestId) : undefined;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);
-          dispatch({type:'events',events:[event],requestId,streaming:true});
+          dispatch({type:'events',events:[event],requestId,streaming:true,stoppedText});
           // Refresh committed imports even if a later model/transport step fails.
           if (catalogChanged([event])) catalogRefresh = onCatalogChanged?.();
           if(event.event==='step'&&['annotations.prepare_batch','annotations.task'].includes(event.data.tool)&&event.data.result_summary.status==='accepted'
@@ -816,6 +923,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
+      result.events=result.events.filter(event=>!isPreview(event));
+      accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event));
       if (callbacks.current.generation !== requestGeneration) return;
       if ('ui_action' in body && body.ui_action.kind === 'csv_import_confirm' && requestProject === projectRef.current) {
         for (const event of [...streamed,...result.events]) {
@@ -830,7 +939,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (epoch.current !== requestEpoch) return;
       const buffered=result.events;
       result.events=[...streamed,...buffered];
-      if(result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event)))options.onReply?.();
       if (catalogChanged(buffered)) catalogRefresh = onCatalogChanged?.();
       // Navigation refreshes only the selected cube's name. Finish the full
       // catalog reload first so that it cannot be replaced by that narrow read.
@@ -903,7 +1011,32 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             } else if(task.images?.length)openChatScope({batch:task.job_ref,items:task.images});
           }
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
-          hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
+          hydrate(detail,page.events,true);setRecoveryFailed(false);setSyncError(null);
+          // Only a live, completed chat can move focus. Hydration and recovery never replay navigation.
+          if ('content' in body && detail.request?.request_id===requestId && detail.request.status==='completed'
+              && !detail.pending && !pending.stopped && !stopRequested.current) {
+            const link=result.events.filter(event=>event.event==='step' && event.data.status==='ok'
+              && event.data.tool==='experiments.csv_training_created').at(-1);
+            const receipt=link?.event==='step' ? link.data.result_summary : undefined;
+            const target=receipt?.target_session_id;
+            if(typeof target==='string' && target && target!==id) {
+              const next=await agent.getSession(target);
+              if(!currentTicket(requestEpoch) || sessionId.current!==id || projectRef.current!==requestProject ||
+                  callbacks.current.generation!==requestGeneration || latestRequest.current!==requestId)return;
+              if(next.id!==target || next.project_id!==requestProject || next.boot_id!==detail.boot_id ||
+                 next.scope.kind!=='global' || next.pending || next.request || !next.workflow_state?.training_draft?.active ||
+                 next.workflow_state.training_draft.revision!==receipt?.revision) {
+                setSyncError('新方案状态已变化，请在会话列表中核对。');
+                return;
+              }
+              updateSessionRow(target,summarize(next));
+              const operation=beginSessionChange(true);
+              if (!operation)return;
+              submitted.current.delete(id);
+              try { await openSession(target,requestEpoch,true); }
+              finally { endSessionChange(operation); }
+            }
+          }
         }
       } catch(error) {
         if(currentTicket(requestEpoch)&&sessionId.current===id){
@@ -931,9 +1064,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
     } catch (error) {
       if (epoch.current === requestEpoch) {
-        if(error&&typeof error==='object'&&(error as {pre_execution?:boolean}).pre_execution){
+        if(!sessionId.current || error&&typeof error==='object'&&(error as {pre_execution?:boolean}).pre_execution){
           setRecoveryFailed(false);setStopError(null);
-          if('content' in body && !options.preserveComposer)setContent(draft=>draft||body.content);
           dispatch({type:'failed',detail:requestError(error),preExecution:true});
           return;
         }
@@ -944,12 +1076,19 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           try { const detail=await agent.getSession(id);const page=await agent.getHistory(id);
             if(currentTicket(requestEpoch)&&sessionId.current===id&&detail.id===id&&page.session_id===id&&
                (!detail.project_id||detail.project_id===requestProject)&&(!callbacks.current.bootId||callbacks.current.bootId===detail.boot_id)){
+              accepted ||= page.events.some(event=>event.request_id===requestId&&['done','clarify','human_check','plan'].includes(event.kind));
               setSessionDetail(detail);setRecoveryFailed(false);historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);
             }
           } catch { /* Unknown remains unknown. A new send requires an explicit user action. */ }
         }
       }
     } finally {
+      replyStream.finish(requestId);
+      if(outgoing&&!accepted){
+        if(hasMessage(owner.draft))(owner.unsent??=[]).push(outgoing);
+        else owner.draft=outgoing;
+        if(owner===composer.current){if(owner.draft===outgoing)disarm();redraw();}
+      }
       if(submittedId && submitted.current.get(submittedId)?.requestId===requestId) {
         submitted.current.delete(submittedId);
         if(epoch.current!==requestEpoch)void refreshBackground(submittedId);
@@ -1009,6 +1148,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         setSessionDetail(detail);
         if (method==='superpixels') onAnnotationOpen?.(cubeIds, method);
         else manualScope(cubeIds);
+        return true;
       }
     } catch (failure) { if (currentTicket(ticket)) setSyncError(requestError(failure)); }
   };
@@ -1054,17 +1194,17 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     else delete next[editKey];
     return next;
   });
-  return { inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    prepareSelection, editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
+  return { trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
+    prepareSelection, editComposer, submitComposer: (text: string) => request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
     sessionSwitchDisabled:annotationLocked||!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
     sessionControlsDisabled:annotationLocked||!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
-    stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
+    stop, stopping, stopError, syncError, replyStream, refreshSession,
     recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
     editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
-    continueRequest:()=>recoveryId && request({recover_request_id:recoveryId},{preserveComposer:true}),
+    continueRequest:()=>recoveryId && request({recover_request_id:recoveryId}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
     readAutomatic, openAnnotationOverview:onAnnotationOverview, chatScope, openChatScope, annotationLocked, setAnnotationLocked,

@@ -39,8 +39,6 @@ def relevant(text, tools=None):
     from .preprocessing_editor import PREFIX
     if not text or text.startswith(PREFIX):
         return False
-    if getattr(tools, 'adoption_turn', False):
-        return True
     domain = source_hint(text)
     if OTHER.search(text) and not (domain and DOMAIN.search(text) and ACTION.search(text)):
         return False
@@ -102,8 +100,6 @@ def instructions(request, tools, facts):
     prior_catalog = previous(tools,CATALOG)
     # Show every adapter in scope. Adjacent results are context, not a source selection.
     domain = 'image' if tools.work or not tools.experiment_dialogue else None
-    from .preprocess_adoption import instructions as adoption_instructions
-    domain = adoption_instructions(request, tools, domain)
     if not hasattr(tools, 'preview_focus'):
         tools.preview_focus = {s:entry and entry['group'] for s in ('image','training','table')
                                for entry in [cache.latest(tools, source=s)]}
@@ -125,41 +121,43 @@ def instructions(request, tools, facts):
         groups=[s for s,v in tools.preview_focus.items() if v], training=tools.preview_training,
         training_ops=sources.get('chain'), csv_training=sources.get('csv'), tables=sources.get('count',0),
         candidate=bool(sources.get('candidate')), last_view_step=prior.get('view_step'))))
+    # Do not repeat a displayed candidate chain in both trial and adoption facts.
+    offered = getattr(tools, 'adoption_groups', {}) if 'preprocess.adoption' in request.names else {}
+    tools.spectral_preview_only = bool(
+        domain is None and (tools.preview_training or sources.get('count') or offered)
+        and 'image' not in offered and not tools.preview_focus['image']
+        and not tools.preview_draft and not (tools.annotation_workspace or {}).get('cube_id')
+        and not any(tools.sam_lists['counts'].values()))
+    request.add('recipe.preview.common',
+        '试算不写入。compare 传 plans，changes=[] 继承原链，按一基 step 改指定项。'
+        '续改 revise 或纠错 correct 传原来源、plan、changes。inspect 回看只传原来源与 plan，prepare 核对差异。'
+        '范围不清用 clarify，不推断精度或最优。')
     if domain != 'image':
         request.add('recipe.preview.spectra',
-            'preprocess.preview 仅试算。实验草稿 source=training（含 CSV 训练），独立项目开发表 source=table，原生 CSV 建模冻结计划 native 只解释限制。'
-            '算子能力与参数查 preprocess.operators，adapter 分别 experiments.pipeline、csv.preprocess。仅试算用 compare，plans 每项 changes=[] 继承完整原链，或只传用户修改，按一基 step 区分同名。'
-            '例如训练第二个改 13 用 source=training mode=revise plan=B changes=[{"op":"savgol","window":13}]。SG 为 savgol，平滑 derivative=0，delta_nm 自动核实。'
-            '表名 table 用原文或明确项目清单编号，裁剪 crop.range，重采样 resample.target 或 grid_nm=[起,止,间隔] 及 method。不要猜补或跳步。candidate=true 只指明确活动训练候选。prefix 仅明确只计算前缀。'
-            '续改、纠错 correct、回看 inspect 必须同来源。参数解释 show=parameters，拟合和测试侧追问 fit，分组 details，曲线 curves，指定中间步 view_step，局部查看 nm。'
-            '偏好只 inspect，选定采用用 prepare。多对象、步骤或追加位置不清用 clarify，只问一句。')
+            '训练稿 source=training，项目开发表 table（原名或清单编号），冻结计划 native 仅解释限制。'
+            'savgol 平滑 derivative=0，delta_nm 由实际网格核实。resample 用 target 或 grid_nm=[起,止,间隔]。'
+            '算子 adapter 分别为 experiments.pipeline、csv.preprocess。')
         focus = domain or adjacent
         if focus and focus != 'image':
             current = cache.latest(tools, source=focus)
             pending = cache.latest(tools, source=focus, correction=True)
-            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=focus, plans=projected(current),
+            request.fact('recipe.preview.focus', dict(spectral_trial=dict(source=focus, **({} if focus in offered else dict(plans=projected(current))),
                 issue_code=prior.get('issue_code'), issue_field=prior.get('issue_field'),
                 ambiguous_op=prior.get('ambiguous_op'), last_curves=prior.get('show_curves'),
                 correction=projected(pending) if pending and prior.get('preprocess_group')==pending['group'] else {})))
-            if domain:
-                return
+        if tools.spectral_preview_only:
+            return
     current = cache.latest(tools, source='image')
     pending = cache.latest(tools, source='image', correction=True)
     if adjacent != 'image':
         prior = {}
-    request.add('recipe.preview', '影像试算单独用 preprocess.preview，不读写草稿工具。问算子用 preprocess.operators，显式 adapter=preprocess.image_run。'
-        '影像与训练意图不明用 mode=clarify,question=target。只看用户指定的一张，清单不明问 image。'
-        'compare 从校正输入 input、已有草稿 draft、明确名称 saved 或已选配方 selected 开始。要求和完整原链比时首项 changes=[]。标注默认 labeled，明确无标签才 unlabeled。'
-        '按原文顺序给 plans，例如二阶多项式 SG 9、11 为 [{"changes":[{"op":"sg_smooth","window":9,"polyorder":2}]},{"changes":[{"op":"sg_smooth","window":11,"polyorder":2}]}]。'
-        '每项继承完整链，仅传用户明确的值，缺失值省略，禁止补猜或代改。polyorder 多项式阶，order 求导阶，step 从1起。'
-        '改第二个窗口只传 {"mode":"revise","plan":"B","changes":[{"op":"sg_smooth","window":13}]}。'
-        '上轮错误用 correct，只传 issue_field 所指方案、步骤和用户补充项。若有 ambiguous_op 则只提交 op 与 step。PCA、MNF、ICA 仅查算子。'
-        '回看、偏好只 inspect，选定采用用 prepare。show 默认 summary，曲线 curves，明细 details，参数 parameters，改动小 closest。局部 nm=[700,850]。'
-        '跨领域或不确定字母用 clarify，禁止推断精度、最优或真实信号损失。')
+    request.add('recipe.preview',
+        '影像省略 source，单图沿用原链，默认 labeled。SG 用 sg_smooth 或 sg_derivative，order 求导阶。'
+        '多图须指定清单编号，算子用 preprocess.image_run。')
     request.fact('recipe.preview.facts', dict(image_trial=dict(
         current_image=bool((tools.annotation_workspace or {}).get('cube_id')),
         lists=tools.sam_lists['counts'], training=tools.preview_training, image_draft=bool(tools.preview_draft),
-        adjacent=bool(prior), plans=projected(current), issue_field=prior.get('issue_field'),
+        adjacent=bool(prior), **({} if 'image' in offered else dict(plans=projected(current))), issue_field=prior.get('issue_field'),
         issue_code=prior.get('issue_code'), last_curves=bool(prior.get('show_curves')),
         correction=projected(pending) if pending and prior.get('preprocess_group')==pending['group'] else {},
         ambiguous_op=prior.get('ambiguous_op'),
@@ -176,14 +174,10 @@ CHOICE_WORDS = {
 }
 
 
-def validate(text, arguments, tools):
+def validate(arguments, tools):
     """Keep real session-scope checks; leave parameter bounds to Pydantic and backend evaluators."""
     mode = arguments['mode']
     if mode == 'clarify':
-        return
-    if mode == 'prepare':
-        from .preprocess_adoption import validate_selection
-        validate_selection(tools, text, arguments)
         return
     source = arguments.get('source', 'image')
     if source != 'image' and (tools.work or not getattr(tools, 'preview_sources', None)):
@@ -202,6 +196,9 @@ def block_rejected(tools,calls):
             continue
         if not isinstance(raw,dict) or raw.get('mode') not in ('compare','revise','correct'):
             continue
+        # A malformed read with no proposal cannot supersede a displayed group.
+        if raw.get('mode') == 'compare' and raw.keys() <= {'source', 'mode', 'show', 'plan', 'nm', 'view_step'}:
+            continue
         source = raw.get('source') or getattr(tools,'preview_domain',None) or 'image'
         if source in ('training','table','image'):
             if entry := tools.service.preprocess_trials.latest(tools,source=source):
@@ -211,17 +208,49 @@ def block_rejected(tools,calls):
 def narrow(offered, tools):
     """Project one adapter's public request model. The registry still validates the full contract."""
     source = getattr(tools, 'preview_domain', None)
-    if not source:
-        return
     from copy import deepcopy
     from spectrumagent.preprocess.spectral_preview import TRAIN
     from spectrumagent.csv_preprocessing.models import MODELS
     for i, item in enumerate(offered):
+        if item['function']['name'] == 'preprocess.adoption':
+            groups = tools.adoption_groups
+            if groups:
+                offered[i] = deepcopy(item)
+                props = offered[i]['function']['parameters']['properties']
+                props['group']['enum'] = list(groups.values())
+                props['source']['enum'] = list(groups)
+                props['plan']['enum'] = tools.adoption_plans
+                if 'table' not in groups:
+                    props.pop('output_name', None)
+            continue
         if item['function']['name'] != TOOL:
             continue
         offered[i] = deepcopy(item)
         fn = offered[i]['function']
         image, spectral = fn['parameters']['anyOf']
+        # Revision and inspection require a real prior candidate. Avoid
+        # repeating the entire operation schema on a fresh comparison.
+        for branch, domains in ((image, ('image',)), (spectral, ('training', 'table', 'native'))):
+            if not any(tools.preview_focus.get(key) or
+                       tools.service.preprocess_trials.latest(tools, source=key, correction=True)
+                       for key in domains):
+                props = branch['properties']
+                props['mode']['enum'] = ['compare', 'clarify']
+                for key in ('changes', 'plan', 'output_name'):
+                    props.pop(key, None)
+        if getattr(tools, 'spectral_preview_only', False):
+            fn['parameters'] = spectral
+            continue
+        if not source:
+            # Make the common discriminator visible even to providers that
+            # cannot infer the top-level properties of a union.
+            fn['parameters'].update(type='object', properties={
+                'mode': spectral['properties']['mode'],
+                'source': dict(type='string', enum=['training','table','native'], description='影像省略'),
+                'plan': dict(type='string', enum=['A','B','C']),
+            }, required=['mode'])
+            fn['description'] += ' 回看已有候选只传 mode=inspect、plan 和原 source，不传 plans 或 group。'
+            continue
         if source == 'image':
             fn['parameters'] = image
             continue
@@ -238,7 +267,7 @@ def narrow(offered, tools):
         valid = {'step','append','op'} | {k for model in available.values() for k in model.model_fields}
         if source == 'table':
             valid.add('grid_nm')
-        for changes in (props['changes'], props['plans']['items']['properties']['changes']):
+        for changes in filter(None, (props.get('changes'), props['plans']['items']['properties']['changes'])):
             fields = changes['items']['properties']
             fields['op']['enum'] = sorted(available)
             for key in set(fields) - valid:

@@ -16,6 +16,7 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
   session: AssistantSession; screen: Screen; inputRef: RefObject<HTMLTextAreaElement | null>; onExpand(): void;
 }) {
   const { enabled, state, content, selected, workspace } = session;
+  const attached=!!session.pendingAttachments?.length;
   const context = selected ? displayName(selected) : workspace.cube_id?.slice(0, 8) ?? '未选择';
   const latest=state.entries.at(-1);
   const tail=latest?.requestId ? state.entries.filter(e=>e.requestId===latest.requestId) :
@@ -86,12 +87,12 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
       <span className="agent-composer-icon" aria-hidden="true">◈</span>
       <span className="composer-context" title={`画布：${context} · 视图「${SCREEN_TITLE[screen]}」`}><SessionScope session={session} compact /> · 画布：{context} · 视图「{SCREEN_TITLE[screen]}」</span>
       <label htmlFor="composer-message">对话</label>
-      <MessageInput inputRef={inputRef} id="composer-message" session={session}/>
+      <MessageInput attached={attached} inputRef={inputRef} id="composer-message" session={session}/>
       <div className="assistant-compose-actions">
       <span className="agent-composer-kb">Shift+Enter 换行</span>
-      <button type="button" onClick={onExpand}>展开助手页</button>
+      <button type="button" onClick={onExpand}>{attached?'查看附件（'+session.pendingAttachments.length+'）':'展开助手页'}</button>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>
-        :<button type="submit" disabled={!session.canSend || !content.trim()}>发送</button>}
+        :<button type="submit" disabled={!session.canSend || (!content.trim()&&!attached)}>发送</button>}
       </div>
     </form>
   </footer>;

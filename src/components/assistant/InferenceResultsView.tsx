@@ -21,14 +21,25 @@ function majority(row:Row, ids:string[]) {
     const value = row.counts[id]??0;
     if(value>count){ best=id; count=value; }
   }
+  if(best!==null&&ids.some(id=>id!==best&&row.counts[id]===count))return 'tie';
   return best;
 }
 
 export function InferenceSummary({result}:{result:InferenceResult}) {
-  if(result.task_type==='regression'&&result.distribution){
+  const counts=result.files?.map(row=>row.row_counts?.matched_truth_rows)??[];
+  const noTruth=counts.length>0&&counts.every(value=>value===0);
+  const score=noTruth?undefined:result.metrics;
+  const origin=<p>模型 {result.model_id?.slice(0,8)??'未记录'} · 预测任务 {result.run_id?.slice(0,8)??'未记录'}
+    {result.kind==='csv'&&' · 独立实物数量未知'}<br/>{result.note}</p>;
+  if(result.task_type==='regression'){
     const d=result.distribution;
-    return <section><h4>连续预测分布</h4><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
-      <p>最小 / P5 / 中位数 / P95 / 最大 · {[d.min,d.p5,d.median,d.p95,d.max].map(v=>v.toFixed(4)).join(' / ')}</p></section>;
+    return <section><h4>{result.target_name||'连续值'}{result.target_unit&&'（'+result.target_unit+'）'} · 连续预测分布</h4>
+      {origin}
+      {score?.rmse!=null&&<p>新数据真值对照 · {score.n} 条
+        {score.r2!=null&&' · R² '+score.r2.toFixed(4)} · RMSE {score.rmse.toFixed(4)}
+        {score.mae!=null&&' · MAE '+score.mae.toFixed(4)} · 残差为预测减实测</p>}
+      {d&&<><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
+      <p>最小 / P5 / 中位数 / P95 / 最大 · {[d.min,d.p5,d.median,d.p95,d.max].map(v=>v.toFixed(4)).join(' / ')}</p></>}</section>;
   }
   const ids = labels(result);
   const count:Record<string,number> = {}, votes:Record<string,number> = {}, excludedByReason:Record<string,number> = {};
@@ -45,9 +56,17 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
     }
   }
   const unit = result.kind==='envi'?'像元':'条光谱';
-  const noVote = result.kind==='envi'?'无已分类像元':none;
+  const images=result.kind==='envi';
   return <section aria-label="推理批次汇总">
-    <p><strong>{num(result.files.length)} 个文件</strong> · 已分类 {num(classified)} · 未分类 {num(excluded)}{unit}</p>
+    {origin}
+    {score?.accuracy!=null&&<><p>新数据真值对照 · {score.n} 条 · 准确率 {percent(score.correct,score.n)}
+      {score.macro_f1!=null&&' · 宏平均 F1 '+score.macro_f1.toFixed(4)}</p>
+      {score.confusion&&<div className="experiment-table"><table><caption>混淆矩阵（计数）</caption>
+        <thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
+        <tbody>{score.confusion.map((row,i)=><tr key={i}><th>{result.classes[score.confusion_labels[i]]}</th>
+          {row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody>
+      </table></div>}</>}
+    <p><strong>{num(result.files.length)} 个{result.kind==='csv'?'输入表':'文件'}</strong> · 已分类 {num(classified)} {unit} · 未分类 {num(excluded)} {unit}</p>
     {result.kind==='envi' && <p>已分类覆盖率 <strong>{percent(classified,classified+excluded)}</strong> · 按全部输入像元计算。多数票仅汇总已分类像元，不能用作准确率。</p>}
     {result.training_unit_note&&<p>{result.training_unit_note}</p>}
     {Object.keys(excludedByReason).length>0&&<p>未分类原因 · {Object.entries(excludedByReason)
@@ -56,26 +75,36 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
       <thead><tr><th>类别</th><th>已分类数量</th><th>占已分类比例</th><th>多数票文件数</th></tr></thead>
       <tbody>{ids.map(id=><tr key={id}><th>{result.classes[id]}</th><td>{num(count[id]??0)}</td>
         <td>{classified?((count[id]??0)/classified*100).toFixed(2)+'%':'—'}</td><td>{num(votes[id]??0)}</td></tr>)}
-        {unvoted>0&&<tr><th>{noVote}</th><td>—</td><td>—</td><td>{num(unvoted)}</td></tr>}</tbody>
+        {votes.tie>0&&<tr><th>最高票并列</th><td>—</td><td>—</td><td>{num(votes.tie)}</td></tr>}
+        {unvoted>0&&<tr><th>{images?'无已分类像元':none}</th><td>—</td><td>—</td><td>{num(unvoted)}</td></tr>}</tbody>
     </table></div>
   </section>;
+}
+
+function rowUnits({row_counts:counts}:Row) {
+  if(!counts)return null;
+  return <small> · {counts.spectrum_rows} 行光谱{counts.distinct_sample_ids!=null&&` · ${counts.distinct_sample_ids} 个不同样品编号`}
+    {counts.source_count!=null&&` · ${counts.source_count} 个来源编号`}
+    {counts.batch_count!=null&&` · ${counts.batch_count} 个批次`}
+    {counts.region_count!=null&&` · ${counts.region_count} 个区域`}{counts.matched_truth_rows!=null
+      ?' · '+counts.matched_truth_rows+' 行匹配真值':' · 真值匹配数未知'}</small>;
 }
 
 export function InferenceFileTable({result,rows,onSelect,selected}:{result:InferenceResult;rows:Row[];
   onSelect?:(row:Row)=>void;selected?:number}) {
   if(result.task_type==='regression')return <ul>{rows.map(row=><li key={row.file_index}>
-    {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.total} 条预测</li>)}</ul>;
+    {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.classified} 条预测{rowUnits(row)}</li>)}</ul>;
   const ids = labels(result);
-  return <div className="experiment-table"><table><caption>按文件统计的分类数量</caption>
-    <thead><tr><th>文件</th><th>多数票</th>
+  return <div className="experiment-table prediction-files"><table><caption>按文件统计的分类数量</caption>
+    <thead><tr><th>{result.kind==='csv'?'输入表':'文件'}</th><th>多数票</th>
       {result.kind==='envi'&&<><th title="最高票类别占该图已分类像元的比例">最高票占比</th><th title="已分类像元占该图总像元的比例">覆盖率</th></>}
       <th>总数</th><th>已分类</th><th>未分类</th>{ids.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
     <tbody>{rows.map(row=>{
       const winner = majority(row,ids);
       return <tr key={row.file_index}><th>{onSelect
         ?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>
-        :path(row)}</th><td> {winner===null?(result.kind==='envi'?'无已分类像元':none):result.classes[winner]}</td>
-        {result.kind==='envi'&&<><td>{winner===null?'—':percent(row.counts[winner],row.classified)}</td><td>{percent(row.classified,row.total)}</td></>}
+        :path(row)}{rowUnits(row)}</th><td>{winner===null?(result.kind==='envi'?'无已分类像元':none):winner==='tie'?'最高票并列':result.classes[winner]}</td>
+        {result.kind==='envi'&&<><td>{winner===null?'—':percent(winner==='tie'?Math.max(...Object.values(row.counts)):row.counts[winner],row.classified)}</td><td>{percent(row.classified,row.total)}</td></>}
         <td>{num(row.total)}</td>
         <td>{num(row.classified)}</td><td>{num(row.excluded)}</td>{ids.map(id=><td key={id}>{num(row.counts[id]??0)}</td>)}</tr>;
     })}</tbody>
@@ -112,7 +141,9 @@ function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:In
     <div className="inference-image-pair">{hasInput?image('input','输入伪彩'):<p>此归档没有输入伪彩。</p>}
       {image('prediction','逐像元分类')}</div>
     {row.preview_wavelengths_nm&&<p>伪彩通道 {row.preview_wavelengths_nm.map(value=>value.toFixed(2)).join('／')} nm</p>}
-    {row.region&&<p>推理子区域：行 {row.region.row_start}–{row.region.row_end}，列 {row.region.col_start}–{row.region.col_end}（输出 {row.region.shape.join(' × ')} ／ 原图 {row.region.full_shape.join(' × ')}）{row.region.training_overlap_pixels===0?' · 与模型训练标注区无重叠':row.region.training_overlap_pixels!=null?` · 注意：与模型训练标注区重叠 ${row.region.training_overlap_pixels} 像元`:''}</p>}
+    {row.region&&<p>推理子区域：行 {row.region.row_start}–{row.region.row_end}，列 {row.region.col_start}–{row.region.col_end}（输出 {row.region.shape.join(' × ')} ／ 原图 {row.region.full_shape.join(' × ')}）
+      {row.region.training_overlap_pixels===0?' · 与模型训练标注区无重叠':row.region.training_overlap_pixels!=null
+        ?` · 注意：与模型训练标注区重叠 ${row.region.training_overlap_pixels} 像元`:' · 与训练标注区的重叠情况未核验'}</p>}
     {row.edges&&<p>尺寸 {row.shape?.join(' × ')} · 左／右屏蔽 {row.edges.left}／{row.edges.right} 列</p>}
     {row.exclusion_counts&&<div className="experiment-table"><table><caption>未分类像元原因</caption><tbody>
       {Object.entries(row.exclusion_counts).map(([key,value])=><tr key={key}><th>{reasons[key]??key}</th><td>{num(value)}</td></tr>)}
@@ -138,6 +169,7 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
         onChange={event=>{setSearch(event.target.value);setPage(0);setSelected(undefined);}}/>
       {result.task_type!=='regression'&&<select aria-label="筛选多数票类别" value={vote} onChange={event=>{setVote(event.target.value);setPage(0);setSelected(undefined);}}>
         <option value="">全部多数票</option>{ids.map(id=><option key={id} value={id}>{result.classes[id]}</option>)}
+        <option value="tie">最高票并列</option>
         <option value="none">{result.kind==='envi'?'无已分类像元':none}</option>
       </select>}
     </div>
@@ -155,7 +187,8 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
 
 const predictionColumns:Record<string,string>={
   row_id:'行标识',sample_id:'样品编号',source_id:'来源编号',index:'原行号（从 0 开始）',
-  class_id:'类别编号',class_name:'预测类别',prediction:'预测值',
+  class_id:'类别编号',class_name:'预测类别',true_class:'真实类别',prediction:'预测值',
+  measured:'实测值',residual:'残差（预测减实测）',target_name:'回归目标',target_unit:'目标单位',
 };
 
 export function PredictionRows({data}:{data:PredictionView}){
@@ -166,7 +199,7 @@ export function PredictionRows({data}:{data:PredictionView}){
     <tbody>{data.rows.map(row=><tr key={row.index}>{data.columns.map(key=>{
       const value=row[key];
       return <td key={key} title={value==null?undefined:String(value)}>
-        {typeof value==='number'&&(key==='prediction'||key.startsWith('response_'))
+        {typeof value==='number'&&(['prediction','measured','residual'].includes(key)||key.startsWith('response_'))
           ?Number(value.toPrecision(7)):value??'—'}
       </td>;
     })}</tr>)}</tbody>

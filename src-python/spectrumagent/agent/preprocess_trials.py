@@ -419,10 +419,7 @@ def execute(tools, args):
                 from .preprocess_adoption import prepare
                 if args.mode == 'prepare':
                     return prepare(tools, args)
-                result = compute(tools,args,checker(tools))
-                if args.mode == 'inspect' and getattr(tools, 'adoption_focus', None):
-                    return prepare(tools, args, inspection=result)
-                return result
+                return compute(tools,args,checker(tools))
         finally:
             cache.compute.release()
     except FAILURES as exc:

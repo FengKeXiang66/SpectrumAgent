@@ -34,6 +34,21 @@ def train(app, path):
     return sid, done['experiment_id']
 
 
+def test_activity_identifies_a_single_task_beyond_page_and_lists_each_live_status():
+    from spectrumagent.project_results import ProjectResults
+    from types import SimpleNamespace
+    rows = [dict(kind='experiment', category='training', status='succeeded', id=str(i)) for i in range(50)]
+    rows.append(dict(kind='experiment_task', category='training', status='registered', id='later'))
+    service = SimpleNamespace(items=lambda _: rows)
+    page = ProjectResults.listing(service, 'p', limit=50)
+    assert page['single_active'] == dict(kind='experiment_task', id='later')
+    assert page['model_count'] == 50 and len(page['items']) == 50
+    rows.extend(dict(rows[-1], status=s, id=s) for s in ('queued','running'))
+    page = ProjectResults.listing(service, 'p', status='registered')
+    assert page['single_active'] is None and page['active_statuses'] == dict(queued=1, registered=1, running=1)
+    assert [item['id'] for item in page['items']] == ['later']
+
+
 def test_empty_project_listing_never_creates_a_chat_or_executes(application, monkeypatch):
     app=application; project=current(app)
     def forbidden(*_args,**_kwargs):raise AssertionError('Result browsing attempted execution')
@@ -169,7 +184,20 @@ def test_study_and_saved_model_inference_are_project_results(application,tmp_pat
     inference=base.inference.service
     config=InferenceConfig.model_validate(dict(model_id=model,input=dict(kind='npz',paths=[str(source)],spectra_key='X',
         wavelengths_key='wavelengths_nm',input_stage='spectra',neighborhood=1,evaluation_unit='spectrum')))
-    run=inference.submit(other,config,inference.inspect(config))['inference_run_id']
+    from spectrumagent.data import DataError
+    with pytest.raises(DataError) as denied:
+        inference.submit(other,config,inference.inspect(config))
+    assert denied.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    from test_model_planning import stream, ScriptedModel
+    model_stub = ScriptedModel()
+    events = list(stream(app, other, {'ui_action':dict(kind='inference_from_files',model_id=model,paths=[str(source)])},
+                         model_stub, str(uuid4())))
+    assert not model_stub.requests
+    card = next(json.loads(data['result_summary']['inference_card_json']) for kind,data in events
+                if kind=='step' and data['tool']=='experiments.inference_presentation')
+    assert card['ready'] and not base.inference.read(other)['run_id']
+    assert base.inference.config(other) == config and str(source) not in json.dumps(events)
+    run=base.inference.confirm_action(other,str(uuid4()),revision=card['revision'],review_token=card['review_token'])['inference_run_id']
     assert wait_inference(inference,model,run)['status']=='succeeded'
     c=client(app);root=f'/api/v1/agent/projects/{project}/results'
     page=c.get(root);assert page.status_code==200,page.text

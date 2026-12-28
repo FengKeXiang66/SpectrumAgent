@@ -71,7 +71,7 @@ def reject(message):
     raise DataError('OPERATION_NOT_AUTHORIZED', message)
 
 
-def precheck(content, call, tools):
+def precheck(call):
     """Enforce payload size, non-cached search density constraint, and numeric range bounds."""
     if len(call.arguments_json.encode()) > 4096:
         reject('请缩短请求，最多三张图、四个方案。')
@@ -99,8 +99,3 @@ def precheck(content, call, tools):
                 rec = Recommendation((max(low, min(high, value)),), '最近合法值', limitation='未比较效果')
             detail = Issue(key, 'sam_range', spec.label+'须为原图整数像素', rec).details(spec)
             reject(issue_text(detail)+'。请明确指定，未替换参数。')
-
-
-def validate(content, args, tools):
-    """Pydantic schema, precheck bounds, and backend sam_trials handle real validation."""
-    return None

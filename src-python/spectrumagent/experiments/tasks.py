@@ -210,7 +210,8 @@ class ExperimentTasks:
                 if report != json.loads(record['review_sources_json']).get('workspace_review'):
                     raise DataError('EXPERIMENT_INPUT_CHANGED', '审计依据变化，请重新审阅。')
             task_id = str(uuid4())
-            row = dict(task_id=task_id, session_id=owner, revision=record['revision'],
+            task_type = record['document'].get('task_type') or ('classification' if record['document'].get('classes') else None)
+            row = dict(task_id=task_id, session_id=owner, revision=record['revision'], task_type=task_type,
                        status='queued', phase=None, completed_phases=[], started_at=time(), finished_at=None,
                        cancel_requested=False, cancel=Event(), experiment_id=None, error=None, failed_phase=None,
                        train_accuracy=None, test_accuracy=None, subprogress=None,

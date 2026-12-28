@@ -347,6 +347,7 @@ async fn agent_stream(
     state: tauri::State<'_, Desktop>,
     request: serde_json::Value,
     on_event: tauri::ipc::Channel<serde_json::Value>,
+    reply_delta: Option<bool>,
 ) -> Result<serde_json::Value, spectrum_agent::agent::ForwardError> {
     use spectrum_agent::agent::{ForwardError, forward_stream, parse_request, validate_generation};
     let supervisor = state.supervisor.clone();
@@ -359,7 +360,7 @@ async fn agent_stream(
             err.context = serde_json::json!({"pre_execution": true});
             err
         })?;
-        forward_stream(&identity, &request, |event| {
+        forward_stream(&identity, &request, reply_delta.unwrap_or(false), |event| {
             let current = supervisor.snapshot()
                 .map_err(|_| ForwardError::new("ENGINE_NOT_READY", "无法核验当前引擎代次"))?;
             validate_generation(generation, &current)?;

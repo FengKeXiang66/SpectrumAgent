@@ -35,7 +35,7 @@ TOOLS = {
     'automatic.plan': (automatic.PlanIntent, '批量自动标注方案。只预览或调整，不启动。sam_trial_letter 仅指定最新 SAM 试算方案。'),
     'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
     'mapping.plan': (dialogue.MappingIntent, '查看或增量预览整个导入批次的预期类别映射。'),
-    'labels.plan': (dialogue.LabelIntent, '无 names 查看项目标签，有 names 仅预览明确指定的新增或复用。'),
+    'labels.plan': (dialogue.LabelIntent, '查看项目标签，names 预览新增或复用，改名另传 rename_from。'),
     'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览参考登记。不能划分训练图片。'),
     'references.round': (dialogue.RoundIntent, '为已选目标预览冻结或复用参考轮次。引用由服务端核验。'),
 }
@@ -134,16 +134,13 @@ def hints(turn, *, session=None, memory=None):
     return facts
 
 
-CLAIM = re.compile(r'已(?:经|为你|成功|经为你)?(?:完成|提交|保存|启动|创建|开始|确认|应用|生成|处理|调整|更新|修改|登记|冻结|预览)|正在(?:运行|标注|执行)')
-
-
 def guide(turn,args):
     facts = turn.facts
     question = args.question.strip()
     # Model prose is display-only. Keep counts, execution state and all control
     # instructions in locally generated receipts.
     prose = question
-    allowed = bool(prose and not CLAIM.search(prose) and not re.search(
+    allowed = bool(prose and not re.search(
         r'[\r\n#<>\[\]]|://|\b[0-9a-f]{16,}\b|\d+\s*(?:张|个|%|％)|'
         r'确认(?:开始|创建|映射|保存|重试)',prose,re.I))
     if args.mode=='clarify':
@@ -213,7 +210,7 @@ class PreviewContext:
     """Read the existing dialogue without creating, expiring or resetting it."""
     def __init__(self, machine, text):
         self.machine, self.text = machine, text
-        self.sam_transfer = automatic.sam_transfer.requested(text,machine.tools)
+        self.sam_transfer = not machine.tools.online and automatic.sam_transfer.requested(text,machine.tools)
         self.service, self.sid = machine.tools.service, machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.memory = machine.store.context(self.sid)
@@ -292,16 +289,15 @@ class PreviewContext:
             rounds = reference_dialogue.round_codes(text)
             valid = bool(codes and len(set(codes)) == len(codes) and all(
                 code in state.samples and state.samples[code][2] > monotonic() for code in codes))
-            if valid and not rounds and reference_dialogue.registration_requested(text):
+            if valid and not rounds:
                 eligible.add('references.plan')
                 preferred.add('references.plan')
             round_ready = (len(rounds) == 1 and reference_dialogue.round_available(
                 self.service, self.sid, rounds[0]))
             if ((self.memory.get('annotation_chosen') or (self.memory.get('annotation_selection') or {}).get('choice'))
                     and not self.memory.get('annotation_scope_expired') and (
-                        valid and not rounds and not reference_dialogue.registration_requested(text)
-                        or not codes and (round_ready or not rounds and (
-                            state.chosen_round or reference_dialogue.use_all(text))))):
+                        valid and not rounds
+                        or not codes and (round_ready or not rounds))):
                 eligible.add('references.round')
                 if codes or rounds:
                     preferred.add('references.round')
@@ -359,6 +355,23 @@ def route_request(machine,content,delegate):
     from .authorization import annotation_mode, annotation_text, operations, canvas_requested as direct_canvas
     from .data_intake import IMPORT_REQUEST, PATHS
     text = content.strip()
+    if machine.tools.online:
+        if not text or PATHS.search(text) or machine.tools.service.active_session != machine.session_id:
+            yield from delegate()
+            return
+        with dialogue.LOCK:
+            turn = PreviewContext(machine, text)
+        # An existing conversation card is context, not a command. Only expose
+        # legacy canvas mutations with an actual workspace or a scoped target.
+        workspace = machine.tools.annotation_workspace or {}
+        if turn.relevant or turn.intake.get('stage') == 'imported':
+            machine.tools.annotation_delegate = ('canvas' if workspace.get('cube_id')
+                or turn.memory.get('annotation_pending_target') else 'other')
+        try:
+            yield from delegate(planning=turn)
+        finally:
+            machine.tools.annotation_delegate = None
+        return
     direct = annotation_text(text)
     transfer = automatic.sam_transfer.requested(text,machine.tools)
     batch = transfer or bool(re.search(r'自动标注|自动分割|批量|提纯|映射|参考轮次|整批|剩余图片|重新分割',direct))
@@ -377,14 +390,6 @@ def route_request(machine,content,delegate):
     with dialogue.LOCK:
         turn = PreviewContext(machine, text)
         before = turn.before
-    if enabled(machine.llm):
-        if batch or turn.relevant or turn.intake.get('stage') == 'imported':
-            machine.tools.annotation_delegate = 'canvas' if canvas_requested(text) and not batch else 'other'
-        try:
-            yield from delegate(planning=turn)
-        finally:
-            machine.tools.annotation_delegate = None
-        return
     # The local fallback has no model to choose a tool.
     if (not batch and not turn.relevant and turn.intake.get('stage') != 'imported'
             and not re.search('标注|标签|映射|参考|轮廓|材质|核验|分割|最小面积|重试|未尝试|未检出', text)):
@@ -438,7 +443,7 @@ def instructions(request, turn, state, session):
     if 'mapping.plan' in names:
         add('mapping', dialogue.MAPPING_PROMPT)
     if 'labels.plan' in names and ('annotation.guide' in names or kind == 'labels' or view == 'labels.plan'):
-        add('labels', 'labels.plan 仅按明确名称预览新增标签或复用同名标签。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
+        add('labels', 'labels.plan 仅按明确名称预览。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
     if 'references.plan' in names:
         add('references.permission', 'references.plan 仅用本条用户提供的 R 区域，仅按明确授权预览用途、实物或批次。test 是参考用途，不能据此划分训练图片。')
     if 'references.round' in names and (view == 'references.catalog' or facts.get('round_selected')
@@ -470,8 +475,6 @@ def dispatch(name, args):
         raise invalid('请在当前对话中重新提出标注规划。')
     turn = request.writable(online=True)
     turn.require_user()
-    if name == 'annotation.guide' and args.mode == 'manual' and not canvas_requested(turn.text):
-        raise invalid('请明确是否要进入工作台手动标注。')
     if name == 'automatic.task' and request.previous_query:
         from .observations import verify
         verify(request.machine, request.previous_query)

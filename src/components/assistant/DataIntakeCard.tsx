@@ -23,7 +23,7 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract,
+export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
   message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
   mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
   children?:React.ReactNode;
@@ -34,6 +34,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   records?: DatasetReference[];
   projectName?: string; projectId?: string;
   onExtract?():void;
+  onSelectTraining?():void;
   send: SendAction; edit(text: string): void;
 }) {
   const [error, setError] = useState('');
@@ -96,7 +97,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   const choose = async (directory: boolean) => {
     setError(''); setPicking(true);
     try {
-      const images = card.stage === 'need_images';
+      const images = card.stage === 'need_images' || card.stage === 'imported';
       const path = await open({ title: images ? '选择原图位置' : '选择标注位置', directory, multiple: !directory,
         ...(!directory ? { filters: [{ name: images ? 'ENVI 原图' : 'ROI 标注', extensions: images ? ['hdr', 'spe', 'img', 'dat', 'raw'] : ['json'] }] } : {}) });
       if (!path || !live.current || !current.current.active || !current.current.enabled) return;
@@ -107,7 +108,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         return;
       }
       const selection = files.map(p=>'"'+p+'"').join(' ');
-      const prompt = (images ? '原图位置为 ' : '标注位置为 ') + selection;
+      const prompt = (card.stage === 'imported' ? '再导入 ' : images ? '原图位置为 ' : '标注位置为 ') + selection;
       if (message && prompt.length <= 3600) message(prompt);
       else edit(prompt);
     } catch { setError('无法打开文件选择器，请输入本地路径。'); }
@@ -147,6 +148,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       {projectName && <span>项目 · {projectName}</span>}
       {card.annotation_names.length > 0 && <span>标注 · {card.annotation_names.length>2 ? card.annotation_names.length+' 个来源' : card.annotation_names.join('、')}</span>}
     </header>}
+    {card.stage === 'cancelled' && card.image_names.length>0 &&
+      <button disabled={!canAct} onClick={()=>act('intake_resume')}>继续上次导入</button>}
     {card.stage === 'labels' && <>
       {!!card.labels?.length && <p role="status">标签已就绪：{card.labels.map(label => label.name).join('、')}</p>}
       {!labelForm && <div className="work-actions">{labelsButton}{cancel}</div>}
@@ -212,6 +215,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined}
           disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
         {trainFirst && train}
+        {remaining>0&&card.ready_count>0&&onSelectTraining&&<button type="button" disabled={!canAct}
+          onClick={onSelectTraining}>从已保存图片中选择训练数据</button>}
         {createFirst && folderLabels}
         {createFirst && labelsButton}
         {annotate && !createFirst && preview}
@@ -225,13 +230,13 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
             {!createFirst && folderLabels}
             {message && <>
               {hasLabels && <button disabled={!canAct || mappingBusy} onClick={()=>message('按标签查看')}>查看分类</button>}
-              <button disabled={!canAct || mappingBusy} onClick={()=>message('再导一批')}>继续导入</button>
-              {!!card.issue_count && <button disabled={!canAct || mappingBusy} onClick={()=>message('只重试失败项')}>重试登记失败项</button>}
+              <button disabled={!canAct || mappingBusy} onClick={()=>void choose(true)}>继续导入</button>
+              {!!card.issue_count && <button disabled={!canAct || mappingBusy} onClick={()=>act('intake_retry_failed')}>重试登记失败项</button>}
             </>}
             {(!annotate || createFirst) && preview}
             {(createFirst && folderLabels || !annotate && !manualFirst) && manual}
             {!trainFirst && train}
-            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
+            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={()=>onExtract()}>打开采样卡</button>}
             {card.ready_count > 0 && <button type="button" disabled={!canAct}
               onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
             {!hideMapping && !card.annotation_retry &&

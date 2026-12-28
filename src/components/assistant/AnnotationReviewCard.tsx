@@ -28,7 +28,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     return ()=>clearTimeout(timer);
   },[card.remaining_ms,card.review_ref]);
   const disabled = !session.canSend || !!session.state.pending;
-  const send = (ui_action:ReviewAction)=>void session.request({ui_action},{preserveComposer:true});
+  const send = (ui_action:ReviewAction)=>void session.request({ui_action});
   const card_ref = card.view_ref ?? card.review_ref;
   const browse = (operation:'catalog'|'rounds')=>send({kind:'annotation_catalog',operation});
   const act = (operation:Exclude<AnnotationOperation,'trim'>,declare=false)=>{
@@ -71,7 +71,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
         <label>向内剪边 <select value={card.trim} onChange={e=>card_ref && send({kind:'annotation_card',operation:'trim',card_ref,radius:Number(e.target.value)})}>
           {Array.from({length:11},(_,n)=><option key={n} value={n}>{n?n+' 像素':'不剪边'}</option>)}
         </select></label>
-        <label>最小区域 <select value={card.minimum} onChange={e=>void session.request({content:'最小区域 '+e.target.value+' 像素'},{preserveComposer:true})}>
+        <label>最小区域 <select value={card.minimum} onChange={e=>void session.request({content:'最小区域 '+e.target.value+' 像素'})}>
           {[...new Set([4,8,16,32,64,128,256,card.minimum??16])].sort((a,b)=>a-b)
             .map(n=><option key={n} value={n}>{n} 像素</option>)}
         </select></label>

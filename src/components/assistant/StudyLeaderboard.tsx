@@ -100,6 +100,7 @@ export function RegressionRanking({result,enabled=false,send,limit,readOnly=fals
   const rows=[...result.candidates].sort((a,b)=>(a.cv_rmse??Infinity)-(b.cv_rmse??Infinity));
   const headers=['编号','预处理','模型','CV RMSE ↓ ± SD','R² ↑','MAE ↓','RPD ↑',...(readOnly?[]:['操作'])];
   return <section><h4>回归寻优 · CV RMSE 升序</h4>
+    <p>{result.goal} · 训练集内 {result.folds} 折交叉验证</p>
     <p>最低误差 #{result.best} · 1-SE 内最简候选 #{result.recommended}（上限 {result.one_se_threshold?.toFixed(4)}）</p>
     <div className="experiment-table"><table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.slice(0,limit).map(r=><tr key={r.id}><th>{r.id}</th><td>{r.name}</td><td>{r.model_label}</td>

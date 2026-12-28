@@ -33,6 +33,13 @@ def regression_metrics(y, prediction):
                 definition='continuous_v1; residual=prediction-truth; std ddof=0')
 
 
+def regression_text(score):
+    names = [('n','观测数'), ('r2','R²'), ('rmse','RMSE'), ('mae','MAE'), ('rpd','RPD'),
+             ('bias','Bias'), ('y_min','实测最小值'), ('y_max','实测最大值'), ('y_std','实测标准差')]
+    return '残差为预测减实测 · ' + ' · '.join(f'{label} {score[key]:.6g}' for key, label in names
+                                         if score.get(key) is not None)
+
+
 def regression_plots(folder,train,test,predictions):
     from matplotlib.figure import Figure
     from spectrumagent.storage import guard as storage
@@ -123,7 +130,7 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
 
     from sklearn.cross_decomposition import PLSRegression
     from sklearn.ensemble import RandomForestClassifier
-    from sklearn.svm import SVC
+    from sklearn.svm import LinearSVC, SVC
 
     from sklearn.ensemble import RandomForestRegressor
     from sklearn.svm import SVR
@@ -149,7 +156,7 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
     elif isinstance(estimator, RandomForestClassifier):
         method, key = "rf_gini_importance", "score"
         values = estimator.feature_importances_
-    elif isinstance(estimator, SVC) and estimator.kernel == "linear":
+    elif isinstance(estimator, LinearSVC) or (isinstance(estimator, SVC) and estimator.kernel == "linear"):
         method, key = "svm_linear_weight", "score"
         values = np.linalg.norm(estimator.coef_, axis=0)
     else:
@@ -271,7 +278,7 @@ def split_warning_banner(test_usage, checks):
 
 
 def configuration_html(config):
-    names = {'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
+    names = {'lda':'收缩 LDA', 'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
              'savgol':'SG 平滑与导数', 'standard_scale':'训练集标准化', 'center':'训练集中心化',
              'snv':'SNV 标准正态变量变换', 'l2':'L2 归一化', 'msc':'多元散射校正',
              'continuum':'连续统去除', 'absorbance':'吸光度变换', 'pca':'PCA 降维',
@@ -321,7 +328,7 @@ def confusion_table(score, classes, role):
     order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
     matrix = score['confusion']
     peak = max(1, max((value for row in matrix for value in row), default=1))
-    title = '训练集拟合' if role == 'train' else '测试集'
+    title = {'train':'训练集拟合', 'prediction':'新数据预测'}.get(role, '测试集')
     body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
             f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
             *(f'<th scope="col">{escape(names[i])}</th>' for i in order)]
@@ -367,7 +374,15 @@ def spatial_html(figures):
     return ''.join(body) + '</div></section>'
 
 
+def partition_html(record):
+    if partition := record.get('csv_partition'):
+        return ('<p data-csv-partition="1">归档数据范围 · ' + escape(partition['evaluation_scope'])
+                + '。光谱行和分组均不等于独立实物。</p>')
+    return ''
+
+
 def html_report(result, figures=()):
+    from .archive import evaluation_label
     from .inputs import split_check_text
     config = result["config"]
     has_test = config.get("test") is not None
@@ -376,7 +391,7 @@ def html_report(result, figures=()):
                      if not has_test else
                      '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>')
     body = [f'<h1>{escape(config["name"])}</h1>',
-            protocol_line,
+            protocol_line, partition_html(result),
             '<p>评价单位：' + escape('标注区域' if unit_value=='region' else unit_value) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
@@ -387,6 +402,8 @@ def html_report(result, figures=()):
         if config['model']['kind']=='svr' and config['model']['kernel']=='rbf':
             body.append('<p>RBF SVR 无直接线性波段权重。</p>')
     body.append('<p style="white-space:pre-line">' + escape(split_check_text(result.get('split_checks'))) + '</p>')
+    from .csv_training import training_spectra
+    body.extend('<p>'+escape(line)+'</p>' for line in training_spectra(config))
     if saved := config.get('workspace_evidence'):
         audit = saved['audit']
         body.append(f"<p>工作台审计 · 映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组<br>"
@@ -422,11 +439,11 @@ def html_report(result, figures=()):
                              for label, item in ordered)
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
+        title = '训练集拟合' if role == 'train' else evaluation_label(result)
         if 'rmse' in score:
-            body.append(f'<h2>{role}</h2><p>'+ ' · '.join(f'{k.upper()} {score[k]}' for k in ('n','r2','rmse','mae','rpd','bias','y_min','y_max','y_std'))+'</p>')
+            body.append(f'<h2>{title}</h2><p>{regression_text(score)}</p>')
             body.append(f'<img src="{role}_input.png"><img src="{role}_processed.png">')
             continue
-        title = '训练集拟合' if role == 'train' else '测试集评价'
         body.append(f'<h2>{title}</h2><p>{score["correct"]}/{score["n"]}，准确率 {score["accuracy"]:.4%}</p>')
         body.append(class_metrics_table(score))
         body.append(confusion_table(score, config['classes'], role))
@@ -450,7 +467,7 @@ def html_report(result, figures=()):
         elif method == "rf_gini_importance":
             body.append('<p>分数为各波段在训练森林中贡献的归一化基尼不纯度下降。</p>')
         else:
-            body.append('<p>分数为线性 SVM 各类别对判别系数在每个波段的 L2 范数。</p>')
+            body.append('<p>分数为线性 SVM 判别系数在每个波段的 L2 范数。</p>')
         body.extend([f'<img src="wavelength_importance.png" alt="{title}">',
                      f'<table><caption>{metric} 排名前 {len(importance["top_wavelengths"])} 的波段</caption><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr>'])
         for row in importance["top_wavelengths"]:

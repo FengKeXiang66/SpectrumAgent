@@ -171,12 +171,18 @@ def test_snapshot_uses_only_sqlite_and_tracks_live_tasks(application, tmp_path, 
         record_task(db, dict(study_id=study,session_id=sid,status='running',started_at=1,revision=1,candidate_count=42))
     assert read()['stage'] == 'study_running' and read()['study']['candidate_count'] == 42
     with connect_database(db_path) as db:
-        record_task(db, dict(study_id=study,session_id=sid,status='cancelled',started_at=1))
+        record_task(db, dict(study_id=study,session_id=sid,status='cancelled',started_at=1,revision=1))
         base.set_focus(db, sid, 'inference', experiment, run)
-        record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run, status='running'))
+        # Simulate the worker's claimed row. Recovery must not create a live task.
+        db.execute("""INSERT INTO experiment_inference_task
+            (run_id,session_id,model_id,status,project_id,revision,started_at,state_json)
+            VALUES (?,?,?,'running',?,1,2,'{}')""", (run,sid,experiment,project))
     assert read()['stage'] == 'inference_running'
     with connect_database(db_path) as db:
-        record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run, status='succeeded'))
+        assert record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run,
+                                    status='succeeded', started_at=2)) == 0
+        assert db.execute("UPDATE experiment_inference_task SET status='succeeded' WHERE run_id=? AND status='running'",
+                          (run,)).rowcount == 1
     assert read()['stage'] == 'inference_completed'
     retained = read()['training_draft']
     assert retained['active'] and retained['run_status'] == 'idle' and not retained['ready']

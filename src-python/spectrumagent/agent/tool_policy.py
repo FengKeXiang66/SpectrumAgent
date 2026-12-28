@@ -7,7 +7,7 @@ from typing import Iterable, Literal, get_args
 from .local_admin import local_hint
 
 
-Kit = Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
+Kit = Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference", "steps"]
 ExperimentGroup = Literal["inputs", "workspace", "draft", "sampling", "study"]
 EXPERIMENT_GROUPS = get_args(ExperimentGroup)
 Scope = Literal["public", "global", "discovery", "cube", "batch", "nested", "run", "modeling_read", "modeling_write"]
@@ -206,6 +206,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("workspace.save_annotation", "cube", "guide", ("annotation",)),
 
     # preprocess_recipe
+    ToolPolicy("preprocess.adoption", "nested", "write", ("preprocess_recipe",), arguments="patch"),
     ToolPolicy("preprocess.preview", "nested", "read", ("preprocess_recipe",), arguments="patch"),
     ToolPolicy("preprocess.draft_get", "public", "draft", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),
@@ -267,6 +268,10 @@ V2_POLICIES = index_policies((
                groups=("draft",)),
     ToolPolicy("experiments.draft_get", "global", "read", ("experiment",), arguments="experiment",
                groups=("workspace", "draft", "study")),
+    ToolPolicy("experiments.inspect", "global", "read", ("experiment",), arguments="experiment",
+               groups=("draft", "study")),
+    ToolPolicy("experiments.request_run", "global", "read", ("experiment", "inference"), arguments="experiment",
+               groups=("draft",)),
     ToolPolicy("experiments.draft_resume", "global", "write", ("experiment",), arguments="experiment",
                groups=("draft",)),
     ToolPolicy("experiments.draft_update", "global", "write", ("experiment",), arguments="experiment",

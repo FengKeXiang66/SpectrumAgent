@@ -214,6 +214,14 @@ def test_selection_and_partial_batch(auto, tmp_path):
     assert len(files(service)) == 7
     with connect_database(service.paths.database) as db:
         assert confirmed_cube_ids(db) == [cube]
+    published = files(service)
+    assert submit(service, cube, request)['results'][0] == first
+    assert files(service) == published
+    recovery = ticket(service, others[0])
+    assert submit(service, others[0], recovery)['results'][0]['saved']['export']['ok']
+    assert all(files(service)[p] == value for p, value in published.items())
+    with connect_database(service.paths.database) as db:
+        assert set(confirmed_cube_ids(db)) == {cube, others[0]}
 
 
 def test_restart_rolls_back_uncommitted_replacements(auto,workspace):

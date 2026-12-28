@@ -1581,6 +1581,9 @@ mod tests {
             assert_eq!(url.path(),format!("/api/v1/datasets/{ID}/annotations/preparation/{action}"));
             assert_eq!(method,Method::POST); assert_eq!(forwarded,Some(body));
         }
+        let single = json!({"job_ref":"p-0123456789abcdef0123456789abcdef","target_id":ID});
+        let request = parse_request(json!({"op":"preparation_retry","id":ID,"body":single}))?;
+        assert_eq!(request.destination(4321)?.2, Some(single));
         for invalid in [
             json!({"op":"preparation_read","id":"../escape","body":{}}),
             json!({"op":"preparation_start","id":ID,"body":[],"url":"https://example.com"}),

@@ -88,37 +88,15 @@ def scope_query(name, args):
     return name == 'annotations.status_batch' and bool(args.get('scope') or args.get('selection_ref'))
 
 
-def plan_required(group, *, open_access):
-    # A stored preference or a phrase in the conversation cannot approve a group.
-    return not open_access and sum(effect.writes for effect in group.effects) >= 2
-
-
-def request_refusal(state, content, call, *, open_access):
-    """Request constraints are considered only after scoped group preflight."""
-    from .workflow_rules import workspace_stage_block
-
+def request_refusal(state, call):
+    """Only recorded decisions about the actual object survive across turns."""
     name, args = call['name'], call['arguments']
-    stage = workspace_stage_block(state, name)
-    annotation_only = (name in {'workspace.preprocess', 'preprocess.run','preprocess.run_default','preprocess.run_batch'}
-                       and state.get('requested_stages') and 'preprocess' not in state['requested_stages']
-                       and re.search(r'(?:只|仅)(?:做|进行)?标注',content or ''))
     if name == 'annotations.apply_candidate' and state.get('rejected_candidate_ref') == args.get('candidate_ref'):
         return '已遵从你的要求，未接受候选、未保存新版本。'
-    if open_access and not annotation_only:
-        return None
-    if stage == 'manual_required':
-        return '请先人工完成本次要求的标注与保存，再继续预处理和建模。'
-    if stage == 'modeling_not_requested':
-        return '尚未明确授权本次建模，请先确认目标与版本引用。'
-    if stage == 'outside_preprocess':
-        return '你只要求了标注，没有要求预处理。需要我继续预处理吗？'
     if name == 'annotations.apply_candidate':
         candidate = args.get('candidate_ref')
         if state.get('accepted_candidate_ref') != candidate:
-            return '候选预览已生成，尚未写入标注。请查看画布后回复“接受候选”或“不要这个”；已选数据和参数会保留。'
-    if state.get('use_defaults') is False and name in {
-            'annotations.prepare', 'annotations.prepare_batch', 'preprocess.run_default'}:
-        return '已保留当前进度，没有采用默认参数。请指定希望使用的配置。'
+            return '候选尚未接受，请先在画布核对对应的候选。'
     return None
 
 
@@ -244,12 +222,21 @@ class AnnotationAuthorization:
             return target
         return None
 
-    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False, training_active=False):
+    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False, training_active=False, batch=None, canvas_operations=None):
         from backend.database import connect_database
         registry = self.service.registry
         if registry is None:
             return
-        ops, denied = annotation_intent(content)
+        user_digest = sha256(content.encode()).hexdigest()
+        if canvas_operations is not None:
+            # The attachment identifies one real canvas. It does not grant
+            # deletion, overwrite, label assignment or batch authority.
+            if not canvas_operations <= {'open', 'sam', 'prepare', 'reject'}:
+                raise DataError('OPERATION_NOT_AUTHORIZED', '请在画布上核对并操作该候选或区域。')
+            content = ''
+            ops, denied = canvas_operations, set()
+        else:
+            ops, denied = annotation_intent(content)
         if denied:
             if 'prepare' in denied:
                 self.service.annotation_targets.pop(sid, None)
@@ -273,6 +260,11 @@ class AnnotationAuthorization:
         # must not create a canvas target or grant a new operation.
         if denials_only:
             return
+        if batch is not None:
+            # A planning turn can only request permissions for an actual canvas
+            # operation. A tool selection alone never grants an operation.
+            if not any(tool_operation(c['name'], c['arguments']) for c in batch):
+                return
         pending = self.pending_target(sid, state)
         if not ops and not re.search(r'标注|分割|超像素|SAM|画布|选区', clean, re.I) and re.search(
                 r'(?:创建|新建|新增|添加|删除|清除|移除|修改|编辑|更新|合并|查询|查看|列出)[^，,。；;\n]*标签', clean):
@@ -433,7 +425,7 @@ class AnnotationAuthorization:
         record = {
             'authorization_id': str(uuid4()), 'session_id': sid, 'boot_id': self.service.boot_id,
             'source_request_id': request_id, 'source_user_message_id': (request_id + ':input') if request_id else None,
-            'source_digest': sha256(content.encode()).hexdigest(), 'cube_ids': ids,
+            'source_digest': user_digest, 'cube_ids': ids,
             'target_selection_id': selection_id, 'target_source_request_id': selection_request,
             'catalog_snapshot_id': catalog_snapshot_id,
             'selector': 'ui_selection' if selected_cube_ids is not None else 'all' if all_targets else 'explicit_or_resolved_reference',
@@ -441,8 +433,9 @@ class AnnotationAuthorization:
             'expected_content_hashes': expected_hashes,
             'status': 'pending_verification', 'verified_targets': {},
             'project': project, 'selection_ref':selection_ref, 'revisions':revisions,
-            'candidate_ref':state.get('candidate_ref'), 'gesture_ref':state.get('gesture_ref'),
-            'view_ref':state.get('view_ref'), 'labels':labels, 'regions':region_ids,
+            'candidate_ref':(workspace if canvas_operations else state).get('candidate_ref'),
+            'gesture_ref':(workspace if canvas_operations else state).get('gesture_ref'),
+            'view_ref':(workspace if canvas_operations else state).get('view_ref'), 'labels':labels, 'regions':region_ids,
             'erase_ids':re.findall(r'超像素\s*(?:编号|ID|#)?\s*(\d+)',selector_text,re.I),
             'force':bool(re.search(r'强制|重新生成|重新分割|重做',selector_text)),
         }

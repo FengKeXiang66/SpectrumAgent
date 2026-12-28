@@ -3,7 +3,8 @@ import asyncio
 from dataclasses import dataclass
 
 from spectrumagent.data import DataError
-from threading import Event, Lock
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
 
 from .tool_policy import NUMERICAL_RUNS
 
@@ -73,6 +74,8 @@ class RequestControl:
         self.cancelled = Event()
         self.lock = Lock()
         self.phase = 'starting'
+        self.reply_stream = False
+        self.model_seq = 0
 
     def cancel(self):
         with self.lock:
@@ -102,3 +105,58 @@ class RequestControl:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    def stream_model(self, call):
+        """Pump one async HTTP request while the synchronous lease yields frames."""
+        from spectrumagent.projects import worker
+        queue = Queue(maxsize=64)
+        result = failure = None
+
+        def put(item):
+            # A closed consumer will never drain a full queue, even for EOF.
+            while not self.cancelled.is_set():
+                try:
+                    queue.put(item, timeout=.05)
+                    return
+                except Full:
+                    continue
+            if item is not None:
+                raise RequestCancelled()
+
+        def run():
+            nonlocal result, failure
+            try:
+                result = call(put)
+            except BaseException as exc:
+                failure = exc
+            finally:
+                put(None)
+
+        thread = Thread(target=worker(run), name='assistant-model')
+        thread.start()
+        finished = False
+        try:
+            while not finished:
+                self.check()
+                text = ''
+                try:
+                    # Coalesce queued fragments without waiting for another token.
+                    while len(text) < 200:
+                        part = queue.get_nowait() if text else queue.get(timeout=.05)
+                        if part is None:
+                            finished = True
+                            break
+                        text += part
+                except Empty:
+                    pass
+                for start in range(0, len(text), 200):
+                    self.check()
+                    yield 'reply_delta', dict(seq=self.model_seq, text=text[start:start+200])
+            if failure is not None:
+                raise failure
+            self.check()
+            return result
+        finally:
+            if not finished:
+                self.cancel()
+            thread.join(timeout=.12)

@@ -1,4 +1,7 @@
 """Local presentation of inference settings. These fields never drive execution."""
+from .schema import EVALUATION_UNITS
+
+
 def number(value):
     return f'{value:.6g}'
 
@@ -56,12 +59,48 @@ def show_resampling(view, reviewed):
         card['groups'].append({'title':'输入波长对齐','fields':[{'label':'输入重采样','value':value}]})
 
 
+def show_region_review(view, reviewed):
+    images = reviewed.get('images') or {}
+    regions = [images.get(path, {}).get('region') or {} for path in reviewed['files']]
+    if not any(regions):
+        return
+    count = len(regions)
+    overlaps = [r.get('training_overlap_pixels') for r in regions]
+    unknown = overlaps.count(None)
+    total = sum(n for n in overlaps if n is not None)
+    note = f'已核验 {count - unknown}/{count} 幅'
+    if total:
+        note += f'，已核验部分与模型训练标注区存在 {total} 个像元重叠，请确认边界'
+    elif not unknown:
+        note += '，与模型训练标注区无像元重叠'
+    elif unknown < count:
+        note += '，已核验部分重叠 0 像元'
+    if unknown:
+        note += f'，{unknown} 幅未核验，无法确认整批是否与训练区隔离'
+    fields = [{'label': '训练区重叠核验', 'value': note}]
+    windows = [
+        f"行 {r['row_start']}–{r['row_end']}，列 {r['col_start']}–{r['col_end']}"
+        f"（输出 {r['shape'][0]} × {r['shape'][1]} / 原图 {r['full_shape'][0]} × {r['full_shape'][1]}）"
+        if r else '窗口未核验' for r in regions]
+    if len(set(windows)) == 1 and len(set(overlaps)) == 1:
+        fields.append({'label': '实际推理窗口', 'value': windows[0]})
+    else:
+        for i, window in enumerate(windows[:12]):
+            value = '未核验' if overlaps[i] is None else f'重叠 {overlaps[i]} 像元'
+            fields.append({'label': f'第 {i + 1} 幅', 'value': f'{window} · {value}'})
+        if count > 12:
+            fields.append({'label': '窗口明细', 'value': f'仅列前 12 幅，核验统计覆盖全部 {count} 幅。'})
+    view['plan'] += ''.join(f"\n{f['label']}：{f['value']}" for f in fields)
+    if card := view.get('presentation'):
+        card['groups'].append({'title': '子区域核验', 'fields': fields})
+
+
 def format_region(value):
     if not value or value.get('mode') == 'full':
         return '整图'
     mode = value.get('mode')
     if mode == 'model_holdout':
-        return '继承模型空间分界线的留出侧'
+        return '继承模型空间分界线，按留出侧矩形窗口推理，范围可能包含背景及跨线标注'
     if mode == 'split':
         axis = '纵向（按列）' if value.get('axis') == 'vertical' else '横向（按行）'
         side = ('左/上侧' if value.get('side') == 'before' else '右/下侧')
@@ -83,6 +122,8 @@ def display_groups(document, model, waiting=False):
 
     field('模型与输入','归档模型',document,'model_id',
           lambda value:f"{model['name']} · {value[:8]}" if model else value[:8])
+    field('模型与输入','预测目标',model,'goal')
+    field('光谱处理','模型输入光谱',model,'spectrum_label')
     parameters = model.get('parameters') or {}
     if parameters.get('kind') in ('plsr','svr','rfr'):
         field('模型与输入','回归模型',parameters,'kind',str.upper)
@@ -93,13 +134,12 @@ def display_groups(document, model, waiting=False):
         field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))
     else:
         field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
-    unit = {'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
     common = {**model, **spec}
     field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
     field('模型与输入','评价单位',common,'evaluation_unit',
           lambda value: ('标注区域（训练）→ 单像元染色（推理）'
                          if spec.get('kind') == 'envi' and value == 'region' and model.get('input_stage') == 'roi_images'
-                         else unit.get(value, value)))
+                         else EVALUATION_UNITS.get(value, value)))
     field('模型与输入','光谱字段',spec,'spectra_key')
     field('模型与输入','波长字段',spec,'wavelengths_key')
     field('模型与输入','输入阶段',spec,'input_stage',lambda value:{

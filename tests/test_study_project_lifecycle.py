@@ -21,17 +21,21 @@ from backend.identity import EngineIdentity
 def proposal(app, tmp_path):
     database = app.state.experiments.paths.database
     project = projects.Projects(database).create('Study 生命周期')['id']
+    desktop = projects.Projects(database)
+    previous = desktop.list()['current_project_id']
+    desktop.select(project)
     with projects.bind(project):
         dialogue, owner, record = image_draft(app, tmp_path)
         spec = dict(archive_id=record['experiment_id'], folds=3, components_min=1, components_max=2,
                     profiles=['raw'], normalizations=['none'])
         events = chat(app, owner, f'基于此数据寻优 {record["experiment_id"]}，三折，原谱',
-                      enable_kit('experiment'), tool('experiments.study_prepare', spec))
+                      enable_kit('experiment', 'study'), tool('experiments.study_prepare', spec))
         assert events[-1][0] == 'clarify', events
     with connect_database(database) as db:
         row = db.execute('SELECT document FROM study_draft WHERE session_id=?', (owner,)).fetchone()
         assert row is not None, events
         draft = json.loads(row[0])
+    desktop.select(previous)
     return project, owner, dialogue, draft
 
 
@@ -40,7 +44,7 @@ def test_draft_ownership_is_committed_before_confirmation(application, tmp_path)
     database = dialogue.database
     with projects.bind(project), connect_database(database) as db:
         projects.check_document(db, {'study_id': draft['id']})
-        assert '寻优 · 待确认' in json.loads(session_summary(dialogue, owner)['pending_json'])
+        assert f"寻优 · 修订 {dialogue._read(owner)['revision']} · 待确认" in json.loads(session_summary(dialogue, owner)['pending_json'])
         assert db.execute("SELECT project_id FROM project_resource WHERE kind='study' AND resource_id=?",
                           (draft['id'],)).fetchone()[0] == project
     assert dialogue.study.latest(owner) is None  # Review does not run a numerical job.
@@ -79,8 +83,15 @@ def test_adoption_evidence_requires_a_real_candidate_and_distinguishes_later_edi
 
 def test_non_default_project_confirmation_runs_with_desktop_on_default(application, tmp_path, monkeypatch):
     project, owner, dialogue, draft = proposal(application, tmp_path)
-    # chat binds the immutable session project, not the selected desktop project.
+    # Session activation requires the selected project, even for an existing review.
+    with pytest.raises(DataError) as denied:
+        chat(application, owner, '确认探索性寻优')
+    assert denied.value.code == 'SESSION_SCOPE_MISMATCH'
+    desktop = projects.Projects(dialogue.database)
+    default = desktop.list()['current_project_id']
+    desktop.select(project)
     events = chat(application, owner, '确认探索性寻优')
+    desktop.select(default)
     with projects.bind(project):
         state = dialogue.study.latest(owner)
         assert state is not None, events
@@ -89,6 +100,7 @@ def test_non_default_project_confirmation_runs_with_desktop_on_default(applicati
         assert completed['status'] == 'succeeded', completed
         result = dialogue.study.result(owner, draft['id'])
         assert result['folds'] == 3 and len(result['candidates']) == 2
+    desktop.select(project)
     with TestClient(application) as client:
         client.headers['Authorization'] = 'Bearer '+application.state.testing_identity.token
         assert client.get(f'/api/v1/agent/sessions/{owner}/studies/{draft["id"]}/result').status_code == 200
@@ -96,7 +108,8 @@ def test_non_default_project_confirmation_runs_with_desktop_on_default(applicati
     assert again[-1][0] == 'clarify', again
     with projects.bind(project):
         assert dialogue.study.latest(owner)['study_id'] == draft['id']
-    adopted = chat(application, owner, '采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
+    adopted = chat(application, owner, '采用推荐方案新建正式训练', tool('experiments.study_adopt', dict(
+        study_id=draft['id'], candidate_id=result['recommended'])))
     assert adopted[-1][0] == 'clarify', adopted
     submitted = chat(application, owner, '确认执行')
     with projects.bind(project):
@@ -152,6 +165,7 @@ def test_existing_pending_draft_recovers_from_session_on_restart(application, tm
         projects.require(db, 'study', draft['id'])
         assert json.loads(db.execute('SELECT document FROM study_draft WHERE session_id=?', (owner,)).fetchone()[0]) == draft
     assert restored.confirmation(owner) == expected_confirmation
+    projects.Projects(dialogue.database).select(project)
     events = chat(fresh, owner, '确认探索性寻优')
     with projects.bind(project):
         completed = until(restored.study, owner, draft['id'])

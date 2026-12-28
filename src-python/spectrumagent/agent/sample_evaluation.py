@@ -68,9 +68,6 @@ def report_reply(result, *, saved=False):
             f"有效观测阈值 N={result['minimum_valid']}。" + "；".join(counts) + "。")
 
 
-from .experiment_context import recent_form
-
-
 def register(registry, dialogue):
     service = dialogue.service.sample_evaluations
     registry.register('experiments.sample_evaluation_get', Read,

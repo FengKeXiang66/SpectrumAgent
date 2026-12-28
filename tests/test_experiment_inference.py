@@ -133,6 +133,7 @@ def test_archive_without_classifier_discriminator_or_score_definition_loads(appl
     write_json(folder / "result.json", result)
     reloaded = service.archive.load_model(model_id)
     assert not hasattr(reloaded, "score_definition")
+    assert "未记录" in service.archive.model_metadata(model_id)["spectrum_label"]
     assert service.archive.model_metadata(model_id)["score_definition"] == "uncalibrated_pls_response"
     np.testing.assert_array_equal(reloaded.predict(X, waves), prediction)
 
@@ -329,6 +330,11 @@ def test_inference_cancel_ownership_and_duplicate_confirmation(application,tmp_p
         accepted=dialogue.confirm(owner,'确认推理','confirm')
         run=accepted['inference_run_id']
         assert entered.wait(5)
+        running = dialogue.read(owner)
+        with pytest.raises(DataError) as busy:
+            dialogue.prepare_csv(owner, model, model)
+        assert busy.value.code == 'EXPERIMENT_BUSY'
+        assert dialogue.read(owner) == running and running['run_id'] == run
         with pytest.raises(DataError) as caught:
             dialogue.confirm(owner,'确认推理','again')
         assert caught.value.code=='INFERENCE_CONFIRMATION_REQUIRED'

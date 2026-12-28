@@ -117,8 +117,8 @@ export default function ProjectManager({session}: {session: AssistantSession}) {
           return <li key={project.id}>
             <strong>{name}</strong>
             {project.id === session.projectId && <span className="side-current">当前</span>}
-            <button type="button" className="project-danger" aria-label={'删除项目 '+name}
-              disabled={disabled} onClick={() => void review(project.id)}>删除</button>
+            <details><summary>更多</summary><button type="button" className="project-danger" aria-label={'删除项目 '+name}
+              disabled={disabled} onClick={() => void review(project.id)}>删除项目</button></details>
           </li>;
         })}</ul>
         <p>删除前请先停止或取消运行中和排队中的任务。原始数据文件会保留。</p>

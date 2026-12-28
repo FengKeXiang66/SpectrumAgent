@@ -1,24 +1,24 @@
 import {useLayoutEffect,useState,type RefObject} from 'react';
 import type {WorkflowActions, WorkflowState} from './api';
-import {objectFor,showInteraction} from './workflow-actions';
+import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import type {SendAction,UiAction} from './ui-actions';
 import type {InferenceDraft} from './InferenceDraftCard';
 import type {Scalars} from './sse';
 
-type Cards={train?:Scalars;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
+type Cards={train?:Scalars;rolesPending?:boolean;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
 type Dock={title:string;disabled:boolean;buttons:{label:string;action:UiAction}[]};
 
 // The message timeline locates a card. Only a current receipt may authorize it.
 export function draftAccess(s:WorkflowState|undefined, c:Cards, view?:WorkflowActions|null) {
   const review = c.train?.draft_ready === true || c.infer?.ready === true || !!c.study;
-  if (!s || (!view && s.stage === 'empty')) return {current:false, confirm:false};
+  if (!s || (!view && s.stage === 'empty')) return {current:false, visible:false, confirm:false, row:undefined};
   const auth = s.active_confirmation;
   if (c.study) {
     const id = c.study.study_preview_id;
     const row = objectFor(view,'study','draft',s.training_draft?.revision);
     const current = !!s.study?.preview_pending && typeof id === 'string' && s.study.study_id === id
       && (!view || !!row) && (c.study.training_revision === undefined || c.study.training_revision === s.training_draft?.revision);
-    return {current, confirm:current && (!view || showInteraction(row,'confirm')) && auth?.kind === 'study' && auth.review_token === id
+    return {row, current, visible:current, confirm:current && (!view || showInteraction(row,'confirm')) && auth?.kind === 'study' && auth.review_token === id
       && auth.revision === s.training_draft?.revision
       && (c.study.training_revision === undefined || c.study.training_revision === auth.revision)};
   }
@@ -36,7 +36,9 @@ export function draftAccess(s:WorkflowState|undefined, c:Cards, view?:WorkflowAc
   const incomplete = s.stage === (c.infer ? 'inference_draft_incomplete' : 'training_draft_incomplete');
   const confirm = current && review && !c.infer?.probe_id && draft.ready && (view ? showInteraction(row,'confirm') : !incomplete) && !!expected && expected === token
     && (!primary || (primary.revision === revision && primary.review_token === expected));
-  return {current:current && (!review || !!expected && expected===token), confirm};
+  const editable = current && (!review || !!expected && expected===token);
+  const archived = !!c.infer && !c.infer.editable && s.inference?.revision === c.infer.revision;
+  return {row:draft?.revision===revision?row:undefined, current:editable, visible:editable || archived, confirm};
 }
 
 export function samplingDock(status?:string):Dock|null {
@@ -44,37 +46,38 @@ export function samplingDock(status?:string):Dock|null {
     ? {title:status==='running'?'光谱采样 · 执行中':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
 }
 
-export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,view?:WorkflowActions|null):Dock|null {
+export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,view?:WorkflowActions|null,access=draftAccess(s,c,view)):Dock|null {
   if(!s)return null;
   const {stage,training_draft:t,inference:i}=s;
-  const access=draftAccess(s,c,view);
   const buttons:Dock['buttons']=[];
   const dock=(title:string)=>({title,buttons,disabled:busy});
   if(!view&&stage.endsWith('_running'))return null;
   if(!view && c.train && t?.active && t.run_status==='idle' && stage==='training_draft_ready'
      && t.revision===c.train.draft_revision && !access.current)
-    return dock('训练方案 · 修订 '+t.revision+' · 请重新核对');
+    return dock('训练方案 · 请重新核对');
   if(c.train&&t&&access.current){
+    if(c.rolesPending)return dock('训练方案 · 图片用途待应用或重置');
     if(access.confirm){
-      buttons.push({label:'确认训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
+      buttons.push({label:'开始训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});
     }
-    return dock('训练方案 · 修订 '+t.revision+' · '+(objectFor(view,'training','draft',t.revision)?.note??(buttons.length?'待确认':'待核对')));
+    return dock('训练方案 · '+(access.row?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.infer&&i&&access.current){
     if(access.confirm)
       buttons.push({label:'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:c.infer.review_token!}});
-    return dock('推理方案 · 修订 '+i.revision+' · '+(c.infer.probe_id?'待选择前景':objectFor(view,'inference','draft',i.revision)?.note??(buttons.length?'待确认':'待核对')));
+    return dock('推理方案 · 修订 '+i.revision+' · '+(c.infer.probe_id?'待选择前景':access.row?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.study&&s.study&&access.current){
+    if(c.rolesPending)return dock('寻优方案 · 图片用途待应用或重置');
     if(access.confirm)
       buttons.push({label:s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
-    return dock('寻优方案 · '+(objectFor(view,'study','draft',t?.revision)?.note??'待确认'));
+    return dock('寻优方案 · '+(access.row?.note??'待确认'));
   }
   if(s.csv_import&&c.csv?.source_ref===s.csv_import.source_ref){
     const id=s.csv_import.table_id;
     if(stage==='csv_imported'&&!s.csv_import.pending&&id&&id===c.csv.table_id&&c.csv.stage==='imported'){
-      if(c.csv.has_target===true&&(!view||showInteraction(objectFor(view,'training','entry',undefined,'csv'),'prepare')))
+      if(c.csv.has_target===true&&canPrepareCsv(view))
         buttons.push({label:'新建训练方案',action:{kind:'csv_start_training',table_id:id}});
       return dock('CSV 已导入');
     }

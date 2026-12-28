@@ -36,6 +36,11 @@ _CLASSIFIERS_WITH_REGRESSION = frozenset({
     '6fef404bad62f89b2f9814c3c71744e6701386bda7dab12e502d20e16bdda8f6',
     '6e3dc582e179e812dec31f5ccd23de6d5ac5872d3d6e5ed15745f574a15c9073',
 })
+# Linear SVM switched to LinearSVC(dual='auto') and SVC cache_size raised; SVC responses unchanged.
+_CLASSIFIERS_WITH_LINEAR_SVC = frozenset({
+    'cac9a95505a822849b575070083b13cf5e622658fb48c48e4905d1c58fff62c9',
+    '4214b4a6ccec5db6336aadd8f298b12d4bc5b7f26e5dbfa691c87d89228599a2',
+})
 
 # Each pair lists the deployed source and the saved sources it can read.
 # Within one revision only the line endings may differ.
@@ -45,6 +50,8 @@ _CLASSIFIER_READERS = (
     (_CLASSIFIERS_WITH_CNN, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP | _CLASSIFIERS_WITH_CNN),
     (_CLASSIFIERS_WITH_REGRESSION, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP
      | _CLASSIFIERS_WITH_CNN | _CLASSIFIERS_WITH_REGRESSION),
+    (_CLASSIFIERS_WITH_LINEAR_SVC, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP
+     | _CLASSIFIERS_WITH_CNN | _CLASSIFIERS_WITH_REGRESSION | _CLASSIFIERS_WITH_LINEAR_SVC),
 )
 
 _FITTED_SOURCES = frozenset({'engine_v2.py', 'split.py', 'training_split.py', 'training_models.py',

@@ -367,6 +367,8 @@ class WorkflowFacts:
     training_sources: dict | None = None
     pairing_pending: bool = False
     pairing_ready: bool = False
+    pairing_preview_id: str | None = None
+    replay_id: str | None = None
     split_pending: bool = False
     split_available: bool = False
     training_revision: int = 0
@@ -389,6 +391,7 @@ class WorkflowFacts:
     intake_document: dict | None = None
     sampling_spec: dict | None = field(default=None, repr=False)
     has_project_tables: bool = False
+    has_saved_annotations: bool = False
 
     @property
     def training_needs_input(self):
@@ -405,10 +408,13 @@ def _training_in(db, facts, tables, include_document):
         pair = db.execute("""SELECT json_extract(report_json,'$.training_split_id'),
             json_array_length(report_json,'$.issues')=0 AND
             (SELECT count(DISTINCT json_extract(value,'$.role')) FROM json_each(report_json,'$.pairs')
-             WHERE json_extract(value,'$.role') IN ('训练','测试'))=2
+             WHERE json_extract(value,'$.role') IN ('训练','测试'))=2,
+            json_extract(report_json,'$.preview_id'), replay_id
             FROM experiment_pairing WHERE session_id=?""", (sid,)).fetchone()
         facts.pairing_pending = bool(pair and not pair[0])
         facts.pairing_ready = bool(pair and pair[1])
+        if facts.pairing_ready:
+            facts.pairing_preview_id, facts.replay_id = pair[2:]
     if include_document and 'experiment_pairing_intake' in tables:
         collecting = db.execute("""SELECT 1 FROM experiment_pairing_intake
             WHERE session_id=? AND json_extract(document,'$.listening')""", (sid,)).fetchone()
@@ -642,6 +648,11 @@ def read_workflow_in(db, session_id, *, include_document=False):
     if include_document and 'spectral_table' in tables:
         facts.has_project_tables = db.execute(
             'SELECT 1 FROM spectral_table WHERE project_id=? LIMIT 1', (project,)).fetchone() is not None
+    if include_document and {'dataset_registry', 'annotation_confirmation_state'} <= tables:
+        facts.has_saved_annotations = db.execute(
+            """SELECT 1 FROM dataset_registry d
+               JOIN annotation_confirmation_state c ON c.cube_id=d.id
+               WHERE d.project_id=? LIMIT 1""", (project,)).fetchone() is not None
     if 'experiment_result_focus' in tables:
         focus = db.execute('SELECT flow,model_id,run_id FROM experiment_result_focus WHERE session_id=?',
                            (session_id,)).fetchone()

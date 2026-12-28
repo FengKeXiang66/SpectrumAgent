@@ -1,8 +1,8 @@
 import { labelListText } from './label-names.ts';
 /** Desktop card actions have a separate wire format. */
 export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
-  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel'
-  | 'intake_preview_auto' | 'intake_preview_folders';
+  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel' | 'intake_retry_failed' | 'intake_resume'
+  | 'intake_preview_auto' | 'intake_preview_chosen' | 'intake_preview_folders';
 
 export type InlineAdjustment = {
   probe_id?: string;
@@ -30,11 +30,16 @@ export type ReferencePurpose = 'reference'|'exclude'|'test'|'revoke';
 export type AnnotationAction =
   | {kind:'annotation_card'; card_ref:string; operation:AnnotationOperation; declare?:boolean; radius?:number}
   | {kind:'annotation_catalog'; operation:'catalog'|'rounds'}
+  | {kind:'task_stop_confirm'|'task_reconcile_confirm'; offer_id:string}
   | {kind:'annotation_task'; control_ref:string; operation:TaskOperation}
   | {kind:'annotation_regions'; card_ref:string; samples:string[]; batch?:string; object_id?:string; purpose?:ReferencePurpose}
   | {kind:'annotation_round'; card_ref:string; operation:'use'|'renew'; code:string};
 
 export type UiAction =
+  | {kind:'workspace_image_roles';revision:number;test_numbers:number[];inference_numbers:number[]}
+  | {kind:'inference_from_reserve';experiment_id:string}
+  | {kind:'inference_from_holdout';model_id:string}
+  | {kind:'inference_from_files';model_id:string;paths:string[]}
   | {kind:'band_validation_start';preparation:string;manual:number[];background:number[]}
   | {kind:'band_trial_select';group:string;letter:'A'|'B'|'C'}
   | {kind:'band_trial_apply';group:string;letter:'A'|'B'|'C';apply_ref:string}
@@ -44,10 +49,12 @@ export type UiAction =
   | {kind:'workspace_split_apply'|'workspace_split_discard';preview_id:string}
   | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
+  | { kind: 'attach_annotations'; cube_id:string }
   | { kind: 'annotation_complete'; cube_ids: string[] }
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
   | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
+  | { kind: 'experiment_edit_confirm'; offer_id:string; revision:number }
   | { kind: 'experiment_cancel' | 'experiment_resume' | 'inference_cancel'; revision?:number }
   | { kind: 'study_cancel'; study_preview_id?:string }
   | { kind: 'experiment_confirm' | 'inference_confirm'; revision?: number; review_token?: string }
@@ -66,7 +73,7 @@ export type UiAction =
       mode: 'IMAGE' | 'MAPPED' | 'MIXED'; minimum_valid: number;
       mapping: { source_ref: string; sample_id: string }[]; mapping_csv?: string | null }
   | { kind: 'split_action'; action: 'view' | 'confirm' | 'baseline'; split_id?: string }
-  | { kind: 'center_action'; action: 'verify' | 'train'; preview_id?: string }
+  | { kind: 'center_action'; action: 'verify' | 'train'; preview_id: string; replay_id?: string }
   | { kind: 'csv_import_update'; source_ref: string; expected_sha256: string; target_col_ref?: string; target_kind?: 'classification' | 'regression';
       unlabeled_confirmed?: boolean; wavelength_unit?: 'nm'|'um';
       values_stage?: 'raw_dn'|'reflectance'|'absorbance'|'preprocessed'|'unknown';
@@ -74,7 +81,8 @@ export type UiAction =
   | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'data_profile_run'; source_kind: 'project_csv'; table_id?: string }
   | { kind: 'data_profile_run'; source_kind: 'workspace_annotations'|'active_draft'; table_id?: never }
-  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: never }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id: string; revision: number }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
 
 export type SendAction = (action: UiAction) => void | Promise<void>;
@@ -82,12 +90,16 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'csv_start_training': return action.revision===undefined
+      ? '新建训练方案 · '+action.table_id.slice(0,8) : '更换测试表 · '+action.test_table_id.slice(0,8);
     case 'band_validation_start': return '开始开发验证';
     case 'band_trial_select': return '基于波段方案 '+action.letter+' 调整';
     case 'band_trial_apply': return '应用波段方案 '+action.letter+' 到当前草稿';
     case 'annotation_catalog': return action.operation==='catalog'?'查看参考样本':'查看参考轮次';
     case 'annotation_regions': return action.purpose||action.object_id||action.batch?'预览登记参考区域':'预览所选区域的参考轮次';
     case 'annotation_round': return action.operation==='use'?'使用参考轮次':'重新预览参考轮次';
+    case 'task_stop_confirm': return '确认停止后台任务';
+    case 'task_reconcile_confirm': return '仅核对原执行记录';
     case 'annotation_task': return {progress:'查看当前任务',stop:'停止当前自动标注',errors:'查看失败原因',results:'查看本次自动标注结果',
       retry_failed:'重试失败项',resume:'继续未尝试图片',retry_empty:'重新处理未检出图片',verify_task:'重新核验本次自动标注结果'}[action.operation];
     case 'annotation_card': return (action.declare?'确认参考实物编号真实，待处理图片中没有参考实物的重复采集，':'') + {
@@ -99,6 +111,10 @@ export function actionLabel(action: UiAction): string {
       expected:'使用已确认的图片类别',defaults:'恢复默认设置',previous:'上一页',next:'下一页',use_all:'使用已授权参考样本',
       replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
     case 'workspace_repreview': return '重新预览工作台分组';
+    case 'workspace_image_roles': return '更新训练、测试与仅推理图片';
+    case 'inference_from_holdout': return '用模型的空间留出区域建推理方案';
+    case 'inference_from_files': return '用所选文件建推理方案';
+    case 'inference_from_reserve': return '用本模型的仅推理图片建方案';
     case 'workspace_split_apply': return '确认应用工作台预览';
     case 'workspace_split_discard': return '放弃工作台预览';
     case 'spatial_apply': return '应用空间划分';
@@ -121,14 +137,15 @@ export function actionLabel(action: UiAction): string {
     default: return {
       intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
       intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
-      intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
-      intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
-      annotation_complete:'标注完成，配置预处理与训练',
+      intake_preview_chosen:'预览已选图片自动标注',intake_preview_auto:'预览本批自动标注',intake_preview_folders:'按文件夹创建标签',
+      intake_cancel:'取消数据导入',intake_resume:'继续上次导入',intake_retry_failed:'重试登记失败项',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
+      attach_annotations:'接入已有标注',annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
-      experiment_cancel:'取消训练草稿',experiment_resume:'回到训练方案编辑',study_cancel:'取消寻优',inference_cancel:'取消推理草稿',
+      experiment_edit_confirm:'确认卡片中的方案操作',
+      experiment_cancel:'关闭训练方案',experiment_resume:'回到训练方案编辑',study_cancel:'关闭寻优方案',inference_cancel:'关闭推理方案',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
-      data_profile_run:'查看数据分布与类间差异',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',
+      data_profile_run:'查看数据分布',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',inference_from_csv:'用已归档模型预测此表',
     }[action.kind];
   }
 }

@@ -49,7 +49,7 @@ test('welcome offers multi-format file selection and describes dropping paths in
   const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
     const {default: Welcome} = await vite.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
-    const session = {projectId:'one',projects:[{id:'one',name:'测试项目'}],canSend:true,state:{pending:null}};
+    const session = {projectId:'one',records:[],projects:[{id:'one',name:'测试项目'}],canSend:true,state:{pending:null}};
     const html = renderToStaticMarkup(createElement(Welcome,{session,onImportFile(){}}));
     assert.match(html,/选择文件导入（ENVI \/ CSV \/ NPZ \/ MAT）/);
     assert.match(html,/CSV \/ ENVI \/ NPZ \/ MAT 文件或目录拖入对话区，核对路径后点击发送/);

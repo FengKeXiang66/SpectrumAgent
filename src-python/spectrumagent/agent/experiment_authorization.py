@@ -1,7 +1,7 @@
-"""One scoped training change per live request. No intent routing or model-issued grants."""
+"""Each training change consumes a distinct scoped authorization. No intent routing or model-issued grants."""
 import json
-import re
 from time import time
+from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
@@ -18,12 +18,15 @@ RESUME = 'experiments.draft_resume'
 ADOPT = 'experiments.study_adopt'
 UPDATE = 'experiments.draft_update'
 SPLIT = 'experiments.workspace_split'
+DRAFT_STEPS = frozenset({UPDATE, SPLIT, 'experiments.workspace_training_prepare'})
 STUDY = 'experiments.study_prepare'
 INFERENCE_CANCEL = 'experiments.inference_cancel'
 REVIEW = 'experiment.edit_review'
 PAIRED = 'experiments.paired_training_prepare'
 CONTINUABLE = frozenset({ADOPT, PAIRED, 'experiments.csv_training_prepare',
                          'experiments.workspace_training_prepare'})
+REVERSIBLE = CONTINUABLE | {UPDATE, SPLIT, 'experiments.csv_split', 'experiments.archive_split', 'experiments.reuse_bands'}
+TRAINING_WRITES = REVERSIBLE | {RESUME}
 LABELS = {
     RESUME: '恢复训练方案', ADOPT: '采用寻优候选', UPDATE: '修改训练草稿',
     SPLIT: '保存工作台划分', IMAGE_PREVIEW: '放弃工作台预览', STUDY: '更新寻优预览',
@@ -39,7 +42,8 @@ HIGH_IMPACT_CANCELS = frozenset({'experiments.draft_cancel', 'experiments.study_
 STALE = '原对象、版本或确认依据已变化，请重新核对具体修改。'
 DENIED = '本轮没有可核验的实验编辑授权，请单独说明要修改的对象和内容。'
 NO_PROPOSAL = '本轮没有收到有效的修改操作，无需回复确认。请让助手沿用上文参数提交修改。'
-COMMANDS = {verb + label: name for name, label in LABELS.items() for verb in ('确认', '同意')}
+# Only for filtering legacy assistant history and advice. Never an input protocol.
+LEGACY_INVITATIONS = tuple(verb + label for label in LABELS.values() for verb in ('确认', '同意'))
 
 
 def protected(name, args):
@@ -68,23 +72,10 @@ def require(condition, detail=STALE):
         raise EditDenied(detail)
 
 
-def plain(text):
-    return (text or '').strip().replace(' ', '').rstrip('。！!').replace(',', '，')
-
-
-def confirmation(text):
-    return COMMANDS.get(plain(text))
-
-
 def reserved_commands(answer):
-    """Check the model's output for local controls, never parse user intent or extract arguments."""
     visible = ''.join(c for c in (answer or '') if c.isalnum())
-    names = {name for command, name in COMMANDS.items() if command in visible}
-    # Some providers abbreviate the reply instruction. This output-only check
-    # does not make a bare "确认" a valid user authorization.
-    if not names and '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible):
-        names.add(UPDATE)
-    return names
+    return any(command in visible for command in LEGACY_INVITATIONS) or (
+        '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible))
 
 
 def history_for_model(messages):
@@ -93,7 +84,7 @@ def history_for_model(messages):
         text = message.get('content')
         if isinstance(text, str) and message['role'] == 'assistant':
             for label in LABELS.values():
-                suffix = invitation(label)
+                suffix = f'如同意，请回复“确认{label}”。'
                 if text.endswith(suffix):
                     message = dict(message, content=text[:-len(suffix)])
                     break
@@ -102,17 +93,11 @@ def history_for_model(messages):
                     # Legacy text-only requests had no local proposal. The
                     # original user turns remain available for a new proposal.
                     message = dict(message, content='此前的文字提示不能授权修改，请按用户要求和当前草稿核对。')
-        elif isinstance(text, str) and message['role'] == 'user' and confirmation(text):
-            message = dict(message, content='用户已回应上次本地提案，是否生效以回执为准。')
         yield message
 
 
-def invitation(label):
-    return f'如同意，请回复“确认{label}”。'
-
-
-def previous(machine, name):
-    """Only the immediately preceding completed, actually displayed local question."""
+def reviewed_edit(machine, action):
+    """A published offer belongs only to the next journaled UI request."""
     tools = machine.tools
     with connect_database(machine.store.database) as db:
         row = db.execute("""SELECT s.arguments_json,r.assistant_content,e.payload_json,q.request_id,u.payload_json
@@ -125,11 +110,20 @@ def previous(machine, name):
             AND u.kind='user' AND u.origin='live' AND e.kind='clarify' AND e.origin='live'
             AND q.status='completed' AND q.events_complete=1 AND q.boot_id=?
             AND json_extract(s.arguments_json,'$.request')=q.request_id
+            AND EXISTS (SELECT 1 FROM agent_session_event p WHERE p.session_id=u.session_id
+              AND p.request_id=q.request_id AND p.origin='live' AND p.kind='step'
+              AND json_extract(p.payload_json,'$.tool')=s.tool
+              AND json_extract(p.payload_json,'$.result_summary.offer_id')=?)
             ORDER BY s.seq DESC LIMIT 1""",
-            (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id)).fetchone()
-    require(row, '没有待确认的修改。请查看当前草稿，修改参数无需另行回复确认。')
+            (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id,
+             action['offer_id'])).fetchone()
+    require(row)
     data = json.loads(row[0])
-    require(data['name'] == name and data['expires'] > time() and data['request'] == row[3]
+    require(data.get('offer_id') == action['offer_id'] and data.get('revision') == action['revision'])
+    name, args = data['name'], data['arguments']
+    require(name in HIGH_IMPACT_CANCELS or name == UPDATE and args.get('reset')
+            or name == IMAGE_PREVIEW and args.get('mode') == 'discard')
+    require(data['expires'] > time() and data['request'] == row[3]
             and row[1] == json.loads(row[2]).get('question') and data['shown'] == digest(row[1]))
     return data, json.loads(row[4])['content']
 
@@ -143,11 +137,9 @@ def snapshot(db, dialogue, owner):
     if (not record or card.get('split_revision') != record['revision']
             or card.get('expires_at', 0) <= time()):
         card = {}
-    latest = db.execute('SELECT study_id,status,revision,started_at FROM study_task WHERE session_id=? '
-                        'ORDER BY started_at DESC,rowid DESC LIMIT 1', (owner,)).fetchone()
     return dict(project=projects.current(db), session=owner, record=record or {}, claimed=claimed,
                 study=study, review=review, focus=tuple(focus or ()), selected=tuple(selected or ()),
-                latest=tuple(latest or ()), preview=card.get('split_preview_id'),
+                preview=card.get('split_preview_id'),
                 reference=card.get('plan_ref'), expires=card.get('expires_at', 0),
                 preview_mode=card.get('preview_mode'), test=card.get('requested_test'),
                 changes=card.get('change_count'))
@@ -179,9 +171,6 @@ def _describe(name, args, state):
         if study:
             detail += '。待确认的寻优预览也会随之关闭'
         return f'{target}拟{detail}'
-    if name == 'experiments.workspace_training_prepare':
-        defaults = '不填默认参数' if args.get('no_defaults') else '默认单像元、无附加预处理'
-        return f"使用已核对的 {len(args['cube_ids'])} 张图片建立分类训练草稿，{defaults}，不启动训练或寻优"
     if name == IMAGE_PREVIEW:
         scope = f"测试图片 {state['test']}" if state['test'] else '保持划分'
         if state['changes']:
@@ -190,52 +179,28 @@ def _describe(name, args, state):
     if name == 'experiments.study_cancel':
         require(study, '当前没有待取消的寻优预览。')
         return f'仅取消{target}的待确认寻优预览'
-    if name == RESUME:
-        detail = '恢复编辑并重新审阅'
-        if state.get('archive'):
-            detail += f"，归档 {state['archive'][:8]}，已完成的方案须先修改才能训练"
-    elif name == ADOPT:
-        detail = (f"用寻优 {args['study_id'][:8]} 的候选 {args['candidate_id']}（{state['ranking']}）和原寻优输入、划分、"
-                  '取谱及预处理替换训练方案')
-    elif name == SPLIT:
-        if args.get('test_numbers'):
-            numbers = '、'.join(map(str, args['test_numbers']))
-            detail = f'图片 {numbers} 作测试，其余训练，隔离目标按' + {
-                None: '原设置', 'object': '实物', 'batch': '批次'}[args.get('goal')]
-        else:
-            detail = f"按图内完整区域随机留出 {args['region_test_fraction']:.6%}，种子 {args.get('seed', 42)}，仅供开发验证"
-    else:
-        patch = {k: v for k, v in args.items() if k not in ('advice', 'expected_revision', 'unapplied_requests')}
-        detail = LABELS[name]
-        if name == UPDATE and patch.get('reset'):
-            detail += '，重置原方案'
-        if name == UPDATE and patch.get('undo'):
-            detail += '，撤销上一步修改'
-        if name == UPDATE and patch.get('test_usage') == 'none':
-            detail += '，移除留出测试集，仅训练'
-        if name == STUDY and not args.get('edit'):
-            detail += '，按所选来源新建，必要时恢复训练方案'
-        if patch:
-            detail += '，' + describe_fields(patch)
+    require(name == UPDATE and args.get('reset'))
+    detail = '重置原方案'
+    patch = {k: v for k, v in args.items() if k not in ('advice', 'expected_revision', 'unapplied_requests', 'reset')}
+    if patch:
+        detail += '，' + describe_fields(patch)
     if state['review']:
         detail += '。原训练确认需重新核对'
     if study:
-        detail += '。将替换待确认的寻优预览' if name == STUDY else '。原寻优确认将失效'
-    if state['preview'] and name == STUDY:
-        detail += '。工作台候选可继续调整，应用前需重新预检'
-    if state['preview'] and name != STUDY:
+        detail += '。原寻优确认将失效'
+    if state['preview']:
         detail += '。修订变化会使工作台预览失效'
     return f'{target}拟{detail}，不启动训练或寻优'
 
 
 def describe_fields(patch):
     labels = {'model': '模型', 'n_estimators': '树数', 'sg_windows': 'SG 窗口', 'window': '窗口',
-              'model_kinds': '模型范围', 'svm_kernels': 'SVM 核', 'preprocessing_edit': '预处理修改',
+              'model_kinds': '模型范围', 'svm_kernels': 'SVM 核',
               'axis': '波长轴', 'start_nm': '起点 nm', 'stop_nm': '终点 nm', 'step_nm': '间隔 nm',
               'polyorder': '多项式阶数', 'derivative': '导数阶数', 'preprocessing_edits': '按序修改预处理',
               'kind': '类型', 'action': '操作', 'op': '算子', 'step': '参数', 'to_index': '目标步骤',
               'preprocessing': '替换预处理', 'replace_preprocessing': '完整替换预处理',
-              'test_numbers': '测试图片', 'isolation_goal': '隔离目标',
+              'test_numbers': '测试图片', 'inference_numbers': '仅推理图片', 'isolation_goal': '隔离目标',
               'train': '训练侧', 'test': '测试侧', 'sampling': '取谱',
               'region_method': '区域取谱', 'index': '步骤', 'folds': '折数', 'test_usage': '测试用途',
               'undo': '撤销上一步'}
@@ -255,35 +220,56 @@ def describe_fields(patch):
     return '，'.join(labels.get(k, k) + '=' + render(v, k) for k, v in patch.items())
 
 
-def candidate(dialogue, owner, args, text, state, *, ui=False):
-    """Pin exact ids. A numbered request never resolves against a different Study."""
+def _study_choice(result, args, best):
+    """Resolve against the full archived ranking, never a truncated model receipt."""
     from .workflow_rules import valid_study_candidate
+
+    rows = [r for r in result['candidates'] if valid_study_candidate(r, result['evaluation_target'])]
+    choice = result.get('best') if best else args.get('candidate_id')
+    rank, metric = args.get('rank'), args.get('rank_by')
+    components = args.get('n_components')
+    require(not metric or rank, '按指标选择时请指定名次，未采用。')
+    require(choice is not None or rank or components, '请先核对该次寻优的候选编号，最佳和推荐可能不同。')
+    if rank:
+        if metric and metric != 'archive':
+            # Same ordering as study-ranking.ts, including ties. Older reports
+            # may not contain the alternate metric, so never substitute F1.
+            key = {'precision': 'cv_precision', 'recall': 'cv_recall'}[metric]
+            rows = [r for r in rows if r.get(key) is not None and 'cv_f1' in r]
+            def order(row):
+                complexity = row.get('model_complexity') or [
+                    {'plsda': 0, 'svm': 1, 'rf': 2, 'cnn1d': 3}.get(row.get('model_kind'), 0),
+                    row.get('n_components') or 0]
+                return -row[key], -row['cv_f1'], complexity, len(row.get('preprocessing', [])), row['id']
+            rows.sort(key=order)
+        require(1 <= rank <= len(rows), '该排序下没有对应名次，请核对有效候选和排序指标。')
+        rows = [rows[rank - 1]]
+    if components is not None:
+        rows = [r for r in rows if r.get('n_components') == components]
+    if choice is not None:
+        rows = [r for r in rows if r['id'] == choice]
+    require(rows, '该次寻优没有同时满足所选条件的有效候选，请核对原排行。')
+    if len(rows) > 1:
+        options = '、'.join(f"编号 {r['id']}（{r.get('name', '候选')}）" for r in rows[:4])
+        raise EditDenied(f'符合条件的候选有 {len(rows)} 个，{options}。请指定候选编号，未修改训练草稿。')
+    return rows[0]['id']
+
+
+def candidate(dialogue, owner, args, *, ui=False):
+    """Pin exact ids. A numbered request never resolves against a different Study."""
     identifier, choice = args.get('study_id'), args.get('candidate_id')
-    best = plain(text) == '采用最佳候选' or ui and choice is None
-    if not identifier:
-        require(best and choice is None and state['latest'], '请先核对所指的寻优结果及候选编号，未采用。')
-        identifier = state['latest'][0]
-    require(choice is not None or best, '请先核对该次寻优的候选编号，最佳和推荐可能不同。')
-    original = PATHS.sub(' ', text).lower()
-    references = UUID.findall(original)
-    require(not references or set(references) == {identifier}, '寻优编号不一致，请先核对原任务。')
-    numbers = re.findall(r'(?<![0-9.])[0-9]{1,9}(?![0-9.])', UUID.sub(' ', original))
-    if len(numbers) == 1 and not ui:
-        require(choice == int(numbers[0]), '候选号与本轮数字不一致，请核对原排行。')
+    require(identifier, '请先核对该次寻优的任务和候选编号。')
+    best = ui and choice is None
     with connect_database(dialogue.database) as db:
         projects.require(db, 'study', identifier)
     manager = dialogue.study
     status = manager.status(owner, identifier)
     result = manager.result(owner, identifier)
-    if choice is None:
-        choice = result.get('best')
-    require(choice is not None and (not best or choice == result.get('best'))
-            and any(r['id'] == choice and valid_study_candidate(r, result['evaluation_target'])
-                    for r in result['candidates']), '该次寻优没有对应的有效候选，请核对排行。')
+    require(status.get('study_id') == identifier and status.get('status') == 'succeeded')
+    require(not best or result.get('best') is not None and choice in (None, result['best']),
+            '请核对归档最佳方案和指定候选。')
+    choice = _study_choice(result, args, best)
     args.update(study_id=identifier, candidate_id=choice)
-    require(status.get('study_id') == identifier)
-    rank = [label for key, label in (('best', '最佳'), ('recommended', '推荐')) if result.get(key) == choice]
-    state['ranking'] = '、'.join(rank) or '指定编号'
     return digest([status, result])
 
 
@@ -312,6 +298,24 @@ def grid_alternative(context, args):
     return feedback, replacement
 
 
+CSV_PREPARE = 'experiments.csv_training_prepare'
+CSV_EDITS = frozenset({UPDATE, 'experiments.csv_split'})
+
+
+def verify_csv_target(db, tools, target, revision):
+    """The live source lease owns a single fresh, still unoccupied global destination."""
+    tools.service.require_active(tools.session_id, tools.annotation_epoch)
+    require(target != tools.session_id and db.execute("""SELECT 1 FROM agent_request_progress p
+        JOIN agent_session_scope t ON t.creation_key=p.stamp AND t.scope_kind='global'
+        JOIN agent_session s ON s.id=t.session_id
+        WHERE p.session_id=? AND p.request_id=? AND p.phase='csv_branch' AND p.stopped=0
+          AND s.id=? AND s.project_id=? AND COALESCE(p.revision,0)=?
+          AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)
+          AND NOT EXISTS (SELECT 1 FROM agent_session_request WHERE session_id=s.id)""",
+        (tools.session_id, tools.request_id, target, projects.current(db), revision)).fetchone(),
+        '新会话不可用或已被占用，请核对会话列表。')
+
+
 class Edit:
     """Created after group preflight. Consumed once by the scoped registry, checked again in SQL."""
 
@@ -331,6 +335,7 @@ class Edit:
                 state = inference_snapshot(db, self.dialogue, self.owner)
             require(not state['running'], '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
             row = state['record']
+            self.inference_record = row
             require(row and row.get('active') and not row.get('run_id'), '当前没有可关闭的未提交推理草稿。')
         else:
             require(context.initial_training)
@@ -338,15 +343,29 @@ class Edit:
         self.revision = state['record'].get('revision', 0)
         self.baseline = digest(state)
         self.selection = self.resume = self.csv_grid = None
-        request = step_plan.current_request(self.owner)
+        self.target = getattr(self.tools, 'training_target', None)
+        self.branch = (self.name == CSV_PREPARE and args.get('destination', 'new') == 'new'
+                       and bool(state['record']))
+        if self.target:
+            require(self.owner == self.target and self.name in CSV_EDITS)
+        elif getattr(self.tools, 'creating_csv', False):
+            require(self.branch, '新方案尚未保存，未改动原方案。')
+        request = step_plan.current_request(self.tools.session_id)
         require(request and request.control is getattr(self.tools, 'control', None), DENIED)
         self.plan = request.record
-        require(args.get('expected_revision', self.revision) == self.revision)
+        # A released draft step and its live journal entry are distinct.
+        # Pin both, without turning stored instructions into confirmation.
+        if (request.released_input and self.plan and not (review or ui)
+                and self.name in DRAFT_STEPS):
+            require(not self.plan['waiting'] and content == self.plan['document']['steps'][self.plan['step']], DENIED)
+            self.content = request.released_input
+        if args.get('expected_revision', self.revision) != self.revision:
+            raise EditDenied(f'版本已变化，当前最新修订为 {self.revision}。请核对当前方案。')
         if self.name == IMAGE_PREVIEW:
             require(args.get('based_on') and args['based_on'] == state['reference'] and state['expires'] > time())
             self.expires = min(self.expires, state['expires'])
         elif self.name == ADOPT:
-            self.selection = candidate(self.dialogue, self.owner, args, context.raw, state, ui=ui)
+            self.selection = candidate(self.dialogue, self.owner, args, ui=ui)
         elif self.name == RESUME:
             original = state['record']
             try:
@@ -365,23 +384,41 @@ class Edit:
             require(not ids or set(ids) == {state['archive']}, '当前方案与指定归档不一致，请明确指定要恢复的归档编号。')
         elif self.name == UPDATE:
             from .workflow_rules import training_editable
-            require(not state['record'].get('document') or training_editable(state['record']) or args.get('reset'),
-                    '当前训练方案已停用，请先恢复原方案。')
-            require(args.get('reset') or args.get('undo') or (state['record'].get('document') and args.get('unapplied_requests'))
-                    or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset', 'undo'},
-                    '未收到具体变更，草稿保持原样。')
             document = state['record'].get('document') or {}
+            has_focus = bool(state.get('focus') and state['focus'][0] == 'experiment')
+            has_selected = bool(state.get('selected') and state['selected'][0])
+            has_external = bool(context.paths or context.sources['experiment'])
+            require(not document or training_editable(state['record']) or args.get('reset'),
+                    '当前训练方案已停用，请先恢复原方案。')
+            has_changes = bool(args.get('reset') or args.get('undo') or (document and args.get('unapplied_requests'))
+                               or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset', 'undo'})
+            if not document and not has_focus and not has_selected:
+                substantive = bool(args.get('reset')
+                                   or args.keys() - {'expected_revision', 'advice', 'unapplied_requests',
+                                                     'reset', 'undo', 'name'})
+                if not substantive:
+                    raise EditDenied('当前没有训练草稿。用已标注数据新建训练方案请用 experiments.workspace_training_prepare，'
+                                     '项目光谱表请用 experiments.csv_training_prepare。')
+                if not has_external and (args.get('train') or args.get('test')):
+                    raise EditDenied('当前未附带外部输入文件，无法通过 draft_update 指定 train/test。'
+                                     '用工作台已标注图片建稿请调用 experiments.workspace_training_prepare，'
+                                     '用项目光谱表建稿请调用 experiments.csv_training_prepare。')
+            if not document and not has_changes:
+                raise EditDenied('当前没有训练草稿，请先新建训练方案。')
+            require(has_changes, '未收到具体变更，草稿保持原样。')
             if (document.get('csv_selection') and not args.get('reset')
-                    and args.keys() & {'preprocessing', 'preprocessing_edit', 'preprocessing_edits'}):
+                    and args.keys() & {'preprocessing', 'preprocessing_edits'}):
                 from spectrumagent.experiments.csv_training import check_native_pipeline, preview_grid_pipeline
                 try:
                     if (args.get('axis') or {}).get('kind') == 'grid':
                         target, rule = preview_grid_pipeline(document, args)
-                        self.csv_grid = target, rule, len(document['csv_selection'].get('axis_operations', []))
+                        from spectrumagent.experiments.csv_training import grid_method
+                        if target != document['wavelengths_nm'] or rule['method'] != grid_method(document, {}):
+                            self.csv_grid = target, rule
                     elif not args.get('axis'):
                         check_native_pipeline(document, args)
                 except DataError as exc:
-                    raise EditDenied(exc.payload.detail + ' 未修改草稿。') from exc
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', exc.payload.detail + ' 未修改草稿。') from exc
         elif self.name == STUDY and args.get('edit'):
             require(state['study'], '当前没有可续改的寻优方案，请先核对原方案。')
         self.handoff = None
@@ -391,7 +428,10 @@ class Edit:
             self.handoff_scope = {key: tuple(args[field]) for field, key in (
                 ('cube_ids', 'selected'), ('class_names', 'class_names'), ('folder_names', 'folder_names'))
                 if args.get(field) is not None}
-            require(len(self.handoff_scope) <= 1, '请按类别、文件夹或指定图片中的一种方式选择训练范围。')
+            for field, key in (('all_project_images', 'all_project'), ('saved_images', 'saved_images')):
+                if args.get(field):
+                    self.handoff_scope[key] = True
+            require(len(self.handoff_scope) <= 1, '请只指定一种图片范围。')
             # Offline handoffs already have a checked source (batch/project). Keep its original stamp.
             stamp = getattr(self.tools, 'handoff_stamp', None)
             if stamp:
@@ -399,6 +439,9 @@ class Edit:
             with reading(self.tools) as (db,project):
                 checked = inspect(db,self.tools,project,context.raw,**self.handoff_scope)
             require(checked.ready,checked.answer)
+            if args.get('expected_count') is not None:
+                require(len(checked.ids) == args['expected_count'],
+                        f"当前范围有 {len(checked.ids)} 张，与指定的 {args['expected_count']} 张不符，未保存。")
             require(not stamp or (stamp == checked.stamp and args.get('cube_ids') == checked.ids))
             self.handoff_ids = tuple(checked.ids)
             self.handoff = checked.stamp
@@ -413,16 +456,44 @@ class Edit:
         self.authorized = not preview_only
         self.expected_document = None
         if preview_only:
-            # Proposal path for high-impact destructive operations, post-consultation
-            # edits, or text-only recovery. Ordinary direct edits stay immediate.
-            require(self.name in LABELS and not (review or ui), DENIED)
-            shown = dict(args, cube_ids=self.handoff_ids) if self.handoff else args
-            self.question = _describe(self.name, shown, state) + '。' + invitation(LABELS[self.name])
+            # Destructive actions still require the bound local proposal.
+            require(is_high_impact(self.name, args, context) and not (review or ui), DENIED)
+            self.question = _describe(self.name, args, state) + '。确认后生效。'
             self.proposal = dict(name=self.name, arguments=args, request=self.tools.request_id,
+                                 offer_id=str(uuid4()), revision=self.revision,
                                  binding=self.binding, expires=self.expires, shown=digest(self.question))
             route_trace.experiment('proposed', self.name, self.revision)
             return
         route_trace.experiment('authorized', self.name, self.revision)
+
+    def create_csv_session(self):
+        # Persist the creation key before create() so a disconnect in either gap is recoverable.
+        require(self.used and self.branch and not self.target)
+        with connect_database(self.dialogue.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.verify(db)
+            source = self.tools.session_id, self.tools.request_id
+            db.execute("""UPDATE agent_request_progress SET phase='csv_branch', stamp=?, revision=NULL
+                WHERE session_id=? AND request_id=? AND phase='acting' AND stopped=0""",
+                (str(uuid4()), *source))
+            row = db.execute("""SELECT stamp FROM agent_request_progress WHERE session_id=? AND request_id=?
+                AND phase='csv_branch' AND revision IS NULL AND stopped=0""", source).fetchone()
+            require(row)
+            project = projects.current(db)
+        self.target = self.tools.service.create(request_id=row[0], project_id=project)['id']
+        step_plan.current_request(self.owner).draft_target = self.target
+        return self.target
+
+    def verify_csv(self, db):
+        # _save calls us inside its single revision transaction.
+        self.verify(db)
+        if self.branch:
+            verify_csv_target(db, self.tools, self.target, 0)
+        if self.target:
+            self.checkpoint_draft(db, 1 if self.branch else self.revision + 1)
+            if self.branch:
+                db.execute("UPDATE agent_session SET title=? WHERE id=? AND title=''",
+                           ('训练方案 · ' + self.target[:8], self.target))
 
     def verify(self, db):
         from .task_control_service import check_input
@@ -432,15 +503,17 @@ class Edit:
             require(db.execute("""SELECT 1 FROM agent_session_request WHERE session_id=? AND request_id=?
                 AND input_kind='ui_action' AND status='running' AND boot_id=?""",
                 (self.owner, self.tools.request_id, self.tools.service.boot_id)).fetchone(), DENIED)
-        elif self.handoff and getattr(self.tools,'recovery_root',None):
-            from .request_recovery import verify_handoff
-            verify_handoff(db,self.tools,self.content)
         else:
             try:
                 check_input(db, self.tools, self.content)
             except ValueError:
                 require(False, DENIED)
-        require(self.plan == step_plan.read_in(db, self.owner))
+        require(self.plan == step_plan.read_in(db, self.tools.session_id))
+        if self.branch:
+            require(not self.tools.service.store._pending_rows(db, self.owner, single=True),
+                    '当前对话还有待确认的操作，请先核对待办。')
+        if self.owner != self.tools.session_id:
+            verify_csv_target(db, self.tools, self.owner, self.revision)
         if self.inference_scoped:
             current = inference_snapshot(db, self.dialogue, self.owner)
             require(not current['running'], '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
@@ -460,10 +533,9 @@ class Edit:
     def verify_update(self, db, document):
         self.verify(db)
         if self.csv_grid is not None:
-            target, rule, previous_count = self.csv_grid
+            target, rule = self.csv_grid
             operations = document['csv_selection'].get('axis_operations', [])
-            require(document.get('wavelengths_nm') == target and len(operations) > previous_count
-                    and operations[-1] == rule,
+            require(document.get('wavelengths_nm') == target and operations and operations[-1] == rule,
                     '网格未能应用，本轮预处理也未写入。请核对项目表和波长范围。')
         if self.expected_document is not None:
             def parameters(doc):
@@ -472,7 +544,19 @@ class Edit:
                     '还会改变其他设置，请先预检完整差异。')
 
     def checkpoint_draft(self, db, revision):
-        if self.followup:
+        if self.target:
+            require(db.execute("""UPDATE agent_request_progress SET revision=?
+                WHERE session_id=? AND request_id=? AND phase='csv_branch' AND stopped=0""",
+                (revision, self.tools.session_id, self.tools.request_id)).rowcount == 1)
+            return
+        request = step_plan.current_request(self.owner)
+        released = (request and request.released_input and self.name in DRAFT_STEPS
+                    and step_plan.kind(self.plan) == 'draft' and revision > self.revision)
+        if released and not self.followup:
+            # The write and its release survive a disconnect together. An
+            # intermediate save cannot complete a multi-call configuration.
+            require(step_plan.wait_in(db, self.owner, self.plan), DENIED)
+        if self.followup or self.name in DRAFT_STEPS or self.name == PAIRED:
             require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
                        WHERE session_id=? AND request_id=? AND stopped=0""",
                        (revision, self.owner, self.tools.request_id)).rowcount == 1)
@@ -489,6 +573,8 @@ class Edit:
         require(self.authorized and not self.used and self.tools is tools and name == self.name
                 and self.arguments == digest(args), DENIED)
         self.used = True
+        if self.branch:
+            self.tools.creating_csv = True
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN')
             self.verify(db)
@@ -503,7 +589,7 @@ class Edit:
             return
         record = self.dialogue._read(self.owner) or {}
         after = record.get('revision', 0)
-        if self.name in CONTINUABLE or self.name in (UPDATE, RESUME, SPLIT):
+        if self.name in REVERSIBLE or self.name == RESUME:
             require(record.get('active') and result.get('revision') == after,
                     '操作已返回，但当前草稿已变化。请核对最新修订，勿重复提交。')
         if self.name == ADOPT:
@@ -523,4 +609,7 @@ class Edit:
             with connect_database(self.dialogue.database) as db:
                 require(result.get('discarded') and not image_preview.latest(db, self.owner)
                         and after == self.revision, '预览状态已有变化，请重新查看当前候选。')
+        if (self.plan and after > self.revision and self.name in DRAFT_STEPS
+                and (request := step_plan.current_request(self.tools.session_id)) and request.record == self.plan):
+            request.draft_revision = after
         route_trace.experiment('readback', self.name, self.revision, after)

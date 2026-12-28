@@ -46,6 +46,8 @@ export default function SpatialSplitCard({sessionId,card,disabled,send}:{
   const preview_id=String(card.spatial_id);
   const settings=JSON.parse(String(card.spatial_json));
   const [number,setNumber]=useState(Number(card.image_number));
+  const numbers=Array.isArray(card.image_numbers)?card.image_numbers as number[]:Array.from({length:Number(card.image_count)},(_,i)=>i+1);
+  const page=numbers.indexOf(number);
   const [single,setSingle]=useState(Object.keys(settings.overrides).length>0);
   const [layer,setLayer]=useState<Layer>();
   const [error,setError]=useState(false);
@@ -89,9 +91,9 @@ export default function SpatialSplitCard({sessionId,card,disabled,send}:{
   const percent=layer?100*cut/(axis?layer.height:layer.width)+'%':'';
   return <div className="agent-bubble spatial-split">
     <strong>图内空间划分 · 预览</strong>
-    <div><button disabled={number<=1} onClick={()=>setNumber(number-1)}>上一张</button>
-      第 {number} / {card.image_count} 张
-      <button disabled={number>=Number(card.image_count)} onClick={()=>setNumber(number+1)}>下一张</button>
+    <div><button disabled={page<=0} onClick={()=>setNumber(numbers[page-1])}>上一张</button>
+      图片 #{number} · {page+1} / {numbers.length}
+      <button disabled={page>=numbers.length-1} onClick={()=>setNumber(numbers[page+1])}>下一张</button>
     </div>
     <p>{settings.basis==='image'?'整幅图':'标注范围'} · 距{axis?'上':'左'}边 {+(position*100).toFixed(1)}% · {axis?(before?'上':'下'):(before?'左':'右')}{noTest?'侧留出（不设测试集）':'侧测试'}</p>
     {error?<p>预览不可用，请核对训练方案后重新请求划分。</p>:!layer?<p>正在载入当前图…</p>:<>

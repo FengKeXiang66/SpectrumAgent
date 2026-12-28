@@ -19,7 +19,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.storage import guard as storage
 from .inputs import CheckedStream, check_sources, check_split, enforce_split, load_input, record_source, sha256, split_preflight
-from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for, svm_convergence_warning
+from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for, svm_convergence_warning, svm_not_converged
 from .pipeline import SpectralPipeline
 from .report import curve_plot, html_report, importance_plot, metrics, representative_curves, wavelength_importance
 from .schema import ExperimentConfig, TrainingSampling
@@ -90,7 +90,7 @@ class ExperimentModel:
             self.fit_warnings.append("SVR 达到最大迭代次数仍未收敛")
         if kind == "cnn1d":
             self.fit_warnings.extend(self.estimator.fit_warnings_)
-        if kind == "svm" and getattr(self.estimator, "fit_status_", 0) != 0:
+        if kind == "svm" and svm_not_converged(self.estimator, caught):
             self.fit_warnings.append(svm_convergence_warning(self.estimator.max_iter) + '。')
         return features
 
@@ -155,7 +155,16 @@ class ExperimentService:
             error.status_code = 404
             raise error from None
         if status["status"] == "succeeded":
-            return read_json(folder / "result.json")
+            result = read_json(folder / "result.json")
+            config = result.get('config') or {}
+            if 'csv_partition' not in result and (config.get('train') or {}).get('csv_group_kind'):
+                from spectrumagent.provenance import Sources, ref
+                from .sources import csv_partition
+                with connect_database(self.paths.database) as db:
+                    book = Sources(db)
+                    uses = book.upstream(ref('experiment', identifier)).items
+                    result['csv_partition'] = csv_partition(book, uses, config['test_usage'])
+            return result
         return status
 
     def artifact(self, identifier, name, *, check=None):
@@ -359,7 +368,7 @@ class ExperimentService:
         if test is not None:
             members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
         members += inputs(self.paths, None, split_source, 'split_manifest')
-        training(self.paths.database, identifier, config, members, source_claim)
+        partition = training(self.paths.database, identifier, config, members, source_claim)
         if not workspace:
             model, train_features = fit_training(train)
             if has_test and progress:
@@ -425,6 +434,8 @@ class ExperimentService:
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,
                                   "scipy": scipy.__version__, "sklearn": sklearn.__version__, "joblib": joblib.__version__},
                   "code_sha256": {p.name: sha256(p) for p in sorted(Path(__file__).parent.glob("*.py"))}}
+        if partition:
+            result['csv_partition'] = partition
         if config.model.kind == "cnn1d":
             result["environment"].update(torch=model.estimator.torch_version_, cnn1d_device=model.estimator.training_device_)
         if processed_wavelengths is not None:

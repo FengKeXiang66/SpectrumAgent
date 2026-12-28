@@ -164,4 +164,5 @@ def prepare(dialogue, owner, spec, *, check=None):
     except BaseException:
         guard.rmtree(root)
         raise
-    return {'draft_notice': '已生成训练和测试快照。' + document['notes'], 'draft_advice': spec.advice}
+    return {'revision': (previous or {}).get('revision', 0) + 1,
+            'draft_notice': '已生成训练和测试快照。' + document['notes'], 'draft_advice': spec.advice}

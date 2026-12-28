@@ -1,5 +1,6 @@
 """Native sampling reviews. The model only receives a count-only acknowledgement."""
 from collections import Counter
+from hashlib import sha256
 import json
 from threading import RLock, Thread
 from typing import Annotated, Literal
@@ -21,6 +22,37 @@ from .kernel import fail
 from .models import Prepare
 
 Ref = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
+
+
+def measurement_refs(raster, owner, index, external):
+    """Identify effective regions independently of sampling settings and display order."""
+    source = [raster.source_id, raster.parts['source/header'], raster.parts['source/data'],
+              owner.shape, raster.paths['source/header'], raster.paths['source/data']]
+    if external:
+        source.append(raster.paths['annotation/annotation.json'])
+    # Stream bounded strips. Erasure and overlapping regions affect only the
+    # pixels still owned by each region, including when an ID is reused.
+    labels = {r['region_id']: raster.snapshot.document['classes'][r['class_index']]['name']
+              for r in raster.snapshot.document['regions'] if r['op']=='add'}
+    hashes = {}
+    flat = owner.ravel()
+    for start in range(0, flat.size, 262144):
+        block = flat[start:start+262144]
+        pixels = np.flatnonzero(block >= 0)
+        if not len(pixels):
+            continue
+        pixels = pixels[np.argsort(block[pixels], kind='stable')]
+        ids = block[pixels]
+        for group in np.split(pixels, np.flatnonzero(ids[1:] != ids[:-1])+1):
+            number = int(block[group[0]])
+            if number not in hashes:
+                region = index[number]
+                # External ROI IDs are ordinal. Only effective shape and source
+                # can link them after a reorder.
+                identity = [source, labels[region['region_id']], None if external else region['region_id']]
+                hashes[number] = sha256(json.dumps(identity, sort_keys=True).encode())
+            hashes[number].update((group + start).astype('<i8', copy=False).tobytes())
+    return {index[i]['region_id']: h.hexdigest() for i, h in hashes.items()}
 
 
 class SamplingDraft(Closed):
@@ -178,6 +210,7 @@ class Sampling:
             for r in rasters:
                 doc=r.snapshot.document
                 owner,index=r.ownership if r.ownership is not None else region_map.replay(doc,r.source_id,r.dataset.shape)
+                refs = measurement_refs(r, owner, index, bool(pairs)) if spec.target_kind=='regression' else {}
                 visible={index[i]['region_id'] for i in np.unique(owner[owner>=0])}
                 for region in doc['regions']:
                     if region['op']=='add' and region['region_id'] in visible:
@@ -185,6 +218,7 @@ class Sampling:
                         classes.add(doc['classes'][region['class_index']]['name'])
                         if spec.target_kind=='regression':
                             targets.append(dict(key=r.source_id+':'+region['region_id'],
+                                measurement_ref=refs[region['region_id']],
                                 name=names[r.source_id],region=region['region_id'],source_id=r.source_id))
             if not regions:fail('没有已标注区域')
         card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),

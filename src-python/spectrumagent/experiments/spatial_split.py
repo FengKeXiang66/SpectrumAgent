@@ -100,7 +100,8 @@ def preview(dialogue, owner, patch, *, preview_id=None):
         axis='vertical', basis='annotations', position=.5, test_side='after', overrides={}))
     rows = record['document']['workspace_selection']
     number = patch.get('image_number')
-    if number is not None and not 1 <= number <= len(rows):
+    numbers = [r['number'] for r in rows]
+    if number is not None and number not in numbers:
         raise DataError('SPATIAL_POSITION_INVALID', '图片编号不在当前方案内。')
     if any(k in patch and patch[k] != settings[k] for k in ('axis', 'basis')):
         settings['overrides'] = {}
@@ -128,7 +129,8 @@ def preview(dialogue, owner, patch, *, preview_id=None):
     no_test = record['document'].get('test_usage') == 'none'
     return dict(spatial_id=str(uuid4()), spatial_revision=record['revision'],
                 spatial_json=json.dumps(settings, separators=(',', ':')), image_count=len(rows),
-                image_number=number or 1, training_regions=total-held, test_regions=held,
+                image_number=number or numbers[0], training_regions=total-held, test_regions=held,
+                **({'image_numbers': numbers} if record['document'].get('inference_reserve') else {}),
                 crossing=crossing, invalid_images='、'.join(map(str, invalid)), no_test=no_test)
 
 
@@ -136,9 +138,10 @@ def image(dialogue, owner, preview_id, number):
     record = current(dialogue, owner)
     card = latest(dialogue, owner, record['revision'], preview_id)
     rows = record['document']['workspace_selection']
-    if not 1 <= number <= len(rows):
+    row = next((r for r in rows if r['number'] == number), None)
+    if row is None:
         raise DataError('INVALID_SPLIT', '图片编号超出预览范围。')
-    return partition(record, rows[number-1], json.loads(card['spatial_json']), render=True)
+    return partition(record, row, json.loads(card['spatial_json']), render=True)
 
 
 def report_maps(config, sources, exports):

@@ -1394,6 +1394,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         if isinstance(body, (ContentMessage, ActionMessage)) and body.workspace:
             payload['workspace'] = workspace_payload(body.workspace)
         request_id = payload.pop('request_id', None)
+        reply_stream = progress and request.headers.get('X-SpectrumAgent-Reply') == 'delta-v1'
         if isinstance(body, ContentMessage) and body.operator_prompt is not None:
             from spectrumagent.operator_prompts import PromptMachine, fail
             if operator_prompts is None or body.workspace is not None:
@@ -1403,7 +1404,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             events = history.execute(session_id, payload, lambda rid: PromptMachine(operator_prompts, session_id, factory(session_id)), request_id)
         else:
             events = history.execute(session_id, payload, lambda rid: StateMachine(
-                store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)), request_id)
+                store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)),
+                request_id, reply_stream=reply_stream)
         async def encode():
             import anyio
             def pull():
@@ -1415,6 +1417,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
                     if item is None:break
                     event, data = item
                     if event == 'progress' and not progress:continue
+                    if event == 'progress' and not reply_stream and 'activity' in data:
+                        data = {key: value for key, value in data.items() if key != 'activity'}
                     yield "event: " + event + "\ndata: " + _json(data) + "\n\n"
             finally:
                 close = getattr(events, 'close', None)
@@ -1442,7 +1446,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             "skill_version_id": skill["id"],
             "skill_version_no": skill["version_no"],
             "sessions_by_skill": by_skill,
-            "assistant_transport": {"protocol": 1, "progress": True, "cancel": True, "context": "journal-v1", "annotation_actions": 2},
+            "assistant_transport": {"protocol": 1, "progress": True, "cancel": True, "context": "journal-v1",
+                                    "reply_delta": True, "annotation_actions": 2},
         })
         return info
 

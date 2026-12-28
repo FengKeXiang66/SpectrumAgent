@@ -6631,7 +6631,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PrepareRead"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PrepareOne"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PrepareRead"
+                  }
+                ],
+                "title": "Request"
               }
             }
           }
@@ -12666,6 +12674,20 @@
           "labels.plan": {
             "additionalProperties": false,
             "properties": {
+              "rename_from": {
+                "anyOf": [
+                  {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "改名预览的原标签，names 只传一个新名称",
+                "title": "Rename From"
+              },
               "names": {
                 "items": {
                   "type": "string"
@@ -13466,9 +13488,16 @@
                 "title": "Fill"
               },
               "keep_picks": {
-                "default": false,
-                "title": "Keep Picks",
-                "type": "boolean"
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "省略沿用画布已有点选，true 要求有点选，false 比较全部达标连通域",
+                "title": "Keep Picks"
               },
               "preserve": {
                 "items": {
@@ -13670,6 +13699,115 @@
               "mode"
             ],
             "title": "SamPreview",
+            "type": "object"
+          },
+          "preprocess.adoption": {
+            "additionalProperties": false,
+            "properties": {
+              "source": {
+                "enum": [
+                  "training",
+                  "image",
+                  "table"
+                ],
+                "title": "Source",
+                "type": "string"
+              },
+              "group": {
+                "description": "preprocess_candidates 中对应来源的 group",
+                "maxLength": 36,
+                "minLength": 36,
+                "title": "Group",
+                "type": "string"
+              },
+              "plan": {
+                "enum": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "title": "Plan",
+                "type": "string"
+              },
+              "revision": {
+                "description": "试算目标修订，0 表示新草稿",
+                "minimum": 0,
+                "title": "Revision",
+                "type": "integer"
+              },
+              "scope": {
+                "enum": [
+                  "all",
+                  "fields"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "step": {
+                "anyOf": [
+                  {
+                    "maximum": 12,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "局部采纳的原步骤，从 1 起",
+                "title": "Step"
+              },
+              "fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "window",
+                        "polyorder",
+                        "derivative",
+                        "order",
+                        "mode",
+                        "delta_nm",
+                        "ddof",
+                        "epsilon",
+                        "n_components",
+                        "method",
+                        "zero_std",
+                        "clip"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Fields"
+              },
+              "output_name": {
+                "anyOf": [
+                  {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Output Name"
+              }
+            },
+            "required": [
+              "source",
+              "group",
+              "plan",
+              "revision",
+              "scope"
+            ],
+            "title": "Adopt",
             "type": "object"
           },
           "preprocess.preview": {
@@ -14479,7 +14617,9 @@
                   "empty",
                   "results",
                   "stop",
-                  "retry"
+                  "retry",
+                  "propose_stop",
+                  "reconcile"
                 ],
                 "title": "Detail",
                 "type": "string"
@@ -15855,7 +15995,7 @@
                   "index": {
                     "anyOf": [
                       {
-                        "description": "从 1 开始的步骤序号；append 时可省略",
+                        "description": "从 1 开始的步骤序号；append 时不传",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -15949,6 +16089,30 @@
               "PreviewModel": {
                 "additionalProperties": false,
                 "properties": {
+                  "solver": {
+                    "anyOf": [
+                      {
+                        "const": "lsqr",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Solver"
+                  },
+                  "shrinkage": {
+                    "anyOf": [
+                      {
+                        "const": "auto",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Shrinkage"
+                  },
                   "epsilon": {
                     "anyOf": [
                       {
@@ -15966,6 +16130,7 @@
                       {
                         "enum": [
                           "plsda",
+                          "lda",
                           "svm",
                           "rf",
                           "cnn1d",
@@ -16231,7 +16396,7 @@
               },
               "SGDraft": {
                 "additionalProperties": false,
-                "description": "新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。",
+                "description": "新增默认平滑，局部更新省略导数时沿用原阶数。",
                 "properties": {
                   "op": {
                     "const": "savgol",
@@ -16264,13 +16429,15 @@
                   "derivative": {
                     "anyOf": [
                       {
+                        "maximum": 2,
+                        "minimum": 0,
                         "type": "integer"
                       },
                       {
                         "type": "null"
                       }
                     ],
-                    "description": "求导次数。平滑取 0，只有明确要求求导时才取正数。",
+                    "description": "求导次数独立于多项式阶数。平滑取 0，一阶或二阶导数取 1 或 2。",
                     "title": "Derivative"
                   },
                   "delta_nm": {
@@ -16786,6 +16953,7 @@
                   "image_number": {
                     "anyOf": [
                       {
+                        "description": "仅微调单张图片分界线时传正整数图号；对全部图片统一分界时必须省略，切勿传字符串或数组。",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -16826,7 +16994,8 @@
                   {
                     "type": "null"
                   }
-                ]
+                ],
+                "description": "图内空间分界线预览参数（仅预览，不改草稿）。全批统一分界传 axis、position（或 shift）、test_side，并省略 image_number。"
               },
               "test_numbers": {
                 "anyOf": [
@@ -16898,6 +17067,7 @@
                     "type": "null"
                   }
                 ],
+                "description": "普通分类表按行分层随机，已确认分组的表按组防泄漏。",
                 "title": "Test Fraction"
               },
               "seed": {
@@ -17118,7 +17288,8 @@
                         "none",
                         "l2",
                         "snv",
-                        "msc"
+                        "msc",
+                        "standard_scale"
                       ],
                       "type": "string"
                     },
@@ -17159,6 +17330,7 @@
                     "items": {
                       "enum": [
                         "plsda",
+                        "lda",
                         "svm",
                         "rf",
                         "cnn1d",
@@ -17852,6 +18024,12 @@
                 "$ref": "#/components/schemas/AnnotationTask"
               },
               {
+                "$ref": "#/components/schemas/TaskConfirmation"
+              },
+              {
+                "$ref": "#/components/schemas/EditConfirmation"
+              },
+              {
                 "$ref": "#/components/schemas/ExperimentCancel"
               },
               {
@@ -17873,6 +18051,9 @@
                 "$ref": "#/components/schemas/IntakeLabels"
               },
               {
+                "$ref": "#/components/schemas/AttachAnnotations"
+              },
+              {
                 "$ref": "#/components/schemas/AnnotationComplete"
               },
               {
@@ -17886,6 +18067,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkspaceRepreview"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceImageRoles"
               },
               {
                 "$ref": "#/components/schemas/ImageSplitAction"
@@ -17948,6 +18132,12 @@
                 "$ref": "#/components/schemas/InferenceFromCsvAction"
               },
               {
+                "$ref": "#/components/schemas/InferenceFromFilesAction"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceFromHoldoutAction"
+              },
+              {
                 "$ref": "#/components/schemas/DataProfileRunAction"
               }
             ],
@@ -17962,6 +18152,7 @@
                 "annotation_round": "#/components/schemas/AnnotationRound",
                 "annotation_task": "#/components/schemas/AnnotationTask",
                 "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
+                "attach_annotations": "#/components/schemas/AttachAnnotations",
                 "band_trial_apply": "#/components/schemas/BandTrialApply",
                 "band_trial_select": "#/components/schemas/BandTrialSelect",
                 "band_validation_start": "#/components/schemas/BandValidationStart",
@@ -17972,12 +18163,16 @@
                 "data_profile_run": "#/components/schemas/DataProfileRunAction",
                 "experiment_cancel": "#/components/schemas/ExperimentCancel",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
+                "experiment_edit_confirm": "#/components/schemas/EditConfirmation",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
                 "experiment_resume": "#/components/schemas/ExperimentResume",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
                 "inference_cancel": "#/components/schemas/InferenceCancel",
                 "inference_confirm": "#/components/schemas/ConfirmAction",
                 "inference_from_csv": "#/components/schemas/InferenceFromCsvAction",
+                "inference_from_files": "#/components/schemas/InferenceFromFilesAction",
+                "inference_from_holdout": "#/components/schemas/InferenceFromHoldoutAction",
+                "inference_from_reserve": "#/components/schemas/ArchiveAction",
                 "inference_probe": "#/components/schemas/InferenceProbe",
                 "inference_restart": "#/components/schemas/InferenceRestart",
                 "inference_view_latest": "#/components/schemas/InferenceView",
@@ -17987,7 +18182,10 @@
                 "intake_create_labels": "#/components/schemas/IntakeLabels",
                 "intake_enter_annotation": "#/components/schemas/IntakeAction",
                 "intake_preview_auto": "#/components/schemas/IntakeAction",
+                "intake_preview_chosen": "#/components/schemas/IntakeAction",
                 "intake_preview_folders": "#/components/schemas/IntakeAction",
+                "intake_resume": "#/components/schemas/IntakeAction",
+                "intake_retry_failed": "#/components/schemas/IntakeAction",
                 "intake_select_mode": "#/components/schemas/IntakeSelect",
                 "intake_start_training": "#/components/schemas/IntakeAction",
                 "intake_use_paired": "#/components/schemas/IntakeAction",
@@ -18003,7 +18201,10 @@
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
+                "task_reconcile_confirm": "#/components/schemas/TaskConfirmation",
+                "task_stop_confirm": "#/components/schemas/TaskConfirmation",
                 "wavelength_adopt": "#/components/schemas/WavelengthAdopt",
+                "workspace_image_roles": "#/components/schemas/WorkspaceImageRoles",
                 "workspace_repreview": "#/components/schemas/WorkspaceRepreview",
                 "workspace_split_apply": "#/components/schemas/ImageSplitAction",
                 "workspace_split_discard": "#/components/schemas/ImageSplitAction"
@@ -18861,7 +19062,8 @@
             "type": "string",
             "enum": [
               "experiment_explain",
-              "study_from_archive"
+              "study_from_archive",
+              "inference_from_reserve"
             ],
             "title": "Kind"
           },
@@ -18978,6 +19180,16 @@
             ],
             "title": "Groups Key"
           },
+          "spectrum": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpectrumValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "csv_group_kind": {
             "anyOf": [
               {
@@ -19091,6 +19303,27 @@
           "skipped"
         ],
         "title": "AssignedSamples"
+      },
+      "AttachAnnotations": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "attach_annotations",
+            "title": "Kind"
+          },
+          "cube_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Cube Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "cube_id"
+        ],
+        "title": "AttachAnnotations"
       },
       "AutoPick": {
         "properties": {
@@ -21561,6 +21794,11 @@
             "title": "Action"
           },
           "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "replay_id": {
             "anyOf": [
               {
                 "type": "string",
@@ -21570,14 +21808,15 @@
                 "type": "null"
               }
             ],
-            "title": "Preview Id"
+            "title": "Replay Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
-          "action"
+          "action",
+          "preview_id"
         ],
         "title": "CenterAction"
       },
@@ -22897,6 +23136,19 @@
               }
             ],
             "title": "Test Table Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -23891,6 +24143,34 @@
         ],
         "title": "DraftUpdate"
       },
+      "EditConfirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "experiment_edit_confirm",
+            "title": "Kind"
+          },
+          "offer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Offer Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "offer_id",
+          "revision"
+        ],
+        "title": "EditConfirmation"
+      },
       "EmptyTrainingAction": {
         "properties": {},
         "additionalProperties": false,
@@ -24350,6 +24630,9 @@
                 "$ref": "#/components/schemas/PLSDAConfig"
               },
               {
+                "$ref": "#/components/schemas/ShrinkageLDAConfig"
+              },
+              {
                 "$ref": "#/components/schemas/SVMConfig"
               },
               {
@@ -24364,6 +24647,7 @@
               "propertyName": "kind",
               "mapping": {
                 "cnn1d": "#/components/schemas/CNN1DConfig",
+                "lda": "#/components/schemas/ShrinkageLDAConfig",
                 "plsda": "#/components/schemas/PLSDAConfig",
                 "plsr": "#/components/schemas/PLSRConfig",
                 "rf": "#/components/schemas/RandomForestConfig",
@@ -25756,6 +26040,61 @@
         ],
         "title": "InferenceFromCsvAction"
       },
+      "InferenceFromFilesAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_from_files",
+            "title": "Kind"
+          },
+          "model_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Model Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string",
+              "maxLength": 32768,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Paths"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "model_id",
+          "paths"
+        ],
+        "title": "InferenceFromFilesAction"
+      },
+      "InferenceFromHoldoutAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_from_holdout",
+            "title": "Kind"
+          },
+          "model_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Model Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "model_id"
+        ],
+        "title": "InferenceFromHoldoutAction"
+      },
       "InferencePredictionsRequest": {
         "properties": {
           "mode": {
@@ -26432,7 +26771,10 @@
               "intake_enter_annotation",
               "intake_start_training",
               "intake_cancel",
+              "intake_retry_failed",
+              "intake_resume",
               "intake_preview_auto",
+              "intake_preview_chosen",
               "intake_preview_folders"
             ],
             "title": "Kind"
@@ -27671,6 +28013,11 @@
             "maxItems": 200,
             "minItems": 1,
             "title": "Cube Ids"
+          },
+          "for_training": {
+            "type": "boolean",
+            "title": "For Training",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -28329,6 +28676,33 @@
           "seed"
         ],
         "title": "PreflightRequest"
+      },
+      "PrepareOne": {
+        "properties": {
+          "job_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^p-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ref"
+          },
+          "target_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+            "title": "Target Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id"
+        ],
+        "title": "PrepareOne"
       },
       "PrepareRead": {
         "properties": {
@@ -31818,6 +32192,31 @@
         ],
         "title": "SessionWorkflowResponse"
       },
+      "ShrinkageLDAConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "lda",
+            "title": "Kind",
+            "default": "lda"
+          },
+          "solver": {
+            "type": "string",
+            "const": "lsqr",
+            "title": "Solver",
+            "default": "lsqr"
+          },
+          "shrinkage": {
+            "type": "string",
+            "const": "auto",
+            "title": "Shrinkage",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ShrinkageLDAConfig"
+      },
       "SimpleLabelRequest": {
         "properties": {
           "project_id": {
@@ -32214,6 +32613,86 @@
           "values"
         ],
         "title": "SpectrumLine"
+      },
+      "SpectrumValues": {
+        "properties": {
+          "quantity": {
+            "type": "string",
+            "title": "Quantity"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "wavelength_unit": {
+            "type": "string",
+            "title": "Wavelength Unit"
+          },
+          "processing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Processing"
+          },
+          "transform_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transform Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "quantity",
+          "stage",
+          "unit",
+          "scale",
+          "offset",
+          "wavelength_unit",
+          "processing",
+          "transform_fingerprint"
+        ],
+        "title": "SpectrumValues"
       },
       "SplitAction": {
         "properties": {
@@ -33336,6 +33815,30 @@
           "value"
         ],
         "title": "TargetValue"
+      },
+      "TaskConfirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task_stop_confirm",
+              "task_reconcile_confirm"
+            ],
+            "title": "Kind"
+          },
+          "offer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Offer Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "offer_id"
+        ],
+        "title": "TaskConfirmation"
       },
       "TaskQuery": {
         "properties": {
@@ -36236,6 +36739,50 @@
           "cube_id"
         ],
         "title": "Workspace"
+      },
+      "WorkspaceImageRoles": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "workspace_image_roles",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "test_numbers": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Test Numbers"
+          },
+          "inference_numbers": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Inference Numbers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "revision",
+          "test_numbers",
+          "inference_numbers"
+        ],
+        "title": "WorkspaceImageRoles"
       },
       "WorkspaceRepreview": {
         "properties": {

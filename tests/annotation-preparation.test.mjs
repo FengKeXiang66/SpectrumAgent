@@ -18,6 +18,8 @@ test('preparation IPC exposes only fixed annotation batch operations',async()=>{
   assert.deepEqual(calls.map(c=>c.request.op),['preparation_start','preparation_read','preparation_cancel','preparation_retry']);
   assert.deepEqual(calls[0].request.body.cube_ids,['one','two']);
   assert.deepEqual(calls[2].request.body,{job_ref:'receipt'});
+  await api.retryOne('two','receipt');
+  assert.deepEqual(calls[4].request,{op:'preparation_retry',id:'two',body:{job_ref:'receipt',target_id:'two'}});
 });
 
 test('live preview follows the batch cursor, never a retained result ahead of it', () => {
@@ -46,6 +48,7 @@ test('fallback review uses the latest result with a usable overlay',()=>{
   ];
   const job={job_ref:'batch',method:'sam',status:'running',items,current_cube_id:'e'};
   assert.equal(client.latestResult(job),items[0]);
+  assert.equal(client.latestResult(job,['b']),undefined);
   items[4]={cube_id:'e',status:'ready',auto_job_ref:'last',candidate_count:1};
   assert.equal(client.latestResult({...job,status:'completed'}),items[4]);
   assert.equal(client.latestResult({...job,method:'superpixels'}),undefined);
@@ -585,4 +588,45 @@ test('expected mapping keeps the spectral scheme selectable outside purification
   const purifying=render({purifying:true,active:undefined});
   assert.equal(purifying.scheme.props.value,'sam_purify');
   assert.equal(purifying.edit,undefined);
+});
+
+
+test('folder SAM adjustment only selects the empty image and does not start segmentation',async()=>{
+  const job={...active,method:'sam',by_folder:true,status:'completed',processed_count:2,empty_count:1,
+    items:[active.items[0],{cube_id:'two',display_name:'2',status:'no_candidates'}]};
+  const starts=[];
+  const ui=harness({read:async()=>job,start:async(...args)=>starts.push(args)},'L2');
+  try{
+    await ui.flush();
+    ui.button('最近结果 · 2 张 · 1 张需注意').props.onClick();await ui.flush();
+    const adjust=ui.button('仅调本图参数');
+    assert.equal(adjust.props.disabled,false);
+    adjust.props.onClick();await ui.flush();
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='处理范围').props.value,'custom');
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='类别来源').props.value,'folder');
+    const files=ui.nodes.find(n=>n.props?.className==='aq-list ap-file-list');
+    assert.deepEqual(files.props.children.map(row=>[row.key,row.props.children[0].props.checked]),
+      [['one',false],['two',true]]);
+    assert.deepEqual(starts,[]);
+  }finally{ui.close();}
+});
+
+test('same names use stable ids and a late retry cannot follow into another scope',async()=>{
+  const calls=[],received=[];
+  const items=['one','two'].map(cube_id=>({cube_id,display_name:'dup',status:'failed',retry_single:true}));
+  const job={job_ref:'old',status:'completed',method:'sam',total:2,processed_count:2,ready_count:0,failed_count:2,items};
+  let resolve;
+  const ui=harness({read:async()=>job,retryOne:(...args)=>{calls.push(args);return new Promise(r=>resolve=r);}},
+    'L2',r=>received.push(r.job_ref));
+  try{
+    await ui.flush();ui.button('最近结果 · 2 张 · 2 张需注意').props.onClick();await ui.flush();
+    const retry=ui.nodes.filter(n=>n.type==='button'&&n.props.children==='重试本图')[1].props.onClick;
+    retry();retry();await ui.flush();
+    assert.deepEqual(calls,[['two','old']]);
+    ui.records([{id:'one',display_name:'dup'}]);await ui.flush();
+    resolve({...job,job_ref:'late'});await ui.flush();
+    assert.deepEqual(received,['old']);
+    retry();await ui.flush();assert.equal(calls.length,1);
+    assert.doesNotMatch(ui.text,/重试未就绪项/);
+  }finally{ui.close();}
 });

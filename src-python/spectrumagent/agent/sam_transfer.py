@@ -30,12 +30,15 @@ def context(tools):
     service = getattr(tools, 'service', None)
     state = getattr(service, 'annotation_dialogue', {}).get(getattr(tools, 'session_id', None))
     choice = state.sam_choice if state else None
-    if choice and choice['source']['expires'] > monotonic():
+    # A live cache alone does not make this turn an answer to a SAM question.
+    if (choice and choice['source']['expires'] > monotonic() and choice.get('request')
+            and previous(tools, 'automatic.plan', request_id=choice['request']).get('stage')
+            in ('scope', 'preview', 'details')):
         return choice
 
 
 def requested(text, tools=None):
-    """Restrict this turn to planning, even for an unresolved or negated selection."""
+    """Only an explicit SAM reference or the preceding receipt can focus planning."""
     if not text or OTHER.search(text) or re.search('重试|进度|失败原因|未尝试|未检出', text):
         return False
     choice = context(tools)
@@ -46,7 +49,8 @@ def requested(text, tools=None):
             return True
     has_group = getattr(getattr(tools, 'service', None), 'sam_trials', None)
     return bool((LETTER.search(text) or ORDINAL.search(text) or choice or '刚才的方案' in text)
-                and ADOPT.search(text) and (choice or has_group and has_group.latest(tools))
+                and ADOPT.search(text) and (choice or has_group and has_group.latest(tools)
+                    and (DOMAIN.search(text) or previous(tools, TOOL).get('sam_group')))
                 and not re.search('少多少|少了|再看看|再试算|再比|比较|对比', text))
 
 
@@ -482,7 +486,7 @@ def preview(turn, args):
         raise invalid('请先完成或取消当前待确认方案。')
     if prior and (prior['source']['group']!=entry['group'] or previous(tools,TOOL)):
         prior = None
-    if prior and previous(tools,'automatic.plan').get('stage') not in ('scope','preview','details') and not (
+    if prior and not context(tools) and not (
             DETAIL.search(text) and turn.before and turn.before.data.get('sam') and prior['ids']):
         prior = None
     with connect_database(turn.service.database) as db:

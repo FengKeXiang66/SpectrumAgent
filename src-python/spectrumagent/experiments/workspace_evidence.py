@@ -47,6 +47,14 @@ def registry_version(db, cube):
 
 def check_versions(db, document):
     result = []
+    reserve = document.get('inference_reserve')
+    if reserve:
+        active = document['workspace_selection']
+        graph = source_use.Graph(db, active + reserve)
+        goal = document.get('isolation_goal', 'object')
+        protected = set().union(*(graph.group(r, goal) for r in reserve))
+        if any(protected.intersection(graph.group(r, goal)) for r in active):
+            raise DataError('INVALID_SPLIT', '仅推理图片与训练或测试图片属于同一来源或关联组，请整组留出。')
     for row in document['workspace_selection']:
         cube = row['cube_id']
         projects.require(db, 'cube', cube)
@@ -172,7 +180,11 @@ def evidence(document):
     rows = document['workspace_selection']
     sides = {role: [m['roi_ref'] for m in (document.get(role) or {}).get('members', [])]
              for role in ('train', 'test')}
+    # A model may reuse the registered originals, never the reserved masks or draft source aliases.
+    reserve = [{k: r[k] for k in ('number', 'cube_id', 'name', 'counts', 'source_hash', 'header_hash', 'registry_version')}
+               for r in document.get('inference_reserve', [])]
     return dict(version=1, selection=rows, audit=report, sides=sides,
+                **({'inference_reserve': reserve} if reserve else {}),
                 seed=document.get('split_seed'), mapping=document.get('mapping_receipt'),
                 development_only=document.get('development_only', False),
                 bindings={ref: [m['header_ref'], m['data_ref']] for ref, m in by_ref.items()})
@@ -183,6 +195,8 @@ def restore(document, sources):
     saved = document.pop('workspace_evidence', None)
     if not saved:
         return
+    if saved.get('inference_reserve'):
+        document['inference_reserve'] = saved['inference_reserve']
     refs = {Path(sources[ref]).stem: ref for ref in members(document)}
     document.update(workspace_selection=[{**row, 'roi_ref': refs[row['cube_id']]} for row in saved['selection']],
                     mapping_version=saved['audit']['mapping_version'], mapping_receipt=saved.get('mapping'),
@@ -190,9 +204,32 @@ def restore(document, sources):
                     development_only=saved.get('development_only', False), workspace_audit=saved['audit'])
 
 
+def check_profile_holdouts(db, cubes):
+    """Whole-workspace diagnostics cannot exclude held regions within an image."""
+    selected = set(cubes)
+    for raw, in db.execute("""SELECT d.document_json FROM experiment_dialogue d
+            JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?
+            AND json_type(d.document_json,'$.workspace_selection')='array'
+            AND (d.active=1 OR d.run_status IN ('running','succeeded') OR EXISTS (
+                SELECT 1 FROM study_task t WHERE t.session_id=d.session_id AND t.revision=d.revision
+                AND t.status IN ('queued','running')))""", (projects.current(db),)):
+        document = json.loads(raw)
+        refs = {r['roi_ref'] for r in document['workspace_selection'] if r['cube_id'] in selected}
+        if any(m['roi_ref'] in refs and (m.get('region_split') or {}).get('test_ids')
+               for m in (document.get('train') or {}).get('members', [])):
+            raise DataError('DATA_PROFILE_INPUT_INVALID',
+                            '全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。')
+        if (any(m['roi_ref'] in refs for m in (document.get('test') or {}).get('members', []))
+                or any(r['cube_id'] in selected for r in document.get('inference_reserve', []))):
+            raise DataError('DATA_PROFILE_INPUT_INVALID',
+                            '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。')
+
+
 def record_profile(database, identifier, cubes, hashes):
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
+        # Another session may have changed its split while large files were being hashed.
+        check_profile_holdouts(db, cubes)
         rows = [source_use.image(c, h) for c, h in zip(cubes, hashes, strict=True)]
         graph = source_use.Graph(db, rows)
         for row in rows:

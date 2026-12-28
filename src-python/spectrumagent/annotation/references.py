@@ -714,7 +714,7 @@ def quick_state(service, db, cube, *, rescans=None):
         return 'draft'
     if db.execute('SELECT 1 FROM annotation_reference_usage WHERE cube_id=?', (cube,)).fetchone():
         return 'protected'
-    from . import contours, review
+    from . import contours, review, schemes
     job = review.latest(db, cube)
     if not job:
         return 'review' if db.execute('SELECT 1 FROM annotation_review_open WHERE cube_id=?',
@@ -752,6 +752,8 @@ def quick_state(service, db, cube, *, rescans=None):
                                   job['image_label_id'], job.get('folder_check')]),
                     label_id=job['image_label_id'], folder_batch=job.get('folder_batch'),
                     density=job.get('statistics', {}).get('density'), cache_missing=bool(issue))
+                if issue and schemes.uses_index(job.get('scheme')):
+                    rescans[cube]['index_scheme'] = job['scheme']
         if contours.bound_key(job) and not issue:
             return 'pending'
     return 'unavailable'

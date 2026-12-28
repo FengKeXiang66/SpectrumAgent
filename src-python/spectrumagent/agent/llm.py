@@ -22,7 +22,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from backend.database import connect_database
-from .egress import DENY_TEXT as _DENY_TEXT, blocked
+from .egress import DENY_TEXT as _DENY_TEXT, ReplyPreview, blocked
 from spectrumagent.data import DataError
 from .migrations import SETTING_KEYS
 from .execution import RequestCancelled
@@ -231,13 +231,27 @@ def _hide_user_paths(messages):
     ]
 
 
+_DRIVE_ABS = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/][^\s，。；、\"'“”‘’）)]+")
+
+
+def _mask_drive_paths(text):
+    """Mask explicit drive-letter absolute paths without erasing LaTeX formulas."""
+    return _DRIVE_ABS.sub("本地输入源", text)
+
+
 def _redact_assistant_paths(messages):
-    return [
-        {**message, "content": "[路径已隐藏]"}
-        if (message.get("role") == "assistant" and isinstance(message.get("content"), str)
-            and _DENY_TEXT.search(message["content"])) else message
-        for message in messages
-    ]
+    result = []
+    for message in messages:
+        if message.get("role") != "assistant":
+            result.append(message)
+            continue
+        updated = dict(message)
+        if isinstance(updated.get("content"), str):
+            updated["content"] = _mask_drive_paths(updated["content"])
+        if isinstance(updated.get("reasoning_content"), str):
+            updated["reasoning_content"] = _mask_drive_paths(updated["reasoning_content"])
+        result.append(updated)
+    return result
 
 
 def redact_reasoning(text: str) -> str:
@@ -304,12 +318,13 @@ def _workflow_wire(messages, tools, available_names=()):
     return wire_messages, wire_tools, {wire: name for name, wire in mapping.items()}
 
 
-def _parse_stream(response):
-    content, calls, finish, usage = [], {}, None, None
+async def _parse_stream(response, preview, control, record_usage):
+    content, calls, finish = [], {}, None
     reasoning = []
-    saw_content = False
     finished = False
-    for line in response.iter_lines():
+    async for line in response.aiter_lines():
+        if control:
+            control.check()
         if not line.startswith("data:"):
             continue
         data = line[len("data:"):].strip()
@@ -317,30 +332,39 @@ def _parse_stream(response):
             finished = True
             break
         body = json.loads(data)
+        if "error" in body:
+            raise ValueError("provider stream error")
         if body.get("usage") is not None:
-            usage = Usage(**body["usage"])
+            record_usage(Usage(**body["usage"]))
         for choice in body.get("choices", []):
             if choice["index"] != 0:
                 continue
+            if finish is not None:
+                raise ValueError("unexpected choice after final chunk")
             delta = choice.get("delta", {})
             if delta.get("content") is not None:
+                if not isinstance(delta["content"], str):
+                    raise ValueError("invalid content")
                 content.append(delta["content"])
-                saw_content = True
+                preview.feed(delta["content"])
             if delta.get("reasoning_content") is not None:
                 reasoning.append(delta["reasoning_content"])
-            for call in delta.get("tool_calls", []):
+            for call in delta.get("tool_calls") or ():
+                if type(call["index"]) is not int or call["index"] < 0:
+                    raise ValueError("invalid call index")
                 accumulated = calls.setdefault(call["index"], {"id": "", "name": "", "arguments_json": ""})
-                accumulated["id"] += call.get("id", "")
-                accumulated["name"] += call.get("function", {}).get("name", "")
-                accumulated["arguments_json"] += call.get("function", {}).get("arguments", "")
+                accumulated["id"] += call.get("id") or ""
+                function = call.get("function") or {}
+                accumulated["name"] += function.get("name") or ""
+                accumulated["arguments_json"] += function.get("arguments") or ""
             if choice.get("finish_reason") is not None:
                 finish = choice["finish_reason"]
-    if not finished:
-        raise ValueError("incomplete stream")
-    return ChatResult(content="".join(content) if saw_content else None,
+    if not finished or sorted(calls) != list(range(len(calls))) or not (content or calls or finish):
+        raise LLMError("LLM_PROTOCOL", "http_error", "未收到完整的模型回复，未执行未完成的调用。")
+    return ChatResult(content="".join(content) if content else None,
                       reasoning_content="".join(reasoning) if reasoning else None,
                       tool_calls=[ToolCall(**calls[i]) for i in sorted(calls)],
-                      usage=usage, finish_reason=finish)
+                      finish_reason=finish)
 
 
 class OpenAICompatibleClient(LLMClient):
@@ -353,10 +377,12 @@ class OpenAICompatibleClient(LLMClient):
         # supplies a bounded value so an unconfigured timeout cannot hang the UI.
         self.default_timeout = default_timeout
 
-    def chat_cancellable(self, messages, tools, control, *, available_names=()):
-        return self.chat(messages, tools, control=control, available_names=available_names)
+    def chat_cancellable(self, messages, tools, control, *, available_names=(), on_delta=None, filenames=()):
+        return self.chat(messages, tools, control=control, available_names=available_names,
+                         stream=on_delta is not None, on_delta=on_delta, filenames=filenames)
 
-    def chat(self, messages, tools, *, stream=False, control=None, available_names=()) -> ChatResult:
+    def chat(self, messages, tools, *, stream=False, control=None, available_names=(),
+             on_delta=None, filenames=()) -> ChatResult:
         started = perf_counter_ns()
         audit_id = str(uuid4())
         self.last_audit_id = audit_id
@@ -415,36 +441,54 @@ class OpenAICompatibleClient(LLMClient):
             headers = {"Content-Type": "application/json"}
             if key:
                 headers["Authorization"] = "Bearer " + key
-            if control is not None and not stream:
+            if control is not None or stream:
+                preview = ReplyPreview(on_delta, key, filenames) if stream else None
                 bounded_timeout = timeout if timeout is not None else 300
+
+                def record_usage(value):
+                    # A disconnect after the usage frame must not erase the audit.
+                    nonlocal usage
+                    usage = value
+
                 async def request():
                     nonlocal http_status
                     async with httpx.AsyncClient(transport=self.transport, timeout=bounded_timeout, trust_env=False,
                                                  follow_redirects=False) as client:
-                        response = await client.post(endpoint,
-                                                     content=body, headers=headers)
-                        http_status = response.status_code
-                        response.raise_for_status()
-                        return _parse_result(response.json())
+                        async with client.stream("POST", endpoint, content=body, headers=headers) as response:
+                            http_status = response.status_code
+                            if preview and response.is_success:
+                                return await _parse_stream(response, preview, control, record_usage)
+                            await response.aread()
+                            response.raise_for_status()
+                            return _parse_result(response.json())
                 async def bounded_request():
-                    return await asyncio.wait_for(control.wait_for(request()), timeout=bounded_timeout)
+                    operation = control.wait_for(request()) if control else request()
+                    return await operation if stream else await asyncio.wait_for(operation, timeout=bounded_timeout)
                 result = asyncio.run(bounded_request())
             else:
                 with httpx.Client(transport=self.transport, timeout=timeout, trust_env=False,
                               follow_redirects=False) as client:
-                    with client.stream("POST", endpoint,
-                                   content=body, headers=headers) as response:
-                        http_status = response.status_code
-                        response.raise_for_status()
-                        if stream:
-                            result = _parse_stream(response)
-                        else:
-                            response.read()
-                            result = _parse_result(response.json())
+                    response = client.post(endpoint, content=body, headers=headers)
+                    http_status = response.status_code
+                    response.raise_for_status()
+                    result = _parse_result(response.json())
             result.tool_calls = [call.model_copy(update={"name": reverse_names.get(call.name, call.name)}) for call in result.tool_calls]
             # A provider can bill a response even when tool protocol checks fail.
-            usage = result.usage
+            if stream:
+                result.usage = usage
+            else:
+                usage = result.usage
             validate_tool_response(result)
+            if stream and result.tool_calls:
+                for call in result.tool_calls:
+                    try:
+                        valid = isinstance(json.loads(call.arguments_json), dict)
+                    except ValueError:
+                        valid = False
+                    if not (valid and call.id.strip() and call.name.strip() and result.finish_reason == "tool_calls"):
+                        raise LLMError("LLM_TOOL_PROTOCOL", "http_error", "模型工具调用不完整，未执行。")
+            if stream:
+                preview.finish()
             if result.reasoning_content is not None:
                 result.reasoning_content = redact_reasoning(result.reasoning_content)
             status, error = "ok", None
@@ -457,7 +501,7 @@ class OpenAICompatibleClient(LLMClient):
             failure = LLMError(error, status, '模型请求超时，请重试')
         except LLMError as exc:
             status, error = exc.status, exc.code
-            error_stage = ("protocol" if exc.code in {"LLM_TOOL_PROTOCOL", "LLM_OUTPUT_TRUNCATED"}
+            error_stage = ("protocol" if exc.code in {"LLM_PROTOCOL", "LLM_TOOL_PROTOCOL", "LLM_OUTPUT_TRUNCATED"}
                            else "response" if http_status is not None else "configuration")
             raise
         except httpx.TransportError:
@@ -496,7 +540,7 @@ class OpenAICompatibleClient(LLMClient):
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError,
                 RecursionError, OverflowError):
             # Never persist provider bodies, exception text, messages or headers.
-            status, error = "http_error", "LLM_HTTP"
+            status, error = "http_error", "LLM_PROTOCOL" if stream else "LLM_HTTP"
             error_stage = "response"
             failure = LLMError(error, status, "模型响应格式不符合工具调用接口，请检查服务兼容性")
         finally:

@@ -39,7 +39,7 @@ function workbench(options={}){
   return new Function('React','options','pendingImages','recordsInOrder',`
     const useMemo=compute=>compute();
     let intent=null;
-    const setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
+    const loadTicket={current:1},setResume=value=>{options.resume=value},setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
     const onSaved=options.onSaved;
     const records=[{id:'first',display_name:'第一张',workflow_status:options.firstStatus},{id:'last',display_name:'最后一张'}];
     const id=options.id??'last',record=records.find(r=>r.id===id),batch=options.batch;
@@ -49,7 +49,7 @@ function workbench(options={}){
     const inReview=!!options.auto,autoState={cube:id,jobRef:'job',revision:0,pending:2,...options.auto};
     const batchRef=undefined,setBusy=value=>{busy=value},describeAnnotationError=String;
     const autoApi={decide:async(_,body)=>events.push(body.action)};
-    const publication={summary:async()=>({items:[{}],operation:'ticket'}),
+    const publication={summary:async()=>({items:[{cube_id:id}],operation:'ticket'}),
       submit:async()=>({results:[{cube_id:id,saved:await api.save()}]})};
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
     const selectingBand=!!options.selectingBand,inlineReady=!!options.inline;
@@ -92,18 +92,18 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 test('last image shows one Finish action; earlier images keep Next and Save-and-next',()=>{
   const last=renderToStaticMarkup(workbench().renderNavigation());
-  assert.match(last,/>完成<\/button>/);assert.doesNotMatch(last,/下一张/);
+  assert.match(last,/>保存本图并配置训练<\/button>/);assert.doesNotMatch(last,/下一张/);
   const pending=renderToStaticMarkup(workbench({firstStatus:'need_annotation'}).renderNavigation());
   assert.match(pending,/下一张待标注（另有 1 张）/);
   const earlier=renderToStaticMarkup(workbench({id:'first'}).renderNavigation());
   assert.match(source.text,/aria-label="下一张"[^>]*disabled=\{!canNavigate\(1\)\}/);
   assert.match(renderToStaticMarkup(workbench({id:'first',awaitingReview:true}).renderNavigation()),/disabled=""[^>]*>保存并下一张/);
-  assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>完成<\/button>/);
+  assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>保存本图并配置训练<\/button>/);
   // The last image is the end of the actual annotation scope, including a single ready image.
   const one=renderToStaticMarkup(workbench({id:'first',batch:{readyCubeIds:['first']}}).renderNavigation());
-  assert.match(one,/>完成<\/button>/);
+  assert.match(one,/>保存本图并配置训练<\/button>/);
   const filtered=workbench({id:'first',reviewQueue:{filtered:true,scope:['first']}});
-  assert.match(renderToStaticMarkup(filtered.renderNavigation()),/>完成<\/button>/);
+  assert.match(renderToStaticMarkup(filtered.renderNavigation()),/>保存本图并配置训练<\/button>/);
 });
 
 test('canceling the summary never saves or navigates',async()=>{
@@ -118,7 +118,7 @@ test('Finish saves once, waits for success and returns to the existing assistant
   ui.release();await settle();
   assert.deepEqual(saved,['last']);
   assert.deepEqual(ui.events,['save','released','assistant','preprocessing']);assert.equal(ui.screen,'s01');
-  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['last']}},settings:{preserveComposer:true}}]);
+  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['last']}},settings:undefined}]);
 });
 
 test('Finish hands off the actual batch scope; ordinary return only opens the assistant',async()=>{
@@ -166,6 +166,15 @@ test('quick save needs no prior acceptance and advances only after readback when
   const failed=workbench({id:'first',auto:{},hasLabels:false,projectionFailure:true});
   failed.saveAndNavigate();await settle();
   assert.deepEqual(failed.events,['finalize','save']);
+});
+
+test('an unacknowledged quick save keeps its exact operation and does not advance',async()=>{
+  const options={id:'first',auto:{},fail:true};
+  const ui=workbench(options);
+  ui.saveAndNavigate();await settle();
+  assert.equal(options.resume.operation,'ticket');
+  assert.deepEqual(ui.events,['finalize','save']);
+  assert.match(ui.errors.at(-1),/重查本次提交/);
 });
 
 test('inline save advances after successful readback only and stops at the last image',async()=>{

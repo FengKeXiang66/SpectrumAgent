@@ -227,6 +227,7 @@ class RegisteredTool:
 class ToolRegistry:
     def __init__(self):
         self._tools = {}
+        self._schemas = {}
         self._assembling = False
         # Hidden v2 handlers remain addressable only through their scoped callers.
         self.hidden_names = set()
@@ -280,8 +281,14 @@ class ToolRegistry:
     def snapshot(self):
         if self._assembling:
             raise RuntimeError("tool catalogue is still being assembled")
+        # Cache only the adapter's static schema. Callers narrow their private copy.
+        def schema(adapter):
+            if adapter not in self._schemas:
+                self._schemas[adapter] = json.dumps(_parameters(adapter), ensure_ascii=False)
+            return json.loads(self._schemas[adapter])
+
         return [{"type": "function", "function": {"name": tool.name, "description": tool.description,
-                 "parameters": _parameters(tool.adapter)}} for tool in self._tools.values()
+                 "parameters": schema(tool.adapter)}} for tool in self._tools.values()
                 if tool.name not in self.hidden_names]
 
     def validate(self, name, arguments):
@@ -317,16 +324,32 @@ class ToolRegistry:
             return tool.adapter.validate_python(arguments, strict=True)
         except ValidationError as error:
             # No raw arguments, coordinate arrays or provider text in errors.
-            failure = validation_error("TOOL_ARGS_INVALID", error)
-            if name == 'experiments.inference_update':
-                nested = {'mapping_window_nm', 'nearest_tolerance_nm', 'quality', 'foreground',
-                          'wavelength_unit', 'source_refs', 'exclusions', 'exclusions_ref', 'region'}
-                fields = failure.payload.context.get('fields')
-                if isinstance(fields, list):
+            model = getattr(tool.adapter, '_type', None)
+            allowed = tuple(getattr(model, 'model_fields', ()))
+            failure = validation_error("TOOL_ARGS_INVALID", error, allowed, schema=_parameters(tool.adapter))
+            fields = failure.payload.context.get('fields')
+            if isinstance(fields, list):
+                if allowed and any(isinstance(item, dict) and item.get('rule') == 'extra_forbidden' for item in fields):
+                    failure.payload.context['declared_fields'] = list(allowed[:24])
+                if name == 'experiments.inference_update':
+                    nested = {'mapping_window_nm', 'nearest_tolerance_nm', 'quality', 'foreground',
+                              'wavelength_unit', 'source_refs', 'exclusions', 'exclusions_ref', 'region'}
                     for item in fields:
                         if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
                                 and item.get('field') in nested):
                             item['message'] = '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'
+                elif name == 'experiments.workspace_split':
+                    spatial_fields = {'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
+                    for item in fields:
+                        if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
+                                and item.get('field') in spatial_fields):
+                            item['message'] = '空间分界线字段属于 spatial 对象，请放入 experiments.workspace_split 的 spatial 内'
+                elif name == 'experiments.workspace_split_preview':
+                    spatial_fields = {'spatial', 'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
+                    for item in fields:
+                        if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
+                                and item.get('field') in spatial_fields):
+                            item['message'] = '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview'
             raise failure from None
 
     def invoke(self, name, arguments):
@@ -337,6 +360,8 @@ class ToolRegistry:
         try:
             summary = tool.handler(validated)
         except DataError as error:
+            if getattr(error, "validated_fields", False):
+                raise
             safe = safe_error(error)
             fields = [{"field": safe[f"field_{i}_location"], "message": safe[f"field_{i}_message"]}
                       for i in range(1, 9) if f"field_{i}_location" in safe]
@@ -477,9 +502,8 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         from .annotation_observe import AnnotationObserve, observe
         from .task_observe import TaskObserve, observe as observe_task
         registry.register('tasks.observe', TaskObserve,
-                          '只读查本会话长任务、断线受理、历史、算子批处理、预处理或采用。'
-                          '未知领域用空参，哪些失败用 detail=errors，停了吗用 stop，采用后跑了吗用 domain=adoption。'
-                          '追问用 basis=prior，序号用 ordinal。只能传查询条件，不可传标识、停止或重试。',
+                          '只读查询会话任务、断线受理和采用记录。空参查活动任务，detail=stop 查停止状态，'
+                          'propose_stop 展示停止操作，reconcile 展示原记录对账。',
                           observe_task if sessions is not None else None)
         registry.register('annotations.observe', AnnotationObserve,
                           '只读核对自动标注进度、结果、失败、未检出或参考区域和轮次。仅 references 可筛选。不会打开卡片。',

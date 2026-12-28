@@ -8,6 +8,48 @@ from spectrumagent.storage import guard as storage
 from .service import read_json
 
 
+def prediction_goal(model):
+    if model.get('task_type') == 'regression':
+        unit = model.get('target_unit')
+        return '预测' + (model.get('target_name') or '连续值') + (f'（{unit}）' if unit else '')
+    return '判断样品类别'
+
+
+def evaluation_label(record):
+    usage = (record.get('metrics') or {}).get('test', {}).get('purpose') or record['config'].get('test_usage')
+    if usage == 'development_regression':
+        return '开发复现核验'
+    return record.get('csv_partition', {}).get('evaluation_scope', '独立测试')
+
+
+def score_summary(record):
+    scores = record.get('metrics') or {}
+    score = scores if scores.get('purpose') == 'prediction' else scores.get('test') or scores.get('train') or {}
+    purpose = {'prediction':'新数据匹配真值', 'training_fit':'训练拟合', 'development_regression':'开发验证',
+               'independent_test':'独立测试'}.get(score.get('purpose'), '测试' if scores.get('test') else '训练拟合')
+    if score.get('purpose') == 'independent_test' and record.get('csv_partition'):
+        purpose = evaluation_label(record)
+    metrics = []
+    if score.get('accuracy') is not None:
+        metrics.append(f"准确率 {score['accuracy']:.1%}")
+    for key, label in [('r2', 'R²'), ('rmse', 'RMSE')]:
+        if score.get(key) is not None:
+            metrics.append(f"{label} {score[key]:.4g}")
+    return purpose + ' ' + ' · '.join(metrics) if metrics else '未记录评价指标'
+
+
+def holdout_summary(config):
+    train = config.get('train') or {}
+    members = train.get('members') if train.get('kind') == 'roi_images' else None
+    holdout_regions = sum(
+        len((m.get('region_split') or {}).get('test_ids') or ())
+        for m in (members or ())
+        if isinstance(m, dict) and (m.get('region_split') or {}).get('spatial')
+    )
+    return ({'spatial_holdout_regions': holdout_regions, 'model_holdout_available': True}
+             if holdout_regions > 0 else {})
+
+
 class ExperimentArchive:
     def __init__(self, service):
         self.service = service
@@ -55,37 +97,44 @@ class ExperimentArchive:
             except (OSError, ValueError, KeyError):
                 continue
 
-    def item(self, identifier):
+    def item(self, identifier, *, include_input=False):
         record = self.service.get(identifier)
         config = record.get('config')
         if config is None:
             config = read_json(self.service.folder(identifier) / 'config.json')
         scores = record.get('metrics', {})
-        train = config.get('train') or {}
-        members = train.get('members') if train.get('kind') == 'roi_images' else None
-        holdout_regions = sum(
-            len((m.get('region_split') or {}).get('test_ids') or ())
-            for m in (members or ())
-            if isinstance(m, dict) and (m.get('region_split') or {}).get('spatial')
-        )
-        extra = ({'spatial_holdout_regions': holdout_regions, 'model_holdout_available': True}
-                 if holdout_regions > 0 else {})
-        return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'],
+        details = {}
+        if include_input and record['status'] == 'succeeded':
+            train = config['train']
+            spectrum = train.get('spectrum') or {}
+            waves = config.get('wavelengths_nm') or []
+            details = dict(model_kind=config['model'].get('kind', 'plsda'),
+                           train_quantity=spectrum.get('quantity'), train_stage=spectrum.get('stage'),
+                           grouping=train.get('csv_group_kind'))
+            if train.get('evaluation_unit') == 'spectrum':
+                details.update({role + '_rows': scores[role]['n'] for role in ('train', 'test') if role in scores})
+            details.update(record.get('csv_partition', {}))
+            if waves:
+                details['axis_nm'] = f'{min(waves):g}–{max(waves):g} ({len(waves)})'
+        elif record.get('csv_partition'):
+            details['evaluation_scope'] = evaluation_label(record)
+        return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'], **details,
                 'created_at': record.get('started_at', record.get('created_at', '')),
                 'model_id': record.get('model_id', identifier) if record['status'] == 'succeeded' else None,
                 'task_type':config.get('task_type','classification'),
+                'goal': prediction_goal(config), 'score_summary': score_summary(record),
                 'test_r2':scores.get('test',{}).get('r2'), 'test_rmse':scores.get('test',{}).get('rmse'),
                 'train_accuracy': scores.get('train', {}).get('accuracy'),
                 'test_accuracy': scores.get('test', {}).get('accuracy'),
                 'evaluation_unit': (config.get('test') or config['train'])['evaluation_unit'], 'test_usage': config['test_usage'],
                 'phase': record.get('phase'), 'error': record.get('error', {}).get('error'),
-                **extra}
+                **holdout_summary(config)}
 
-    def list(self, *, offset=0, limit=20):
+    def list(self, *, offset=0, limit=20, include_input=False):
         rows = []
         for folder in self.folders():
             try:
-                rows.append(self.item(folder.name))
+                rows.append(self.item(folder.name, include_input=include_input))
             except (OSError, ValueError, KeyError, DataError):
                 rows.append({'experiment_id': folder.name, 'name': '归档记录不可读', 'status': 'unreadable',
                              'created_at': '', 'model_id': None, 'error': 'EXPERIMENT_ARCHIVE_INVALID'})
@@ -102,7 +151,11 @@ class ExperimentArchive:
         from .classifiers import SCORE_DEFINITIONS
         from .schema import region_description
         train = config['train']
-        return {'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
+        from .csv_training import spectrum_label
+        return {'spectrum': train.get('spectrum'), 'spectrum_label': spectrum_label(train.get('spectrum')),
+                'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
+                'goal': prediction_goal(config), 'score_summary': score_summary(record),
+                'csv_partition': record.get('csv_partition', {}),
                 **({'region_sampling':region_description(train['region_method'], train.get('erosion_radius', 1))}
                    if train.get('region_method') else {}),
                 'name': config['name'], 'stage': 'experiment', 'task_type':config.get('task_type','classification'), 'target_name':config.get('target_name'),'target_unit':config.get('target_unit'), 'format': f'explicit_{kind}_joblib_v1',
@@ -190,4 +243,4 @@ class ExperimentArchive:
                         original.evidence.get('sources_sha256') == archive['artifacts']['sources.json']['sha256']
                         and original.evidence.get('model_sha256') == archive.get('model_sha256'))
         return {'task_type':a['config'].get('task_type','classification'), 'first': first, 'second': second, 'comparable': all(checks.values()), 'checks': checks,
-                'metrics': scores, 'note': '仅核对评价口径和输入一致性；不能依据测试或7t结果反向选择训练参数。'}
+                'metrics': scores, 'note': '仅核对评价口径和输入一致性；不能依据测试结果反向选择训练参数。'}

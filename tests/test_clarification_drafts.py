@@ -469,11 +469,14 @@ def test_http_journal_replay_and_restart_preserve_pending(durable):
     request=str(uuid4())
     with TestClient(app) as client:
         client.headers['Authorization']='Bearer '+app.state.testing_identity.token
-        response=client.post(base+'/messages',json={'content':'清除标签','request_id':request})
+        client.headers['X-SpectrumAgent-Reply']='delta-v1'
+        payload={'content':f'草稿 {d.scope.draft_id} 修订 {d.revision}：清除标签','request_id':request}
+        response=client.post(base+'/messages?progress=true',json=payload)
+        assert 'event: reply_delta' not in response.text and 'event: round_state' not in response.text
         assert response.status_code==200 and 'event: error' not in response.text,response.text
         saved=s.load(d.scope)
         assert saved.revision==2 and saved.proposal.changes[0].action=='clear'
-        repeated=client.post(base+'/messages',json={'content':'清除标签','request_id':request})
+        repeated=client.post(base+'/messages?progress=true',json=payload)
         assert repeated.status_code==200 and len(model.requests)==1
         assert s.load(d.scope).revision==2
         detail=client.get(base).json()
@@ -558,7 +561,6 @@ def test_gateway_mock_uses_portable_name_and_inline_n01_schema(durable,monkeypat
     app,s,d=durable
     llm.write_settings(s.database,llm.LLMSettings(base_url='https://model.example/v1',model='mock'))
     monkeypatch.setattr(llm._credentials,'key','')
-    monkeypatch.setattr(llm,'OPEN_ACCESS',False)
     p=Provider('test-only.nested',1,(Field('erosion',ErodedParams,'请明确腐蚀参数。'),))
     schema=_tool(p,p.fields)
     validate_schema(schema['function']['parameters'])
@@ -568,12 +570,13 @@ def test_gateway_mock_uses_portable_name_and_inline_n01_schema(durable,monkeypat
     requests=[]
     def mock(request):
         body=json.loads(request.content);requests.append(body)
+        assert body['stream'] is False
         assert body['tools'][0]['function']['name']=='sa_draft__propose'
         assert '$ref' not in request.content.decode()
         return httpx.Response(200,json={'choices':[{'message':{'content':None,'tool_calls':[{
             'id':'mock-only','type':'function','function':{'name':'sa_draft__propose','arguments':json.dumps({'changes':[dict(field='label',action='set',value=None)]})}}]},'finish_reason':'tool_calls'}]})
     model=llm.OpenAICompatibleClient(s.database,transport=httpx.MockTransport(mock),session_id=d.scope.session_id)
-    events=list(machine_for(app,d.scope.session_id,model).message(content='标签明确为空'))
+    events=list(machine_for(app,d.scope.session_id,model).message(content=f'草稿 {d.scope.draft_id} 修订 {d.revision}：标签明确为空'))
     assert events[-1][0]=='clarify' and len(requests)==1
     assert s.load(d.scope).parameters=={} and s.load(d.scope).proposal.changes[0].value is None
 

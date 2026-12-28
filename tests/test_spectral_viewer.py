@@ -154,7 +154,12 @@ def test_inference_predictions(csv_env, tmp_path, task):
     csv_path.write_text('row_id,sample_id,'+','.join(cols)+'\n'+'\n'.join(rows), encoding='utf8')
     cfg = InferenceConfig(model_id=model, input=dict(kind='csv', paths=[str(csv_path)],
                           spectral_columns=cols, wavelengths_nm=config['wavelengths_nm']))
-    run = service.submit(caller.session_id, cfg, service.inspect(cfg))['inference_run_id']
+    with pytest.raises(DataError,match='请先审阅推理方案'):
+        service.submit(caller.session_id, cfg, service.inspect(cfg))
+    from test_regression_workflow import _submit_confirmed_inference
+    dialogue = app.state.agent_tools.experiment_dialogue
+    run = _submit_confirmed_inference(dialogue,caller.session_id,model,csv_path,
+        dict(kind='csv',spectral_columns=cols,wavelengths_nm=config['wavelengths_nm']))
     assert wait(service, model, run)['status'] == 'succeeded'
     args = dict(mode='inference_predictions', model_id=model, run_id=run, file_index=0)
     with TestClient(app) as client:
@@ -186,7 +191,8 @@ def test_inference_predictions(csv_env, tmp_path, task):
     npz_config = InferenceConfig(model_id=model, input=dict(kind='npz', paths=[str(tmp_path/'train.npz')],
                                  spectra_key='X', wavelengths_key='wavelengths_nm', input_stage='spectra',
                                  neighborhood=1, evaluation_unit='spectrum'))
-    npz_run = service.submit(caller.session_id, npz_config, service.inspect(npz_config))['inference_run_id']
+    npz_run = _submit_confirmed_inference(dialogue,caller.session_id,model,tmp_path/'train.npz',
+        npz_config.input.model_dump(mode='json', exclude={'paths'}, exclude_none=True))
     assert wait(service, model, npz_run)['status'] == 'succeeded'
     result = view_inference_predictions(service, req.model_copy(update={'run_id': npz_run}))
     assert result['task_type'] == task and 'sample_id' not in result['columns']

@@ -1,7 +1,7 @@
 """Project-owned, fixed annotation preparation endpoints."""
 from uuid import UUID
 from fastapi import APIRouter
-from spectrumagent.annotation.preparation import PrepareRead, PrepareStart
+from spectrumagent.annotation.preparation import PrepareOne, PrepareRead, PrepareStart
 from spectrumagent.annotation.overview import OverviewRead, overview, thumbnail
 from spectrumagent.data import DataError
 
@@ -31,8 +31,9 @@ def make_router(service):
         return service.cancel(identifier, request.job_ref)
 
     @router.post('/retry')
-    def retry(identifier: UUID, request: PrepareRead):
+    def retry(identifier: UUID, request: PrepareOne | PrepareRead):
         if not request.job_ref: raise DataError('INVALID_REQUEST', '重试需要明确任务编号')
-        return service.retry(identifier, request.job_ref)
+        return service.retry(identifier, request.job_ref,
+                             target_id=request.target_id if isinstance(request, PrepareOne) else None)
 
     return router

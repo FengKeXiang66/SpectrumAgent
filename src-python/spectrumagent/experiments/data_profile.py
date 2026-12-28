@@ -504,8 +504,11 @@ class DataProfiles:
         waves = wavelength_axis(axis.wavelengths, axis.wavelength_unit, features) if axis.axis_kind == 'wavelength' else None
         labels = dataset.table.y if dataset.metadata.targets.kind == 'classification' else None
         labels = [None if value is None else str(value) for value in labels] if labels is not None else None
+        note = '校验 SA-CSV-3 原表，保留其声明的数值阶段。'
+        if dataset.metadata.targets.unit:
+            note += '连续目标单位 ' + public_name(dataset.metadata.targets.unit, '未显示')
         return ProfileInput(public_name(dataset.record['name'], '项目 CSV'), features, waves,
-                            blocks(dataset.X, labels), '校验 SA-CSV-3 原表，保留其声明的数值阶段。',
+                            blocks(dataset.X, labels), note,
                             dataset.table.y if dataset.metadata.targets.kind == 'regression' else None)
 
     def _draft(self, record, check):
@@ -519,8 +522,11 @@ class DataProfiles:
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
+        note = '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。'
+        if config.target_unit:
+            note += '连续目标单位 ' + public_name(config.target_unit, '未显示')
         data = ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
-                            '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。', None if config.classes else samples.y)
+                            note, None if config.classes else samples.y)
         return data, config, samples
 
     def _draft_annotation_previews(self, record, config, check):
@@ -587,6 +593,7 @@ class DataProfiles:
         return previews, omitted, None if previews else '当前训练侧未检测到可渲染的前景标注区域。'
 
     def _workspace(self, project, check, identifier):
+        from .workspace_evidence import check_profile_holdouts, record_profile
         from .workspace_training import confirmed_cube_ids
         from spectrumagent.display.annotation_preview import (
             adaptive_max_side, connected_region_map, render_annotation_overlay,
@@ -595,15 +602,7 @@ class DataProfiles:
 
         with connect_database(self.database) as db:
             cubes = confirmed_cube_ids(db)
-            held = set()
-            for (raw,) in db.execute('''SELECT d.document_json FROM experiment_dialogue d
-                    JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?
-                    AND json_type(d.document_json,'$.workspace_selection')='array' ''', (project,)):
-                document = json.loads(raw)
-                refs = {m['roi_ref'] for m in (document.get('test') or {}).get('members', [])}
-                held.update(r['cube_id'] for r in document['workspace_selection'] if r['roi_ref'] in refs)
-            if held.intersection(cubes):
-                raise DataError('DATA_PROFILE_INPUT_INVALID', '全部标注包含已留出的图片，请使用对应训练草稿的训练侧体检。')
+            check_profile_holdouts(db, cubes)
             label_rows = db.execute(
                 'SELECT id,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0',
                 (project,)).fetchall()
@@ -714,7 +713,6 @@ class DataProfiles:
                         else:
                             omitted[0] += 1
 
-        from .workspace_evidence import record_profile
         hashes = [sha256(self.sessions.registry.get(cube)[0].data_path, check) for cube in cubes]
         record_profile(self.database, identifier, cubes, hashes)
         stream = batches()

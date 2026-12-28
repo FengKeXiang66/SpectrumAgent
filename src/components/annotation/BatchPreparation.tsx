@@ -123,9 +123,11 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     skipCounts.set(reason,(skipCounts.get(reason)??0)+1);
   }
   const recordIds = new Set(records.map(row => row.id));
-  // The retry endpoint always replays the original receipt, including any
-  // failed targets now outside the overview's filtered scope.
-  const retryOutsideScope = job?.items.some(row => row.status !== 'ready' && !recordIds.has(row.cube_id));
+  // A legacy retry may also revalidate successes. Never send it from a narrower scope.
+  const retryOutsideScope = job?.items.some(row => !recordIds.has(row.cube_id));
+  const context = JSON.stringify([projectId,id,[...recordIds]]);
+  const activeContext = useRef(context);
+  useLayoutEffect(()=>{ activeContext.current=context; },[context]);
   const loadingCatalog = auto && !!projectId && !catalog && settingsVisible;
   const locked = disabled || blocked || loading || working || running || loadingCatalog;
   const folder = useFolderPlan(catalog,included,folderMode && !mapped && settingsVisible,boundByMapping);
@@ -198,14 +200,15 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   }, [id, running]);
 
   const perform = async (action: () => Promise<PreparationJob | undefined>, started = false) => {
-    if (operation.current) return;
+    const currentScope = () => mounted.current && activeContext.current===context;
+    if (operation.current || !currentScope()) return;
     operation.current = true; setWorking(true); setError(''); if(started)onStarting?.(true);
-    try { const value = await action(); if (mounted.current && value) receive(value, started); }
+    try { const value = await action(); if (currentScope() && value) receive(value, started); }
     catch (e) {
-      if (mounted.current) {
+      if (currentScope()) {
         setError(describeAnnotationError(e));
         if(started)refresh();
-        try { const current = await preparation.read(id); if (mounted.current) receive(current); } catch { /* Original error remains. */ }
+        try { const current = await preparation.read(id); if (currentScope()) receive(current); } catch { /* Original error remains. */ }
       }
     } finally { operation.current = false; if (mounted.current) { setWorking(false); if(started)onStarting?.(false); } }
   };
@@ -229,7 +232,8 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const rescan = eligible(id) && current && !oversizedImage(current) ? catalog?.rescans?.[id] : undefined;
   const rescanLabel = labels.find(l=>!l.is_background && l.id===(rescan?.label_id || targetLabel || imageLabel));
   const redoSaved = rescan?.saved && scope==='current';
-  const canRescan = (!rescan?.saved || redoSaved) && auto && !locked && !!view && !plan && !editingScheme && !!rescanLabel &&
+  const restoreIndex = rescan?.index_scheme;
+  const canRescan = (!rescan?.saved || redoSaved) && auto && !locked && !!view && (!plan || !!restoreIndex) && !editingScheme && !!rescanLabel &&
     (!!rescan || (!folderMode && included.includes(id) && !incompatible));
   const rememberSettings = () => {
     if (method === 'sam' && !mapped) {
@@ -239,13 +243,16 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   };
   const rescanCurrent = () => {
     if (!canRescan || !view || !rescanLabel) return;
-    if (redoSaved) {
+    if (restoreIndex) {
+      if (!window.confirm('仅对「'+current?.display_name+'」按原方案「'+restoreIndex.name+'」重新计算？成功后替换本图未核查轮廓。')) return;
+    } else if (redoSaved) {
       if (!window.confirm(`重新自动标注「${current?.display_name || id}」？沿用类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n将重新搜索整幅图片。保存前可放弃本轮恢复原标注，确认保存后将覆盖本图原标注。`)) return;
     } else if (!window.confirm(`仅重新分割「${current?.display_name || id}」？类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n重新运行 SAM，成功后替换本图待核查轮廓。已有草稿和其他图片保持不变。`)) return;
     rememberSettings();
     void perform(()=>preparation.start(id, {
       request_id:crypto.randomUUID(), cube_ids:[id], method:'sam',
       ...(autoBands ? {auto_bands:true} : {}),
+      ...(restoreIndex ? {scheme:restoreIndex} : {}),
       ...(rescan ? {resegment_from:rescan.token} : {}),
       ...(rescan?.folder_batch ? {folder_batch:rescan.folder_batch, single_object:folderMode && singleObject} : {}),
       sam:{revision:0, view, resegment:true, points_per_side:density, edge_trim_radius:radius, min_pixels:minimum,
@@ -342,7 +349,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       {folderMode && !mapped && !loadingCatalog && !!included.length && <FolderOptions folder={folder} labels={labels} locked={locked}/>}
       {folderMode && !mapped && !loadingCatalog && !included.length && !!targetsOnly.length && <p className="annotation-warning">未找到可用的目录类别。数字目录需与项目标签同名，请在「管理项目标签」中核对名称和目录层级。</p>}
       {combinedIssue && <p className="annotation-warning">{combinedIssue}</p>}
-      <details><summary>轮廓方案与光谱提纯</summary>
+      <details open={scope==='custom' && custom.size===1 && !!plan || undefined}><summary>轮廓方案与光谱提纯</summary>
       <button className="aw-link" disabled={locked} onClick={()=>setReferencesOpen(true)}>管理参考样本与授权</button>
       {projectId && <SchemePicker key={projectId} id={id} project={projectId} ids={included} records={records}
         active={combined?undefined:plan} previous={job?.scheme} locked={locked} source={assignment}
@@ -419,9 +426,11 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     {auto && rescan && (!rescan.saved || redoSaved) && <div className="aw-secondary">
       <p className="annotation-hint">{rescan.cache_missing ? '本图原始轮廓缓存不可用，已跳过批量处理。' : ''}
         {!!rescan.density && !plan && rescan.density !== density && `上次搜索为 ${rescan.density}×${rescan.density}，本次选用${searchDensities[density]}。`}
-        {plan ? '请切换到「SAM 自动选区」后重新分割本图。' :
+        {restoreIndex ? '可按原光谱方案恢复本图，保留原类别与去边设置。' :
+          plan ? '如需重新运行 SAM，请选择「SAM 自动选区」。' :
           `单独重新分割「${current?.display_name || id}」将沿用原类别「${rescanLabel?.name || '待核对'}」，不更改目录关联。`}</p>
-      {!plan && !redoSaved && <button type="button" disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
+      {restoreIndex ? <button type="button" disabled={!canRescan} onClick={rescanCurrent}>按原光谱方案恢复本图</button> :
+       !plan && !redoSaved && <button type="button" disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
     </div>}
     <div className="ap-footer">
     {auto && redoSaved && !plan ?
@@ -436,12 +445,30 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       最近结果 · {job?.total??0} 张{!!resultAlerts && <span className="ap-alert-count"> · {resultAlerts} 张需注意</span>}
     </button>
   </div>;
+  function adjustOne(row:PreparationJob['items'][number]){
+    if (!job || !recordIds.has(row.cube_id) || !projectId || locked || activeContext.current!==context) return;
+    const folder=job.by_folder || !!job.mode;
+    setScope(records.length===1?'current':'custom');
+    setCustom(new Set([row.cube_id]));
+    setSource(folder?'folder':'direct');
+    setManual(row.image_label_id ? {scope:JSON.stringify([projectId,id,[row.cube_id]]),label:row.image_label_id} : undefined);
+    setChoice(job.scheme?{project:projectId,plan:job.scheme}:undefined);
+    setShowResults(false);
+    setExpanded(true);
+    configured.current=true;
+  }
   function results(){
     return job?.job_ref && <PreparationResults key={job.job_ref} job={job} running={running} working={working} following={following}
       currentId={overview?undefined:id} previewCube={previewCube} recordIds={recordIds} disabled={disabled || blocked || working}
       onOpen={cube=>callbacks.current.onNavigate(cube,job.method!)} onFollow={onFollow}
       onCancel={()=>void perform(()=>preparation.cancel(id,job.job_ref!))}
-      onRetry={retryOutsideScope ? undefined : ()=>void perform(()=>preparation.retry(id,job.job_ref!), true)}>
+      onRetryOne={cube=>{
+        if(recordIds.has(cube) && activeContext.current===context && !running && !working)
+          void perform(()=>preparation.retryOne(cube,job.job_ref!),true);
+      }}
+      onAdjust={auto && projectId && !job.dialogue_owned && !job.inner_dark && !job.reference_summary &&
+        job.method==='sam' && (job.scheme?.steps[0].id==='spectral_index_threshold' || (!job.scheme && job.by_folder)) ? adjustOne : undefined}
+      onRetry={retryOutsideScope || job.dialogue_owned ? undefined : ()=>void perform(()=>preparation.retry(id,job.job_ref!), true)}>
       {job.reference_summary && <details><summary>本批参考谱 · {job.reference_summary.count} 条</summary>
         {job.reference_summary.reason}<SkippedReferences rows={job.reference_summary.skipped}/>
       </details>}

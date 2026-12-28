@@ -2,22 +2,27 @@ import type { ModelingScalarSummary } from './modeling-summary.ts';
 import type { DataIntake } from './DataIntakeCard.tsx';
 
 export type Scalars = ModelingScalarSummary;
+type StepProgress = {step:number; total:number; waiting:boolean; revision:number; advanced?:boolean;
+  draft_revision?:number|null; note?:string};
 export type PlanEventData = { blocked?: boolean; plan_id: string; steps: { seq: number; tool: string; summary: Scalars; gpu: boolean; estimate_ms: number | null }[]; reason: string };
 export type PlanDecision = { action: 'approve' } | { action: 'reject'; reason: string }
   | { action: 'skip' | 'rollback'; step_ref: number; reason: string };
 export type WorkspaceEventData = { cube_id: string; gesture_ref?: string; display_name?: string; stage?: 'annotation' | 'preprocess'; revision?: number };
-export type AgentEvent =
-  | { event: 'progress'; data: {phase:'model'|'tool';tool?:string} }
+export type PreviewEvent =
+  | {event:'reply_delta'; data:{seq:number;text:string}}
+  | {event:'round_state'; data:{seq:number;state:'answer'|'process'}};
+export type AgentEvent = PreviewEvent
+  | { event: 'progress'; data: {phase:'model'|'tool';tool?:string;activity?:string} }
   | { event: 'step'; data: { seq: number; tool: string; status: string; result_summary: Scalars } }
-  | { event: 'clarify'; data: { question: string; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
+  | { event: 'clarify'; data: { question: string; step_plan?:StepProgress; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
   | { event: 'human_check'; data: { blocked?: boolean; check_id: string; tool: string; summary: Scalars; reason: string } }
   | { event: 'plan'; data: PlanEventData }
   | { event: 'workspace'; data: WorkspaceEventData }
   | { event: 'done'; data: { content: string; step_count: number; task_result?: string; topic?:'sam_trial'|'preprocess_trial'|'foreground_trial'|'task_query'|'task_control';
-      request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
+      step_plan?:StepProgress; request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
       annotation_task_id?:string;annotation_flow_id?:string;annotation_mode?:'per_image'|'all';annotation_member_count?:number;
       annotation_target_cube_ids?:string[]; data_intake?: DataIntake } }
-  | { event: 'error'; data: { code: string; detail: string;annotation_target_cube_ids?:string[] } };
+  | { event: 'error'; data: { code: string; detail: string;step_plan?:StepProgress;annotation_target_cube_ids?:string[] } };
 
 // Same framing as the Rust collector. No event-count cutoff: rejected calls
 // also produce step events; the forwarder's 8MiB body cap is the hard limit.
@@ -26,11 +31,19 @@ export function parseSse(text: string): AgentEvent[] {
   let event = '', data: string[] = [];
   const flush = () => {
     if (data.length) {
-      if (!['step', 'clarify', 'human_check', 'plan', 'workspace', 'done', 'error', 'progress'].includes(event)) throw new Error('SSE 事件类型非法');
+      if (!['step', 'clarify', 'human_check', 'plan', 'workspace', 'done', 'error', 'progress','reply_delta','round_state'].includes(event)) throw new Error('SSE 事件类型非法');
       const value: unknown = JSON.parse(data.join('\n'));
       if (value === null || Array.isArray(value) || typeof value !== 'object') throw new Error('SSE 数据必须为对象');
       if (event === 'workspace') validateWorkspaceEvent(value);
-      if (event === 'progress' && (!('phase' in value) || !['model','tool'].includes(String(value.phase)))) throw new Error('SSE 阶段非法');
+      const fields=Object.keys(value);
+      if (event==='reply_delta'||event==='round_state') {
+        if(fields.length!==2||!('seq' in value)||typeof value.seq!=='number'||!Number.isSafeInteger(value.seq)||value.seq<0||
+            (event==='reply_delta' ? !('text' in value)||typeof value.text!=='string'||!value.text||[...value.text].length>200
+              : !('state' in value)||value.state!=='process'&&value.state!=='answer'))throw new Error('SSE 回复增量非法');
+      }
+      if (event === 'progress' && (!('phase' in value) || value.phase!=='model'&&value.phase!=='tool'
+        || fields.some(k=>!['phase','tool','activity'].includes(k)) || 'tool' in value&&typeof value.tool!=='string'
+        || 'activity' in value&&value.activity!=='compatibility'&&value.activity!=='center_replay')) throw new Error('SSE 阶段非法');
       if (event === 'clarify' && 'keep_pending' in value && typeof value.keep_pending !== 'boolean') throw new Error('SSE 确认保留标志非法');
       events.push({ event, data: value } as AgentEvent);
     }
@@ -60,14 +73,25 @@ export function validateWorkspaceEvent(value: object): asserts value is Workspac
   if (!valid) throw new Error('SSE 工作区引用非法');
 }
 
-export type ChatEntry = (Exclude<AgentEvent, { event: 'plan' }> | { event: 'plan'; data: PlanEventData; decision?: PlanDecision }
-  | { event: 'user'; data: { content: string } }) & { requestId?: string | null };
+export type ChatEntry = (Exclude<AgentEvent, PreviewEvent | { event: 'plan' }> | { event: 'plan'; data: PlanEventData; decision?: PlanDecision }
+  | { event: 'user'; data: { content: string } }) & { requestId?: string | null; stoppedText?:string };
 export type PendingCheck = Extract<AgentEvent, { event: 'human_check' }>['data'];
 export type PendingPlan = PlanEventData;
 export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean };
 export const initialChat: ChatState = { entries: [], pending: null, busy: false, executing: false, error: null };
 const TOOL_PHASES:Record<string,string> = {
-  'experiments.inference_inspect':'正在核验推理输入',
+  'tools.enable_kit':'正在展开工具目录', 'tasks.observe':'正在查询任务状态',
+  'workspace.current':'正在核对项目数据', 'experiments.tables_list':'正在查询项目光谱表',
+  'experiments.draft_get':'正在读取训练方案', 'experiments.csv_training_prepare':'正在从光谱表建立训练方案',
+  'experiments.workspace_training_prepare':'正在从已保存标注建立训练方案',
+  'experiments.csv_split':'正在核对测试数据与划分',
+  'experiments.pairing_preview':'正在核对配对预览', 'experiments.center_replay':'正在核验中心取谱',
+  'experiments.paired_training_prepare':'正在根据配对结果建立训练方案',
+  'experiments.draft_update':'正在保存训练参数', 'experiments.inspect':'正在预检训练方案',
+  'experiments.request_run':'正在核对运行条件', 'experiments.study_prepare':'正在预览寻优方案',
+  'experiments.history_list':'正在查询实验记录', 'experiments.explain_result':'正在读取归档指标',
+  'experiments.inference_inspect':'正在核验推理输入', 'experiments.inference_update':'正在保存推理方案',
+  'preprocess.preview':'正在试算预处理方案', 'preprocess.operators':'正在查询算子参数',
   'datasets.list':'正在读取数据目录', 'datasets.resolve':'正在核对数据范围',
   'datasets.describe':'正在读取数据概况', 'preprocess.recipes':'正在读取预处理配方',
   'preprocess.recipe_ensure':'正在准备预处理配方', 'preprocess.run':'正在预处理数据',
@@ -81,9 +105,9 @@ export type ChatAction =
   | { type: 'decision'; decision: 'approve' | 'reject' }
   | ({ type: 'plan' } & PlanDecision)
   | { type: 'reset' }
-  | { type: 'hydrate'; entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy?:boolean }
+  | { type: 'hydrate'; entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy?:boolean; automatic?:boolean }
   | { type: 'prepend'; entries: ChatEntry[] }
-  | { type: 'events'; events: AgentEvent[]; requestId?: string; streaming?:boolean }
+  | { type: 'events'; events: AgentEvent[]; requestId?: string; streaming?:boolean; stoppedText?:string }
   | { type: 'failed'; detail: string; preExecution?:boolean };
 
 export function reduceChat(state: ChatState, action: ChatAction): ChatState {
@@ -92,7 +116,12 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
   // Display-only recovery: never route these through the live event callbacks.
   if (action.type === 'hydrate') {
     const last=action.entries.at(-1);
-    return { ...initialChat, entries: action.entries, pending: action.pending, busy:!!action.busy,
+    const entries=action.automatic?action.entries.map(entry=>{
+      if(entry.event!=='error'||entry.data.code!=='REQUEST_STOPPED'||!entry.requestId)return entry;
+      const prior=state.entries.find(e=>e.requestId===entry.requestId&&e.stoppedText);
+      return prior?{...entry,stoppedText:prior.stoppedText}:entry;
+    }):action.entries;
+    return { ...initialChat, entries, pending: action.pending, busy:!!action.busy,
       error:last?.event==='error'?friendlyError(last.data.code,last.data.detail):null };
   }
   if (action.type === 'prepend') return {...state, entries:[...action.entries,...state.entries]};
@@ -116,18 +145,82 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
   if (action.type === 'failed') return { ...state, busy: false, executing: false, error: action.detail, preExecution:action.preExecution };
   let next: ChatState = { ...state, busy: action.streaming ? state.busy : false, executing: false, error: state.error };
   for (const event of action.events) {
+    if (isPreview(event)) continue;
     if (event.event === 'progress') {
-      next.phase = event.data.phase === 'model' ? '等待模型回复' : TOOL_PHASES[event.data.tool??'']??'正在执行本地操作';
+      const previous=next.entries.at(-1);
+      const retry=previous?.event==='step'&&['error','rejected'].includes(previous.data.status);
+      next.phase = event.data.phase === 'model' ? (retry?'正在核对失败原因并重新规划':'正在分析请求与规划下一步') :
+        event.data.activity==='compatibility'?'正在核对模型与光谱表的兼容性':
+        event.data.activity==='center_replay'?'正在核验中心取谱':TOOL_PHASES[event.data.tool??'']??'正在执行本地操作';
       next.executing = event.data.phase === 'tool';
       continue;
     }
-    next = { ...next, entries: [...next.entries, { ...event, ...(action.requestId ? {requestId:action.requestId} : {}) }] };
+    const stopped=event.event==='error'&&event.data.code==='REQUEST_STOPPED'&&action.stoppedText;
+    next = { ...next, entries: [...next.entries, { ...event, ...(action.requestId ? {requestId:action.requestId} : {}),
+      ...(stopped?{stoppedText:stopped}:{}) }] };
     if (event.event === 'human_check') next.pending = event.data;
     if (event.event === 'plan') next.pending = event.data;
     // A reply can finish while an earlier approval is still open. Only session hydration can resolve it.
     if (event.event === 'error') next.error = friendlyError(event.data.code, event.data.detail);
   }
   return next;
+}
+
+export function isPreview(event:AgentEvent):event is PreviewEvent {
+  return event.event==='reply_delta'||event.event==='round_state';
+}
+
+// Only the live text subscribes. Token arrival never rebuilds history or cards.
+export function createReplyStream() {
+  const listeners=new Set<()=>void>();
+  let owner:string|undefined, seq=-1, closed=-1, frame:number|undefined;
+  let visible='', pending='';
+  function publish(text:string) {
+    if(text===visible)return;
+    visible=text;
+    listeners.forEach(notify=>notify());
+  }
+  function discard() {
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    frame=undefined;
+    pending='';
+  }
+  function clearText() {
+    discard();
+    publish('');
+  }
+  function reset(id?:string) {
+    owner=id;
+    seq=closed=-1;
+    clearText();
+  }
+  function receive(id:string,event:PreviewEvent) {
+    const n=event.data.seq;
+    if(id!==owner||n<seq||n<=closed)return;
+    if(n!==seq){clearText();seq=n;}
+    if(event.event==='round_state'){
+      closed=n;
+      // Tool notes are already owned by the appropriate business receipt.
+      if(event.data.state==='process')clearText();
+      return;
+    }
+    pending+=event.data.text;
+    frame??=requestAnimationFrame(()=>{
+      frame=undefined;
+      publish(visible+pending);
+      pending='';
+    });
+  }
+  return {
+    subscribe(fn:()=>void){listeners.add(fn);return ()=>{listeners.delete(fn);};},
+    snapshot:()=>visible, reset, receive, discard,
+    finish(id:string){
+      if(id!==owner)return '';
+      const text=visible;
+      reset();
+      return text;
+    },
+  };
 }
 
 export function scalarText(summary: Scalars): string {
@@ -162,6 +255,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   LLM_NOT_CONFIGURED: '请先在设置中配置模型服务',
   LLM_EGRESS_DISABLED: '模型联网已关闭，可在设置中开启',
   EGRESS_BLOCKED: '消息包含不能发送给模型的数据，请使用平台内的数据引用',
+  SENSITIVE_RESPONSE: '回复包含敏感信息，已停止显示。请核对会话状态。',
   ENGINE_NOT_READY: '引擎尚未就绪，请稍后重试',
   TRANSPORT: '无法连接本机引擎，请检查引擎状态后重试',
   AGENT_NO_PROGRESS: '助手重复了相同操作，已停止并保留进度。请查看执行日志后继续。',

@@ -47,7 +47,10 @@ def test_probe_ignores_bright_spectral_endpoints_on_conveyor(tmp_path):
 
 def test_backfill_report_matches_files_caches_and_exports_in_one_pass(application,tmp_path,monkeypatch):
     service = application.state.agent_tools.experiment_dialogue.inference.service
-    model, run = str(uuid4()),str(uuid4())
+    from test_experiment_inference import train
+    model, _ = train(application, tmp_path, image=True)
+    run = str(uuid4())
+    original_owner = AgentStore(service.experiments.paths.database).create_session()['id']
     folder = service.folder(model,run).resolve()
     folder.mkdir(parents=True)
     root = tmp_path/'原图'
@@ -69,7 +72,7 @@ def test_backfill_report_matches_files_caches_and_exports_in_one_pass(applicatio
     serial = {
         'config.json':dict(model_id=model,input={'kind':'envi','paths':[str(root)],'foreground':{'mode':'none'}}),
         'sources.json':sources,
-        'status.json':dict(run_id=run,model_id=model,started_at=1.,finished_at=2.,status='succeeded'),
+        'status.json':dict(run_id=run,model_id=model,owner_session_id=original_owner,kind='envi',started_at=1.,finished_at=2.,status='succeeded'),
     }
     for name,value in serial.items():
         (folder/name).write_text(json.dumps(value),encoding='utf8')
@@ -79,7 +82,7 @@ def test_backfill_report_matches_files_caches_and_exports_in_one_pass(applicatio
         np.savez_compressed(folder/f'{index}.npz',prediction_map=np.ones((4,6)))
     artifacts = {path.name:{'sha256':sha256(path.read_bytes()).hexdigest(),'bytes':path.stat().st_size}
                  for path in folder.iterdir() if path.name!='status.json'}
-    result = dict(kind='envi',model_id=model,run_id=run,model_sha256='a'*64,classes={'1':'PE','2':'PP'},
+    result = dict(kind='envi',model_id=model,run_id=run,model_sha256=service.experiments.get(model)['model_sha256'],classes={'1':'PE','2':'PP'},
                   colors={'1':'#ff3e3e','2':'#26d14f'},artifacts=artifacts,
                   files=[dict(file_index=i,name=name,counts={'1':12,'2':8},classified=20,excluded=4,total=24,
                               exclusion_counts={'brightness':4}) for i,name in enumerate(names)])
@@ -111,8 +114,12 @@ def test_backfill_report_matches_files_caches_and_exports_in_one_pass(applicatio
     monkeypatch.setattr(inference_report,'companion_artifacts',unexpected_rescan)
     opened = Counter()
     original_open = Path.open
+    from spectrumagent.storage import guard as storage
+    physical = storage.io_path(folder)
     def track(path,*args,**kwargs):
-        if path.is_relative_to(folder):
+        if path.is_relative_to(physical):
+            opened[path.relative_to(physical).as_posix()] += 1
+        elif path.is_relative_to(folder):
             opened[path.relative_to(folder).as_posix()] += 1
         return original_open(path,*args,**kwargs)
     with monkeypatch.context() as patch:
@@ -125,7 +132,7 @@ def test_backfill_report_matches_files_caches_and_exports_in_one_pass(applicatio
         assert archive.getinfo('report.html').compress_type==ZIP_DEFLATED
         assert archive.getinfo(f'companions/0/{stem}.jpg').compress_type==ZIP_STORED
         assert archive.read('report.html').decode()==html
-        assert all(opened[name]==1 for name in archive.namelist())
+        assert all(opened[name]==1 for name in archive.namelist()), dict(opened)
     assert opened['status.json']==1
     target = folder/'0.png'
     data = target.read_bytes()

@@ -54,12 +54,15 @@ test('project guidance distinguishes shared data, individual chats and unverifie
       const fresh = renderToStaticMarkup(createElement(S01, {session: {...session, active: null}}));
       assert.match(fresh, /开始本项目的对话/);
       assert.match(fresh, /class="assistant-s01-left".*class="assistant-s01-mid".*data-welcome="true".*class="assistant-s01-right"/s);
-      assert.match(fresh, /今天想分析什么数据？.*导入数据.*智能标注.*分类建模.*项目 · 鸡蛋/s);
+      assert.match(fresh, /今天想分析什么数据？.*正在读取项目概况.*项目 · 鸡蛋/s);
       assert.match(fresh, /<button[^>]*>历史与模型<\/button>/);
       for (const page of [fresh,html]) {
         assert.doesNotMatch(page, /class="assistant-heading"|project-start-steps|本项目历史与模型|class="agent-avatar"/);
         assert.match(page,/class="assistant-bar assistant-conversation".*class="welcome-brand".*src="\/spectrum.svg"/s);
-        assert.match(page,/当前操作项目：鸡蛋.*项目 · 鸡蛋.*Enter 发送/s);
+        assert.match(page,/当前操作项目：鸡蛋.*项目 · 鸡蛋/s);
+        assert.match(page,/type="submit" form="assistant-compose-form"/);
+        if(page===fresh)assert.match(page,/Enter 发送.*Shift .* Enter 换行/s);
+        else assert.doesNotMatch(page,/class="welcome-keys"/);
         assert.equal((page.match(/id="assistant-message"/g) ?? []).length,1);
         const id = page.match(/<div id="([^"]+)" popover="auto" class="welcome-sources"/)[1];
         assert.equal(page.match(/class="welcome-add"[^>]*popoverTarget="([^"]+)"/)[1],id);
@@ -80,27 +83,69 @@ test('project guidance distinguishes shared data, individual chats and unverifie
       assert.match(html,/选择目录导入数据.*选择文件.*继续提问.*添加数据/s);
     });
 
-    await t.test('welcome shortcuts preserve the draft and do not submit a job or clear existing data', () => {
+    await t.test('welcome shortcuts preserve the draft and do not submit a job or clear existing data', async () => {
       const actions = [];
-      const tree = Welcome({session:{...session,canSend:true,content:'已有草稿'}, pickerId:'sources',
-        onImport: () => actions.push('directory'), onImportFile: () => actions.push('file'),
-        onEdit: text => actions.push(text)});
-      function buttons(node) {
-        if (!node || typeof node !== 'object') return [];
-        if (node.type === 'button') return [node];
-        return [node.props?.children].flat(Infinity).flatMap(buttons);
-      }
-      const controls = buttons(tree);
-      for (const control of controls) {
-        assert.equal(control.props.type,'button');
-        control.props.onClick?.();
-      }
-      assert.deepEqual(actions, ['已有草稿\n开始自动标注', '已有草稿\n使用当前已标注数据新建训练方案',
-        'directory','file','已有草稿\n查看已导入的数据']);
-      assert.equal(session.records.length, 8);
-      const pending = {...session, canSend: false};
-      const html = renderToStaticMarkup(createElement(Welcome, {session: pending, pickerId:'sources', onImport() {}, onImportFile() {}, onEdit() {}}));
-      assert.equal((html.match(/<button[^>]*disabled=""/g) ?? []).length, 6);
+      const {nextStep}=await server.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
+      const props={session:{...session,content:'已有草稿'},onContinue:()=>actions.push('resume'),
+        onReview:kind=>actions.push(kind),onTables:()=>actions.push('tables'),onResult:row=>actions.push(row?.id??'overview'),onSelectTraining:()=>actions.push('select')};
+      const step=(inventory={},items=[],active=0)=>nextStep(props,{tables:[],saved:0,unfinished:0,...inventory},{items,counts:{active}});
+      step().click();
+      step({},[{id:'task',status:'running'}],1).click();
+      assert.equal(props.session.content,'已有草稿');
+      props.session={...session,activeSessionId:'chat',records:[],sendAction:action=>actions.push(action)};
+      assert.equal(step().label,'导入数据');
+      for(const has_target of [true,false]) step({tables:[{id:'csv',storage_kind:'csv_v3',has_target}]}).click();
+      props.session.records=session.records;
+      assert.equal(step({unfinished:8}).label,'开始标注');
+      assert.equal(step({unfinished:2,saved:6}).note,'已保存 6 / 8 张');
+      step({saved:8,trainable:true}).click();
+      step({},[{kind:'experiment',id:'model',status:'succeeded'}]).click();
+      step({},[{kind:'inference',id:'result',status:'succeeded'}]).click();
+      const draft={revision:2,active:true,run_status:'idle'};
+      props.session.active={...session.active,workflow_state:{training_draft:draft}};
+      step().click();
+      assert.deepEqual(actions,['resume','task',{kind:'csv_start_training',table_id:'csv'},
+        {kind:'inference_from_csv',table_id:'csv'},'select','model','result','training']);
+      const workflow=props.session.active.workflow_state;
+      workflow.study={study_id:'preview',preview_pending:true};
+      workflow.inference=draft;
+      step().click();
+      workflow.study.preview_pending=false;
+      step().click();
+      const rendered=renderToStaticMarkup(createElement(Welcome,{...props,conversationTitle:'继续'}));
+      assert.match(rendered,/查看推理方案/);
+      assert.match(rendered,/查看训练方案/);
+      props.session.active={...session.active,workflow_state:{inference:{...draft,active:false}}};
+      props.session.pendingAttachments=[{path:'keep.csv'}];
+      step().click();
+      assert.equal(props.session.pendingAttachments[0].path,'keep.csv');
+      props.session.pendingAttachments=[];
+      const old={kind:'experiment',status:'succeeded',id:'old',created_at:'2026-01-01'};
+      const csv={id:'new',storage_kind:'csv_v3',name:'新表',created_at:'2026-01-02',has_target:true};
+      props.session.openAnnotationOverview=()=>actions.push('annotate');
+      step({unfinished:2,saved:6},[old]).click();
+      step({tables:[csv]},[old]).click();
+      step({tables:[{...csv,created_at:'2025-01-01'}]},[old]).click();
+      step({},[old,{...old,id:'other'}]).click();
+      step({},[{id:'registered',status:'registered'}],1).click();
+      step({},[{id:'queued',status:'queued'},{id:'more',status:'registered'}],2).click();
+      const page={items:Array(50).fill(old),counts:{active:1},single_active:{kind:'experiment_task',id:'51'}};
+      nextStep(props,{tables:[]},page).click();
+      delete page.single_active;
+      nextStep(props,{tables:[]},page).click();
+      assert.deepEqual(actions.slice(8),['study','inference','resume','annotate',{kind:'csv_start_training',table_id:'new'},'old','overview','registered','overview','51','overview']);
+      const unknown=nextStep(props,{tables:[csv]},{items:[],counts:{active:0,succeeded:1}});
+      assert.equal(unknown.label,'查看项目光谱表');
+      unknown.click();
+      assert.equal(actions.at(-1),'tables');
+      assert.equal(step().label,'查看项目数据');
+      props.session.active={...session.active,workflow_state:{training_draft:draft},workflow_actions:{objects:[]}};
+      assert.doesNotMatch(step().label,/方案/);
+      props.session.active={...session.active,project_id:'other',workflow_actions:null};
+      assert.doesNotMatch(step().label,/方案/);
+      const html=renderToStaticMarkup(createElement(Welcome,{session:{...session,catalogPhase:'error'}}));
+      assert.match(html,/项目概况读取失败/);
+      assert.doesNotMatch(html,/>导入数据</);
     });
 
     await t.test('a restored intake, request error or busy session keeps the conversation visible', async () => {

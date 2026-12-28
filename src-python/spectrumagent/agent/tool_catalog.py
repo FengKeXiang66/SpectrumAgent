@@ -20,21 +20,33 @@ GROUP_MEMBERS = MappingProxyType({
 })
 
 KIT_HELP = {
-    'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
-    'results': '查已完成的历史训练结果与归档模型列表、查看或对比历史实验、解释指标或推理结果、实物评价',
-    'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
-    'annotation': '标注、SAM 内缩及面积试算、波段试算与冻结验证、自动标注预览和重试、标签映射、任务和参考方案',
-    'preprocess_recipe': '影像、草稿与项目表预处理试算、算子目录、光谱曲线、调参、配方和记录',
+    'steps': '保存分次讲解或操作计划',
+    'experiment': '分类、回归与体检，指定 group',
+    'results': '历史比较、归档模型与实物评价',
+    'inference': '推理建稿、验输入、前景试算与结果',
+    'annotation': '标注、SAM、波段验证、自动标注与参考方案',
+    'preprocess_recipe': '预处理试算、算子校验、曲线、配方和记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',
 }
 GROUP_HELP = {
-    'inputs': '检查输入、数据分布与类间差异体检、导入或划分 CSV、切分 NPZ/MAT、从表或工作台标注建草稿',
-    'workspace': '工作台图片划分、映射审计、参数查询、组合预检和候选续改',
-    'draft': '创建、读取、恢复或编辑训练方案、算子、模型参数与波段复用',
-    'sampling': '提取轻数据、外部原图与标注配对、按实物分组划分、从配对建方案',
-    'study': '查寻优结果和排名、调整搜索范围、复用方案或采用指定候选',
+    'inputs': '导入、划分、建稿、体检',
+    'workspace': '图片划分、映射审计、参数与预览',
+    'draft': '编辑恢复、波段复用',
+    'sampling': '取谱、配对、实物分组',
+    'study': '寻优、排名、采纳',
 }
+
+# Common work is directly callable. Discovery adds the larger specialist schemas.
+ORCHESTRATION = frozenset({
+    'workspace.current', 'datasets.list', 'datasets.describe', 'tasks.observe',
+    'experiments.tables_list', 'experiments.input_inspect', 'experiments.csv_training_prepare',
+    'experiments.csv_split', 'experiments.draft_get', 'experiments.draft_update',
+    'experiments.data_profile', 'experiments.workspace_training_prepare',
+    'experiments.study_prepare', 'experiments.study_result', 'experiments.history_list',
+    'experiments.explain_result', 'experiments.inference_get', 'experiments.inference_inspect',
+    'experiments.inspect', 'experiments.request_run', 'preprocess.operators', 'preprocess.preview',
+})
 
 
 def tool_kits(name):
@@ -56,7 +68,7 @@ def compact_schema(node):
         return node
     result = {}
     for key, value in node.items():
-        if key == 'default' and value is None:
+        if key in ('title', 'examples') or key == 'default' and value is None:
             continue
         if key == 'properties':
             result[key] = {field: compact_schema(sub) for field, sub in value.items()}
@@ -64,15 +76,25 @@ def compact_schema(node):
             result[key] = compact_schema(value)
         else:
             result[key] = value
-    props = result.get('properties', {})
-    if props.get('op', {}).get('const') == 'savgol' and 'derivative' in props:
-        from .tools.experiments import SG_OPERATIONS
-        props['derivative'] = {'type':'string', 'enum':list(SG_OPERATIONS),
-            'description':'求导次数独立于多项式阶数。平滑选 smooth，仅要求求导时选对应导数。'}
+    # A literal already specifies its type. Keep enum values, including
+    # nullable choices, rather than repeating anyOf wrappers per field.
+    if result.get('type') == 'string' and (isinstance(result.get('const'), str)
+            or result.get('enum') and all(isinstance(v, str) for v in result['enum'])):
+        result.pop('type')
     # JSON Schema type arrays preserve explicit null as well as omission.
     options = result.get('anyOf', [])
+    if options and all(set(option) == {'type'} and isinstance(option['type'], str) for option in options):
+        if 'type' not in result:
+            result['type'] = [option['type'] for option in result.pop('anyOf')]
+        return result
     if len(options) == 2 and options[1] == {'type': 'null'}:
         first = options[0]
+        if (set(first) in ({'enum'}, {'const'})
+                and not result.keys() & {'enum', 'const', 'type'}):
+            result.pop('anyOf')
+            values = first['enum'] if 'enum' in first else [first['const']]
+            result['enum'] = list(values) if None in values else [*values, None]
+            return result
         if (isinstance(first.get('type'), str) and not (first.keys() & result.keys())
                 and first.keys() <= {'type','description','minimum','maximum','exclusiveMinimum',
                                      'exclusiveMaximum','minLength','maxLength','pattern','items',
@@ -131,6 +153,56 @@ class ToolOffer:
         if not self.allowed:
             self.names.discard(ENABLE_KIT)
 
+    @classmethod
+    def for_turn(cls, tools, kits, enabled_groups, context, workflow, reads, *,
+                 catalogues, adoption, **options):
+        """Project the same scoped capabilities for discovery, retries and model requests."""
+        from . import observations
+        from .experiment_arguments import IMAGE_READS
+        from .tools.preprocess_preview import ADOPT, TOOL
+
+        blocked = set(context.blocked) if context else set()
+        if not adoption:
+            blocked.add(ADOPT)
+        groups = set(enabled_groups)
+        active = set(kits)
+        only = None
+        if context:
+            active.update(context.kits)
+            groups.update(context.groups)
+            if context.image_read_only:
+                only = IMAGE_READS
+            if reads.answers or reads.issues:
+                blocked.update({'experiments.draft_cancel', 'experiments.study_cancel', 'experiments.inference_cancel'})
+            available = catalogues | {name for name, *_ in reads.answers}
+            if 'experiments.tables_list' in available:
+                active.add('experiment')
+                groups.add('inputs')
+            # Either catalogue can supply a verified reference. Expose input
+            # binding without selecting a model or a table on the user's behalf.
+            if 'experiments.history_list' in available or ('experiments.tables_list' in available
+                    and (workflow.focus or (workflow.training and workflow.training.experiment_id))):
+                active.add('inference')
+        offer = cls(tools, active, groups, blocked=blocked, only=only, **options)
+        extra = set()
+        if not context or not context.image_read_only:
+            extra.update(observations.READS)
+            if context:
+                extra.update(ORCHESTRATION)
+                if not reads.issues and any(type(row.get(k)) is int and row[k] > 0
+                        for row in reads.cache.values() for k in ('saved', 'annotated_count')):
+                    extra.add('experiments.sampling_draft')
+        if ADOPT in offer.eligible:
+            extra.update((ADOPT, TOOL))
+        offer.names.update(offer.eligible & extra)
+        return offer
+
+    def steps(self, definition):
+        """A request-local control, never a registry capability or resumable approval."""
+        name = definition['function']['name']
+        self.tools[name] = definition
+        self.names.add(name)
+
     def default_group(self):
         return next(g for g in EXPERIMENT_GROUPS if g in self.options)
 
@@ -155,7 +227,7 @@ class ToolOffer:
             hint += '如需其他实验组，请显式指定 group，可选 ' + '、'.join(sorted(other)) + '。'
         return hint
 
-    def snapshot(self, *, workspace_parameters=True, table_bound=False, empty_pipeline=False):
+    def snapshot(self, *, workspace_parameters=True, table_task=None, empty_training=False):
         result = []
         for name, tool in self.tools.items():
             if name not in self.names:
@@ -165,7 +237,7 @@ class ToolOffer:
                 # advertise that branch or its definitions for table drafts.
                 tool = deepcopy(tool)
                 fn = tool['function']
-                fn['description'] = '空参数读取当前训练草稿摘要。已有修订和参数可直接用于修改。'
+                fn['description'] = '空参数读取当前训练方案摘要。已有修订和参数可直接用于修改。'
                 fn['parameters'] = {'type': 'object', 'properties': {}, 'additionalProperties': False}
             elif name == ENABLE_KIT:
                 # Narrow only the wire copy. Validation still checks the live policy.
@@ -182,27 +254,81 @@ class ToolOffer:
                     fn['description'] += '；当前实验组 ' + ('、'.join(sorted(self.groups)) or '无')
                 else:
                     props.pop('group', None)
+            fn = tool['function']
+            schema = compact_schema(fn['parameters'])
             if name.startswith('experiments.'):
-                fn = tool['function']
-                schema = compact_schema(fn['parameters'])
+                props = schema.get('properties', {})
+                if 'advice' in props:
+                    props['advice']['description'] = '可选补充答复，不含路径。'
+                if name in ('experiments.draft_update', 'experiments.inference_update'):
+                    # The loop injects the bound revision before strict validation.
+                    required = [key for key in schema.pop('required', ()) if key != 'expected_revision']
+                    if required:
+                        schema['required'] = required
+                if name == 'experiments.csv_training_prepare':
+                    props.pop('continue_planning', None)
+                if name == 'experiments.study_adopt':
+                    schema['required'] = ['study_id', 'candidate_id']
                 if name == 'experiments.draft_update':
-                    props = schema['properties']
-                    # A one-element list represents the singular operation too.
-                    if 'preprocessing_edits' in props:
-                        props.pop('preprocessing_edit', None)
-                    fn = {**fn, 'description': fn['description'].replace(
-                        'preprocessing_edit 或按序提交 preprocessing_edits', '有序 preprocessing_edits')}
-                    if empty_pipeline:
-                        # No steps exist to patch. An ordered list expresses every
-                        # new pipeline, including a single append.
-                        props.pop('preprocessing_edits', None)
-                        fn['description'] = '单独修改训练草稿，核对 expected_revision。当前预处理为空，新步骤依次填入 preprocessing。'
-                    if table_bound:
-                        # A table's partitions are changed via csv_split. New local
-                        # attachments and explicit group discovery retain the full form.
-                        for field in ('train', 'test', 'reset'):
+                    if 'preprocess.adoption' in self.names:
+                        fn = dict(fn, description='保存用户直接指定的参数。来源是试算候选（包括只取其一个参数）时用候选采纳工具保留来源，不能手抄数值。')
+                    if empty_training and 'draft' not in self.groups:
+                        # A batch can create the source and then edit it. Retain
+                        # single and grid edits even before a source is bound.
+                        basic = {k: props[k] for k in ('expected_revision', 'name', 'comparison', 'test_usage')}
+                        basic['comparison'].pop('description', None)
+                        basic['test_usage'].pop('description', None)
+                        basic['preprocessing'] = dict(type='array', items=dict(enum=['snv']))
+                        basic['model'] = dict(type='object', properties={'kind': props['model']['properties']['kind']},
+                                              required=['kind'], additionalProperties=False)
+                        schema['properties'] = basic
+                        fn = dict(fn, description='修改训练草稿。项目表建稿及配置用 csv_training_prepare，展开 draft 可查完整编辑字段。')
+                    else:
+                        # Full replacement and edits share the same operator objects.
+                        steps = props['preprocessing']['items']['anyOf'][0]['oneOf']
+                        operators = [step['properties']['op']['const'] for step in steps]
+                        props['preprocessing_edits']['items']['properties']['step'] = {
+                            'type': 'object', 'required': ['op'], 'properties': {'op': {'enum': operators}}}
+                        props['preprocessing_edits']['description'] += ' step 的字段同 preprocessing 中对应 op。'
+                    if table_task:
+                        # The table owns its target and partitions. Operator schemas
+                        # remain identical for empty and populated pipelines.
+                        for field in ('train', 'test', 'test_numbers', 'inference_numbers', 'isolation_goal',
+                                      'classes', 'task_type', 'sample_evaluation'):
                             props.pop(field, None)
-                tool = {**tool, 'function': {**fn, 'parameters': schema}}
+                        options = props['axis']['anyOf'][0]['oneOf']
+                        options[:] = [branch for branch in options
+                                      if branch['properties']['kind']['const'] != 'archive']
+                        if table_task == 'regression':
+                            props.pop('additional_metrics', None)
+                        else:
+                            props.pop('target_name', None)
+                            props.pop('target_unit', None)
+            if name in ORCHESTRATION:
+                # A nested parameter name already describes its role. Keep every
+                # constraint and alternative, but avoid repeating help paragraphs.
+                def concise(node, depth=0):
+                    if isinstance(node, list):
+                        for value in node:
+                            concise(value, depth)
+                    elif isinstance(node, dict):
+                        if depth > 1 and 'description' in node and isinstance(node['description'], str):
+                            node.pop('description')
+                        for key, value in node.items():
+                            concise(value, depth + int(key == 'properties'))
+                concise(schema)
+                if name == 'preprocess.operators':
+                    description = '分类与回归用 experiments.pipeline，工作台用 preprocess.image_run。查询算子和参数约束。'
+                    if 'preprocess_recipe' not in self.kits:
+                        # The catalogue needs only adapter/op/version. Advanced
+                        # validation inputs remain available through discovery.
+                        schema['properties'].pop('params', None)
+                        schema['properties'].pop('context', None)
+                        description += '校验 params/context 展开 preprocess_recipe。'
+                    fn = dict(fn, description=description)
+                elif name == 'preprocess.preview':
+                    fn = dict(fn, description='在当前数据源试算预处理效果，不写入训练方案。')
+            tool = {**tool, 'function': {**fn, 'parameters': schema}}
             result.append(tool)
         return result
 

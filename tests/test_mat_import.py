@@ -16,7 +16,7 @@ from spectrumagent.experiments import mat_io
 from spectrumagent.experiments.inference import InferenceConfig, file_entries, npz_values
 from spectrumagent.experiments.inputs import load_input
 from spectrumagent.experiments.schema import ArchiveInput
-from test_experiment_conversation import application, workspace, wait_task
+from test_experiment_conversation import application, workspace, wait_task, confirm_current
 from test_experiment_inference import wait
 from test_experiment_study import until
 from test_single_loop_agent import Model, card, names, owner, say, send, tool
@@ -166,9 +166,13 @@ def test_mat_dialogue_training_study_and_unlabelled_inference(application, tmp_p
         identifier = dialogue.study.submit_action(sid, str(uuid4()), preview['study_preview_id'])['study_id']
         assert until(dialogue.study, sid, identifier)['status'] == 'succeeded'
         assert dialogue.study.result(sid, identifier)['best']
-    # Re-display the training plan after the Study before running formal evaluation.
-    assert dialogue.presented(sid, str(uuid4()))['can_run']
-    send(application, sid, '确认训练', Model())
+    # Study retires its input draft. Restore it before checking the MAT sources
+    # and issuing a separate formal training review.
+    assert not dialogue._read(sid)['active'] and not dialogue.confirmation(sid, 'experiment')
+    dialogue.resume_training(sid, expected_revision=dialogue._read(sid)['revision'])
+    review = dialogue.presented(sid, str(uuid4()))
+    assert review['can_run'], review.get('question')
+    confirm_current(application, sid)
     task = wait_task(dialogue.tasks, sid, dialogue.tasks.latest(sid))
     assert task['status'] == 'succeeded', task
     model_id = task['experiment_id']
@@ -183,7 +187,18 @@ def test_mat_dialogue_training_study_and_unlabelled_inference(application, tmp_p
         spec = archive_input(path)
         spec.pop('labels_key')
         config = InferenceConfig.model_validate(dict(model_id=model_id, input=spec))
-        ident = inference.submit(sid, config, inference.inspect(config))['inference_run_id']
+        with pytest.raises(DataError, match='请先审阅推理方案'):
+            inference.submit(sid, config, inference.inspect(config))
+        from spectrumagent.agent.tools.inference import InferenceUpdate
+        dialogue.inference.prepare_files(sid, model_id, [str(path)])
+        spec.pop('paths')
+        spec['source_refs'] = ['I1']
+        dialogue.inference.update(sid, InferenceUpdate(
+            expected_revision=dialogue.inference.read(sid)['revision'], input=spec))
+        view = dialogue.inference.presented(sid, str(uuid4()))
+        assert view['can_run'], view.get('question')
+        assert card(confirm_current(application, sid, 'inference'), 'experiments.inference_run')
+        ident = dialogue.inference.read(sid)['run_id']
         state = wait(inference, model_id, ident)
         assert state['status'] == 'succeeded', state
         with np.load(inference.artifact(model_id, ident, '0.npz'), allow_pickle=False) as data:
@@ -221,7 +236,7 @@ def test_single_mat_split_profiles_trains_and_rejects_tampered_manifest(applicat
                 mode='count', target_bands=4, reducer='mean')])
     events = send(application, sid, '聚合为四个波段', Model(tool('experiments.draft_update', edit)))
     assert card(events, 'experiments.draft_presentation')['draft_ready'], events
-    send(application, sid, '确认训练', Model())
+    confirm_current(application, sid)
     task = wait_task(dialogue.tasks, sid, dialogue.tasks.latest(sid))
     assert task['status'] == 'succeeded', task
     assert dialogue.service.get(task['experiment_id'])['config']['test_usage'] == 'development_regression'

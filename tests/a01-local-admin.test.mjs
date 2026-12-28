@@ -52,7 +52,7 @@ test('only a fresh composer edit followed by submission runs a local command', a
     await session.request({content:'介绍工作台'});
     for (const text of ['关闭外发','设置模型为changed','设置API KEY为'+secret,
       '设置接口地址为https://new.invalid','设置数据源为'+secret,'选择输出目录']) {
-      await session.request({content:text},{preserveComposer:true});
+      await session.request({content:text});
       session.setContent(text);
       await session.submitComposer(text);
       session.editComposer(text+'!');

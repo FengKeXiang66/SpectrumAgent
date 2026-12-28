@@ -14,6 +14,8 @@ test('spatial preview assigns whole regions by centroid and flags crossings', as
   const settings={axis:'horizontal',basis:'annotations',position:.2,test_side:'before',overrides:{2:.3}};
   const card={spatial_json:JSON.stringify(settings),image_count:7,image_number:2,invalid_images:'2'};
   const html=render(h(Card,{sessionId:'a',card}));
+  const reserved=render(h(Card,{sessionId:'a',card:{...card,image_numbers:[2,5],image_count:2}}));
+  assert.match(reserved,/图片 #2 · 1 \/ 2/);
   assert.match(html,/距上边 30% · 上侧测试/);
   assert.match(html,/第 2 张有一侧为空/);
   assert.match(html,/disabled=""[^>]*>应用划分到训练方案/);

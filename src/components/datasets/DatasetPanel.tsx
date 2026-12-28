@@ -262,17 +262,19 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
             <div className="dataset-row-actions">
               {!record.available && <button disabled={disabled} onClick={() => setRelink([record])}>定位源文件</button>}
               <button disabled={disabled || !record.available} onClick={() => onOpen('s04', record)}>查看</button>
+              <button disabled={disabled || !record.available} onClick={() => onOpen('s05', record)}>标注</button>
+              <details><summary>更多</summary>
               <button disabled={disabled || !record.available} onClick={() => setMeasurementRows([record])}>测量信息</button>
               <button disabled={disabled || !record.available} onClick={() => setBandRows([record])}>波段质量</button>
-              <button disabled={disabled || !record.available} onClick={() => onOpen('s05', record)}>标注</button>
               {onAttachAnnotations && <button disabled={disabled || !record.available} onClick={() => onAttachAnnotations(record)}>接入已有标注</button>}
-              {onConfigurePreprocess && <button disabled={disabled || !record.available} onClick={() => onConfigurePreprocess(record)}>在对话中配置预处理</button>}
+              {onConfigurePreprocess && <button disabled={disabled || !record.available} onClick={() => onConfigurePreprocess(record)}>配置预处理配方</button>}
               <button className="dataset-danger" disabled={disabled} onClick={() => { void actions.current?.requestDelete(record); }}>永久删除</button>
+              </details>
             </div>
           </div></td>
         </tr>)}</tbody>
       </table>{phase === 'ready' && !pageRows.length && <p>{records.length ? '没有匹配的数据集。' : '暂无数据集。可选择光谱文件或目录导入。'}</p>}</div>
-      <p>删除为永久删除：数据库记录与程序产物一并清除，不可恢复；原始 ENVI 源文件保持不变。</p>
+
     </div>
     {folderScope && folderScope===scopeKey && !disabled && <FolderLabels project={projectId} ids={folderIds}
       scope={selectedIds.length?'跨页勾选':hasFilter?'当前筛选范围':'当前项目全部登记图片'}

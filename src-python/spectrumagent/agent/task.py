@@ -6,7 +6,7 @@ REVISION_CONFLICTS = {'EXPERIMENT_DRAFT_CONFLICT', 'INFERENCE_DRAFT_CONFLICT'}
 RECOVERABLE = RECOVERABLE | SOURCE_ERRORS | REVISION_CONFLICTS
 
 
-TASK_RESULTS = ("working", "needs_input", "needs_review", "succeeded", "failed", "cancelled", "modeling_succeeded")
+TASK_RESULTS = ("working", "needs_input", "needs_review", "observed", "succeeded", "failed", "cancelled", "modeling_succeeded")
 TASK_SCHEMA_VERSION = 1
 CONTEXT_KEYS = frozenset({
     'view_ref', 'annotation_method',

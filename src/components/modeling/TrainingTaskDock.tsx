@@ -90,7 +90,7 @@ export default function TrainingTaskDock({ ready, bootId, projectId, generation,
       <button onClick={() => { setExpanded(false); onResult(null); }}>查看全部任务与结果</button>
       <h3>PLS-DA 训练进度</h3>
       {!job ? <p role="status">当前项目暂无分类训练任务。可在“智能助手”中配置并启动分类训练。</p> : <>
-        <div className="training-task-summary"><strong>{job.cancel_requested && active ? '正在取消，等待当前计算单元结束' : jobStatus}</strong>
+        <div className="training-task-summary"><strong>{job.cancel_requested && active ? '已请求停止，等待当前计算完成' : jobStatus}</strong>
           <span>已完成外层折 {job.completed_folds?.length ?? 0}/{job.total_folds ?? '—'} · 复用 {job.reused_folds?.length ?? 0} 折</span>
           {job.band_selection === 'ipls' && <span>全波段基线 {job.baseline_folds?.length ?? 0}/{job.total_folds ?? '—'} 折</span>}
           <span>已运行 {clock(job.elapsed_s ?? view.progress?.elapsed ?? 0)} · {active ? job.eta_seconds != null ? `全程约剩余 ${Math.max(1, Math.ceil(job.eta_seconds / 5) * 5)} 秒（同输入历史估算）` : job.stage_eta_seconds != null ? `当前阶段约剩余 ${Math.max(1, Math.ceil(job.stage_eta_seconds / 5) * 5)} 秒（估算）；全程估算中` : '剩余时间估算中' : '任务已结束'}</span>
@@ -102,9 +102,9 @@ export default function TrainingTaskDock({ ready, bootId, projectId, generation,
         {job.status === 'cancelled' && <p className="training-notice">用户取消，指标不完整。已保存的完成单元可查看及复用，不能用作完整报告或正式基线。</p>}
         {job.error != null && <p role="alert">{failureMessage(job.error)}</p>}
         <div className="training-actions">
-          {active && <button disabled={busy || job.cancel_requested || job.cancelable === false} onClick={() => void action(modeling.training.cancel)}>取消任务</button>}
+          {active && <button disabled={busy || job.cancel_requested || job.cancelable === false} onClick={() => void action(modeling.training.cancel)}>停止训练</button>}
           <button disabled={busy} onClick={() => void action(modeling.training.refresh)}>继续查询状态</button>
-          {(job.status === 'cancelled' || job.status === 'failed') && <button disabled={busy} onClick={() => void action(modeling.training.resume)}>继续未完成</button>}
+          {(job.status === 'cancelled' || job.status === 'failed') && <button disabled={busy} onClick={() => void action(modeling.training.resume)}>继续任务</button>}
           <button disabled={busy} onClick={() => void action(async () => { const id = job.job_id; const result = await modeling.trainingPartial(id); if (modeling.training.snapshot().job?.job_id === id) setPartial(result); })}>查看已完成折</button>
           {job.status === 'succeeded' && job.run_id && <button onClick={() => { onOpenResults(job.run_id!); setExpanded(false); }}>查看完整结果</button>}
           <button disabled={busy} onClick={() => void action(more)}>{history === null ? '查看完整日志' : '加载下一页日志'}</button>

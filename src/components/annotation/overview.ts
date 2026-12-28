@@ -15,6 +15,7 @@ export type ReviewQueue = {
 };
 export const riskNames = {segmentation:'轮廓需核查'};
 export type Summary = {
+  training_issue?:string|null;
   available:boolean; availability_reason:string|null; has_saved_version:boolean;
   directory:string; directory_ref:string;
   risk?:keyof typeof riskNames|null; needs_review:boolean; priority:number; deferred:boolean; reason?:string;
@@ -27,9 +28,9 @@ type Overlay = Pick<Summary, 'revision' | 'stamp' | 'pending'> & {
   png_base64: string; legend: {name: string; color: string; count: number}[];
 };
 
-export async function readSummaries(ids: string[]) {
+export async function readSummaries(ids: string[], forTraining=false) {
   const {items} = await invoke<{items: Summary[]}>('annotations_forward', {
-    request: { op: 'preparation_overview', id: ids[0], body: { cube_ids: ids } },
+    request: { op: 'preparation_overview', id: ids[0], body: { cube_ids: ids, ...(forTraining?{for_training:true}:{}) } },
   });
   return items;
 }

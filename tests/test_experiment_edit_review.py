@@ -73,10 +73,10 @@ def test_nonuniform_sg_does_not_renumber_snv_and_range_keeps_current_grid(traini
     patch = combined(before['revision'])
     initial = dict(expected_revision=before['revision'], preprocessing_edits=[
         dict(action='append', step=dict(op='savgol')), dict(action='append', step=dict(op='snv'))])
-    first = ScriptedModel(tool(edits.UPDATE, initial))
+    first = ScriptedModel(tool(edits.UPDATE, initial), say('请补充网格间隔。'))
     events = run(app, owner, '添加SG平滑和SNV预处理', first)
     assert '"wavelength_uniform":false' in str(first.requests[0][0])
-    assert events[-1][0] == 'clarify' and '非等距' in events[-1][1]['question']
+    assert events[-1][0] == 'done' and '非等距' in str(first.requests[-1][0])
     assert base._read(owner) == before and not reviews(app, owner)
     patch['axis'].update(start_nm=900.5, stop_nm=1700.41)
     events = run(app, owner, '波长间隔5nm，SG窗口5，阶数2', ScriptedModel(tool(edits.UPDATE, patch)))
@@ -115,7 +115,7 @@ def test_reconsider_off_grid_crop_without_replaying_or_changing_other_parameters
     model = ScriptedModel(tool(edits.UPDATE, proposal), tool(edits.UPDATE, proposal if choice == 'crop' else selected))
     text = '仅筛选已有波段1000到1600，不插值' if choice == 'crop' else '范围改成1000到1600'
     events = run(app, owner, text, model)
-    assert len(model.requests) == 2 and '1000.5–1595.5' in str(model.requests[1][0])
+    assert len(model.requests) == (2 if choice == 'other' else 3) and '1000.5–1595.5' in str(model.requests[1][0])
     after = base._read(owner)
     if choice == 'other':
         assert before == after and not steps(events)
@@ -160,7 +160,7 @@ def test_multiturn_grid_sg_snv_applies_directly_once(training):
     patch = combined(before['revision'])
     model = ScriptedModel(tool(edits.UPDATE, patch))
     events = run(app, owner, RANGE, model)
-    assert len(model.requests) == 1 and not reviews(app, owner)
+    assert len(model.requests) == 2 and not reviews(app, owner)
     history = [m['content'] for m in model.requests[0][0] if m['role'] == 'user']
     assert history[-3:] == [first, second, RANGE]
     assert steps(events).count(edits.UPDATE) == 1, events
@@ -176,28 +176,56 @@ def test_multiturn_grid_sg_snv_applies_directly_once(training):
     assert base.tasks.latest(owner) is None
     assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
     assert base._read(owner) == after
+    # Only an explicit no-test decision supplies the formal fitting configuration.
+    run(app, owner, '不设测试集，只配方案。', ScriptedModel(tool(edits.UPDATE, {
+        'expected_revision': after['revision'], 'test_usage': 'none'})))
+    config = base._config(base._read(owner))
+    assert config.test_usage == 'none' and list(config.wavelengths_nm) == list(range(1000, 1601, 5))
+    sg, snv = config.preprocessing
+    assert (sg.window, sg.polyorder, sg.derivative, sg.delta_nm, snv.op) == (5, 2, 0, 5, 'snv')
+    assert not base.tasks.latest(owner)
+
+
+def test_interrupt_before_grid_parameters_are_complete(training):
+    app, owner, base = training
+    before = base._read(owner)
+    goal = '给训练加 SG 平滑和 SNV，窗口 9，阶数 2。'
+    run(app, owner, goal, ScriptedModel(say('还需要等距网格范围和间隔。')))
+    detour = run(app, owner, '先等等，看看我现在的方案。', ScriptedModel(
+        tool('experiments.draft_get', {}), say('当前还没有预处理。')))
+    assert 'experiments.draft_get' in steps(detour) and base._read(owner) == before
+    change = '继续刚才的事，窗口改 5，网格 1000 到 1600 nm，步长 5。'
+
+    def resume(messages):
+        turns = [m['content'] for m in messages if m['role'] == 'user']
+        assert goal in turns and turns[-1] == change
+        return tool(edits.UPDATE, combined(before['revision']))
+
+    result = run(app, owner, change, ScriptedModel(resume))
+    assert steps(result).count(edits.UPDATE) == 1
+    saved = base._read(owner)
+    assert saved['revision'] == before['revision'] + 1 and not base.tasks.latest(owner)
+    sg, snv = saved['document']['preprocessing']
+    assert (sg['window'], sg['polyorder'], snv['op']) == (5, 2, 'snv')
 
 
 @pytest.mark.parametrize('answer', [FAKE, '拟修改训练草稿。请回复“确认”。'])
-def test_text_only_reply_recovers_a_real_preview_without_writing(training, answer):
+def test_edit_phrase_goes_to_model_and_only_structured_call_saves_once(training, answer):
     app, owner, base = training
     before = base._read(owner)
     first = '加 SG 平滑，窗口 5 阶数 2，然后 SNV。'
     run(app, owner, first, ScriptedModel(say('请指定等距网格。')))
-    model = ScriptedModel(say(answer), tool(edits.UPDATE, combined(before['revision'])))
-    events = run(app, owner, RANGE, model)
-    assert len(model.requests) == 2 and len(reviews(app, owner)) == 1, events
-    messages, offered = model.requests[-1]
-    assert [t['function']['name'] for t in offered] == [edits.UPDATE]
-    assert [m['content'] for m in messages if m['role'] == 'user'][-2:] == [first, RANGE]
-    assert answer not in str(messages) and answer not in str(events)
-    assert events[-1][0] == 'clarify' and not steps(events)
-    question = events[-1][1]['question']
-    assert all(part in question for part in (CONFIRM, '等间隔网格', '1000', '1600', '间隔 nm=5',
-                                             '窗口=5', '多项式阶数=2', '导数阶数=0'))
-    assert question.index('savgol') < question.index('SNV')
-    assert base._read(owner) == before and not base.tasks.latest(owner)
-    assert steps(run(app, owner, CONFIRM, ScriptedModel())).count(edits.UPDATE) == 1
+    initial = ScriptedModel(say(answer))
+    discussion = run(app, owner, RANGE, initial)
+    assert len(initial.requests) == 1 and not steps(discussion)
+    assert base._read(owner) == before and not reviews(app, owner)
+    model = ScriptedModel(tool(edits.UPDATE, combined(before['revision'])))
+    events = run(app, owner, CONFIRM, model)
+    assert len(model.requests) == 2 and not reviews(app, owner), events
+    messages, offered = model.requests[0]
+    assert {edits.UPDATE, 'experiments.draft_get'} <= {t['function']['name'] for t in offered}
+    assert [m['content'] for m in messages if m['role'] == 'user'][-3:] == [first, RANGE, CONFIRM]
+    assert steps(events).count(edits.UPDATE) == 1 and 'experiments.draft_presentation' in steps(events)
     after = base._read(owner)
     assert after['revision'] == before['revision'] + 1
     assert after['document']['wavelengths_nm'] == list(range(1000, 1601, 5))
@@ -206,30 +234,34 @@ def test_text_only_reply_recovers_a_real_preview_without_writing(training, answe
     assert base._read(owner) == after and not base.tasks.latest(owner)
 
 
-def test_read_then_text_recovery_keeps_original_revision_and_requires_confirmation(training):
+def test_read_then_text_recovery_keeps_original_revision_and_saves_once(training):
     app, owner, base = training
     before = base._read(owner)
     model = ScriptedModel(tool('experiments.draft_get', {}), say(FAKE),
                           tool(edits.UPDATE, combined(before['revision'])))
     events = run(app, owner, '先查看草稿，再加 SG 平滑 5/2 和 SNV，' + RANGE, model)
-    assert steps(events) == ['experiments.draft_get'] and len(model.requests) == 3, events
-    assert events[-1][0] == 'clarify' and len(reviews(app, owner)) == 1
+    assert steps(events) == ['experiments.draft_get'] and len(model.requests) == 2
     assert base._read(owner) == before
-    assert steps(run(app, owner, CONFIRM, ScriptedModel())).count(edits.UPDATE) == 1
+    events = run(app, owner, CONFIRM, model)
+    assert steps(events).count(edits.UPDATE) == 1 and len(model.requests) == 4, events
+    assert not reviews(app, owner) and 'experiments.draft_presentation' in steps(events)
+    assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
     assert base._read(owner)['revision'] == before['revision'] + 1
 
 
-def test_recovered_preview_cannot_override_a_newer_revision(training):
+def test_recovered_edit_cannot_override_a_newer_revision(training):
     from spectrumagent.agent.tools.experiments import DraftUpdate
     app, owner, base = training
     revision = base._read(owner)['revision']
-    model = ScriptedModel(say(FAKE), tool(edits.UPDATE, combined(revision)))
-    assert run(app, owner, RANGE, model)[-1][0] == 'clarify' and reviews(app, owner)
-    base.update(owner, DraftUpdate(expected_revision=revision, name='手动编辑后的方案'))
+    def concurrent(messages):
+        base.update(owner, DraftUpdate(expected_revision=revision, name='手动编辑后的方案'))
+        return tool(edits.UPDATE, combined(revision))
+    run(app, owner, RANGE, ScriptedModel(say(FAKE)))
+    events = run(app, owner, CONFIRM, ScriptedModel(concurrent))
     current = base._read(owner)
-    assert current['revision'] == revision + 1
-    events = run(app, owner, CONFIRM, ScriptedModel())
-    assert events[-1][0] == 'clarify' and not steps(events)
+    assert current['revision'] == revision + 1 and current['document']['name'] == '手动编辑后的方案'
+    assert not steps(events) and not reviews(app, owner)
+    assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
     assert base._read(owner) == current
 
 
@@ -247,9 +279,11 @@ def test_recovery_never_authorizes_unrelated_or_invalid_calls(training, mode):
     retry = {'text': say(FAKE), 'wrong_tool': cancel}.get(mode, update)
     model = ScriptedModel(say(FAKE), retry)
     events = run(app, owner, RANGE, model)
-    assert len(model.requests) == 2 and not reviews(app, owner), events
-    assert events[-1][0] == 'clarify' and CONFIRM not in str(events) and not steps(events), events
-    assert not steps(run(app, owner, CONFIRM, ScriptedModel()))
+    assert len(model.requests) == 1 and not reviews(app, owner) and not steps(events)
+    assert base._read(owner) == before
+    followup = run(app, owner, CONFIRM, model)
+    assert not set(steps(followup)) & {edits.UPDATE, 'experiments.draft_cancel'}
+    assert not base.tasks.latest(owner)
     assert base._read(owner) == before
 
 
@@ -291,8 +325,12 @@ def test_invalid_call_cannot_write_or_create_a_receipt(training, failure):
                 else combined(rev - 1 if failure == 'stale' else rev))
     if failure == 'multiple':
         call.tool_calls.extend(tool('experiments.draft_cancel', {}).tool_calls)
-    events = run(app, owner, RANGE, ScriptedModel(call))
-    if failure == 'multiple':
+    events = run(app, owner, RANGE, ScriptedModel(call, say('版本有变化，请核对。')))
+    if failure == 'stale':
+        receipt = next(d['result_summary'] for k,d in events if k=='step')
+        assert not receipt['retryable'] and receipt['latest_revision'] == rev
+        assert json.loads(receipt['model']) == before['document']['model']
+    elif failure == 'multiple':
         # A mixed cancellation violates the protocol before validating any edit.
         assert events[-1][0] == 'error' and events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL', events
     else:
@@ -313,8 +351,9 @@ def test_grid_and_sg_are_checked_before_the_write(training, field, value, messag
     patch = combined(before['revision'])
     target = patch['axis'] if field == 'start_nm' else patch['preprocessing_edits'][0]['step']
     target[field] = value
-    events = run(app, owner, RANGE, ScriptedModel(tool(edits.UPDATE, patch)))
-    assert events[-1][0] == 'clarify' and message in events[-1][1]['question'], events
+    model = ScriptedModel(tool(edits.UPDATE, patch), say('请核对参数。'))
+    events = run(app, owner, RANGE, model)
+    assert events[-1][0] == 'done' and message in str(model.requests[-1][0]), events
     assert not reviews(app, owner) and base._read(owner) == before
 
 
@@ -345,4 +384,76 @@ def test_only_the_model_projection_removes_legacy_invitations():
     projected = list(edits.history_for_model(original))
     assert projected[0] == original[0] and CONFIRM not in projected[1]['content']
     assert original[1]['content'] == FAKE
-    assert edits.confirmation('确认') is None
+
+
+def test_csv_crop_widen_grid_and_undo_restore_verified_spectra(training):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, owner, base = training
+    first = base._read(owner)
+    def edit(**fields):
+        return base.update(owner, DraftUpdate(expected_revision=base._read(owner)['revision'], **fields))
+    def spectra(record):
+        with np.load(record['sources']['S1']) as source:
+            return source['X'].copy()
+    edit(axis=dict(kind='crop', start_nm=1100, stop_nm=1500))
+    narrow = base._read(owner)
+    assert narrow['document']['wavelengths_nm'] == [1100,1200,1300,1400,1500]
+    edit(axis=dict(kind='crop', start_nm=950, stop_nm=1601))
+    wide = base._read(owner)
+    np.testing.assert_array_equal(spectra(wide), spectra(first)[:,1:-1])
+    edit(undo=True)
+    assert base._read(owner)['document'] == narrow['document']
+    np.testing.assert_array_equal(spectra(base._read(owner)), spectra(narrow))
+    grid = dict(kind='grid',start_nm=1000,stop_nm=1600,step_nm=5)
+    edit(axis=dict(grid, method='spline'),test_usage='none')
+    trained = base._config(base._read(owner))
+    assert list(trained.wavelengths_nm) == list(range(1000,1601,5)) and trained.resample_method == 'spline'
+    assert edit(axis=grid)['draft_changed'] is False
+    edit(axis=dict(grid, start_nm=1050))
+    assert base._config(base._read(owner)).resample_method == 'spline'
+
+
+def test_csv_undo_rejects_corrupt_previous_snapshot(training):
+    from pathlib import Path
+    from spectrumagent.data import DataError
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    _, owner, base = training
+    original = base._read(owner)
+    base.update(owner, DraftUpdate(expected_revision=original['revision'],
+                                   axis=dict(kind='crop', start_nm=1100, stop_nm=1500)))
+    current = base._read(owner)
+    previous = Path(original['sources']['S1'])
+    assert previous != Path(current['sources']['S1'])
+    with previous.open('r+b') as stream:
+        stream.write(b'broken')
+    with pytest.raises(DataError) as failure:
+        base.update(owner, DraftUpdate(expected_revision=current['revision'], undo=True))
+    assert failure.value.code == 'CSV_SNAPSHOT_CHANGED'
+    assert base._read(owner) == current
+
+
+def test_wire_schema_and_legacy_input_share_one_edit_list(training):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, owner, base = training
+    revision = base._read(owner)['revision']
+    step = dict(action='append', step=dict(op='snv'))
+    legacy = DraftUpdate(expected_revision=revision, preprocessing_edit=step)
+    canonical = DraftUpdate(expected_revision=revision, preprocessing_edits=[step])
+    assert legacy.model_dump(exclude_unset=True) == canonical.model_dump(exclude_unset=True) == dict(
+        expected_revision=revision, preprocessing_edits=[dict(action='append', step=dict(op='snv', ddof=1))])
+    model = ScriptedModel(tool(edits.UPDATE, dict(legacy.model_dump(exclude_unset=True), test_usage='none')))
+    events = run(app, owner, '加入 SNV，不设测试。', model)
+    assert steps(events).count(edits.UPDATE) == 1
+    messages, tools = model.requests[0]
+    schema = next(t['function']['parameters'] for t in tools if t['function']['name'] == edits.UPDATE)
+    assert not schema.get('required') and 'expected_revision' in schema['properties']
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        DraftUpdate(preprocessing=['snv'])
+    properties = schema['properties']
+    assert {'preprocessing', 'preprocessing_edits', 'replace_preprocessing', 'undo'} <= properties.keys()
+    assert not {'preprocessing_edit', 'test_numbers', 'inference_numbers', 'train', 'test'} & properties.keys()
+    assert 'preprocessing_edit ' not in str(messages)
+    current = base._read(owner)
+    assert current['document']['preprocessing'] == [dict(op='snv', ddof=1)]
+    assert base._config(current).preprocessing[0].ddof == 1

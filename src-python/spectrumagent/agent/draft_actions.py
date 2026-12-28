@@ -27,7 +27,7 @@ def reuse_ranked_bands(dialogue, owner, args, *, check):
                                             tolerance_nm=args.tolerance_nm, check=check)
     if updated is None:
         raise DataError('BAND_REUSE_DRAFT_REQUIRED', BAND_REUSE_ERRORS['BAND_REUSE_DRAFT_REQUIRED'])
-    return {key: updated[key] for key in ('draft_changed', 'study_preview_invalidated', 'auto_delta_nm',
+    return {key: updated[key] for key in ('revision', 'draft_changed', 'study_preview_invalidated', 'auto_delta_nm',
                                          'unapplied_notes') if key in updated}
 
 
@@ -43,6 +43,21 @@ def retained_study(dialogue, owner, previous):
     if previous and previous[0] == 'study' and dialogue.confirmation(owner, 'study') == previous:
         return {'retained_study_preview_id': previous[2]}, '\n上一张寻优方案仍待确认，可以继续使用原卡片上的确认按钮。'
     return None, ''
+
+
+def training_receipt(dialogue, owner, turn, name, summary, *, check, redact, note):
+    """A rejected patch may display the existing review, never issue a fresh one."""
+    view = None
+    if name in ('experiments.workspace_split', 'experiments.draft_update') and summary.get('draft_changed') is False:
+        details = summary.get('unapplied_notes')
+        if not details:
+            return None, {}, '当前参数与原方案一致，无需重复保存。', False
+        view = dialogue.view(owner, include_changes=False)
+        if view['revision'] != summary.get('revision'):
+            return None, {}, details, True
+    card, answer = training_review(dialogue, owner, turn, summary, check=check,
+                                   redact=redact, note=note, view=view)
+    return 'experiments.draft_presentation', card, answer, True
 
 
 def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None):
@@ -66,7 +81,7 @@ def training_review(dialogue, owner, turn, summary, *, check, redact, note=None,
         card['draft_advice'] = redact(advice)
     if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
         card['draft_notes'] = redact(notes)
-    heading = title or f"当前实验方案（修订 {view['revision']}）：\n"
+    heading = title or ('训练方案 · 已保存\n' if changed else '当前训练方案\n')
     from .workflow_display import plan_notice
     notice = plan_notice(owner, 'experiment') if card.get('draft_ready') else None
     if notice:

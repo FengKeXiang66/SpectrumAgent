@@ -1,5 +1,6 @@
 """Display journal and finite request leases, separate from execution ledgers."""
 import json
+import sqlite3
 from threading import RLock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from .llm import sensitive, sensitive_input, sensitive_error
 MAX_EVENT_BYTES = 256 * 1024
 PAGE_BYTES = 1024 * 1024
 EVENTS = {'step','plan','human_check','workspace','clarify','done','error','progress'}
+EPHEMERAL_EVENTS = {'reply_delta', 'round_state'}
 
 
 class SessionHistory:
@@ -59,9 +61,17 @@ class SessionHistory:
                    (sid,seq,request,kind,text,_now(),origin,source_key))
 
     def append(self, sid, kind, payload, request, source_key):
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            self._append(db,sid,kind,payload,request,source_key=source_key)
+        # A concurrent reader can block COMMIT. Release the failed transaction
+        # before retrying only the keyed journal entry, never the tool call.
+        for attempt in range(2):
+            try:
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._append(db,sid,kind,payload,request,source_key=source_key)
+                return
+            except sqlite3.OperationalError as error:
+                if attempt or not source_key or getattr(error, 'sqlite_errorcode', None) != sqlite3.SQLITE_BUSY:
+                    raise
 
     def startup(self):
         """Old running requests are unknown, not rolled back or re-executed."""
@@ -229,7 +239,7 @@ class SessionHistory:
             from .band_application import committed
             if events := committed(self.database, sid, request):
                 return iter(events)
-        if old['input_kind'] == 'content' and old['status'] != 'running':
+        if old['input_kind'] in ('content','ui_action') and old['status'] != 'running':
             with connect_database(self.database) as db:
                 phases = set(db.execute("""SELECT c.action,c.phase FROM agent_task_control c
                     JOIN agent_session s ON s.id=c.session_id AND s.project_id=c.project_id
@@ -249,6 +259,7 @@ class SessionHistory:
                     answer += '请查询原记录，未重新执行。'
                 return iter([('done',dict(content=answer,topic='task_control',step_count=0,
                      request_status='finished',reply_status='replied',task_result='observed'))])
+        if old['input_kind'] == 'content' and old['status'] != 'running':
             from .foreground_adoption import recovered as foreground_receipt
             if receipt := foreground_receipt(self.service, sid, request):
                 return iter(receipt)
@@ -258,11 +269,14 @@ class SessionHistory:
         if receipt := self.inference_receipt(sid, request):
             return iter(receipt)
         if old['status'] not in {'completed','failed'} or not old['events_complete']:
-            if old['status'] != 'running' and old['input_kind'] == 'content':
-                from .request_recovery import interrupted_receipt
+            if old['status'] != 'running' and old['input_kind'] in ('content', 'ui_action'):
+                from .request_recovery import interrupted_receipt, training_receipt
                 with connect_database(self.database) as db:
                     db.execute('BEGIN')
-                    if receipt := interrupted_receipt(db,sid,request,self.service):
+                    if receipt := training_receipt(db, sid, request, self.service):
+                        return iter(receipt)
+                    # UI edits commit the same scoped draft checkpoint as model edits.
+                    if receipt := interrupted_receipt(db, sid, request, self.service):
                         return iter([receipt])
             recovered = self.project_receipts(sid, request)
             if recovered:
@@ -348,11 +362,12 @@ class SessionHistory:
                                   'step_count':len(rows), 'request_status':'finished', 'reply_status':'replied'}))
         return events
 
-    def execute(self, sid, body, make_machine, request_id=None):
+    def execute(self, sid, body, make_machine, request_id=None, *, reply_stream=False):
         with self.lock:
             request,old=self.start(sid,body,request_id)
             if old:return self.replay(sid,request,old)
             control = RequestControl(request)
+            control.reply_stream = reply_stream
             self.controls[sid, request] = control
         try:
             # start() hashes the unmodified input for conflict detection. A
@@ -365,8 +380,8 @@ class SessionHistory:
                 with self.lock:
                     self.controls.pop((sid, request), None)
                 return iter([(event, payload)])
-            from .request_recovery import continuation, respond, checkpoint
-            restore = continuation(body)
+            from .request_recovery import respond, checkpoint
+            restore = 'recover_request_id' in body
             if 'recover_request_id' in body:
                 kind,shown = 'decision', {'recover_request_id':body['recover_request_id']}
             elif 'ui_action' in body:
@@ -377,13 +392,6 @@ class SessionHistory:
             else:
                 kind = 'decision'
                 shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
-            if restore:
-                with connect_database(self.database) as db:
-                    root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
-                                      (sid,request)).fetchone()[0]
-                restore = root != request
-                if restore:
-                    shown['recover_request_id'] = root
             # Persist admission before the first generator advance: disconnects
             # during setup must not erase the user's interrupted instruction.
             self.append(sid,kind,shown,request,request+':input')
@@ -409,7 +417,15 @@ class SessionHistory:
             answered = False
             try:
                 control.check()
-                for index,(event,payload) in enumerate(events):
+                index = -1
+                for event,payload in events:
+                    if event in EPHEMERAL_EVENTS:
+                        # Only ReplyPreview emits text. A fragment alone is not
+                        # a record. Keep progress in the legacy numbering.
+                        if reply_stream:
+                            yield event, payload
+                        continue
+                    index += 1
                     if event not in EVENTS:raise _failure('SESSION_EVENT_INVALID','未知显示事件')
                     if sensitive(payload):
                         event, payload = sensitive_error()
@@ -459,9 +475,6 @@ class SessionHistory:
                         trial = getattr(machine.tools, 'pending_preprocess', None)
                         if trial and (answered or 'outputs' not in trial):
                             self.service.preprocess_trials.publish(machine.tools, preprocess_group)
-                    if complete and not failed and preprocess_group and answered and not control.cancelled.is_set():
-                        from .preprocess_adoption import publish
-                        publish(machine.tools)
         iterator=stream()
         outer=self
         class LeasedStream:

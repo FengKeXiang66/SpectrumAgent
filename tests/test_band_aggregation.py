@@ -15,7 +15,7 @@ from spectrumagent.experiments.pipeline import SpectralPipeline
 from spectrumagent.experiments.schema import BandAggregate, ExperimentConfig, aggregate_bins
 from spectrumagent.operator_catalog import catalog, identity, parameter_model
 from test_csv_unified_workflow import application, csv_env, publish, workspace
-from test_experiment_conversation import ScriptedModel, machine_for, tool, wait_task
+from test_experiment_conversation import ScriptedModel, session_for, tool, wait_task
 from test_experiment_inference import wait
 from test_experiment_study import grouped_draft, until
 from test_experiments import config_for
@@ -130,7 +130,8 @@ def test_archive_and_unlabelled_inference(csv_env, tmp_path, kind):
         revision = dialogue._read(owner)['revision']
         view = dialogue.update(owner, DraftUpdate(expected_revision=revision, preprocessing=[aggregation]))
         token = str(uuid4())
-        assert view['can_run'] and dialogue.presented(owner, token)['can_run']
+        assert view['can_review'] and not view['can_run']
+        assert dialogue.presented(owner, token)['can_run']
         task = dialogue.tasks.submit_action(owner, str(uuid4()), revision=view['revision'], review_token=token)
         task_status = wait_task(dialogue.tasks, owner, task['task_id'])
         assert task_status['status'] == 'succeeded', task_status
@@ -156,7 +157,7 @@ def test_archive_and_unlabelled_inference(csv_env, tmp_path, kind):
     if kind == 'envi':
         spec = config.test
         source = spec.members[0].header_path
-        infer = dict(kind='envi', paths=[source], wavelength_unit='nm',
+        infer = dict(kind='envi', paths=[source], wavelength_unit='nm', foreground={'mode':'none'},
                      mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm,
                      quality=spec.quality.model_dump())
     elif kind == 'csv':
@@ -172,7 +173,12 @@ def test_archive_and_unlabelled_inference(csv_env, tmp_path, kind):
 
     inference = dialogue.inference.service
     request = InferenceConfig(model_id=identifier, input=infer)
-    run = inference.submit(owner, request, inference.inspect(request))['inference_run_id']
+    with pytest.raises(DataError) as exc:
+        inference.submit(owner, request, inference.inspect(request))
+    assert exc.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    from test_regression_workflow import _submit_confirmed_inference
+    path, = infer.pop('paths')
+    run = _submit_confirmed_inference(dialogue, owner, identifier, path, infer)
     status = wait(inference, identifier, run)
     assert status['status'] == 'succeeded', status
     assert 'accuracy' not in inference.result(identifier, run)
@@ -195,7 +201,7 @@ def test_study_can_score_and_adopt_current_aggregation(application, tmp_path):
     dialogue, owner, _, holdout = grouped_draft(application, tmp_path)
     step = aggregate(mode='count', target_bands=3)
     view = dialogue.update(owner, DraftUpdate(expected_revision=dialogue.view(owner)['revision'], preprocessing=[step]))
-    assert view['can_run']
+    assert view['can_study'] and not view['can_run']
     # No candidate, including current preprocessing, can read the holdout.
     hidden = holdout.with_suffix('.hidden')
     holdout.rename(hidden)
@@ -214,7 +220,7 @@ def test_study_can_score_and_adopt_current_aggregation(application, tmp_path):
     finally:
         hidden.rename(holdout)
     dialogue.study.adopt(owner, identifier, choice['id'])
-    assert dialogue.view(owner)['can_run']
+    assert dialogue.view(owner)['can_review'] and not dialogue.view(owner)['can_run']
     assert dialogue._read(owner)['document']['preprocessing'][0] == step
     assert dialogue.tasks.latest(owner) is None
 
@@ -228,7 +234,7 @@ def test_main_loop_aggregation_draft_can_request_parameters_and_switch_mode(appl
         if action == 'update':
             patch['preprocessing_edit']['index'] = 2
         model = ScriptedModel(tool('experiments.draft_update', patch))
-        events = list(machine_for(application, owner, model).message(content=text))
+        events = list(session_for(application, owner, model).message(content=text))
         return next(row['result_summary'] for event, row in events
                     if event == 'step' and row['tool'] == 'experiments.draft_presentation')
 
@@ -242,4 +248,4 @@ def test_main_loop_aggregation_draft_can_request_parameters_and_switch_mode(appl
     assert dialogue._read(owner)['document']['preprocessing'][1] == aggregate(mode='count', reducer='median', target_bands=3)
     view = dialogue.update(owner, DraftUpdate(expected_revision=count['draft_revision'], preprocessing_edit={
         'action':'append', 'step':dict(op='savgol', window=3, polyorder=2, derivative=1)}))
-    assert view['can_run'] and view['auto_delta_nm'] == 15.
+    assert view['can_review'] and not view['can_run'] and view['auto_delta_nm'] == 15.

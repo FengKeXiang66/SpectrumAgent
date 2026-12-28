@@ -343,14 +343,10 @@ class AgentStore:
             actions = db.execute("SELECT session_id,action,seq_ref FROM agent_plan_action WHERE round_id=?",
                                  (row['id'],)).fetchall()
             if pending:
-                from .authorization import plan_required
-                from .open_access import OPEN_ACCESS
                 if len(actions) > 1 or actions and (
                         actions[0][0] != session_id or actions[0][1] not in {'approve', 'skip', 'rollback'}
                         or actions[0][1] != 'approve' and not 1 <= (actions[0][2] or 0) <= len(original)):
                     raise _failure('INVALID_REQUEST', '原计划的处理记录异常，请拒绝后重新审阅。')
-                if not actions and plan_required(group, open_access=OPEN_ACCESS):
-                    raise _failure('PROJECT_RECONFIRM_REQUIRED', '缺少原计划批准记录，请拒绝旧卡并重新审阅。', 409)
             elif actions or row['status'] != 'plan_check':
                 raise _failure('INVALID_REQUEST', '该计划无法继续，请拒绝后重新审阅。')
             calls, info = self.effective_calls_in(db, row['id'], original, plan=plan)
@@ -506,6 +502,9 @@ class StateMachine:
         project = session_project(self.store.database, self.session_id)
         from . import step_plan
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
+        from .annotation_planner import enabled
+        self.tools.online = bool(dialogue and enabled(self.llm))
+        online = self.tools.online and bool(kwargs.get('content'))
         selected = binding = None
         inference_review = inference_plan = None
         if dialogue:
@@ -516,7 +515,7 @@ class StateMachine:
                 selected = admission.desktop(db)
                 binding = admission.scope(db, self.session_id)
                 if ((kwargs.get('ui_action') or {}).get('kind') == 'inference_confirm'
-                        or infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
+                        or not online and infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
                     inference_review = dialogue.inference.review_snapshot(db, self.session_id)
                     inference_plan = step_plan.read_in(db, self.session_id)
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
@@ -532,12 +531,8 @@ class StateMachine:
             text = (original or '').strip().strip("。！! ")
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
-            from .experiment_authorization import confirmation as edit_confirmation
-            edit_reply = bool(dialogue and original and edit_confirmation(original))
             from .training_handoff import intent as handoff_intent
-            from .annotation_planner import enabled
-            online = bool(dialogue and original and enabled(self.llm))
-            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake and not edit_reply else None
+            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake else None
             if handoff:
                 from .training_handoff import respond
                 from .request_recovery import bound_stream
@@ -548,39 +543,39 @@ class StateMachine:
             # Explicit local ENVI imports must not be consumed by an incidental
             # query signal in a filename or in the word “已有标注”.
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(original and PATHS.search(original) and
+            local_import = bool(not online and original and PATHS.search(original) and
                                 IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
-            task_read = (command(original, self) if original and not local_import and not edit_reply and not bound_reply(original)
+            task_read = (command(original, self) if not online and original and not local_import and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
+                route_trace.decision('stop_command' if task_read.action == 'stop' else 'reconcile_command')
                 task_read = pin(self,original,task_read)
-            from . import preprocess_adoption
             from . import foreground_intent
-            foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
-                foreground_intent.admit(self, original) or not online and foreground_intent.relevant(original, self.tools))
+            foreground = not task_read and not kwargs.get('ui_action') and (
+                foreground_intent.bound_control(self, original) if online else
+                foreground_intent.admit(self, original) or foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
-            adoption = not edit_reply and not task_read and not foreground and preprocess_adoption.admit(self, original)
             from . import automatic_dialogue as automatic
             from .annotation_dialogue import LOCK as annotation_lock
             with annotation_lock:
                 state = self.tools.service.annotation_dialogue.get(self.session_id)
-                auto_control = not task_read and original and automatic.decision(original.strip(),state)
+                auto_control = not task_read and original and automatic.decision(original.strip(),state,online=online)
                 pending_auto = state and state.peek() and state.peek().kind=='automatic'
-                if (not task_read and original and state and state.control and not busy and not pending_auto
+                if (not online and not task_read and original and state and state.control and not busy and not pending_auto
                         and not (dialogue and dialogue.inference.service.has_active(self.session_id))
                         and text in ('停下','停下来','先停下','先停下来','停止','停止当前任务','停一下','停止这个任务')):
                     auto_control = ('automatic','stop',state.control[1],False)
-            if adoption or foreground:
+            if foreground:
                 auto_control = pending_auto = None
             if auto_control and auto_control[1] not in ('stop','cancel') and busy:
                 return _choose_card(note='另有待办或运行中的任务，请先核对要处理的对象。')
-            if pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
+            if not online and pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
                 return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
                     task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
-            approve = _APPROVE.fullmatch(text)
+            approve = not online and _APPROVE.fullmatch(text)
             from .band_trials import restricted
-            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
+            if not online and not foreground and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
                 from .band_eligibility import previous
                 if previous(self.tools, 'preprocess.preview'):
                     self.store.preflight(self.session_id)
@@ -590,12 +585,12 @@ class StateMachine:
                     self.store.preflight(self.session_id)
                     return iter([('clarify', dict(topic='sam_trial', request_status='finished', reply_status='needs_input',
                         task_result='needs_input', question='本轮 SAM 仅供试算。若要继续，请指定字母和要改的数值。'))])
-            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and restricted(text, self):
+            if not online and not foreground and text in ('好', '好的', '可以', '就这样') and restricted(text, self):
                 self.store.preflight(self.session_id)
                 return iter([('clarify', dict(topic='band_trial', request_status='finished',
                     reply_status='needs_input', task_result='needs_input',
                     question='草稿未变。验证请在准备卡核对声明并点击“开始开发验证”。应用请在原对比卡点击“应用到当前草稿”。'))])
-            if (not task_read and not foreground and not adoption and not auto_control and (approve or _REJECT.fullmatch(text))
+            if (not online and not task_read and not foreground and not auto_control and (approve or _REJECT.fullmatch(text))
                     and all(v is None for k, v in kwargs.items() if k not in ('content', 'workspace'))):
                 self.store.preflight(self.session_id)
                 try:
@@ -623,7 +618,6 @@ class StateMachine:
                         kwargs.update(check_id=check, decision=action)
                     else:
                         kwargs.update(plan_id=rid, action=action, reason=None if approve else original)
-            before = dialogue._read(self.session_id) if dialogue and not task_read else None
             from .annotation_dialogue import route as annotation_route
             from .clarification_flow import active as active_configuration, bound_reply
             # Even a replaced or cancelled draft owns its revision-bound reply.
@@ -634,8 +628,8 @@ class StateMachine:
             from .preprocess_intent import relevant as image_read
             # Only a bound trial control or offline fallback can preselect a tool.
             local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
-            image = foreground or adoption or local_trial and image_read(original, self.tools)
-            transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
+            image = foreground or local_trial and image_read(original, self.tools)
+            transfer = not online and not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
             eligibility = local_trial and not sam and not transfer and relevant(original, self)
             query = task_read
@@ -646,13 +640,18 @@ class StateMachine:
                 annotation = control_events(self,original.strip(),auto_control)
                 trial,query = False,None
             else:
-                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(
+                annotation = None if bound or query or eligibility or sam or image else annotation_route(
                     self, kwargs.get('content'), online=online)
             configuration = None if query else active_configuration(self)[1]
-            direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
+            # A CSV import can leave a configuration open. Only a reply bound
+            # to it owns this online turn. Keep ordinary tools discoverable.
+            direct_turn = bool(query) or trial or bound is not None or annotation is not None or (
+                configuration is not None and not online)
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
             content, record = ((kwargs.get('content'), None) if direct_turn else
-                               step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy))
+                               (original, step_plan.read(self.store.database, self.session_id)) if online else
+                               step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy,
+                                                 request_id=getattr(self.tools, 'request_id', None)))
             if record and content and content != original:
                 from .router import confirmation_command
                 from .regression_plan import PREFIX
@@ -665,12 +664,13 @@ class StateMachine:
             request = step_plan.StepRequest(
                 self.session_id, admitted, control=getattr(self, 'control', None),
                 project=project, desktop=selected, scope=binding,
-                inference_review=inference_review,
+                inference_review=inference_review, online=online and not direct_turn,
+                released_input=original if record and content != original else None,
                 check_id=kwargs.get('check_id') if kwargs.get('decision') == 'approve' else None)
             rejected = kwargs.get('decision') == 'reject' or kwargs.get('action') == 'reject'
             # Only original, independent composer turns may create annotation previews.
             self.allow_annotation_planning = bool(
-                content and content == kwargs.get('content') and not record and not direct_turn
+                content and content == kwargs.get('content') and not direct_turn and configuration is None
                 and not busy and not content.startswith('切换到普通对话：')
                 and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
@@ -701,6 +701,8 @@ class StateMachine:
                     else:
                         raise
         def stream():
+            nonlocal record
+            plan_action, read_only = None, True
             receipt_only = bool(trial or query or
                                 (kwargs.get('ui_action') or {}).get('kind') in ('band_trial_apply', 'band_trial_select', 'band_validation_start'))
             # An unrelated follow-up or an ordinary chat answer is not evidence
@@ -713,15 +715,34 @@ class StateMachine:
                         item = next(events)
                     except StopIteration:
                         return
+                # Model prefixes have already passed ReplyPreview across chunks.
+                # They are never inputs to plan advancement or receipt detection.
+                if item[0] in ('reply_delta', 'round_state'):
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        with bind(project), request.bind():
+                            events.close()
+                        raise
+                    continue
                 if sensitive(item[1]):
                     events.close()
                     yield sensitive_error()
                     return
-                if record and item[0] == 'step':
+                if request.online and request.released_input:
+                    record = request.record
+                if request.online and item[0] == 'step':
+                    from .observations import READS
+                    if item[1].get('tool') == step_plan.TOOL:
+                        plan_action = item[1]['result_summary']['action']
+                    elif item[1].get('tool') not in READS:
+                        read_only = False
+                if record and not step_plan.kind(record) and item[0] == 'step':
                     result = item[1].get('result_summary', {})
-                    if item[1].get('tool') in ('workspace.current', 'experiments.draft_get', 'tasks.observe', 'experiments.session_summary', 'annotations.observe',
-                                               'experiments.inference_foreground_preview', 'preprocess.preview', 'annotations.sam_preview', 'annotations.band_options', 'annotations.band_preview', 'annotations.band_eligibility', 'annotations.band_validation') or (
-                            item[1].get('tool') == 'experiments.inference_get' and result.get('query')):
+                    from .observations import READS, INFERENCE
+                    from .tool_policy import TRIAL_READS
+                    tool = item[1].get('tool')
+                    if tool in READS | TRIAL_READS and (tool != INFERENCE or result.get('query')):
                         receipt_only = True
                     if item[1].get('status') == 'ok' and (kwargs.get('action') == 'approve'
                             or kwargs.get('decision') == 'approve'
@@ -735,20 +756,27 @@ class StateMachine:
                     if (item[1].get('tool') == 'modeling.regress' or result.get('regression_plan')) and result.get('run_id'):
                         # Replaying a previous run cannot complete a newly released step.
                         receipt_only = receipt_only or result['run_id'] != request.completed_run
-                if record and item[0] == 'clarify' and dialogue and 'guard' not in kwargs:
-                    text = record['document']['steps'][record['step']]
+                if record and request.draft_revision and (request.released_input or step_answer) and item[0] == 'clarify' and 'guard' not in kwargs:
                     after = dialogue._read(self.session_id)
-                    if (after and after['revision'] > (before or {}).get('revision',0)
-                            and re.search(r'设为.*测试|只.*草稿|预处理设为|保存参数',text)):
-                        step_answer = True
+                    if after and after['revision'] == request.draft_revision:
                         item = ('done', {**item[1], 'content':item[1].get('question',item[1].get('content','')),
                                          'request_status':'finished','reply_status':'replied'})
                 if (item[0] == 'done' and step_plan.reply_can_finish(record, completed_run=request.completed_run,
-                        receipt_only=receipt_only, rejected=rejected, step_answer=step_answer,
+                        receipt_only=receipt_only, rejected=rejected,
+                        step_answer=request.answered if step_plan.kind(record) else step_answer,
+                        saved=bool(request.draft_revision and request.released_input),
                         needs_input=item[1].get('reply_status') == 'needs_input')
-                        and step_plan.wait(self.store.database, self.session_id, record)):
-                    item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
-                                     'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
+                        and step_plan.wait(self.store.database, self.session_id, record,
+                                tools=self.tools if request.online and request.released_input else None)):
+                    record = dict(record, waiting=True)
+                    if not request.online or not step_plan.kind(record):
+                        item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
+                                         'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
+                if (request.online and step_plan.kind(record) and item[0] in ('done', 'clarify', 'error')
+                        and plan_action not in ('edit', 'preview') and item[1].get('code') != 'SESSION_SCOPE_MISMATCH'
+                        and step_plan.read(self.store.database, self.session_id) == record):
+                    snapshot = step_plan.progress(record, plan_action, request.draft_revision, read_only=read_only)
+                    item = (item[0], {**item[1], 'step_plan': snapshot})
                 yield item
         return stream()
 
@@ -781,11 +809,6 @@ class StateMachine:
                 raise _failure(code, describe(gate), 409)
 
         if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
-            from .experiment_authorization import confirmation
-            if confirmation(content):
-                self.store.preflight(self.session_id)
-                from .workflow import generate
-                return generate(self, content=content, workspace=workspace)
             from .clarification_flow import bound_reply
             if query := admitted_query:
                 self.store.preflight(self.session_id)
@@ -795,7 +818,7 @@ class StateMachine:
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
             from .data_intake import IMPORT_REQUEST, PATHS
-            local_import = bool(PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
+            local_import = bool(trial_topic and PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
             plain = content.removeprefix('切换到普通对话：')
             if trial_topic and not local_import and not bound_reply(content) and plain == self.tools.annotation_original:
                 self.store.preflight(self.session_id)
@@ -842,7 +865,7 @@ class StateMachine:
             ordinary = content.startswith('切换到普通对话：')
             if ordinary:
                 content = content.removeprefix('切换到普通对话：')
-            else:
+            elif not self.tools.online or bound_reply(content):
                 routed = route(self, content)
                 if routed is not None:
                     route_trace.mark("clarification")
@@ -939,9 +962,17 @@ class StateMachine:
         messages = []
         if pairs:
             messages.append(self._assistant_tool_message((call for call, _ in pairs), reasoning_content))
-            messages.extend({"role": "tool", "tool_call_id": call["id"],
-                             "content": model_tool_content(call["name"], step["result_summary"])}
-                            for call, step in pairs)
+            # Only a published review for this exact revision proves readiness.
+            reviews = {card.get('draft_revision', card.get('revision')): card['draft_ready'] for step in remaining
+                       if step['tool'] in {'experiments.draft_presentation', 'experiments.csv_training_created'}
+                       and step['status'] == 'ok' and 'draft_ready' in (card := json.loads(step['result_summary']))}
+            for call, step in pairs:
+                content = model_tool_content(call["name"], step["result_summary"])
+                if reviews and step['status'] == 'ok':
+                    result = json.loads(content)
+                    if ('draft_changed' in result or call['name'] == 'experiments.inspect') and result.get('revision') in reviews:
+                        content = _json(dict(result, can_run=reviews[result['revision']], submitted=False))
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
         rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
         if rejected:
             messages.append({"role": "system", "content": _json({"rejected": rejected})})
@@ -951,7 +982,7 @@ class StateMachine:
 
     def _history_messages(self, version, *, exclude_round_id=None, exclude_turn_id=None, limit=10):
         """Replay actual answers and only complete call/result pairs."""
-        from .conversation import ANNOTATION_LOCAL, TRIAL_READS, journal_messages, reference_message
+        from .conversation import LOCAL_CARD_TEXT, journal_messages, reference_message
         journal = journal_messages(self.store.database, self.session_id, getattr(self, 'request_id', None), machine=self)
         if journal is not None:
             return self._pairing_history(journal)
@@ -967,7 +998,7 @@ class StateMachine:
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
             if prior_round.get("assistant_content") and not any(
-                    step['tool'] in ANNOTATION_LOCAL | TRIAL_READS or 'task_window' in step['result_summary']
+                    step['tool'] in LOCAL_CARD_TEXT or 'task_window' in step['result_summary']
                     for step in self.store.steps(self.session_id, prior_round['id'])):
                 messages.append({"role": "assistant", "content": prior_round["assistant_content"]})
             if prior_round['status'] == 'error':
@@ -1015,7 +1046,7 @@ class StateMachine:
                 message['content'] = safe
         return messages
 
-    def _chat(self, messages, tools, *, available_names=()):
+    def _chat(self, messages, tools, *, available_names=(), filenames=()):
         # Injected clients also see replayed history. The HTTP client applies
         # its own audited checks after the egress switch.
         if not isinstance(self.llm, OpenAICompatibleClient):
@@ -1024,13 +1055,22 @@ class StateMachine:
         control = getattr(self, 'control', None)
         if control is not None:
             control.begin('model')
+            control.model_seq += 1
+            if self.streaming:
+                return (yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
+                    messages, tools, control, on_delta=emit, filenames=filenames, **options)))
             cancellable = getattr(self.llm, 'chat_cancellable', None)
             result = cancellable(messages, tools, control, **options) if callable(cancellable) else self.llm.chat(messages, tools, **options)
             control.check()
             return result
         return self.llm.chat(messages, tools, **options)
 
-    def _execute(self, round_, call, pending=None, *, binding=None):
+    @property
+    def streaming(self):
+        return (isinstance(self.llm, OpenAICompatibleClient)
+                and getattr(getattr(self, 'control', None), 'reply_stream', False))
+
+    def _execute(self, round_, call, pending=None, *, binding=None, draft_context=None):
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
         started = perf_counter_ns()
@@ -1041,6 +1081,16 @@ class StateMachine:
             token = draft_binding.set(binding)
             try:
                 summary = self.tools.invoke(call["name"], call["arguments"])
+                if draft_context and 'revision' in summary and not summary.get('spatial_id'):
+                    from .experiment_receipts import saved_configuration
+                    record = draft_context.dialogue._read(draft_context.edit.owner)
+                    if record and record['revision'] == summary['revision']:
+                        summary = {k: v for k, v in summary.items() if k not in ('plan', 'status', 'can_run')}
+                        if summary.get('can_review'):
+                            summary.pop('question', None)
+                        previous = {} if draft_context.edit.branch else draft_context.initial_training['record'].get('document') or {}
+                        summary.update(saved_configuration(record, previous))
+                        summary.setdefault('draft_changed', True)
             finally:
                 draft_binding.reset(token)
             from .tool_context import annotation_request
@@ -1056,6 +1106,14 @@ class StateMachine:
             if error.code == "DRAFT_BINDING_CHANGED":
                 error = DataError(error.code, "当前草稿或来源已变化，请重新核对方案")
             status, summary = "error", safe_error(error)
+            if (draft_context and call['name'] == 'experiments.draft_update'
+                    and error.code == 'EXPERIMENT_CONFIG_INVALID'):
+                # A failed validation can follow an earlier successful write in
+                # this turn. Only attest to the draft we can still verify.
+                from .experiment_authorization import pin
+                current = pin(draft_context)
+                if current == draft_context.initial_training:
+                    summary.update(latest_revision=current['record'].get('revision', 0), draft_changed=False)
             if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000

@@ -71,6 +71,33 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       else globalThis.window=oldWindow;
     }
   });
+  await t.test('observed replies do not mint cards or business success badges', async () => {
+    const {entryBusiness} = await server.ssrLoadModule('/src/components/assistant/presentation.ts');
+    for (const reply_status of ['replied',undefined]) {
+      const entries = [{event:'done',data:{content:'已保存并出卡。',step_count:0,task_result:'observed',reply_status}}];
+      assert.deepEqual(entryBusiness(entries,0),{batch:null,label:'已回复'});
+      const html = render(Bar,{session:{...session,state:{entries}}});
+      assert.ok(html.includes('已保存并出卡。'));
+      assert.doesNotMatch(html,/确认训练|任务已完成|已执行成功|查看结果/);
+    }
+  });
+  await t.test('persisted progress precedes the model reply in live and restored chat', async () => {
+    const {parseSse,reduceChat,initialChat} = await server.ssrLoadModule('/src/components/assistant/sse.ts');
+    const note = '第2步已完成 · 第3步未执行 · 本轮未改方案';
+    const event = {content:'继续第3步。',step_count:1,task_result:'succeeded',
+      step_plan:{step:2,total:4,waiting:true,revision:3,advanced:false,note}};
+    const events = parseSse('event: done\ndata: '+JSON.stringify(event)+'\n\n');
+    const live = reduceChat(initialChat,{type:'events',events});
+    const restored = reduceChat(initialChat,{type:'hydrate',entries:JSON.parse(JSON.stringify(live.entries)),pending:null});
+    for (const state of [live,restored]) {
+      const html = render(Bar,{session:{...session,state}});
+      assert.ok(html.includes(note) && html.indexOf(note)<html.indexOf(event.content));
+    }
+    const failed = {event:'error',data:{code:'PLAN_STEP_BOUNDARY',detail:'版本不符',
+      step_plan:{step:3,total:4,waiting:false,revision:4,advanced:true,note:'本轮进入第3步 · 未完成'}}};
+    const html = render(Bar,{session:{...session,state:{entries:[...live.entries,failed]}}});
+    assert.match(html,/本轮进入第3步 · 未完成/);
+  });
   await t.test('a missing draft receipt can refill only the original user request', async () => {
     const {unsavedWorkspacePrompt} = await server.ssrLoadModule('/src/components/assistant/workflow-guide.ts');
     const original = '使用当前项目中全部18张图片，建立分类训练方案。只建稿不启动训练。';
@@ -145,13 +172,13 @@ test('chat keeps the current intake decision visible and secondary tools accessi
   });
   await t.test('the guide keeps its shortcuts folded during intake', () => {
     const html = render(Guide,{session,onFill(){}});
-    assert.match(html,/下一步建议.*11 张.*<details class="guide-shortcuts"><summary>快捷指令<\/summary>.*预览自动标注.*进入人工标注/);
-    assert.doesNotMatch(html.split('快捷指令')[0],/<button/);
+    assert.match(html,/下一步建议.*11 张.*<details class="guide-shortcuts"><summary>快捷操作<\/summary>.*预览自动标注.*进入人工标注/);
+    assert.doesNotMatch(html.split('快捷操作')[0],/<button/);
     const entries = [{event:'done',data:{content:'进入工作台核对区域',step_count:1,data_intake:intake,task_result:'needs_input',annotation_target_cube_ids:['1']}}];
     const manual = {...session,state:{entries}};
     assert.match(render(Guide,{session:manual}),/直接在对话里编辑区域/);
     const beforeActions = beforeMore(render(Bar,{session:manual}));
-    assert.deepEqual(buttons(beforeActions).filter(name=>name.includes('标注')),['选择已标注图片建方案','进入人工标注']);
+    assert.deepEqual(buttons(beforeActions).filter(name=>name.includes('标注')),['进入人工标注']);
   });
   await t.test('a confirmed label plan has one set of follow-up actions', () => {
     const entries = [

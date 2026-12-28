@@ -1,11 +1,12 @@
 """Verified, session-owned result projections; never added to LLM context."""
 import base64
+from html.parser import HTMLParser
 from io import BytesIO
 import json
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from spectrumagent.data import DataError
-from .classifiers import SCORE_DEFINITIONS
+from .archive import holdout_summary
 from .inputs import independent_duplicate_warning, split_check_text
 from .report import split_warning_banner
 
@@ -15,6 +16,16 @@ OPTIONAL_PLOTS = ('wavelength_importance.png',)
 REGRESSION_PLOTS = ('regression_scatter.png', 'regression_residuals.png')
 OPTIONAL_FILES = ('wavelength_importance.json', *OPTIONAL_PLOTS)
 LIMIT = 16 * 1024 * 1024
+
+
+class ReportImages(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.sources = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'img' and (src := dict(attrs).get('src')) and not src.startswith('data:'):
+            self.sources.add(src)
 
 
 def artifact_size(record, name):
@@ -55,17 +66,22 @@ class ExperimentResults:
             split_text += f" 工作台映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组。" + audit['summary']
             if audit['eligible'] and record['config']['test_usage'] == 'independent_test':
                 split_text += '该留出集已完成评价，继续调参须另留独立测试组。'
+        reserve = (record['config'].get('workspace_evidence') or {}).get('inference_reserve', [])
+        if reserve:
+            split_text += ' 仅推理图片（未参与本方案训练与测试）：' + '、'.join(str(r['number']) for r in reserve) + '。'
         optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
-        return {**optional, 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
+        model = self.service.archive.model_metadata(record['experiment_id'])
+        return {**optional, **holdout_summary(record['config']), 'reserved_image_count': len(reserve),
+                'task_type': model['task_type'], 'experiment_id': record['experiment_id'], 'name': model['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',
                 'has_importance_plot': OPTIONAL_PLOTS[0] in (record.get('artifacts') or {}),
-                'score_definition': record.get('score_definition', SCORE_DEFINITIONS['plsda']),
+                'score_definition': model['score_definition'],
                 'training_sampling': record['config'].get('training_sampling'),
                 'split_checks': checks, 'split_check_text': split_text,
                 'split_warning': independent_duplicate_warning(record['config']['test_usage'], checks),
-                'model': self.service.archive.model_metadata(record['experiment_id'])}
+                'model': model}
 
     def plot(self, owner, task_id, name, *, experiment_id=None):
         if name not in PLOTS + OPTIONAL_PLOTS + REGRESSION_PLOTS:
@@ -81,8 +97,10 @@ class ExperimentResults:
         record = self.record(owner, task_id, experiment_id=experiment_id)
         report = self.read(record, 'report.html').decode('utf-8')
         # Upgrade old reports in memory without rewriting signed archive files.
-        from .report import class_metrics_table, configuration_html, confusion_table, spatial_html
+        from .report import class_metrics_table, configuration_html, confusion_table, spatial_html, partition_html
         config = record['config']
+        if 'data-csv-partition=' not in report and record.get('csv_partition'):
+            report = report.replace('</h1>', '</h1>'+partition_html(record), 1)
         if 'data-experiment-config=' not in report:
             report = report.replace('</h1>', '</h1>'+configuration_html(config), 1)
         for role in ('train', 'test'):
@@ -127,6 +145,11 @@ class ExperimentResults:
         if record['config'].get('task_type') == 'regression':
             plots += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
             extra_files += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
+        images = ReportImages()
+        images.feed(report)
+        images.close()
+        if images.sources.difference(plots, generated):
+            raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '报告引用的图片缺少归档记录')
         report_size = len(report.encode('utf-8'))
         embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
         embedded_size += sum(4*((len(png)+2)//3) + 40 for png in generated.values())

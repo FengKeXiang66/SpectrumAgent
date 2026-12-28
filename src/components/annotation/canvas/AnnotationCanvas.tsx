@@ -498,7 +498,7 @@ export default function AnnotationCanvas(props: Props) {
       {props.inspection === 'edit' && tool === 'erase' && <span>{!eraseVisible ?
         (combined ? visible.candidates : visible.confirmed) ? '正在同步标注…' : '请先打开标注图层' : '橡皮 · 按住左键涂擦'}</span>}
       {props.inspection === 'edit' && tool === 'click' && <span>点选：左键标注 · 右键擦除 · Shift+左键不确定 · 拖拽平移</span>}
-      {props.inspection === 'edit' && tool === 'brush' && <span>{props.brushPrompt ? '画笔：涂鸦提示，仅生成候选；选标签后确认' : '画笔：手绘闭合轮廓选择区域，单击选一个像素；再确认标签'}</span>}
+      {props.inspection === 'edit' && tool === 'brush' && <span className={props.brushPrompt?undefined:'aw-brush-help'}>{props.brushPrompt ? '画笔：涂鸦提示，仅生成候选；选标签后确认' : '画笔：手绘闭合轮廓选择区域，单击选一个像素；再确认标签'}</span>}
     </div>}
     {error && <p role="alert">{error}</p>}
     {segmentsError && <p role="alert">{segmentsError}</p>}

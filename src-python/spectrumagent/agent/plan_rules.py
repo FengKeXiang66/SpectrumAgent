@@ -18,7 +18,14 @@ _RESTRICTED = re.compile(
     r'下一步|下步|后续|以后|之后再|稍后|等.*确认|第.+步')
 
 
+def kind(record):
+    if record and 'kinds' in record['document']:
+        return record['document']['kinds'][record['step']]
+
+
 def requires_training(record):
+    if scope := kind(record):
+        return scope == 'regression'
     text = re.sub(r'\s+', '', record['document']['steps'][record['step']])
     return not _RESTRICTED.search(text) and any(
         _TRAIN.fullmatch(part) and _TRAIN_ACTION.search(part) for part in re.split(r'[，,；;。]', text))
@@ -42,6 +49,8 @@ _REPORT = re.compile(r'(?:并)?(?:报告|汇报|展示)(?:实际|任务|训练|�
 
 
 def execution_step(record):
+    if scope := kind(record):
+        return scope if scope in ('study', 'experiment', 'inference') else None
     if not record:
         return None
     text = re.sub(r'\s+', '', record['document']['steps'][record['step']])
@@ -91,6 +100,10 @@ def permission(record, flow, *, expected=UNBOUND, admitted=UNBOUND):
         return StepPermission('other_flow', flow)
     if record is None:
         return StepPermission('no_plan', flow)
+    # A typed board is a progress view. Formal execution still consumes a
+    # revision-bound confirmation outside the board. Preserve legacy reviews.
+    if kind(record):
+        return StepPermission('released' if step_state(record) == 'current' and kind(record) == flow else 'no_plan', flow)
     if step_state(record) != 'current':
         return StepPermission('waiting', flow)
     released = execution_step(record)
@@ -107,10 +120,16 @@ def permission(record, flow, *, expected=UNBOUND, admitted=UNBOUND):
     return StepPermission('review_only', flow)
 
 
-def reply_can_finish(record, *, completed_run, receipt_only, rejected, needs_input, step_answer):
+def reply_can_finish(record, *, completed_run, receipt_only, rejected, needs_input, step_answer, saved=False):
     """Workers release their own steps. A replayed result cannot substitute for a new claim."""
-    if not record or record['waiting'] or rejected or receipt_only or needs_input:
+    if not record or record['waiting'] or rejected or needs_input:
+        return False
+    if kind(record) in ('answer', 'query'):
+        return step_answer
+    if receipt_only and not saved:
         return False
     if completed_run:
-        return permission(record, 'regression').allowed
+        return kind(record) == 'regression' if kind(record) else permission(record, 'regression').allowed
+    if kind(record):
+        return saved and kind(record) == 'draft'
     return step_answer and not execution_step(record) and not requires_training(record)

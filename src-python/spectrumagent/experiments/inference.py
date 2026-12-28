@@ -1,4 +1,4 @@
-"""Unlabelled inference using an archived model and its frozen fitted pipeline."""
+"""Prediction and matched-target evaluation using an archived model and its frozen fitted pipeline."""
 import base64
 import csv
 import colorsys
@@ -210,31 +210,29 @@ class ENVIInference(InputModel):
     region: ENVIInferenceRegion | None = None
 
 
-def _matching_train_member(path, dataset, model_record, model_sources=None):
-    if not model_record:
+def matching_train_member(header, binary, model_record, model_sources, *, check=None, manifest=None):
+    """Only a verified HDR/data pair can identify the training mask and split."""
+    train = ((model_record or {}).get('config') or {}).get('train') or {}
+    if train.get('kind') != 'roi_images' or not model_sources:
         return None
-    train = (model_record.get('config') or {}).get('train') or {}
-    if train.get('kind') != 'roi_images':
+    header, binary = Path(header).resolve(), Path(binary).resolve()
+    observed = {} if manifest is None else manifest
+    record_source(header, observed, check)
+    members = [m for m in train.get('members') or () if m.get('data_path')]
+    # Replacing a registered pair must not silently switch to another member's split.
+    originals = [m for m in members if Path(m['header_path']) == header and Path(m['data_path']) == binary]
+    candidates = [m for m in originals or members
+                  if model_sources.get(m['header_path'], {}).get('sha256') == observed[str(header)]['sha256']]
+    if not candidates:
         return None
-    hdr_resolved = Path(path).resolve()
-    data_resolved = Path(dataset.data_path).resolve()
-    for member in train.get('members') or ():
-        try:
-            if Path(member['header_path']).resolve() == hdr_resolved:
-                return member
-            if member.get('data_path') and Path(member['data_path']).resolve() == data_resolved:
-                return member
-        except OSError:
-            continue
-    if model_sources:
-        hdr_sha = sha256(hdr_resolved)
-        for member in train.get('members') or ():
-            if (model_sources.get(member.get('header_path')) or {}).get('sha256') == hdr_sha:
-                return member
-    return None
+    # ENVI images often share identical header bytes. Hash the binary once per manifest.
+    record_source(binary, observed, check)
+    matches = [m for m in candidates
+               if model_sources.get(m['data_path'], {}).get('sha256') == observed[str(binary)]['sha256']]
+    return matches[0] if len(matches) == 1 else None
 
 
-def _roi_arrays(member, model_sources=None):
+def _roi_arrays(member, model_sources=None, check=None):
     roi_path = member.get('roi_path')
     if not roi_path:
         return None, None
@@ -242,7 +240,9 @@ def _roi_arrays(member, model_sources=None):
     if not path.is_file():
         return None, None
     expected = (model_sources or {}).get(str(path), {}).get('sha256')
-    if expected and sha256(path) != expected:
+    if not expected:
+        return None, None
+    if sha256(path, check) != expected:
         raise DataError('INFERENCE_REGION_INVALID', '模型归档的标注区域快照已变化，无法安全核验推理区域。')
     with np.load(path, allow_pickle=False) as archive:
         regions = archive['annotation_regions'].copy() if 'annotation_regions' in archive else None
@@ -270,15 +270,20 @@ class EnviWindow:
         return self.dataset.read_region(r0 + first, r0 + last, c0 + left, c0 + right)
 
 
-def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=None, *, neighborhood=1):
+def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=None, *,
+                        neighborhood=1, check=None, manifest=None):
     region = getattr(spec, 'region', None)
     if region is None or region.mode == 'full':
         return None
     height, width = int(dataset.shape[0]), int(dataset.shape[1])
-    member = _matching_train_member(path, dataset, model_record, model_sources)
-    regions, labels = _roi_arrays(member, model_sources) if member else (None, None)
+    member = matching_train_member(path, dataset.data_path, model_record, model_sources,
+                                   check=check, manifest=manifest)
+    regions, labels = _roi_arrays(member, model_sources, check) if member else (None, None)
     if region.mode == 'model_holdout':
-        plan = (member or {}).get('region_split') or {}
+        if not member:
+            raise DataError('INFERENCE_SOURCE_CHANGED',
+                            '无法将头文件和光谱数据唯一匹配到模型训练原图，请核对文件配对或归档摘要。')
+        plan = member.get('region_split') or {}
         line = plan.get('spatial')
         if not line:
             raise DataError('INFERENCE_REGION_INVALID',
@@ -544,7 +549,7 @@ class InferenceService:
                 model_sources = read_json(self.experiments.artifact(config.model_id, 'sources.json', check=check))
             except (DataError, OSError, ValueError):
                 model_sources = None
-        manifest, images, applied = {}, {}, []
+        manifest, images, applied, csv_inputs = {}, {}, [], []
         for index,path in enumerate(files,1):
             if check:
                 check()
@@ -555,8 +560,13 @@ class InferenceService:
                 sidecar = path.with_name('metadata.json')
                 if sidecar.is_file():
                     record_source(sidecar, manifest, check)
-                csv_inference.values(self.experiments.paths, path, csv_entries[path], spec, metadata['wavelengths_nm'], check,
-                                     method=metadata.get('resample_method'), applied=applied)
+                counts = {}
+                matrix, _, _, name, values, truth = csv_inference.values(
+                    self.experiments.paths, path, csv_entries[path], spec, metadata, check, applied=applied, counts=counts)
+                counts.update(spectrum_rows=len(matrix), matched_truth_rows=len(truth) if truth is not None else 0)
+                del matrix
+                csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
+                                       conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'])
                 binary = Path(dataset.data_path).resolve()
@@ -567,7 +577,9 @@ class InferenceService:
                     if file_snapshot(binary,check) != image:
                         raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 在核验期间发生变化。')
                 region_info = resolve_envi_region(path, dataset, spec, model_record, model_sources,
-                                                  neighborhood=metadata['neighborhood'])
+                                                  neighborhood=metadata['neighborhood'], check=check, manifest=manifest)
+                if region_info and file_snapshot(binary, check) != image:
+                    raise DataError('INFERENCE_SOURCE_CHANGED', '原图在子区域核验期间发生变化，请重新审阅。')
                 eff_h, eff_w = region_info['shape'] if region_info else dataset.shape[:2]
                 images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape),
                                      **({'region': region_info} if region_info else {})}
@@ -585,6 +597,7 @@ class InferenceService:
             storage.for_database(self.experiments.paths.database).add_sources(list(dict.fromkeys(sources)))
         return {'sources': manifest, 'images':images, 'model_sha256': metadata['sha256'], 'files': [str(p) for p in files],
                 'excluded_files':excluded,
+                **({'csv_inputs': csv_inputs} if csv_inputs else {}),
                 **({'input_resampling': applied} if any(applied) else {}),
                 'config_sha256':hashlib.sha256(config.model_dump_json().encode()).hexdigest()}
 
@@ -593,6 +606,10 @@ class InferenceService:
         # Historical reviews hash the entire IMG instead of storing snapshots.
         legacy = 'images' not in reviewed
         ignored = {'sources', 'images'} if legacy else {'sources'}
+        # Older reviews predate display counts. Still compare every original binding and file digest.
+        if reviewed.get('csv_inputs') and 'row_counts' not in reviewed['csv_inputs'][0]:
+            for item in current.get('csv_inputs', []):
+                item.pop('row_counts', None)
         if ({k:v for k,v in reviewed.items() if k not in ignored} !=
                 {k:v for k,v in current.items() if k not in ignored}
                 or any(reviewed['sources'].get(k) != v for k,v in current['sources'].items())):
@@ -713,7 +730,7 @@ class InferenceService:
                 raise
         return {'inference_run_id': run_id, 'model_id': config.model_id, 'status': 'queued'}
 
-    def _state(self, model_id, run_id, *, recovering=False, observing_owner=None):
+    def _state(self, model_id, run_id, *, recovering=False, observing_owner=None, reading_result=False):
         folder = storage.resolved_path(self.folder(model_id, run_id))
         try:
             status_path = inference_report.archive_path(folder, 'status.json')
@@ -780,7 +797,8 @@ class InferenceService:
             try:
                 if not disk.get('finished_at') or disk.get('error'):
                     raise ValueError()
-                self._checked_result(folder, model_id, run_id, disk, legacy=True)
+                if not reading_result:
+                    self._checked_result(folder, model_id, run_id, disk, legacy=True)
             except (DataError, OSError, KeyError, TypeError, ValueError, AttributeError):
                 # Leave the archive untouched. Missing evidence is not a
                 # terminal SQLite fact and may be supplied by a later repair.
@@ -826,7 +844,12 @@ class InferenceService:
             saved and saved.get('cancel_requested') is True or source.get('cancel_requested') is True)
         if status == 'succeeded' and source.get('result_sha256'):
             state['result_sha256'] = source['result_sha256']
-        if status == 'succeeded' and row and observing_owner is None:
+        if reading_result:
+            # _saved_result verifies the full manifest immediately, using this same receipt.
+            state['legacy'] = not row
+            if not row:
+                state.update(kind=disk.get('kind'), total_files=disk.get('total_files'))
+        elif status == 'succeeded' and row and observing_owner is None:
             try:
                 result = read_json(inference_report.archive_path(folder, 'result.json'))
                 if (result.get('model_id') != model_id or result.get('run_id') != run_id or not result.get('files')
@@ -878,7 +901,7 @@ class InferenceService:
                     if (not result['artifacts'][name]['sha256'] or not storage.io_path(path).is_file()
                             or storage.io_path(path).stat().st_size != result['artifacts'][name]['bytes']):
                         raise ValueError()
-                summary.update(result_verified=True, file_count=len(rows),
+                summary.update(result_verified=True, file_count=len(rows), evaluated=(result.get('metrics') or {}).get('n',0),
                                predictions=sum(r['classified'] for r in rows),
                                excluded=sum(r['excluded'] for r in rows))
             except (DataError, OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1048,7 +1071,11 @@ class InferenceService:
             model = self.experiments.archive.load_model(config.model_id,check=check)
             model.config = model.config.model_copy(update={'class_colors': model_colors(self.experiments.paths.database, model.config)})
             check()
-            rows = []
+            rows, evaluated, predictions = [], [], []
+            model_info = model.config.model_dump(mode='json', include={
+                'task_type','target_name','target_unit','classes','preprocessing','wavelengths_nm','resample_method'})
+            task_type = model_info.setdefault('task_type', 'classification')
+            regression = task_type == 'regression'
             relative = inference_report.relative_paths(current['files'],config.input.paths or current['files'])
             with threadpool_limits(limits=2):
                 for index, value in enumerate(current['files']):
@@ -1056,13 +1083,12 @@ class InferenceService:
                     path = Path(value)
                     name = path.name
                     if config.input.kind != 'envi':
-                        identifiers, records = (), ()
+                        identifiers, records, truth = (), (), None
                         if config.input.kind == 'csv':
                             from . import csv_inference
                             table_id = config.input.table_ids[index] if config.input.table_ids else None
-                            X, records, identifiers, _, name = csv_inference.values(
-                                self.experiments.paths, path, table_id, config.input, model.config.wavelengths_nm, check,
-                                method=getattr(model.config, 'resample_method', None))
+                            X, records, identifiers, name, _, truth = csv_inference.values(
+                                self.experiments.paths, path, table_id, config.input, model_info, check)
                         else:
                             X = npz_values(path, config.input, model.config.wavelengths_nm, check)
                         responses = []
@@ -1071,19 +1097,30 @@ class InferenceService:
                             responses.append(model.decision_function(X[start:start+8192], model.config.wavelengths_nm))
                         responses = np.concatenate(responses)
                         prediction = model.classes_[responses.argmax(axis=1)] if len(model.classes_) else responses[:,0]
-                        save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses)
+                        if regression:
+                            predictions.append((prediction, truth))
+                        if truth is not None:
+                            evaluated.append((truth, prediction))
+                        save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses,
+                                    **({'truth': truth} if truth is not None else {}))
                         with storage.atomic_output(folder / f'{index}.csv', kind='INFERENCE_CSV', encoding='utf-8-sig', newline='') as stream:
                             writer = csv.writer(CheckedStream(stream,check))
                             scores = [f'response_{int(label)}' for label in model.classes_] if config.input.kind == 'csv' else []
-                            if not len(model.classes_):
-                                writer.writerow([*identifiers,'index','prediction'])
-                                writer.writerows([*(records[i].get(k) for k in identifiers),i,float(v)] for i,v in enumerate(prediction))
+                            if regression:
+                                writer.writerow([*identifiers, 'index', 'prediction', 'target_name', 'target_unit',
+                                                 *(['measured', 'residual'] if truth is not None else [])])
+                                for i, v in enumerate(prediction):
+                                    writer.writerow([*(records[i].get(k) for k in identifiers), i, float(v),
+                                                     model.config.target_name, model.config.target_unit,
+                                                     *([truth[i], v-truth[i]] if truth is not None else [])])
                             else:
-                                writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
-                            for i, label in enumerate(prediction if len(model.classes_) else []):
-                                writer.writerow([*(records[i].get(key) for key in identifiers),
-                                                 i, int(label), model.config.classes[int(label)],
-                                                 *(responses[i] if scores else ())])
+                                writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores,
+                                                 *(['true_class'] if truth is not None else [])])
+                                for i, label in enumerate(prediction):
+                                    writer.writerow([*(records[i].get(key) for key in identifiers),
+                                                     i, int(label), model.config.classes[int(label)],
+                                                     *(responses[i] if scores else ()),
+                                                     *([model.config.classes[int(truth[i])]] if truth is not None else [])])
                         excluded, total = 0, len(prediction)
                     else:
                         info = images[value]
@@ -1101,6 +1138,8 @@ class InferenceService:
                         check_sources({value:sources[value]},check)
                     rows.append({'file_index': index, 'name': name, 'relative_path': name if config.input.kind=='csv' and config.input.table_ids else relative[index], 'classified': len(prediction), 'excluded': excluded, 'total': total,
                                  'counts': {str(label): int((prediction == label).sum()) for label in model.classes_}})
+                    if regression:
+                        rows[-1]['prediction_mean'] = float(prediction.mean())
                     if config.input.kind=='envi':
                         rows[-1].update(image_info)
                     progress(completed_files=index+1, completed_rows=state['total_rows'])
@@ -1128,29 +1167,46 @@ class InferenceService:
                                  if config.input.kind == 'envi' and config.input.region and config.input.region.mode != 'full' else None),
                       'excluded_files': current['excluded_files'],
                       **({'training_unit_note': training_unit_note} if training_unit_note else {}),
-                      'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
-                               +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
-                                 if config.input.kind=='envi' else ''))}
-            if not len(model.classes_):
-                values=[]
+                      'task_type': task_type, 'note': SCORE_NOTES[score_definition]}
+            if config.input.kind == 'envi':
+                result['note'] += '未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
+            if evaluated:
+                from .report import metrics
+                actual, estimates = (np.concatenate(parts) for parts in zip(*evaluated))
+                result['metrics'] = metrics(actual, estimates, model.config.classes, [])
+                result['metrics'].update(purpose='prediction', evaluation_unit='spectrum')
+                result['note'] += f'仅按有匹配真值的 {len(actual)} 条光谱评价，未核实与训练集独立。'
+            else:
+                result['note'] += '无匹配真值，仅展示预测结果。'
+            if regression:
                 with storage.atomic_output(folder/'predictions.csv',kind='INFERENCE_CSV',encoding='utf-8-sig',newline='') as stream:
-                    writer=csv.writer(stream)
-                    writer.writerow(['file_index','index','prediction'])
-                    for row in rows:
-                        idx=row['file_index']
-                        with np.load(storage.io_path(folder/f'{idx}.npz'),allow_pickle=False) as data:
-                            y=data['prediction']
-                        values.append(y)
-                        writer.writerows((idx,i,v) for i,v in enumerate(y))
-                y=np.concatenate(values)
-                result.update(task_type='regression',note='无真值标签，不计算 R²/RMSE；输出为连续回归估计',
+                    writer=csv.writer(CheckedStream(stream,check))
+                    writer.writerow(['file_index','index','prediction','target_name','target_unit',
+                                     *(['measured','residual'] if evaluated else [])])
+                    for idx, (y, measured) in enumerate(predictions):
+                        check()
+                        for i,v in enumerate(y):
+                            pair = (measured[i],v-measured[i]) if measured is not None else ('','')
+                            writer.writerow([idx,i,v,model.config.target_name,model.config.target_unit,
+                                             *(pair if evaluated else ())])
+                y=np.concatenate([values for values, _ in predictions])
+                result.update(target_name=model.config.target_name, target_unit=model.config.target_unit,
                     distribution=dict(n=len(y),min=float(y.min()),max=float(y.max()),mean=float(y.mean()),std=float(y.std()),
                                       **dict(zip(['p5','median','p95'],np.percentile(y,[5,50,95]).tolist()))))
+            if config.input.kind != 'envi':
+                values = getattr(model.config.train, 'spectrum', None)
+                result['model_spectrum'] = values.model_dump(mode='json') if values else None
             if config.input.kind == 'csv':
                 methods = current.get('input_resampling', [None]*len(rows))
-                for row, method in zip(rows, methods):
+                for row, method, info in zip(rows, methods, current['csv_inputs']):
+                    row.update(info)
+                    if info['conflict']:
+                        result['note'] += f" {row['name']} 与模型的{info['conflict']}不一致，未自动转换。"
                     row['input_resampling'] = method
-                result['note'] += '。输入重采样：' + inference_report.resampling_label(methods)
+                result['note'] += '输入重采样：' + inference_report.resampling_label(methods)
+            if config.input.kind != 'envi':
+                with storage.atomic_output(folder/'report.html', kind='INFERENCE_REPORT', encoding='utf-8') as stream:
+                    stream.write(inference_report.spectra_html(result))
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in storage.io_path(folder).iterdir() if path.is_file()
                                    and path.name not in {'status.json', 'result.json'} and not path.name.endswith('.tmp')}
@@ -1270,7 +1326,7 @@ class InferenceService:
                 **({'region': region_info} if region_info else {}),
                 'exclusion_counts':counts,'preview_wavelengths_nm':preview_waves}
 
-    def _checked_result(self, folder, model_id, run_id, state, *, legacy=False):
+    def _checked_result(self, folder, model_id, run_id, state, *, legacy=False, verified_bytes=None):
         result = read_json(inference_report.archive_path(folder,'result.json'))
         if (result.get('run_id') != run_id or result.get('model_id') != model_id
                 or not result.get('files') or not isinstance(result['files'], list)
@@ -1284,7 +1340,7 @@ class InferenceService:
         if legacy or not digest:
             # Older workers did not pin the result digest. Require the
             # archived configuration, model and ordered output manifest.
-            config = inference_report.verified_json(folder, result, 'config.json')
+            config = inference_report.verified_json(folder, result, 'config.json', verified_bytes=verified_bytes)
             model = self.experiments.get(model_id)
             if (config['model_id'] != model_id or config['input']['kind'] != result['kind']
                     or not result.get('model_sha256') or result['model_sha256'] != model['model_sha256']):
@@ -1298,12 +1354,13 @@ class InferenceService:
                     raise ValueError()
         return result
 
-    def _saved_result(self, folder, model_id, run_id):
-        state = self._state(model_id,run_id)
+    def _saved_result(self, folder, model_id, run_id, verified_bytes=None):
+        state = self._state(model_id,run_id,reading_result=True)
         if state['status'] != 'succeeded' or state.get('error'):
             raise DataError('INFERENCE_NOT_READY', '推理尚未成功完成')
         try:
-            return self._checked_result(folder, model_id, run_id, state)
+            return self._checked_result(folder, model_id, run_id, state, legacy=state['legacy'],
+                                        verified_bytes=verified_bytes)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise DataError('INFERENCE_ARTIFACT_CHANGED', '原推理结果缺失或与任务不符，请核对归档。') from None
 
@@ -1346,10 +1403,10 @@ class InferenceService:
     def prepare_report(self, model_id, run_id):
         folder = storage.resolved_path(self.folder(model_id,run_id))
         result = self._saved_result(folder,model_id,run_id)
-        if result['kind']!='envi':
-            raise DataError('INFERENCE_REPORT_UNAVAILABLE', '对比报告适用于 ENVI 整图推理')
-        items = self._ensure_report(folder,result)
         name = inference_report.REPORT
+        items = self._ensure_report(folder,result) if result['kind']=='envi' else result['artifacts']
+        if name not in items:
+            raise DataError('INFERENCE_REPORT_UNAVAILABLE', '此历史预测没有保存 HTML 报告。')
         try:
             path = storage.io_path(inference_report.archive_path(folder,name))
             inference_report.verify_digest(sha256(path),path.stat().st_size,items[name])
@@ -1359,7 +1416,8 @@ class InferenceService:
 
     def export(self, model_id, run_id, *, output=None):
         folder = storage.resolved_path(self.folder(model_id,run_id))
-        result = self._saved_result(folder,model_id,run_id)
+        verified = {}
+        result = self._saved_result(folder,model_id,run_id,verified)
         artifacts = result['artifacts']
         if result.get('kind')=='envi':
             with self.report_lock:
@@ -1380,11 +1438,14 @@ class InferenceService:
                         raise DataError('INFERENCE_ARTIFACT_CHANGED', '推理产物名称不合法')
                     item = artifacts[name]
                     size = item.get('bytes')
-                    if isinstance(size,int) and 0<=size<=_EXPORT_BLOCK:
+                    if name not in verified and isinstance(size,int) and 0<=size<=_EXPORT_BLOCK:
                         pending[name] = readers.submit(_read_small_export_file,path,item)
                 for name, path in batch:
                     member = ZipInfo(name)
                     member.compress_type = ZIP_DEFLATED if path.suffix.lower() in ('.json','.csv','.html') else ZIP_STORED
+                    if name in verified:
+                        archive.writestr(member,verified.pop(name))
+                        continue
                     if name in pending:
                         archive.writestr(member,pending[name].result())
                         continue

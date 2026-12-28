@@ -15,6 +15,9 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         radius: Option<u8>,
     },
+    ExperimentEditConfirm { offer_id: String, revision: u64 },
+    TaskStopConfirm { offer_id: String },
+    TaskReconcileConfirm { offer_id: String },
     AnnotationTask { operation: AnnotationTaskOperation, control_ref: String },
     AnnotationRound { operation: AnnotationRoundOperation, card_ref: String, code: String },
     AnnotationRegions {
@@ -26,8 +29,10 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         purpose: Option<ReferencePurpose>,
     },
+    AttachAnnotations { cube_id: String },
     AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
+    IntakePreviewChosen { intake_id: String },
     IntakePreviewAuto { intake_id: String },
     IntakePreviewFolders { intake_id: String },
     IntakeUsePaired { intake_id: String },
@@ -35,6 +40,8 @@ pub enum UiAction {
     IntakeViewIssues { intake_id: String },
     IntakeEnterAnnotation { intake_id: String },
     IntakeStartTraining { intake_id: String },
+    IntakeRetryFailed { intake_id: String },
+    IntakeResume { intake_id: String },
     IntakeCancel { intake_id: String },
     IntakeSelectMode { intake_id: String, mode: IntakeMode },
     IntakeCreateLabels { intake_id: String, names: Vec<String> },
@@ -88,6 +95,10 @@ pub enum UiAction {
     BandValidationStart { preparation: String, manual: Vec<u64>, background: Vec<u64> },
     BandTrialSelect { group: String, letter: BandTrialLetter },
     BandTrialApply { group: String, letter: BandTrialLetter, apply_ref: String },
+    WorkspaceImageRoles { revision: u64, test_numbers: Vec<u64>, inference_numbers: Vec<u64> },
+    InferenceFromReserve { experiment_id: String },
+    InferenceFromHoldout { model_id: String },
+    InferenceFromFiles { model_id: String, paths: Vec<String> },
     WorkspaceSplitApply { preview_id: String },
     WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
@@ -160,8 +171,9 @@ pub enum UiAction {
     },
     CenterAction {
         action: CenterOperation,
+        preview_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        preview_id: Option<String>,
+        replay_id: Option<String>,
     },
     CsvImportUpdate {
         source_ref: String,
@@ -196,6 +208,8 @@ pub enum UiAction {
         table_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         test_table_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     InferenceFromCsv {
         table_id: String,
@@ -504,6 +518,20 @@ impl UiAction {
                 }
                 Ok(())
             }
+            Self::WorkspaceImageRoles { revision, test_numbers, inference_numbers } => {
+                let mut seen = std::collections::HashSet::new();
+                boundary((1..=MAX_SAFE_INTEGER).contains(revision)
+                    && test_numbers.len() + inference_numbers.len() <= 1000
+                    && test_numbers.iter().chain(inference_numbers).all(|n|
+                        (1..=MAX_SAFE_INTEGER).contains(n) && seen.insert(*n)))
+            }
+            Self::InferenceFromReserve { experiment_id } => canonical_id(experiment_id),
+            Self::InferenceFromHoldout { model_id } => canonical_id(model_id),
+            Self::InferenceFromFiles { model_id, paths } => {
+                canonical_id(model_id)?;
+                boundary((1..=20).contains(&paths.len()) && paths.iter().all(|path|
+                    std::path::Path::new(path).is_absolute() && safe_text(path, 32768)))
+            }
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
             | Self::SpatialApply { preview_id } => canonical_id(preview_id),
@@ -531,6 +559,11 @@ impl UiAction {
                 boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false))
                     && trim == radius.is_some() && radius.unwrap_or_default() <= 10)
             }
+            Self::ExperimentEditConfirm { offer_id, revision } => {
+                canonical_id(offer_id)?;
+                rev(*revision)
+            }
+            Self::TaskStopConfirm { offer_id } | Self::TaskReconcileConfirm { offer_id } => canonical_id(offer_id),
             Self::AnnotationTask { control_ref, .. } => boundary(lower_hex(control_ref, 32)),
             Self::AnnotationRound { card_ref, code, .. } => boundary(lower_hex(card_ref, 32)
                 && code.strip_prefix('B').is_some_and(|id| lower_hex(id, 10))),
@@ -541,6 +574,7 @@ impl UiAction {
                     && [object_id, batch].into_iter().flatten().all(|s| !s.trim().is_empty()
                         && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"'))))
             }
+            Self::AttachAnnotations { cube_id } => canonical_id(cube_id),
             Self::AnnotationComplete { cube_ids } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;
                 for id in cube_ids { canonical_id(id)?; }
@@ -548,12 +582,15 @@ impl UiAction {
             }
             Self::IntakeCheckSameDir { intake_id }
             | Self::IntakeUsePaired { intake_id }
+            | Self::IntakePreviewChosen { intake_id }
             | Self::IntakePreviewAuto { intake_id }
             | Self::IntakePreviewFolders { intake_id }
             | Self::IntakeAdjustAnnotations { intake_id }
             | Self::IntakeViewIssues { intake_id }
             | Self::IntakeEnterAnnotation { intake_id }
             | Self::IntakeStartTraining { intake_id }
+            | Self::IntakeRetryFailed { intake_id }
+            | Self::IntakeResume { intake_id }
             | Self::IntakeCancel { intake_id }
             | Self::IntakeSelectMode { intake_id, .. } => canonical_id(intake_id),
             Self::IntakeCreateLabels { intake_id, names } => {
@@ -565,7 +602,12 @@ impl UiAction {
                 optional_id(review_token.as_deref())
             }
             Self::WavelengthAdopt { revision } => rev(*revision),
-            Self::PairingAction { preview_id, .. } | Self::CenterAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::PairingAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::CenterAction { action, preview_id, replay_id } => {
+                canonical_id(preview_id)?;
+                boundary(matches!(action, CenterOperation::Train) == replay_id.is_some())?;
+                optional_id(replay_id.as_deref())
+            }
             Self::ExperimentExplain { experiment_id } | Self::StudyFromArchive { experiment_id } => canonical_id(experiment_id),
             Self::StudyAutoStart { revision, folds } => {
                 rev(*revision)?;
@@ -641,7 +683,11 @@ impl UiAction {
                 optional_id(table_id.as_deref())?;
                 boundary(table_id.is_none() || matches!(source_kind, DataProfileSource::ProjectCsv))
             }
-            Self::CsvStartTraining { table_id, test_table_id } => {
+            Self::CsvStartTraining { table_id, test_table_id, revision } => {
+                if let Some(value) = revision {
+                    boundary(test_table_id.is_some() && *value > 0)?;
+                    rev(*value)?;
+                }
                 canonical_id(table_id)?;
                 optional_id(test_table_id.as_deref())
             }
@@ -704,6 +750,19 @@ mod band_tests {
             assert_eq!(serde_json::from_value::<UiAction>(body).unwrap().validate().is_ok(), valid);
         }
         assert!(serde_json::from_value::<UiAction>(json!({"kind":"spatial_apply","preview_id":id,"position":0.1})).is_err());
+    }
+
+    #[test]
+    fn reserved_image_actions() {
+        let mut roles = json!({"kind":"workspace_image_roles","revision":3,"test_numbers":[1,4],"inference_numbers":[3]});
+        let valid = |v| serde_json::from_value::<UiAction>(v).is_ok_and(|a| a.validate().is_ok());
+        assert!(valid(roles.clone()));
+        for numbers in [json!([0]), json!([3,3]), json!([4])] {
+            roles["inference_numbers"] = numbers;
+            assert!(!valid(roles.clone()));
+        }
+        assert!(!valid(json!({"kind":"inference_from_reserve","experiment_id":"bad"})));
+        assert!(valid(json!({"kind":"inference_from_reserve","experiment_id":"01234567-1234-4123-8123-123456789abc"})));
     }
 
     #[test]
@@ -815,6 +874,28 @@ mod csv_action_tests {
             json!({"kind":"data_profile_run","source_kind":"project_csv","path":"data.csv"}),
         ] {
             assert!(!serde_json::from_value::<UiAction>(request).is_ok_and(|action| action.validate().is_ok()));
+        }
+    }
+
+    #[test]
+    fn prediction_sources_are_bound_to_a_model() {
+        let id = "43103baa-1c5d-4bcd-8263-27120be03fd0";
+        let file = std::env::temp_dir().join("sample.hdr");
+        for body in [
+            json!({"kind":"inference_from_files","model_id":id,"paths":[file]}),
+            json!({"kind":"inference_from_holdout","model_id":id}),
+        ] {
+            let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(),body);
+        }
+        for body in [
+            json!({"kind":"inference_from_files","model_id":id,"paths":[]}),
+            json!({"kind":"inference_from_files","model_id":id,"paths":["relative.csv"]}),
+            json!({"kind":"inference_from_holdout","model_id":"invalid"}),
+            json!({"kind":"inference_from_holdout","model_id":id,"paths":[file]}),
+        ] {
+            assert!(!serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok()));
         }
     }
 

@@ -19,6 +19,7 @@ import './workspace.css';
 import './overview.css';
 
 type Props = {
+  autoSetup?:boolean;
   records: CatalogRecord[]; datasets: DatasetTransport; detail?: string; disabled: boolean;
   projectId: string; projects: {id:string; name:string}[]; switchDisabled: boolean;
   versions: Record<string, number>; restricted: boolean;
@@ -133,7 +134,7 @@ function PreparationSheet({ records, loader, projectId, onClose, onJob, onOpen, 
   </Sheet>;
 }
 
-export default function AnnotationOverview({records, datasets, detail, disabled, projectId, projects, switchDisabled,
+export default function AnnotationOverview({autoSetup,records, datasets, detail, disabled, projectId, projects, switchDisabled,
     versions, restricted, onProject, onOpen, onData, onGuard, onSaved, onReviewQueue, catalogError, onReload}: Props) {
   const [refresh, setRefresh] = useState(0);
   const [batch, setBatch] = useState<CatalogRecord[]>();
@@ -287,6 +288,13 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       </section>;
     });
   }, [matches, flat, categories, collapsed, loader, disabled, open, mountGrid]);
+  const initialSetup=useRef(autoSetup);
+  useEffect(()=>{
+    if(initialSetup.current&&!disabled&&!updating&&targets.length){
+      initialSetup.current=false;
+      setBatch(targets);
+    }
+  },[disabled,updating,targets]);
   const invalidate = () => setRefresh(n => n+1);
   return <section className="annotation-workbench ui-page aw-workspace ao-overview" aria-label="标注总览"
     style={detail ? {display:'none'} : undefined}>
@@ -362,10 +370,12 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       initialIds={saveScope.images.slice(0,1000).map(image=>image.id)} batchRef={saveScope.batchRef}
       note="" includeContours disabled={disabled} cancel={()=>setSaveScope(undefined)}
       complete={async (results, done)=>{
-        const saved = results.filter(row=>row.saved?.export.ok).map(row=>row.cube_id);
+        const saved = results.filter(row=>row.saved).map(row=>row.cube_id);
         onSaved(saved);
         savedCount.current += saved.length;
-        setSaveNotice('本次已保存 '+savedCount.current+' 张'+(done ? '。' : '，另有 '+(results.length-saved.length)+' 张保存失败。'));
+        const exportFailed=results.filter(row=>row.saved && !row.saved.export.ok).length;
+        setSaveNotice('本次已保存 '+savedCount.current+' 张'+(exportFailed?'，其中 '+exportFailed+' 张导出失败':'')+
+          (results.length>saved.length?'，另有 '+(results.length-saved.length)+' 张保存失败。':'。'));
         if (done) setSaveScope(undefined);
       }}/>}
     {batch && !detail && <PreparationSheet records={batch} loader={loader} projectId={projectId} onGuard={onGuard}

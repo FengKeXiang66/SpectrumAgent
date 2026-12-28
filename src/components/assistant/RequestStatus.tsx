@@ -1,14 +1,35 @@
 import type { AssistantSession } from './useSession';
 
+import {useEffect, useState, useSyncExternalStore} from 'react';
+
+function Elapsed() {
+  const [elapsed,setElapsed]=useState(0);
+  useEffect(()=>{
+    const start=performance.now();
+    const timer=setInterval(()=>setElapsed((performance.now()-start)/1000),200);
+    return ()=>clearInterval(timer);
+  },[]);
+  return <span className="reply-elapsed">{elapsed.toFixed(1)} 秒</span>;
+}
+
+function LiveReply({session}:{session:AssistantSession}) {
+  const {replyStream,state,stopping}=session;
+  const text=useSyncExternalStore(replyStream.subscribe,replyStream.snapshot,replyStream.snapshot);
+  return <div className="reply-live">
+    <div className="reply-phase">
+      <span role="status">{stopping?'正在停止，等待当前操作安全结束':text?'正在生成回复':state.phase??'正在核对请求状态'}</span>
+      <Elapsed/>
+    </div>
+    {text&&<div className="reply-preview" aria-label="生成中，内容尚未定稿">{text}</div>}
+  </div>;
+}
+
 export default function RequestStatus({session}:{session:AssistantSession}) {
-  const {state,stopping,elapsedSeconds,stopError,syncError,active}=session;
+  const {state,stopError,syncError,active}=session;
   const recoverable=!!session.recoveryId&&!state.preExecution&&!syncError&&
     (active?.request?.status==='interrupted'||active?.request?.status==='failed');
   return <>
-    {state.busy&&<p role="status" className="agent-busy">
-      {stopping?'正在停止，等待当前操作安全结束':state.phase??'正在核对请求状态'} · 已等待 {elapsedSeconds??0} 秒
-      {elapsedSeconds>=30&&!stopping&&' · 可停止本次请求，已完成结果会保留'}
-    </p>}
+    {state.busy&&<LiveReply session={session}/>}
     {stopError&&<p role="alert" className="agent-error">{stopError}</p>}
     {syncError&&<p role="alert" className="agent-error">{syncError}</p>}
     {recoverable&&!state.busy&&<div className="agent-interrupted" role="status">

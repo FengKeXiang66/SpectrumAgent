@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from test_experiment_conversation import application, workspace, machine_for, ScriptedModel, tool
+from test_experiment_conversation import application, workspace, machine_for, session_for, ScriptedModel, tool
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.agent.scope import ScopedToolRegistry
@@ -135,17 +135,26 @@ def test_foreign_registered_model_and_training_ids_are_rejected(divided):
 
 
 def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(application, tmp_path):
-    owner, dialogue, _ = imported(application, tmp_path, 4)
+    owner, dialogue, _ = imported(application, tmp_path, 4, prepare_training=False)
     database = application.state.experiments.paths.database
-    model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [2,4]}))
+    from test_model_planning import end
+    model = ScriptedModel(tool('steps.change', dict(action='create', no_defaults=True,
+                              kinds=['draft', 'draft', 'draft', 'study'])),
+                          tool('experiments.workspace_training_prepare', dict(expected_count=4)), end(),
+                          tool('steps.change', dict(action='advance', step=2)),
+                          tool('experiments.workspace_split', {'test_numbers': [2,4]}), end())
     plan = '''请按顺序执行，每完成一步先报告实际状态，然后停下等我确认。不要跳步，不要使用默认值。
 【第1步】用当前已导入数据新建分类方案。报告数据数量、标签和当前是否有训练/测试划分。
 【第2步】将第2、4张设为测试，其余用于训练。
 【第3步】只写入草稿，预处理为原谱，无。不训练。
 【第4步】发起寻优，实物评分，一图一物，折数3，潜变量1-2。'''
-    events = list(machine_for(application, owner, model).message(content=plan))
+    events = list(session_for(application, owner, model).message(content=plan))
     assert events[-1][0] == 'done', events
-    assert not model.requests
+    assert len(model.requests) == 3
+    offered = {t['function']['name'] for t in model.requests[0][1]}
+    assert {'steps.change','experiments.workspace_training_prepare',
+            'experiments.draft_update', 'experiments.study_prepare'} <= offered
+    assert '将第2、4张设为测试' not in str(model.requests[1])
     document = dialogue._read(owner)['document']
     assert len(document['workspace_selection']) == 4 and 'test' not in document
     assert not document['model'] and 'preprocessing' not in document
@@ -155,20 +164,39 @@ def test_chat_entry_and_step_plan_do_not_leak_future_actions_or_defaults(applica
     from spectrumagent.agent.data_intake import workspace_training_requested
     assert not workspace_training_requested('不要用当前已导入数据新建分类方案')
     assert not workspace_training_requested('如何用已导入数据新建分类方案？')
-    events = list(machine_for(application, owner, model).message(content='确认，继续'))
-    assert len(model.requests) == 1
+    events = list(session_for(application, owner, model).message(content='确认，继续'))
+    assert len(model.requests) == 6
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok'
                for kind,data in events),events
-    prompt = json.dumps(model.requests[0][0], ensure_ascii=False)
+    prompt = json.dumps(model.requests[4][0], ensure_ascii=False)
     assert '将第2、4张设为测试' in prompt and '实物评分，一图一物，折数3' not in prompt
     assert step_plan.read(database,owner)['step'] == 1
     assert len(dialogue._read(owner)['document']['test']['members']) == 2
     assert not dialogue.study.latest(owner)
     assert step_plan.read(database,owner)['waiting']
     with pytest.raises(DataError, match='不能跳步'):
-        step_plan.prepare(database,owner,'进入第4步')
-    with pytest.raises(DataError, match='超出当前'):
-        step_plan.validate_operation(database,owner,'study')
+        step_plan.transition(step_plan.read(database,owner), '', dict(action='advance', step=4), str(uuid4()))
+    step_plan.validate_operation(database,owner,'study')
+    assert not dialogue.study.latest(owner) and not dialogue.confirmation(owner,'study')
+
+
+def test_replaced_plan_cannot_reuse_a_released_step(application, tmp_path):
+    owner, dialogue, _ = imported(application, tmp_path, 4, prepare_training=False)
+    plan = '每步确认【第1步】用已标注图片建立训练草稿【第2步】划分测试集'
+    replacements = []
+
+    def replace_plan(messages):
+        current = step_plan.read(dialogue.database, owner)
+        _, replacement = step_plan.prepare(dialogue.database, owner, plan, request_id=str(uuid4()))
+        assert replacement['document']['plan_id'] != current['document']['plan_id']
+        replacements.append(replacement)
+        return tool('experiments.workspace_training_prepare', dict(expected_count=4))
+
+    model = ScriptedModel(tool('steps.change', dict(action='create', kinds=['draft', 'draft'])), replace_plan)
+    events = list(session_for(application, owner, model).message(content=plan))
+    assert len(replacements) == 1 and events[-1][0] in ('clarify', 'error'), events
+    assert step_plan.read(dialogue.database, owner) == replacements[0]
+    assert not dialogue._read(owner) and not dialogue.tasks.latest(owner)
 
 
 def test_archive_ownership_and_worker_capture_survive_desktop_switch(divided, tmp_path):

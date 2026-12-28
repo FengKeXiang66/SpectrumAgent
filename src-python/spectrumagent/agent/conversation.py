@@ -14,6 +14,7 @@ from .tool_policy import TRIAL_READS, PLANNING
 
 
 ANNOTATION_LOCAL = PLANNING | {'annotation.review', 'references.catalog'}
+LOCAL_CARD_TEXT = ANNOTATION_LOCAL | TRIAL_READS | {'experiments.draft_presentation'}
 
 
 def model_arguments(call):
@@ -62,8 +63,12 @@ def _workbench_summary(tool, result):
         # Local plan text can include sample names, sources and review references.
         summary = {k:v for k,v in result.items() if k in {
             'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
+            'partition', 'test_usage', 'evaluation_scope',
             'target','status','error','outcome','topic','current_model','field','issue_code',
             'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
+        if tool == 'experiments.draft_get' and summary.get('state') == 'absent':
+            from .experiment_context import EMPTY_PLAN
+            summary['plan_summary'] = EMPTY_PLAN
         if (tool == 'experiments.inference_get' and summary.get('fields_complete')
                 and summary.get('can_run') is False and summary.get('ready') is False):
             summary['verification'] = '字段齐全，但尚未通过可执行性核验。请先核对模型与输入，不可请求确认执行。'
@@ -124,6 +129,19 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool == 'experiments.inference_inspect' and 'csv_columns_json' in raw:
+        result = json.loads(raw)
+        columns = json.loads(result.get('csv_columns_json') or '[]')
+        # Internal numbered project-table features are recoverable from the
+        # table id. Keep real external headers for explicit column mapping.
+        if len(columns) > 16 and all(name == f'f{i:06d}' for i, name in enumerate(columns, 1)):
+            result.pop('csv_columns_json')
+            return _json(dict(result, csv_column_count=len(columns), first_column=columns[0], last_column=columns[-1]))
+    if tool.startswith('experiments.') and 'draft_changed' in raw:
+        result = json.loads(raw)
+        if 'draft_changed' in result and 'split_counts' in result:
+            # Keep the presentation notes local, including on journal replay.
+            return _json({k:v for k,v in result.items() if k not in ('draft_advice', 'draft_notes', 'draft_notice')})
     if tool in ('tasks.observe','annotations.observe','experiments.draft_get','experiments.inference_get') or 'task_window' in raw:
         return _json(_workbench_summary(tool, json.loads(raw)))
     if tool in TRIAL_READS:
@@ -150,7 +168,7 @@ def _scalar_summary(value):
             'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename',
+            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_image_roles', 'draft_summary', 'draft_plan', 'path', 'filename',
                             'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref',
                             'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id','probe_id','foreground_group',
                             'retained_study_preview_id', 'inference_card_json', 'restart_token'}
@@ -159,9 +177,20 @@ def _scalar_summary(value):
 
 def _historical_result(tool, result):
     """A previous tool call is evidence of a lookup, not of today's saved masks."""
+    if tool == 'experiment.edit_review':
+        return {'historical': True, 'proposed': True, 'revision': result.get('revision')}
+    if tool.startswith('experiments.') and 'draft_changed' in result and 'split_counts' in result:
+        # Live draft parameters come from the database. Preserve the history of edits.
+        return _scalar_summary({k: result[k] for k in ('revision', 'draft_changed', 'changed_fields',
+                                'unapplied_notes') if k in result})
     if tool == 'workspace.current' and 'error' not in result:
         # Saving through the canvas changes annotation state without a chat event.
         return {'historical': True, 'refresh': 'workspace.current'}
+    if tool == 'experiments.history_list' and 'count' in result:
+        # Page order and identity only. Scores and availability need a fresh archive read.
+        keep = ('_experiment_id', '_name', '_task_type', '_source_table_id', '_evaluation_scope')
+        return _scalar_summary(dict(historical=True, refresh=tool, **{
+            k: v for k, v in result.items() if k in ('offset', 'total', 'count') or k.endswith(keep)}))
     if tool == 'experiments.tables_list' and 'tables_json' in result:
         # Membership changes independently of the conversation. Keep identity
         # and order for follow-up references, never replay full metadata.
@@ -172,10 +201,11 @@ def _historical_result(tool, result):
         if not isinstance(items,list) or not all(isinstance(t,dict) for t in items):
             return {'historical': True, 'refresh': tool}
         result = {'historical': True, 'refresh':tool, 'count':len(items),
-                  'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind') if k in t}
+                  'checked_model_id':result.get('checked_model_id'),
+                  'tables_json':_json([{k:t[k] for k in ('table_id','name','target_kind','spectrum_rows','distinct_sample_ids','source_count') if k in t}
                                        for t in items[:32]]), 'truncated':len(items)>32}
-    if tool == 'experiments.explain_result' and 'answer' in result:
-        result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error')}
+    if tool == 'experiments.explain_result':
+        result = {k:v for k,v in result.items() if k in ('archived_experiment_id','topic','error','experiment_id')}
         result.update(historical=True, refresh=tool)
     if tool == 'datasets.list':
         result = {k:v for k,v in result.items() if not k.endswith('_workflow_status')}
@@ -227,6 +257,7 @@ def _pending_configuration(db, sid, current_request, machine):
           AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
           AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
           AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
+          AND json_extract(s.result_summary,'$.revision')=p.revision
           AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare',
                          'experiments.paired_training_prepare','experiments.draft_resume','experiments.study_adopt')
         ORDER BY e.seq DESC LIMIT 1""", (sid, current_request, current_request)).fetchone()
@@ -261,7 +292,7 @@ def _older_exchange(messages):
             item = {k:v for k,v in value.items() if k in {
                 'revision','state','run_status','error','topic','status','historical','refresh',
                 'archived_experiment_id','adopted_candidate_id','adopted_study_id','training_revision',
-                'table_id','draft_changed','task_type','method','images','regions','target_kind'}}
+                'table_id','test_table_id','checked_model_id','experiment_id','draft_changed','task_type','method','images','regions','target_kind'}}
             summary.append(dict(tool=calls[msg['tool_call_id']], **item))
         elif msg['role'] == 'assistant' and calls:
             continue
@@ -294,15 +325,21 @@ def _sampling_progress(db, sid, machine):
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
+    from .step_plan import TOOL, current_request as active_step
+    step = active_step(session_id)
+    plan = step.record['document'] if step and step.record else {}
     included_rounds = set()
+    imported_csv = set()
     local_adoptions = set()
     local_queries = set()
+    egress_blocked = set()
     with connect_database(database) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session_event'").fetchone():
             return None
         cursor = db.execute('SELECT e.request_id,e.kind,e.payload_json,r.status FROM agent_session_event e '
                             'LEFT JOIN agent_session_request r ON r.session_id=e.session_id AND r.request_id=e.request_id '
-                            "WHERE e.session_id=? AND e.source_key NOT LIKE 'local:%' "
+                            'LEFT JOIN agent_request_progress p ON p.session_id=e.session_id AND p.request_id=e.request_id '
+                            "WHERE COALESCE(p.phase,'') <> 'plan_edit' AND e.session_id=? AND e.source_key NOT LIKE 'local:%' "
                             'AND (? IS NULL OR e.request_id IS NULL OR e.request_id<>?) '
                             'ORDER BY e.seq DESC', (session_id, current_request, current_request))
         for request, kind, raw, status in cursor:
@@ -319,12 +356,41 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 groups.append(exchange)
                 group = []
             if identity != key and status in {'failed', 'interrupted'}:
-                note = {'role': 'system', 'content': _json({'prior_request_status': status,
-                    'execution_policy': '该请求未完整结束；已完成操作保留，未知结果须先查询，不得自动重复写操作。'})}
+                from .request_recovery import interrupted_facts
+                note = {'role':'system', 'content':_json(interrupted_facts(db, session_id, request, status))}
                 group.append(note)
                 size += len(_json(note))
             key = identity
             payload = json.loads(raw)
+            if request and kind == 'error' and payload.get('code') == 'EGRESS_BLOCKED':
+                egress_blocked.add(request)
+                group.clear()
+                continue
+            if request in egress_blocked:
+                continue
+            if kind == 'step' and payload.get('tool') == 'experiments.csv_import_presentation':
+                # Reverse journal scan. Older previews for the same published
+                # source must not reintroduce unresolved mapping questions.
+                card = payload.get('result_summary') or {}
+                ref = card.get('source_ref')
+                if ref and card.get('stage') == 'imported' and card.get('table_id'):
+                    imported_csv.add(ref)
+                elif ref in imported_csv:
+                    continue
+            if kind == 'step' and payload.get('tool') == 'experiments.csv_training_created':
+                continue  # Local navigation only. The native call already records the new destination.
+            if kind == 'step' and payload.get('tool') == 'experiments.draft_presentation':
+                # The accompanying review text can contain original CSV labels.
+                # Keep the native receipt and leave the complete card in the local journal.
+                if request:
+                    group[:] = [m for m in group if m['role'] != 'assistant' or m.get('tool_calls')]
+                continue
+            if kind == 'step' and request and payload.get('tool') == TOOL and (
+                    payload.get('result_summary', {}).get('action') in ('preview', 'edit') or
+                    payload.get('result_summary', {}).get('action') in ('create', 'replace')
+                    and request != plan.get('source_request')):
+                group.clear()
+                local_queries.add(request)
             if request and (kind == 'done' and payload.get('topic') in ('task_query','task_control')
                             or kind=='step' and payload.get('tool')=='task.control'):
                 local_queries.add(request)
@@ -332,6 +398,9 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 continue
             if kind=='step' and request and payload.get('tool')=='foreground.adoption':
                 local_adoptions.add(request)
+            if kind == 'user' and request and request == plan.get('source_request'):
+                # Keep the source in the audit journal. Replay only the first release.
+                payload = {'content': plan['steps'][0]}
             if kind=='user' and request in local_adoptions:
                 # The journal keeps exact consent for audit. It cannot prime a later model call.
                 continue
@@ -355,8 +424,16 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                     for message in projected:
                         if message['role'] == 'tool':
                             name = names.get(message['tool_call_id'])
-                            message['content'] = _json(_historical_result(name, json.loads(message['content'])))
+                            result = json.loads(message['content'])
+                            if name in ('experiments.csv_probe', 'experiments.csv_import_draft') and (
+                                    result.get('source_ref') in imported_csv and not result.get('error')):
+                                result = {'source_ref': result['source_ref'], 'historical': True}
+                            message['content'] = _json(_historical_result(name, result))
             message = _message(kind, payload) if projected is None else None
+            if message and message['role'] == 'user':
+                from .llm import _hide_user_paths
+                if _egress_blocked(_hide_user_paths([message])[0]):
+                    message = {'role': 'user', 'content': '[该条历史消息含未外发内容，已跳过]'}
             batch = projected if projected is not None else [message] if message else []
             if not batch:
                 continue

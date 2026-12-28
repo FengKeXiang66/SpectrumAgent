@@ -19,6 +19,7 @@ class Trace:
     error: str | None = None
     requests: set = field(default_factory=set, repr=False)
     payloads: set = field(default_factory=set, repr=False)
+    previous_offer: set | None = field(default=None, repr=False)
 
     def emit(self, event, **fields):
         try:
@@ -27,6 +28,13 @@ class Trace:
         except (OSError, ValueError):
             # A full disk or closed log stream must not interrupt a business action.
             pass
+
+    def decision(self, reason, names=()):
+        from .tool_policy import V2_POLICIES
+        if reason in ('stop_command', 'reconcile_command', 'context_changed', 'model_failure',
+                      'invalid_arguments', 'permission_denied', 'mixed_after_read', 'not_offered'):
+            known = {n for n in names if isinstance(n, str) and n in V2_POLICIES}
+            self.emit('agent_route_decision', reason=reason, tools=sorted(known))
 
     def finish(self, status, code=None):
         error = code or self.error
@@ -85,11 +93,21 @@ def planning(stage, outcome=None):
             'partial', 'interrupted', 'cancelled'} else None)
 
 
+def decision(reason, names=()):
+    """Local control-flow evidence. No user input or provider-supplied identifiers."""
+    if trace := _current.get():
+        trace.decision(reason, names)
+
+
 def offered(tools, *, offer=None, reasons=()):
     from .tool_policy import PLANNING
     if trace := _current.get():
         trace.round_number += 1
-        trace.emit('agent_route_offer', visible=sorted(t['function']['name'] for t in tools),
+        visible = {t['function']['name'] for t in tools}
+        if trace.previous_offer is not None and trace.previous_offer != visible:
+            decision('context_changed', trace.previous_offer ^ visible)
+        trace.previous_offer = visible
+        trace.emit('agent_route_offer', visible=sorted(visible),
                    planning_candidates=sorted(offer.eligible & PLANNING) if offer else [],
                    visible_count=len(tools), kits=sorted(offer.kits) if offer else [],
                    groups=sorted(offer.groups) if offer else [], reasons=sorted(reasons))
@@ -100,7 +118,7 @@ def context(request, tools):
     if not (trace := _current.get()):
         return
     from .llm import _json
-    counts = dict.fromkeys(('core', 'rules', 'examples', 'facts', 'history', 'input',
+    counts = dict.fromkeys(('core', 'rules', 'examples', 'facts', 'business', 'history', 'input',
                             'feedback', 'tool_calls', 'tool_results'), 0)
     try:
         for part, message in zip(request.categories, request.messages):
@@ -186,6 +204,8 @@ def observe(message):
                         _current.reset(token)
                     if kind == 'step' and isinstance(payload.get('result_summary'), dict):
                         code = payload['result_summary'].get('error')
+                        if code == 'TOOL_ARGS_INVALID':
+                            trace.decision('invalid_arguments', [payload.get('tool')])
                         if isinstance(code, str) and re.fullmatch('[A-Z0-9_]{1,80}', code):
                             trace.error = code
                     elif kind in ('error', 'done', 'clarify', 'human_check', 'plan'):

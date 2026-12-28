@@ -7,6 +7,9 @@ import numpy as np
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
+EVALUATION_UNITS = {'spectrum': '光谱记录', 'center_pixel': '中心像元', 'region': '标注区域'}
+
+
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
 
@@ -39,10 +42,10 @@ class StudySpec(InputModel):
     components_max: Annotated[int, Field(ge=1, le=64)] | None = None
     sg_windows: Annotated[list[Annotated[int, Field(ge=3)]], Field(min_length=1)] | None = None
     profiles: Annotated[list[Literal['raw', 'sg1', 'sg2', 'absorbance', 'continuum']], Field(min_length=1)] | None = None
-    normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc']], Field(min_length=1)] | None = None
+    normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc', 'standard_scale']], Field(min_length=1)] | None = None
     center: bool | None = None
     include_current_preprocessing: bool | None = None
-    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf', 'cnn1d','plsr','svr','rfr']], Field(min_length=1)] | None = None
+    model_kinds: Annotated[list[Literal['plsda', 'lda', 'svm', 'rf', 'cnn1d','plsr','svr','rfr']], Field(min_length=1)] | None = None
     svm_kernels: Annotated[list[Literal['linear', 'rbf']], Field(min_length=1)] | None = None
     svr_epsilon: Annotated[FiniteFloat, Field(ge=0)] | None = None
     svr_max_iter: Annotated[int, Field(gt=0)] | None = None
@@ -65,6 +68,21 @@ class StudySpec(InputModel):
         return data
 
 
+def already_absorbance(values):
+    return values is not None and 'absorbance' in (values.get('quantity'), values.get('stage'))
+
+
+class SpectrumValues(InputModel):
+    quantity: str
+    stage: str
+    unit: str | None
+    scale: FiniteFloat | None
+    offset: FiniteFloat | None
+    wavelength_unit: str
+    processing: list[str]
+    transform_fingerprint: str | None
+
+
 class ArchiveInput(InputModel):
     kind: Literal["npz"]
     paths: Annotated[list[str], Field(min_length=1)]
@@ -74,6 +92,7 @@ class ArchiveInput(InputModel):
     wavelength_unit: Literal['nm', 'um'] = 'nm'
     archive_split_manifest_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None
     groups_key: str | None = None
+    spectrum: SpectrumValues | None = Field(default=None, exclude_if=lambda v: v is None)
     csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row'] | None = None
     input_stage: Literal["spectra", "neighborhood_mean"]
     neighborhood: Annotated[int, Field(ge=1)]
@@ -364,6 +383,55 @@ def grid_hint(waves):
     return ''
 
 
+class ShrinkageLDAConfig(InputModel):
+    kind: Literal['lda'] = 'lda'
+    solver: Literal['lsqr'] = 'lsqr'
+    shrinkage: Literal['auto'] = 'auto'
+
+
+class Comparison(InputModel):
+    """Alternatives, not consecutive transforms. First pair is the active configuration."""
+    preprocessing: Annotated[list[Literal['raw', 'sg1', 'sg2', 'snv', 'msc']], Field(min_length=1, max_length=5)]
+    models: Annotated[list[Literal['lda', 'svm', 'plsda', 'rf']], Field(min_length=1, max_length=4)]
+    window: Annotated[int, Field(strict=True, ge=3)] = 5
+    polyorder: Annotated[int, Field(strict=True, ge=1)] = 2
+
+    @model_validator(mode='after')
+    def check_grid(self):
+        if any(len(set(items)) != len(items) for items in (self.preprocessing, self.models)):
+            raise ValueError('不能重复指定相同的候选。')
+        for op in self.preprocessing:
+            if op in ('sg1', 'sg2'):
+                SG(op='savgol', window=self.window, polyorder=self.polyorder, derivative=int(op[-1]), delta_nm=1.)
+        return self
+
+    def pipelines(self, delta=None):
+        for op in self.preprocessing:
+            if op in ('sg1', 'sg2'):
+                step = dict(op='savgol', window=self.window, polyorder=self.polyorder, derivative=int(op[-1]))
+                if delta is not None:
+                    step['delta_nm'] = delta
+                chain = [step]
+            else:
+                chain = [] if op == 'raw' else [dict(op=op, **({'ddof': 1} if op == 'snv' else {}))]
+            yield op, chain
+
+    def combinations(self, delta=None):
+        models = {
+            'lda': ShrinkageLDAConfig().model_dump(),
+            'svm': SVMConfig(kind='svm', kernel='rbf', C=1.).model_dump(),
+            'plsda': PLSDAConfig(n_components=1, scale=False, max_iter=1000).model_dump(),
+            'rf': RandomForestConfig(kind='rf', n_estimators=100).model_dump(),
+        }
+        for _, chain in self.pipelines(delta):
+            for name in self.models:
+                yield dict(preprocessing=chain, model=models[name])
+
+    def apply(self, document):
+        document.update(comparison=self.model_dump(), **next(self.combinations()))
+
+
+
 class SVMConfig(InputModel):
     kind: Literal["svm"]
     kernel: Literal["linear", "rbf"]
@@ -429,7 +497,7 @@ class RandomForestRegressorConfig(InputModel):
     random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
 
 
-ClassifierConfig = Annotated[Union[PLSRConfig, SVRConfig, RandomForestRegressorConfig, PLSDAConfig, SVMConfig, RandomForestConfig, CNN1DConfig], Field(discriminator="kind")]
+ClassifierConfig = Annotated[Union[PLSRConfig, SVRConfig, RandomForestRegressorConfig, PLSDAConfig, ShrinkageLDAConfig, SVMConfig, RandomForestConfig, CNN1DConfig], Field(discriminator="kind")]
 
 
 class SplitManifest(InputModel):
@@ -557,6 +625,10 @@ class ExperimentConfig(InputModel):
         band_limit = len(axis)
         pca_components = None
         for step in self.preprocessing:
+            if step.op == 'absorbance' and any(
+                    isinstance(side, ArchiveInput) and side.spectrum and already_absorbance(side.spectrum.model_dump())
+                    for side in sides):
+                raise ValueError('输入表已声明为吸光度，请移除吸光度变换或更换输入表。')
             if step.op == "savgol":
                 step.check_axis(axis)
             if step.op == "band_aggregate":

@@ -304,6 +304,9 @@ def read(machine, inquiry):
         if pages>q.page:
             lines.append('可说“任务下一页”。')
         result.update(choices=True, pages=pages, conclusion='ambiguous', local_answer='\n'.join(lines))
+    elif q.detail in ('propose_stop', 'reconcile'):
+        from .task_control import preview
+        preview(machine, q, rows[0], result)
     elif rows[0].kind=='annotation':
         from .annotation_observation import read as observe
         from .tools.annotation_observe import AnnotationObserve
