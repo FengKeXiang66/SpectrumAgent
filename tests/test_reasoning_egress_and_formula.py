@@ -49,7 +49,14 @@ def test_reasoning_latex_backslash_does_not_block_next_http_call(application, mo
     assert key not in json.dumps(calls[1])
 
 
-def test_reasoning_secret_key_still_blocked_and_drive_path_masked(application, monkeypatch):
+def test_reasoning_preserves_math_delimiters_but_checks_command_arguments():
+    formula = r'\(z = \frac{x}{\sigma}\)'
+    assert llm.redact_reasoning(formula) == formula
+    for text in (r'\text{private.csv}', r'\text{/private/data}', r'\\server\share'):
+        assert llm.redact_reasoning(text) == '[敏感内容已隐藏]'
+
+
+def test_reasoning_secret_key_and_drive_path_blocked(application, monkeypatch):
     db = application.state.experiments.paths.database
     llm._write_database(db, llm.LLMSettings(base_url='https://api.siliconflow.cn/v1', model='m'))
     key = 'sk-real-secret-key-987654321'
@@ -67,9 +74,14 @@ def test_reasoning_secret_key_still_blocked_and_drive_path_masked(application, m
     assert not bodies, 'real API key must never leave the process'
 
     path_msg = [{'role': 'assistant', 'reasoning_content': r'用户提到了文件 D:\SecretLab\黄芪样本.csv，需要分析'}]
-    client.chat(path_msg, [], stream=True)
-    assert len(bodies) == 1
-    assert 'SecretLab' not in bodies[0] and 'sample.csv' not in bodies[0] and 'D:\\SecretLab' not in bodies[0]
+    with pytest.raises(llm.LLMError) as caught:
+        client.chat(path_msg, [], stream=True)
+    assert caught.value.code == 'EGRESS_BLOCKED'
+    assert not bodies, 'real drive path in reasoning must be blocked before HTTP, not partially masked'
+
+    latex_msg = [{'role': 'assistant', 'reasoning_content': r'公式 z = \frac{x - \bar{x}}{\sigma} 可直接回传'}]
+    client.chat(latex_msg, [], stream=True)
+    assert len(bodies) == 1 and r'\frac' in bodies[0]
 
 
 def test_main_loop_latex_formula_final_answer_kept_intact(application, owner):

@@ -182,8 +182,8 @@ def test_raw_structures_all_roles_and_limits(application, mode):
         cases.append(([history(args)], []))
     for role in ("assistant", "user"):
         cases.append(([dict(role=role, content=path + " [[1, 2]]")], []))
-    # A drive path is masked before transport (checked below). Unresolved paths must fail closed.
-    for text in [r"\\server\share" + "\\" + token, "/tmp/" + token, escaped, auth, "Bearer " + token]:
+    # Raw paths in reasoning must fail closed before transport.
+    for text in [path, r"\\server\share" + "\\" + token, "/tmp/" + token, escaped, auth, "Bearer " + token]:
         cases.append(([dict(history({}), reasoning_content=text)], []))
     for field, value in [("description", path), ("description", escaped), ("default", token),
                          ("examples", [token]), ("example", token)]:
@@ -315,10 +315,18 @@ def test_user_paths_and_reasoning_copy_only(application):
         return httpx.Response(200, json={"choices": [dict(message=reply, finish_reason="stop")]})
 
     client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond))
+    with pytest.raises(llm.LLMError) as caught:
+        client.chat(messages, [])
+    assert caught.value.code == "EGRESS_BLOCKED" and not calls
+    assert messages == original
+
+    # Normal replay redacts the entire sensitive field before calling the client.
+    messages[1]["reasoning_content"] = llm.redact_reasoning(path)
+    original = copy.deepcopy(messages)
     result = client.chat(messages, [])
     assert messages == original and len(calls) == 1
     assert "S1" in calls[0]["messages"][0]["content"]
-    assert calls[0]["messages"][1]["reasoning_content"] == "本地输入源"
+    assert calls[0]["messages"][1]["reasoning_content"] == "[敏感内容已隐藏]"
     assert calls[0]["messages"][1]["content"] == "本地输入源"
     assert result.reasoning_content and "隐藏" in result.reasoning_content
     assert_private(result.reasoning_content, token)

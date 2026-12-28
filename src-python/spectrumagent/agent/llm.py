@@ -231,12 +231,9 @@ def _hide_user_paths(messages):
     ]
 
 
-_DRIVE_ABS = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/][^\r\n，。；、\"'“”‘’）)]+")
-
-
 def _mask_drive_paths(text):
-    """Mask explicit drive-letter absolute paths without erasing LaTeX formulas."""
-    return _DRIVE_ABS.sub("本地输入源", text)
+    """Mask explicit drive-letter and UNC absolute paths (including spaces) without erasing LaTeX formulas."""
+    return ABSOLUTE_FRAGMENT.sub("本地输入源", text)
 
 
 def _redact_assistant_paths(messages):
@@ -248,17 +245,14 @@ def _redact_assistant_paths(messages):
         updated = dict(message)
         if isinstance(updated.get("content"), str):
             updated["content"] = _mask_drive_paths(updated["content"])
-        if isinstance(updated.get("reasoning_content"), str):
-            updated["reasoning_content"] = _mask_drive_paths(updated["reasoning_content"])
         result.append(updated)
     return result
 
 
 def redact_reasoning(text: str) -> str:
     """Preserve the field required for tool replay, never partial secrets."""
-    safe = _mask_drive_paths(text)
-    message = {"role": "assistant", "reasoning_content": safe}
-    return "[敏感内容已隐藏]" if _egress_blocked({"messages": [message]}) else safe
+    message = {"role": "assistant", "reasoning_content": text}
+    return "[敏感内容已隐藏]" if _egress_blocked({"messages": [message]}) else text
 
 
 def check_reply(result):

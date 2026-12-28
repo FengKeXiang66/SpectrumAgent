@@ -92,6 +92,9 @@ def _distinct(pairs):
 _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 
+_LATEX_COMMAND = re.compile(r"(?<![\\\w])\\(?:[A-Za-z]+|[()[\]{}%,;! ])")
+
+
 class _Inspection:
     # Count decoded strings too. Each decode costs at least the input length.
     chars = 4 * 1024 * 1024
@@ -138,7 +141,7 @@ class _Inspection:
         if reasoning:
             # Ignore TeX control sequences only in the path check. Raw separators,
             # network paths, absolute paths and file names still require protection.
-            literal = re.sub(r"(?<![\\\w])\\(?:[A-Za-z]+|[()[\]{}%,;! ])", " ", text)
+            literal = _LATEX_COMMAND.sub(" ", text)
             return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
