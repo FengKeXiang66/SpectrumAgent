@@ -333,7 +333,7 @@ def apply_labels(session,data):
     created = sum(not r['existing'] for r in rows)
     message = f'已新增 {created} 个项目标签，复用 {len(rows)-created} 个。'
     if session.intake.get('stage')=='imported':
-        message += '标签只定义类别名称。可以先在对话里预览自动标注方案，或进入工作台手动标注。'
+        message += '创建标签名不会自动给图片分配类别。未绑定的图片请先点「按文件夹绑定类别」并核对映射，再预览自动标注。'
     return dict(stage='completed',kind='labels',total=len(rows),created=created,message=message)
 
 
@@ -376,7 +376,7 @@ class RoundIntent(ToolInput):
     cross_acquisition: bool=False
 
 
-MAPPING_PROMPT = """映射查看或筛选用 view。只保留类别用 keep，增加用 add，合并或改名用 merge（names 原名、name 新名），恢复用 unmerge，恢复全部类别用 all。纠正目录用 correct，排除用 exclude，恢复用 restore，清空人工覆盖用 automatic，否定跳过用 review，换依据用 basis。部分图片或目录用 subset，当前选择 selection，全项目 project，本批类目或目录调整用 intake。"""
+MAPPING_PROMPT = """按文件夹或目录创建、绑定标签必须调用 mapping.plan(operation='basis', basis='directory') 预览并等待确认，可从自动标注引导直接切换。view 仅查看或筛选，不产生确认卡。只保留类别用 keep，增加用 add，合并或改名用 merge（names 原名、name 新名），恢复用 unmerge，恢复全部类别用 all。纠正目录用 correct，排除用 exclude，恢复用 restore，清空人工覆盖用 automatic，否定跳过用 review，换依据用 basis。部分图片或目录用 subset，当前选择 selection，全项目 project，本批类目或目录调整用 intake。"""
 
 
 def reply_state(result):
@@ -663,7 +663,10 @@ class Turn:
                 raise invalid('请明确提供要创建的标签名称。')
             read_only = (name=='labels.plan' and not validated.names
                          or name=='mapping.plan' and validated.operation in ('view','clarify'))
-            if not read_only and before and before.kind not in {
+            switch_guide = (name == 'mapping.plan' and validated.operation == 'basis'
+                            and validated.basis == 'directory' and before and before.kind == 'automatic'
+                            and before.data.get('guide') in ('scope', 'method'))
+            if not read_only and not switch_guide and before and before.kind not in {
                     'labels.plan':('labels',), 'mapping.plan':('mapping',),
                     'references.plan':('permission',), 'references.round':('freeze','reuse')}.get(name,()):
                 raise invalid('请先完成或取消当前待确认方案，未更改原预览。')
@@ -673,6 +676,9 @@ class Turn:
             handlers = {'labels.plan': labels_plan, 'mapping.plan': mapping_dialogue.plan,
                         'references.plan': reference_dialogue.configure,
                         'references.round': reference_dialogue.round_plan}
+            if switch_guide:
+                # Only retire the staged guide. A failed preview leaves the live card intact.
+                self.state.pending = self.state.card = self.state.auto_draft = None
             return handlers[name](self, validated)
 
 

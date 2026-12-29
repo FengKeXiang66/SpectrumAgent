@@ -53,12 +53,15 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     if (card.guide) return <fieldset className="draft-review" aria-label={card.title} disabled={disabled}>
       <p>{card.note}</p>
       <div className="work-actions">
+        {card.mapping_intake_id && card.mapping_intake_id===session.active?.current_intake?.id &&
+          <button className="draft-primary" onClick={()=>void session.request({ui_action:{
+            kind:'intake_preview_folders',intake_id:card.mapping_intake_id!}})}>按文件夹绑定类别</button>}
         {card.guide==='scope' ? <>
           {session.active?.current_intake?.stage==='imported' &&
             <button className="draft-primary" onClick={()=>act('intake')}>本批全部</button>}
           {!!session.active?.annotation_brief?.selected && <button onClick={()=>act('chosen')}>已选图片</button>}
           <button onClick={()=>act('project')}>整个项目</button>
-        </> : <>{methods}{scope}</>}
+        </> : <>{!card.mapping_intake_id && methods}{scope}</>}
         {cancel}
       </div>
     </fieldset>;

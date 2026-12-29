@@ -253,6 +253,14 @@ def test_intake_previews_bind_batch_without_starting_work(application, tmp_path,
         assert '失效' in str(stale)
     if reopen:
         assert sessions.store.context(sid)['annotation_scope_expired']
+    if not reopen:
+        click('intake_preview_auto', intake['id'])
+        guide = sessions.annotation_dialogue[sid].card
+        assert guide['guide'] == 'method'
+        list(stream(application, sid, {'ui_action': dict(kind='annotation_card', operation='sam',
+                    card_ref=guide['review_ref'])}, model, str(uuid4())))
+        guide = sessions.annotation_dialogue[sid].card
+        assert guide['mapping_intake_id'] == intake['id'] and '按文件夹绑定类别' in guide['note']
     mapping = (run(application,sid,'按文件夹创建标签',None) if reopen=='text'
                else click('intake_preview_folders',intake['id']))
     assert 'mapping.plan' in steps(mapping), mapping[-1]

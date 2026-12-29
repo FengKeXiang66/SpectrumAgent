@@ -83,7 +83,7 @@ def inputs(paths, spec, manifest, role, member_data=()):
         managed = path.parent.parent == (paths.exports/'csv-training').resolve()
         source = ref('csv_snapshot', path.parent.name, path.stem) if managed else None
         if getattr(spec, 'kind', None) == 'managed_v1':
-            source = ref('csv_snapshot', spec.binding, 'train')
+            source = ref('csv_snapshot', spec.binding, 'train' if role == 'train' else 'test')
         members.append((role, len(members), source, {'file':entry['sha256']}, [key]))
     return members
 

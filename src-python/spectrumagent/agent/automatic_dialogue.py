@@ -668,7 +668,13 @@ def preview(turn,args):
                 return result
             result = automatic_chat.prompt(turn,'method',project,len(rows),desc)
             if any('缺少唯一图片类别' in reason for reason,_ in reasons):
-                note = '图片还没有类别。回复“整批标为 已有标签名”，或取消后说“按文件夹创建标签”。'
+                note = '图片还没有绑定类别。'
+                if (turn.intake.get('stage') == 'imported' and turn.intake.get('mode') == 'unlabeled'
+                        and turn.intake.get('imported_ids') and not turn.machine.tools.work):
+                    note += '请先点「按文件夹绑定类别」，核对整个导入批次的映射。'
+                    turn.state.card['mapping_intake_id'] = turn.intake['id']
+                note += '如果整批只有一个类别，可直接指定。例如已建标签「咖啡豆」时，回复“整批标为 咖啡豆”。'
+                turn.state.card['note'] = note
             result['message'] = note
             return result
         return dict(stage='blocked',kind='automatic',total=0,skipped=len(rows),message=note)

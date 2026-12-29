@@ -2,7 +2,6 @@
 import csv
 from io import BytesIO
 import json
-from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -10,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from spectrumagent.agent.tools.experiments import CsvTrainingPrepare
-from test_csv_unified_workflow import application, covered, csv_env, publish, step, wait, wait_task, workspace
+from test_csv_unified_workflow import application, csv_env, publish, step, wait, wait_task, workspace
 from test_model_planning import ScriptedModel, enable_kit, run, steps, stream, tool
 
 
@@ -237,13 +236,14 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
         history = compressed()
         assert (body['content'] in str(history)) == (next_step == 'timeout'), history
         assert record['document']['test'] == {'kind': 'reserved'}
-        assert record['review_turn'] is record['reviewed_revision'] is record['review_sources_json'] is None
-        assert not base.confirmation(sid, 'experiment')
+        token = record['review_turn']
+        assert token and record['reviewed_revision'] == record['revision'] and record['review_sources_json']
+        assert base.confirmation(sid, 'experiment') == ('experiment', record['revision'], token)
         assert record['run_status'] == 'idle' and not record['experiment_id']
         cards = [entry['result_summary'] for event, entry in events
                  if event == 'step' and entry['tool'] == 'experiments.draft_presentation']
         assert len(cards) == 1 + int(applied)
-        assert all(not card['draft_ready'] and 'draft_review_token' not in card for card in cards)
+        assert cards[-1]['draft_ready'] and cards[-1]['draft_review_token'] == token
         assert 'experiments.run' not in steps(events) and not base.study.latest(sid)
         assert_private_training_history(record, history, model, tmp_path)
         recovery = list(stream(app, sid, {'recover_request_id':request}, replay, str(uuid4())))
@@ -314,7 +314,7 @@ def test_partition_failure_preserves_previous_draft(csv_env, tmp_path, monkeypat
     csv_training.prepare_from_csv(base, worker.paths, owner, table)
     before = base._read(owner)
 
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise DataError('INVALID_SPLIT', '无法覆盖所需类别')
 
     monkeypatch.setattr(csv_training, '_split_mask', unavailable)
@@ -349,9 +349,8 @@ def test_agent_table_to_archived_prediction(csv_env, tmp_path, kind):
     selection = record['document']['csv_selection']
     assert selection['table_id'] == table and selection['split_counts'] == {'train': 32, 'test': 16}
     assert selection['test_partition_sha256']
-    assert covered(record, 'train')[0].isdisjoint(covered(record, 'test')[0])
-    assert json.loads((Path(record['sources']['S1']).parent / 'manifest.json').read_text(
-        encoding='utf-8'))['seed'] == 0
+    assert selection['split_seed'] == 0 and selection['test_fraction'] == 1/3
+    assert not record['sources'] and record['document']['test'] == {'kind': 'reserved'}
     replay = ScriptedModel()
     assert list(stream(app, owner, message, replay, request))[-1] == events[-1]
     assert not replay.requests and base._read(owner) == record
@@ -374,6 +373,10 @@ def test_agent_table_to_archived_prediction(csv_env, tmp_path, kind):
     assert task['status'] == 'succeeded', task
     identifier = task['experiment_id']
     assert base.service.get(identifier)['status'] == 'succeeded'
+    train, test = [json.loads(base.service.artifact(identifier, side + '_origins.json').read_text(encoding='utf-8'))
+                   for side in ('train','test')]
+    assert len(train) == 32 and len(test) == 16
+    assert not {r['source'] for r in train} & {r['source'] for r in test}
     unlabelled = publish(csv_env, tmp_path, kind='none', seed=36)
     draft = action(kind='inference_from_csv', table_id=unlabelled, model_id=identifier)
     card = json.loads(step(draft, 'experiments.inference_presentation')['inference_card_json'])
@@ -615,14 +618,16 @@ def test_spectral_mismatch_replace_test_only(csv_env, tmp_path):
     train = publish(csv_env, tmp_path, group='source', unit='um')
     test = publish(csv_env, tmp_path, group='source', seed=29, quantity='absorbance')
     from spectrumagent.agent.tools.experiments import DraftUpdate
-    revision = prepare_from_csv(base,worker.paths,owner,train,test_table_id=test)
+    from spectrumagent.data import DataError
+    from spectrumagent.experiments.csv_training import split_csv
+    revision = prepare_from_csv(base,worker.paths,owner,train)
     base.update(owner, DraftUpdate(expected_revision=revision, preprocessing=[dict(op='snv')]))
     old = base._read(owner)
-    view = base.presented(owner,str(uuid4()))
-    assert all(word in str(view) for word in ('反射率','吸光度','不一致','更换测试表'))
-    card = base.draft_presentation(owner,view,None)
-    assert card['csv_table_id']==train and card['csv_test_table_id']==test
-    assert '不一致' in card['draft_summary']
+    # Incompatible declarations must fail before reserving a table or changing the draft.
+    with pytest.raises(DataError) as rejected:
+        split_csv(base, worker.paths, owner, test_table_id=test)
+    assert all(word in rejected.value.payload.detail for word in ('反射率','吸光度','不一致','更换测试表'))
+    assert base._read(owner) == old
     good = publish(csv_env,tmp_path,group='source',seed=78)
     action = dict(kind='csv_start_training',table_id=train,test_table_id=good,revision=old['revision'])
     events = list(stream(app,owner,{'ui_action':action},ScriptedModel(),str(uuid4())))

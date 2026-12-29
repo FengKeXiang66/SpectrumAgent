@@ -135,11 +135,11 @@ def _inference(request, context):
     if 'experiments.inference_inspect' in names:
         add('inference.inspect', '只核对新输入或未查字段。draft_revision 为该次核对的修订。')
         if context.paths and context.closed_inference:
-            add('inference.restart', '旧推理只读。新输入单独检查本轮 I 引用，先展示新建选项，等待用户选择。')
+            add('inference.restart', '旧推理只读。本轮新输入已关联 I 编号，新建请求无需逐个 inspect。')
     if 'experiments.inference_update' in names:
         add('inference.model', 'model_references 中 focused 是当前结果焦点，session_training 是本会话训练归档。结合用户所指选择并传完整 model_id。需要其他模型时用 experiments.history_list 核实。项目表编号只传给 input.table_ids。')
         if context.closed_inference:
-            add('inference.edit', '当前推理草稿已执行或已关闭为只读。若用户要求修改、继承或新建推理方案，调用 experiments.inference_update 展示带「新建推理方案」入口的推理方案卡（不会改动已执行记录），或提示用户点击/回复「新建推理方案」。')
+            add('inference.edit', '旧推理只读。用户要求新模型或新输入时，仅调用一次 experiments.inference_update（只传已核实的 model_id，沿用模型可传空对象），系统暂存本轮输入并展示「新建推理方案」，等待用户点击。此时不传 input 或 clone_closed。仅明确原样复制且无新输入才用 clone_closed。查询历史用 inference_get。')
         else:
             add('inference.edit', INFERENCE_EDIT)
             if context.paths:
@@ -153,6 +153,8 @@ def _inference(request, context):
 def rules(request, context, facts):
     groups, kits = request.offer.groups, request.offer.kits
     names, add = request.names, request.add
+    if 'experiments.draft_get' in names:
+        add('experiment.wavelengths', '波长间隔查 experiment_draft.wavelength_step_range_nm（当前有效轴相邻波长最小、最大间隔，含屏蔽缺口）。重采样后不能据此推断原始间隔。若无所问数据，如实说明并引导在方案卡点「查看波长详情」。annotations.band_* 仅用于标注画布单图试算，禁止用来查训练波长。')
     if 'experiments.draft_get' in names and (facts.training_document or {}).get('workspace_selection'):
         add('workspace.parameters', '问范围、依赖、错误或选项区别可调用 experiments.draft_get 的 query，topic 选 model、preprocessing（step 从1起）或 extraction，field 可缩小范围；修改波长范围请直接调用 experiments.draft_update 的 axis（如 kind="crop" 或 kind="grid"），勿用 draft_get 的 query 查询波长轴。追问候选须 target=candidate 并传当前 plan_ref 核验，失效停下，不回退。默认值、指定值、等距修正均不代表效果更好，等用户选择后再续改。')
     if request.read_only:

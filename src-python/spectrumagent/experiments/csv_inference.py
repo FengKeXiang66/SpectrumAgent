@@ -109,6 +109,9 @@ def alignment(axis, target, method=None):
 
 
 def model_conflict(model, current):
+    trained = (model.get('spectrum') or {}).get('sampling')
+    if model.get('input_kind') == 'managed_v1' and trained and current.get('sampling') and current['sampling'] != trained:
+        return '表格取谱方式或参数与训练时不一致。'
     if already_absorbance(current) and any(step['op']=='absorbance' for step in model['preprocessing']):
         return '模型含吸光度变换，输入已是吸光度，请更换输入以避免重复变换。'
     return ''
@@ -136,7 +139,8 @@ def metadata_match(model, metadata, axis):
         return None, '该表已拟合或处理历史未知'
     current = spectrum(metadata)
     size = (current.get('sampling') or {}).get('patch_size', 1)
-    if model['neighborhood'] != size or model['input_stage'] not in ('roi_images', 'spectra', 'neighborhood_mean'):
+    extracted = model.get('input_kind') == 'managed_v1' and model['input_stage'] in ('region_aggregate','pixel','region_center')
+    if not extracted and (model['neighborhood'] != size or model['input_stage'] not in ('roi_images', 'spectra', 'neighborhood_mean')):
         return None, '输入组织方式或邻域不符'
     if duplicate := model_conflict(model, current):
         return None, duplicate
@@ -238,7 +242,8 @@ def values(paths, path, table_id, spec, model, check=None, *, applied=None, coun
     current = spectrum(doc)
     if sampling := current.get('sampling'):
         trained = (model.get('spectrum') or {}).get('sampling')
-        if sampling.get('patch_size', 1) != spec.neighborhood and (trained or spec.neighborhood > 1):
+        expected = (trained or {}).get('patch_size', spec.neighborhood)
+        if sampling.get('patch_size', 1) != expected and (trained or spec.neighborhood > 1):
             raise DataError('INFERENCE_STAGE_MISMATCH', '光谱表已记录的取谱邻域与模型要求不同，请核对原表。')
     if duplicate := model_conflict(model, current):
         raise DataError('INFERENCE_STAGE_MISMATCH', duplicate)

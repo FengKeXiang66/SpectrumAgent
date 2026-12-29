@@ -685,7 +685,15 @@ def make_folds(data, kind, opts, config):
     raise ValueError('分组交叉验证未能使每折覆盖所有类别，请减少折数或修改随机种子')
 
 
+def check_managed_preparations(config, options):
+    if config.train.kind == 'managed_v1':
+        for candidate in options['preparations']:
+            if any(step['op'] == 'absorbance' for step in candidate['steps']):
+                ExperimentConfig.model_validate(dict(config.model_dump(), preprocessing=candidate['steps']))
+
+
 def evaluate(config, data, folds, opts, progress, groups=None):
+    check_managed_preparations(config, opts)
     from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support
 
     labels = np.array(sorted(config.classes))
@@ -1144,6 +1152,7 @@ class StudyService:
             if spec.reuse_study_id and spec.model_fields_set <= {'reuse_study_id', 'edit', 'advice', 'sampling'}:
                 if settings != saved['options']:
                     raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
+            check_managed_preparations(config, settings)
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping, local=self.dialogue.service.paths,
                                           sample=settings['evaluation_target']=='sample')
@@ -1347,8 +1356,12 @@ class StudyService:
                     Sources(db, owner=owner).record(ref('study_task', identifier),
                         dict(revision=state['revision'], plan_sha256=state['plan_sha256']), private=True)
                     self.discard_preview(db, owner)
-                    db.execute('''UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,
-                                  review_turn=NULL,review_sources_json=NULL WHERE session_id=?''', (owner,))
+                    # A managed snapshot is readable only while its owner draft
+                    # is active. Revoke confirmation without revoking that input.
+                    managed_input = draft['config']['train']['kind'] == 'managed_v1'
+                    db.execute('''UPDATE experiment_dialogue SET active=?,reviewed_revision=NULL,
+                                  review_turn=NULL,review_sources_json=NULL WHERE session_id=?''',
+                               (int(managed_input), owner))
                     self.dialogue.clear_confirmation(db, owner, 'experiment')
                 event = Event()
                 self.active[identifier] = (owner,event)

@@ -56,13 +56,65 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       </div>}</dl>
     </section>
   );
-  const extra = card.groups.filter(group => group.title === '质量筛选' && !group.fields.some(field => changed.has(field.label)));
+  const ADVANCED_FG = new Set([
+    '亮度探测波段', '边缘亮度下限', '边缘亮度上限', '边缘异常比例', '每侧探查列数',
+    '至少屏蔽左侧列数', '至少屏蔽右侧列数',
+  ]);
+  const mainGroups: InferenceDraft['groups'] = [];
+  const collapsedGroups: InferenceDraft['groups'] = [];
+  for (const group of card.groups) {
+    if (group.title === '质量筛选') {
+      if (group.fields.some(field => changed.has(field.label))) mainGroups.push(group);
+      else collapsedGroups.push(group);
+      continue;
+    }
+    if (group.title === '前景筛选') {
+      const byLabel = Object.fromEntries(group.fields.map(field => [field.label, field.value]));
+      const mode = byLabel['前景规则'];
+      const left = Number(byLabel['至少屏蔽左侧列数'] ?? 0);
+      const right = Number(byLabel['至少屏蔽右侧列数'] ?? 0);
+      const searchCols = byLabel['每侧探查列数'];
+      const primaryFields: InferenceDraft['groups'][number]['fields'] = [];
+      const advancedFields: InferenceDraft['groups'][number]['fields'] = [];
+      if (mode === '已关闭') {
+        primaryFields.push({label: '前景规则', value: '已关闭（整图全部像元参与分类染色）'});
+      } else if (mode === '待选择') {
+        primaryFields.push({label: '前景规则', value: '待选择（请采用下方建议或关闭去背景）'});
+      } else if (mode) {
+        const edgeNote = (left > 0 || right > 0)
+          ? `固定裁边 左 ${left} / 右 ${right} 列`
+          : searchCols === '0' ? '不裁左右边缘' : '自动检测左右边缘';
+        primaryFields.push({label: '前景规则', value: `已启用去暗背景 · ${edgeNote}`});
+      }
+      for (const field of group.fields) {
+        if (field.label === '前景规则') continue;
+        const isCropNonZero = (field.label === '至少屏蔽左侧列数' || field.label === '至少屏蔽右侧列数')
+          && Number(field.value) > 0;
+        if (!ADVANCED_FG.has(field.label) || isCropNonZero || changed.has(field.label)) {
+          primaryFields.push(field);
+        } else {
+          advancedFields.push(field);
+        }
+      }
+      if (primaryFields.length) mainGroups.push({title: group.title, fields: primaryFields});
+      if (advancedFields.length) collapsedGroups.push({title: '前景高级参数', fields: advancedFields});
+      continue;
+    }
+    mainGroups.push(group);
+  }
+  const collapsedCount = collapsedGroups.reduce((sum, group) => sum + group.fields.length, 0);
+  const collapsedLabel = collapsedGroups.length === 1 && collapsedGroups[0].title === '质量筛选'
+    ? '查看质量筛选条件'
+    : `查看高级筛选与质量参数（共 ${collapsedCount} 项）`;
   return <DraftReview label="推理方案"
     todo={active ? (card.ready ? note??card.todo : card.todo) : '历史推理方案，仅供查看。'}
-    changes={card.changes.map(change => <li key={change.label}>
-      <strong>{change.label}</strong> · <span className="draft-before">{change.before}</span>
-      <span aria-hidden="true"> → </span><span className="draft-after">{change.after}</span>
-    </li>)}
+    changes={card.changes.map(change => {
+      const sep = change.before.includes(' → ') || change.after.includes(' → ') ? ' 改为 ' : ' → ';
+      return <li key={change.label}>
+        <strong>{change.label}</strong> · <span className="draft-before">{change.before}</span>
+        <span aria-hidden="true">{sep}</span><span className="draft-after">{change.after}</span>
+      </li>;
+    })}
     actions={active && editable && !editing && <>
       {!probeId && canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
@@ -97,9 +149,9 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     </>}
     {card.advice&&<p className="draft-advice">{card.advice}</p>}
     {card.notes&&<p className="draft-advice">{card.notes}</p>}
-    <div className="draft-groups">{card.groups.filter(group => !extra.includes(group)).map(fieldGroup)}</div>
-    {extra.length > 0 && <details className="draft-details">
-      <summary>查看质量筛选条件</summary>{extra.map(fieldGroup)}
+    <div className="draft-groups">{mainGroups.map(fieldGroup)}</div>
+    {collapsedGroups.length > 0 && <details className="draft-details">
+      <summary>{collapsedLabel}</summary>{collapsedGroups.map(fieldGroup)}
     </details>}
     {probeId && sessionId && <ForegroundProbeCard key={JSON.stringify([sessionId,card.revision,probeId])}
       sessionId={sessionId} enabled={!!enabled} canAct={canAct && !editing} revision={card.revision}

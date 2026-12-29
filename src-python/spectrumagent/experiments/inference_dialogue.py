@@ -219,18 +219,26 @@ class InferenceDialogue:
             model_id = model_id or next((r['model_id'] for r in candidates if r.get('model_id')), None)
         return paths, model_id
 
-    def request_restart(self, owner, content, *, online=False):
+    def request_restart(self, owner, content, *, online=False, expected=None, proposed_model=None):
         """Keep a new request separate from the submitted draft until chosen."""
         paths, model_id = self._input_references(owner, content, online=online)
+        if online and not model_id and proposed_model:
+            if not self.archived_model(owner, proposed_model):
+                raise DataError('TOOL_ARGS_INVALID', '请先核对本项目归档模型编号。')
+            model_id = proposed_model
+        if online and not paths and not model_id:
+            return False
         pending = json.dumps({'text': content, 'paths': paths, 'model_id': model_id}, ensure_ascii=False)
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
-            row = self.read(owner)
-            if not row or row['active'] and not row['run_id']:
+            row = self.read(owner, db)
+            if (not row or row['active'] and not row['run_id']
+                    or expected is not None and row != expected):
                 raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请重新打开当前方案')
             db.execute('INSERT OR REPLACE INTO inference_restart_request VALUES (?,?,?,?)',
                        (owner, row['revision'], str(uuid4()), pending))
+        return True
 
     def restart(self, owner, revision=None, token=None, *, require_current_token=False):
         """Create a new draft; never edit or remove the previous run's files."""
@@ -821,11 +829,21 @@ class InferenceDialogue:
                 card['csv_input'] = dict(model_id=model.get('model_id'), table_ids=ids, choices=choices)
             if not editable:
                 with connect_database(self.database) as db:
-                    pending = db.execute('SELECT revision,token FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()
+                    pending = db.execute('SELECT revision,token,content FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()
                 command = f'新建推理方案 {row["revision"]}'
                 if pending and pending[0] == row['revision']:
                     command += ' '+pending[1]
-                    summary['presentation']['todo'] += ' 已暂存本次请求；选择新建后会使用本次提供的模型和数据。'
+                    try:
+                        staged = json.loads(pending[2])
+                    except ValueError:
+                        staged = None
+                    summary['presentation']['todo'] += ' 已暂存本次请求。'
+                    if isinstance(staged, dict) and isinstance(staged.get('paths'), list):
+                        identifier = staged.get('model_id') or row['document'].get('model_id')
+                        count = len(staged['paths'])
+                        model_note = '模型 ' + identifier[:8] if identifier else '模型待指定'
+                        input_note = f'{count} 个新输入源' if count else '输入待选择'
+                        summary['presentation']['todo'] += f'新建后使用{model_note}，{input_note}。参数需重新核对。'
                 summary['presentation']['restart_command'] = command
                 summary['presentation']['restart_token'] = pending[1] if pending and pending[0] == row['revision'] else None
         confirmed = False

@@ -98,7 +98,9 @@ def training_spectra(document):
     if not train and not document.get('csv_selection'):
         return []
     lines = ['训练光谱 · ' + spectrum_label(train)]
-    if document.get('test'):
+    if (document.get('test') or {}).get('kind') == 'reserved':
+        lines.append('测试光谱 · 已隔离，确认并拟合后评价')
+    elif document.get('test'):
         testing = document['test'].get('spectrum')
         if testing != train or (document.get('csv_selection') or {}).get('test_table_id'):
             lines.append('测试光谱 · ' + spectrum_label(testing))
@@ -572,12 +574,38 @@ def _managed_freeze(store, data, document, saved=None):
     if proof:
         from .saved_spectra import restrict
         proof = restrict(proof, scope, mask, data.metadata)
-    return managed.prepare(store.paths, parent, document, saved=proof,
-                           indices=np.flatnonzero(~selected) if selected is not None else None, scope=scope)
-
-
-def _external_unsupported():
-    raise DataError('MANAGED_HOLDOUT', '受管版本暂不接入另一张外测表，未读取外测数据。请保留原表。')
+    if external := selection.get('test_table_id'):
+        # Pin declarations and source digests only. No test matrix or target
+        # values are opened during development, including across draft edits.
+        managed.require(scope and not proof and mask is None)
+        with connect_database(store.database) as db:
+            csv_usage.guard_parent(db, store, external)
+        meta = csv_usage.metadata(store, external)
+        record, doc = meta[:2]
+        held = csv_usage.scope(meta, side='test')
+        if csv_usage.overlaps(scope['train'], held) or set(doc.rows.row_ids) & set(data.metadata.rows.row_ids):
+            raise DataError('CSV_SPLIT_OVERLAP', '训练表与外测表的来源、分组或观测有交叉。')
+        if doc.targets.missing_count or doc.targets.kind != data.metadata.targets.kind or doc.targets.unit != data.metadata.targets.unit:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '训练表与外测表的任务或目标单位不一致，或外测表存在缺失标签。')
+        managed.check_values(doc)
+        expected, actual = spectrum(data.metadata), spectrum(doc)
+        if spectrum_conflict(expected, actual) or any(expected.get(k) != actual.get(k)
+                                                      for k in ('quantity', 'stage', 'sampling')):
+            raise DataError('INFERENCE_STAGE_MISMATCH',
+                            f'训练表（{spectrum_label(expected)}）与外测表（{spectrum_label(actual)}）不一致，请更换测试表。')
+        from spectrumagent.sample_set.samples import wavelengths as canonical_nm
+        if not np.array_equal(parent.wavelengths_nm, canonical_nm(doc.axis)):
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。')
+        scope['reserved'] = held
+    pending = managed.prepare(store.paths, parent, document, saved=proof,
+                              indices=np.flatnonzero(~selected) if selected is not None else None, scope=scope)
+    if external:
+        pending['external'] = dict(identity=doc.identity.model_dump(), csv_sha256=record['sha256'],
+                                   metadata_sha256=record['metadata_sha256'], evidence_sha256=record['evidence_sha256'])
+        document['test'] = dict(kind='reserved')
+        selection.update(split_method='external_table', test_table_name='项目外测表')
+        selection['split_counts']['test'] = held['size']
+    return pending
 
 
 def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None):
@@ -586,8 +614,6 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
     _ensure_idle(dialogue, owner)
     previous = dialogue._read(owner)
-    if test_table_id is not None:
-        _external_unsupported()
     store = CsvStore(paths)
     from .managed import check_request
     with connect_database(dialogue.database) as db:
@@ -595,6 +621,8 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         check_request(db, owner, request_id)
         from .csv_usage import guard_parent
         guard_parent(db, store, table_id)
+        if test_table_id:
+            guard_parent(db, store, test_table_id)
     data, axis = _checked(store, table_id, filtered=True) if _saved else _checked(store, table_id)
     labels = [str(label) for label in data.table.y]
     classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels), key=class_key), 1)]
@@ -625,6 +653,8 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
     manifest = {**_identity(data), 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
+    if test_table_id:
+        _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
     if test_fraction is not None:
         _partition_table(dialogue, document, manifest, data.X, _encode(data, classes), groups,
                          test_fraction=test_fraction, seed=seed, development=True)
@@ -719,6 +749,8 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
     selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
     _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
     if development:
+        if test_fraction is not None:
+            selection.update(split_seed=seed, test_fraction=test_fraction)
         return splits
     document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
         seed=seed if test_numbers is None and test_tail_per_class is None else None,
@@ -742,8 +774,6 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     from . import managed
     current = managed.marked(document)
     if current:
-        if test_table_id is not None:
-            _external_unsupported()
         managed.configuration(paths, record, True)
         if document.get('test'):
             raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能在开发阶段重读混合原表重新划分。')
@@ -792,7 +822,10 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     document['notes'] = GROUP_NAMES[kind]+'。'
     if document.get('test_usage') == 'none':
         document['test_usage'] = 'independent_test'
-    if test_table_id:
+    if current and test_table_id:
+        _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+        splits = dict(train=(X, y, groups))
+    elif test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
         selection['test_table_name'] = safe_name(test.record['name'])
@@ -820,7 +853,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'],
                         verify=verify, request_id=request_id, pending=pending)
     return dict(revision=record['revision'] + 1,
-                training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
+                training_count=len(splits['train'][1]), test_count=selection['split_counts']['test'] if current else len(splits['test'][1]),
                 study_preview_invalidated=invalidated)
 
 

@@ -569,6 +569,8 @@ class InferenceService:
         if spec.kind in ('npz', 'csv'):
             stage = metadata['input_stage']
             expected_stage = ('neighborhood_mean' if metadata['neighborhood'] > 1 else 'spectra') if stage == 'roi_images' else stage
+            if spec.kind == 'csv' and metadata.get('input_kind') == 'managed_v1' and stage in ('region_aggregate','pixel','region_center'):
+                expected_stage = 'spectra'  # inputs are already extracted, one spectrum per row
             if (spec.input_stage != expected_stage or spec.neighborhood != metadata['neighborhood']
                     or spec.kind == 'npz' and spec.evaluation_unit != metadata['evaluation_unit']):
                 raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理')

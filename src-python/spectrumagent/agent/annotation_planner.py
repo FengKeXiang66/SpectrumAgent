@@ -34,7 +34,7 @@ TOOLS = {
     'annotation.guide': (GuideIntent, '解释标注流程、澄清范围或提供明确要求的人工入口。待办用会话摘要。'),
     'automatic.plan': (automatic.PlanIntent, '批量自动标注方案。只预览或调整，不启动。sam_trial_letter 仅指定最新 SAM 试算方案。'),
     'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
-    'mapping.plan': (dialogue.MappingIntent, '查看或增量预览整个导入批次的预期类别映射。'),
+    'mapping.plan': (dialogue.MappingIntent, '整批按文件夹绑定类别用 operation=basis、basis=directory 生成确认卡。view 仅查看。'),
     'labels.plan': (dialogue.LabelIntent, '查看项目标签，names 预览新增或复用，改名另传 rename_from。'),
     'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览参考登记。不能划分训练图片。'),
     'references.round': (dialogue.RoundIntent, '为已选目标预览冻结或复用参考轮次。引用由服务端核验。'),
@@ -162,7 +162,7 @@ def guide(turn,args):
                  f"本批 {facts['imported']} 张，尚未保存标注 {facts['remaining']} 张。")
         note = scope+'可以先在对话里预览自动标注，确认方案后再启动。也可以进入工作台人工点选。'
         if not facts['mapping_record'] and not facts['round_selected']:
-            note += '仅凭标签名无法确定材质，请先核对每张图片的预期类别。'
+            note = scope+'仅创建标签名不会给图片分配类别。请先绑定每张图片的类别，再预览自动标注，或直接人工标注。'
     else:
         note = '请先查看并选择待处理图片，或导入一批原图。'
     if turn.fallback:
@@ -286,7 +286,7 @@ class PreviewContext:
             if (self.intake.get('stage') == 'imported' and self.intake.get('mode') == 'unlabeled'
                     and self.intake.get('imported_ids') and not self.machine.tools.work):
                 eligible.add('mapping.plan')
-                if kind == 'mapping' or state.mapping_paused:
+                if kind == 'mapping' or state.mapping_paused or (kind == 'automatic' and self.before.data.get('guide')):
                     preferred.add('mapping.plan')
             if (session.annotation and session.annotation == self.task and
                     not (self.previous_query and self.previous_query.blocked)):

@@ -22,10 +22,16 @@ from spectrumagent.experiments.service import ExperimentModel
 
 
 def train(app, tmp_path, image=False):
-    body = config_for(tmp_path)
     if image:
+        # Spectral tables cannot stand in for an image model, even with a declared window.
+        from test_sample_evaluation import roi_config
+        root = tmp_path / 'training-scenes'
+        root.mkdir(exist_ok=True)
+        body = roi_config(root).model_dump()
         for role in ('train','test'):
-            body[role].update(input_stage='neighborhood_mean',neighborhood=3,evaluation_unit='center_pixel')
+            body[role]['neighborhood'] = 3
+    else:
+        body = config_for(tmp_path)
     result = app.state.experiments.run(ExperimentConfig.model_validate(body))
     return result['experiment_id'], app.state.agent_tools.experiment_dialogue.inference
 

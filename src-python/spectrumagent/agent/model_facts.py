@@ -31,7 +31,7 @@ draft = dict(**v.header, input_kind=v.input_kind, can_undo=b, missing=many(v.par
              comparison=obj(v.comparison), preprocessing=v.pipeline, train=obj(inputs), test=obj(inputs),
              axis=obj(axis), current_grid=obj(axis), partition=obj(v.partition), csv_selection=obj(csv),
              split_counts=obj(v.split), split_seed=n, evaluation_scope=v.scope_note, sample_evaluation=obj(v.evaluate),
-             additional_metrics=many(enum('kappa weighted_f1 balanced_accuracy')), wavelength_range_nm=v.interval,
+             additional_metrics=many(enum('kappa weighted_f1 balanced_accuracy')), wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval,
              wavelength_count=n, wavelength_uniform=b, image_split=obj(images), workspace_selection=selection,
              pending_image_preview=obj(dict(**v.split_preview, parameters=obj(parameters))))
 infer = dict(**v.header, editable=b, model_id=uid, run_id=uid, missing=many(v.parameter),
@@ -90,7 +90,7 @@ FACTS = {
                                                             stage=v.status, imported=n, saved=n, paired=n, missing_labels=n))))),
     'workspace.facts': dict(workspace_split=obj(dict(**v.header, current=obj(images), workspace_selection=selection,
                                                     pending_image_preview=obj(dict(**v.split_preview, parameters=obj(parameters))), parameters=obj(parameters),
-                                                    axis=obj(axis), wavelength_range_nm=v.interval, inspect_only=b,
+                                                    axis=obj(axis), wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval, inspect_only=b,
                                                     missing=many(v.parameter), blocked_by_tasks=many(v.kind)))),
     'inference.facts': dict(inference_draft=obj(infer), input_revision=n, input_model_id=uid,
                             model_references=obj(fields(uid, roles)),

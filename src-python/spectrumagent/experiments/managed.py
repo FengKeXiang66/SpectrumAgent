@@ -1,4 +1,4 @@
-"""Project-local, train-only sample inputs. No file or receipt arguments on the tool surface."""
+"""Project-local sample inputs. Only the confirmed evaluator opens a frozen holdout."""
 from collections import Counter
 from hashlib import sha256
 import json
@@ -63,15 +63,19 @@ def exact(values):
     return values.astype(np.float64, copy=False)
 
 
+def check_values(m, saved=None):
+    if (m.fitting.scope != 'none' or m.processing.state != 'known' or m.processing.steps or
+            m.processing.b01 or m.values.stage == 'preprocessed' or
+            m.values.quantity == 'transformed' or m.values.scale not in ((1/saved['review']['divisor'],) if saved else (None, 1))
+            or m.values.offset not in (None, 0)):
+        raise DataError('SAMPLE_STAGE_INVALID', '请核对物理量和缩放，使用无需重复变换且未经拟合的已知输入。')
+
+
 def projection(samples, approved=None, saved=None):
     m = samples.metadata
     if samples.wavelengths_nm is None or len(samples.wavelengths_nm) < 2:
         raise DataError('CSV_WAVELENGTH_REQUIRED', '需要已声明物理单位的递增波长轴。')
-    if (m.fitting.scope != 'none' or m.processing.state != 'known' or m.processing.steps or
-            m.processing.b01 or m.values.stage in ('unknown', 'preprocessed') or
-            m.values.quantity in ('unknown', 'transformed') or m.values.scale not in ((1/saved['review']['divisor'],) if saved else (None, 1))
-            or m.values.offset not in (None, 0)):
-        raise DataError('SAMPLE_STAGE_INVALID', '请核对物理量和缩放，使用无需重复变换且未经拟合的已知输入。')
+    check_values(m, saved)
     facts = observed(samples, approved)
     codes = facts['codes']
     classes = {i: m.targets.classes[key] for i, key in enumerate(codes, 1)}
@@ -179,9 +183,21 @@ def prepare(paths, parent, document, *, indices=None, approved=None, scope=None,
                                if saved['mode'] == 'MAPPED' else member['ref'] for member in saved['members']})
     ManagedInput.model_validate(dict(spec, binding='0'*64, revision=1))
     store = SnapshotStore(paths)
+    holdout = None
+    if indices is not None:
+        # Use the complement of the actual selected positions, including any
+        # filtering performed by the locally reviewed image extraction.
+        remaining = np.setdiff1d(np.arange(len(parent.X)), selected)
+        test = parent.take(remaining, Identity(project_id=identity.project_id, asset_id=identity.asset_id,
+                          snapshot_id=str(uuid4()), role='test', split_id=version))
+        holdout = store.publish(test).model_dump()
+    if 'unknown' in (m.values.quantity, m.values.stage):
+        document['notes'] = (document.get('notes', '') + ' 光谱物理量或数值阶段未声明，按表内数值探索性建模，不推定为反射率。').strip()
+        if holdout or (scope and scope.get('reserved')):
+            document['test_usage'] = 'development_regression'
     receipt = store.publish(train)
     verify_source(store.read(receipt), parent)
-    return dict(receipt=receipt.model_dump(), spec=spec, facts=facts, approved=approved,
+    return dict(receipt=receipt.model_dump(), holdout=holdout, spec=spec, facts=facts, approved=approved,
                 parent=parent.fingerprint, scope=scope, saved=saved,
                 source=m.origin.model_dump(include={'identity','metadata_sha256','csv_sha256','evidence_sha256'})
                 if m.origin else None)
@@ -231,7 +247,16 @@ def register(db, owner, revision, request_id, document, pending):
     if origin := pending['source']:
         manifest = dict(table_id=origin['identity']['artifact_id'], data_csv_sha256=origin['csv_sha256'],
                         metadata_sha256=origin['metadata_sha256'])
-        csv_snapshot(db, binding, manifest, {'train':dict(sha256=receipt.npz_sha256)}, document['csv_selection'])
+        files = {'train':dict(sha256=receipt.npz_sha256)}
+        if external := pending.get('external'):
+            table = external['identity']['artifact_id']
+            verify_version(db, project, receipt, external, table=table)
+            manifest['test_source'] = dict(table_id=table, data_csv_sha256=external['csv_sha256'],
+                                           metadata_sha256=external['metadata_sha256'])
+            files['test'] = dict(sha256=external['csv_sha256'])
+        if pending.get('holdout'):
+            files['test'] = dict(sha256=pending['holdout']['npz_sha256'])
+        csv_snapshot(db, binding, manifest, files, document['csv_selection'])
 
 
 def registered(db, binding, revision=None):
@@ -254,20 +279,23 @@ def registered(db, binding, revision=None):
         from .csv_usage import guard_managed
         require(doc['csv_selection']['table_id'] == receipt.identity.asset_id)
         held = guard_managed(db, receipt.identity.asset_id, accessed=evidence['scope'], binding=binding)
+        if evidence.get('external'):
+            held = reserved_scope(db, doc)
         require(bool(held) == bool(evidence['reserved_digest']))
         if held:
             require(doc['csv_selection']['test_partition_sha256'] == held['split'])
     return evidence, receipt, doc
 
 
-def verify_version(db, project, receipt, origin):
+def verify_version(db, project, receipt, origin, *, table=None):
     if origin:
+        table = table or receipt.identity.asset_id
         require(origin['identity']['project_id'] == project
-                and origin['identity']['artifact_id'] == receipt.identity.asset_id)
+                and origin['identity']['artifact_id'] == table)
         # Only the local registration version. Never reopen the parent CSV, annotations or a test manifest.
         row = db.execute("""SELECT json_extract(document,'$.snapshot_id'),json_extract(document,'$.metadata_sha256'),
             json_extract(document,'$.evidence_sha256'),json_extract(document,'$.sha256'),json_extract(document,'$.data_fingerprint')
-            FROM spectral_table WHERE project_id=? AND id=? AND json_valid(document)""", (project, receipt.identity.asset_id)).fetchone()
+            FROM spectral_table WHERE project_id=? AND id=? AND json_valid(document)""", (project, table)).fetchone()
         require(row and tuple(row) == (origin['identity']['snapshot_id'], origin['metadata_sha256'],
                                         origin['evidence_sha256'], origin['csv_sha256'],
                                         origin['identity']['data_fingerprint']))
@@ -283,10 +311,20 @@ def _check_reservation(db, project, binding, row, proof, table):
     identity = receipt.identity
     require(identity.role == 'train' and identity.project_id == project and identity.asset_id == table
             and identity.split_id == identity.snapshot_id and proof.coverage == 'complete'
-            and proof.evidence['sha256'] == receipt.npz_sha256 and proof.evidence['split_method'] == 'same_table')
+            and proof.evidence['sha256'] == receipt.npz_sha256)
     origin = evidence['source']
     verify_version(db, project, receipt, origin)
     held, train = json.loads(scope), evidence['scope']
+    if external := evidence.get('external'):
+        from .csv_usage import overlaps
+        require(proof.evidence['split_method'] == 'external_table' and not evidence.get('holdout')
+                and digest(held) == evidence['reserved_digest'] and held['side'] == 'test' and train['side'] == 'train'
+                and train['table'] == table != held['table'] and not train['mask'] and not held['mask']
+                and external['csv_sha256'] in held['roots'] and origin['csv_sha256'] in train['roots']
+                and not overlaps(train, held))
+        verify_version(db, project, receipt, external, table=held['table'])
+        return evidence, held
+    require(proof.evidence['split_method'] == 'same_table')
     require(digest(held) == evidence['reserved_digest'] and held['side'] == 'test' and train['side'] == 'train'
             and held['table'] == train['table'] == table and held['roots'] == train['roots']
             and origin['csv_sha256'] in held['roots'] and held['size'] == train['size']
@@ -320,7 +358,7 @@ def reservations(db):
     if book.ready:
         for key, in db.execute("""SELECT object_id FROM source_identity WHERE project_id=?
                 AND kind='csv_snapshot' AND version='train' AND length(object_id)=64
-                AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.split_method')='same_table'
+                AND CASE WHEN json_valid(evidence) THEN json_extract(evidence,'$.split_method') IN ('same_table','external_table')
                          ELSE 1 END""", (project,)):
             rows.setdefault(key, None)
     for binding, row in rows.items():
@@ -328,7 +366,7 @@ def reservations(db):
         tables = set()
         if row:
             for raw, path in ((row[2], '$.receipt.identity.asset_id'), (row[2], '$.source.identity.artifact_id'),
-                              (row[3], '$.table')):
+                              (row[2], '$.external.identity.artifact_id'), (row[3], '$.table')):
                 value, = db.execute('SELECT CASE WHEN json_valid(?) THEN json_extract(?,?) END',
                                     (raw, raw, path)).fetchone()
                 if value:
@@ -338,10 +376,19 @@ def reservations(db):
             page = book.upstream(snapshot)
             edges = page.items
             tables.update(u.source.object_id for u in edges if u.role == 'source_table' and u.source.kind == 'csv_table')
-            require(row and page.coverage == 'complete' and len(tables) == len(edges) == 1)
-            table = next(iter(tables))
+            external = proof.evidence.get('split_method') == 'external_table'
+            if external:
+                target = ref('csv_snapshot', binding, 'test')
+                links = book.upstream(target)
+                tables.update(u.source.object_id for u in links.items if u.source.kind == 'csv_table')
+            require(row and page.coverage == 'complete' and len(tables) == 1 + int(external) and len(edges) == 1)
+            table = edges[0].source.object_id
             require(edges[0].role == 'source_table' and edges[0].source == ref('csv_table', table))
             evidence, held = _check_reservation(db, project, binding, row, proof, table)
+            if external:
+                require(links.coverage == 'complete' and len(links.items) == 1
+                        and links.items[0].role == 'source_table' and links.items[0].source == ref('csv_table', held['table'])
+                        and book.identity(target).evidence['sha256'] == evidence['external']['csv_sha256'])
             origin = evidence['source']
             source = book.identity(edges[0].source).evidence
             require(source['snapshot_id'] == origin['identity']['snapshot_id']
@@ -402,7 +449,9 @@ def configuration(paths, record, training_only):
         require(document['axis'] == dict(kind='saved_native', wavelengths=document['wavelengths_nm'], declared_unit='nm'))
         SnapshotStore(paths).verify_bytes(receipt)
         if document.get('test') and not training_only:
-            raise DataError('MANAGED_HOLDOUT', '已声明留出，本阶段仅允许训练侧预检、探查和寻优，暂不开放外测。')
+            if not (evidence.get('holdout') or evidence.get('external')):
+                raise DataError('MANAGED_HOLDOUT', '旧划分缺少已冻结的测试快照，仅可在训练侧开发，不能直接外测。')
+            require(evidence['reserved_digest'] and document['test'] == {'kind':'reserved'})
         return spec.model_dump()
     except DataError:
         raise
@@ -410,18 +459,100 @@ def configuration(paths, record, training_only):
         require(False)
 
 
-def resolve(paths, spec, target, classes, *, claim=None):
+def test_receipt(evidence, train):
+    test = Receipt.model_validate(evidence['holdout'])
+    require(evidence['reserved_digest'] and test.identity.role == 'test'
+            and test.identity.project_id == train.identity.project_id
+            and test.identity.split_id == train.identity.split_id
+            and test.identity.snapshot_id != train.identity.snapshot_id)
+    return test
+
+
+def reviewed_axis(doc, target, excluded):
+    from .schema import retained_bands
+    axis = np.asarray(doc['wavelengths_nm'])
+    keep = retained_bands(axis, excluded)
+    require(list(excluded) == (doc.get('excluded_ranges_nm') or []) and np.array_equal(axis[keep], target))
+    return axis, keep
+
+
+def evaluate_input(paths, config, claim, identifier):
+    """Only called after fitting. Never resolve the holdout via generic input loading."""
+    from . import csv_usage
+    from .inputs import Samples
+    from .csv_training import _axis_replay, _replay_spectra
+    spec = config.train
+    with connect_database(paths.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        evidence, train, doc = registered(db, spec.binding, spec.revision)
+        require(claim and claim[:2] == (evidence['owner'], spec.revision)
+                and spec_for(doc, spec.revision) == spec and doc.get('test') == {'kind':'reserved'}
+                and config.test_usage == doc['test_usage']
+                and db.execute("SELECT 1 FROM experiment_dialogue WHERE session_id=? AND run_status='running'",
+                               (claim[0],)).fetchone())
+        held = reserved_scope(db, doc)
+        csv_usage.check_experiment(db, None, dict(document=doc))
+        external = evidence.get('external')
+        if not external:
+            receipt = test_receipt(evidence, train)
+        csv_usage.register(db, projects.current(db), 'evaluation:' + identifier, held, False)
+    if external:
+        from spectrumagent.csv_store.store import CsvStore, safe_path
+        from spectrumagent.sample_set import from_v3
+        store = CsvStore(paths)
+        test = from_v3(store, held['table'], identity=Identity(project_id=train.identity.project_id,
+                       asset_id=held['table'], snapshot_id=external['identity']['snapshot_id']))
+        require(test.metadata.origin.model_dump(include=set(external)) == external)
+        path = safe_path(store.root(), store.record(held['table'])['data_relative'])
+        source = dict(path=str(path), size=path.stat().st_size, sha256=external['csv_sha256'])
+    else:
+        store = SnapshotStore(paths)
+        test = store.read(receipt)
+        require(test.metadata.parent.fingerprint == evidence['parent'])
+        path = store._folder(receipt.identity) / 'samples.npz'
+        source = dict(path=str(path), size=path.stat().st_size, sha256=receipt.npz_sha256,
+                      fingerprint=receipt.fingerprint, manifest_sha256=receipt.manifest_sha256)
+    m = test.metadata
+    saved = evidence.get('saved')
+    require(test.y is not None and not test.y_missing.any() and m.targets.unit == spec.target_unit)
+    check_values(m, saved)
+    X = exact(test.X)
+    if saved:
+        X = X / saved['review']['divisor']
+    axis, keep = reviewed_axis(doc, config.wavelengths_nm, config.excluded_ranges_nm)
+    X = _replay_spectra(X, _axis_replay(test.wavelengths_nm, axis, spec.operations))
+    if not keep.all():
+        X = X[:, keep]
+    require(np.isfinite(X).all() and m.targets.kind == config.task_type)
+    if config.classes:
+        ids = {name: code for code, name in config.classes.items()}
+        try:
+            y = np.asarray([ids[m.targets.classes[str(label)]] for label in test.y], dtype=np.int64)
+        except KeyError:
+            raise DataError('CSV_TEST_CLASSES', '留出侧存在训练未覆盖的类别，无法按原类别映射评价。') from None
+    else:
+        y = exact(test.y)
+    with connect_database(paths.database) as db:
+        registered(db, spec.binding, spec.revision)
+        csv_usage.register(db, projects.current(db), 'evaluation:' + identifier, held, True)
+    return Samples(X, y, origins(test, groups_for(test)[1]), {str(path):source}, 'spectrum', target_unit=m.targets.unit)
+
+
+def resolve(paths, spec, target, classes, *, claim=None, excluded_ranges_nm=()):
     """Resolve against live business ownership both before and after the checked read."""
+    require(not spec.holdout)
     from .inputs import Samples
     from .csv_training import _axis_replay, _replay_spectra
     try:
         with connect_database(paths.database) as db:
             db.execute('BEGIN IMMEDIATE')
             evidence, receipt, doc = registered(db, spec.binding, spec.revision)
-            require(spec == spec_for(doc, spec.revision) and np.array_equal(doc['wavelengths_nm'], target))
+            require(spec == spec_for(doc, spec.revision))
+            axis, keep = reviewed_axis(doc, target, excluded_ranges_nm)
             if claim is not None:
-                require(claim[:2] == (evidence['owner'], spec.revision) and not doc.get('test')
-                        and doc.get('test_usage') == 'none')
+                require(claim[:2] == (evidence['owner'], spec.revision)
+                        and bool(doc.get('test')) == bool(evidence.get('holdout') or evidence.get('external'))
+                        and bool(doc.get('test')) == (doc.get('test_usage') != 'none'))
             if evidence['source']:
                 from .csv_usage import record_development
                 record_development(db, evidence['scope'] or dict(table=receipt.identity.asset_id,
@@ -455,9 +586,11 @@ def resolve(paths, spec, target, classes, *, claim=None):
         kind, groups = groups_for(samples)
         require(kind == spec.csv_group_kind)
         if not spec.operations:
-            require(np.array_equal(samples.wavelengths_nm, target))
+            require(np.array_equal(samples.wavelengths_nm, axis))
         else:
-            X = _replay_spectra(X, _axis_replay(samples.wavelengths_nm, np.asarray(target), spec.operations))
+            X = _replay_spectra(X, _axis_replay(samples.wavelengths_nm, axis, spec.operations))
+        if not keep.all():
+            X = X[:, keep]
         path = store._folder(receipt.identity) / 'samples.npz'
         source = dict(path=str(path), size=path.stat().st_size, sha256=receipt.npz_sha256,
                       fingerprint=receipt.fingerprint, manifest_sha256=receipt.manifest_sha256,

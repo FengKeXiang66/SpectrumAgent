@@ -27419,6 +27419,18 @@
             "const": "managed_v1",
             "title": "Kind"
           },
+          "holdout": {
+            "anyOf": [
+              {
+                "type": "boolean",
+                "const": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holdout"
+          },
           "binding": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",

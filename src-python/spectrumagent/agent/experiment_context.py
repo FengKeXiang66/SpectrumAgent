@@ -247,6 +247,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
             excluded = document.get('excluded_ranges_nm', ())
+            steps = [float(b) - float(a) for a, b in zip(waves, waves[1:])]
+            summary['wavelength_step_range_nm'] = [min(steps), max(steps)]
             uniform = not grid_hint(waves)
             if excluded:
                 summary['uniform_within_segments'] = not grid_hint(waves, excluded)
@@ -463,7 +465,8 @@ class ExperimentContext:
         if self.form or facts.focus or train and train.experiment_id and not train.active:
             self.kits.add('results')
             self.reasons.add('result')
-        if self.listed or self.lookup or self.infer and not self.closed_inference:
+        from spectrumagent.experiments.inference_dialogue import UUID
+        if self.listed or self.lookup or self.infer and (not self.closed_inference or UUID.search(self.raw)):
             self.kits.add('inference')
             self.reasons.add('inference')
         # The same local attachment can supply training or inference. Offer
@@ -580,7 +583,7 @@ class ExperimentContext:
                 if path not in self.paths:
                     return
                 if self.closed_inference:
-                    self.inference.request_restart(self.owner, self.raw, online=True)
+                    self.inference.request_restart(self.owner, self.raw, online=True, expected=self.infer)
                     return {'restart_requested': True}
             if self.projected:
                 if name == 'experiments.inference_update' and arguments['expected_revision'] != self.projected['revision']:
@@ -628,7 +631,7 @@ class ExperimentContext:
                                requested=self.requested, workspace=True)
         data.update(current=draft['image_split'], workspace_selection=draft['workspace_selection'],
                     parameters=plan_summary(document), test_usage=draft.get('test_usage'))
-        data.update(_pick(draft, 'axis', 'wavelength_range_nm'))
+        data.update(_pick(draft, 'axis', 'wavelength_range_nm', 'wavelength_step_range_nm'))
         from .workflow_rules import training_editable
         if facts.training and not training_editable(dict(
                 active=facts.training.active, run_status=facts.training.run_status,

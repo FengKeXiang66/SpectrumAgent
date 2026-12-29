@@ -22,7 +22,9 @@ export type StudyResult = {goal?:string;task_type?:'classification'|'regression'
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
   component_upper?:number|null;component_upper_reached?:boolean};
-export type ForegroundProbe = {revision?:number;probe_id?:string;sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
+export type ForegroundProbe = {revision?:number;probe_id?:string;sample:string;rows:number;width?:number;suggestion:Record<string,unknown>;png_base64?:string;
+  brightness_preview?:{columns:number;height:number;f64le:string};
+  brightness_quantiles?:{p02:number;p05:number;p25:number;p50:number;p95:number;p995:number};
   note:string;estimated_left?:number;estimated_right?:number;sample_retained?:number;current:boolean};
 
 export type ExperimentTask = {task_type?:string;task_id:string;session_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
@@ -280,6 +282,7 @@ export type AutomaticProgress = {
   reused?:number; computed?:number;
 };
 export type AnnotationCard = {
+  mapping_intake_id?:string;
   guide?:'scope'|'method'; chat_method?:'screen'|'sam'|'interior';
   trim?:number; minimum?:number; single?:boolean;
   workbench?:{id:string;name:string}[];

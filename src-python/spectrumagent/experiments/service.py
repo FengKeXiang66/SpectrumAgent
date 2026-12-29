@@ -311,27 +311,35 @@ class ExperimentService:
                 raise DataError('EXPERIMENT_INPUT_CHANGED', '输入版本已变化，请重新审阅。')
             accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, 'fit'))
         train = prepare('train')
+        managed_test = config.train.kind == 'managed_v1' and has_test
         if config.train.kind == 'managed_v1':
+            if expected_sources != {p: entry['sha256'] for p, entry in train.sources.items()}:
+                raise DataError('EXPERIMENT_INPUT_CHANGED', '训练快照已变化，请重新审阅。')
             from .managed_archive import capture, FILE
             write_json(folder / FILE, capture(self.paths, config))
         if train.sampling:
             config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
             write_json(folder / 'config.json', config.model_dump(mode='json'))
-        if workspace:
+        if workspace or managed_test:
             # Freeze all learned transforms, selected bands and model parameters before loading the holdout.
             model, train_features = fit_training(train)
             if has_test:
-                accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, config.test_usage))
+                if workspace:
+                    accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, config.test_usage))
                 if progress:
                     progress('testing')
-        test = prepare('test') if has_test else None
+        if managed_test:
+            from .managed import evaluate_input
+            test = evaluate_input(self.paths, config, source_claim, identifier)
+        else:
+            test = prepare('test') if has_test else None
         if config.split_manifest and test is not None:
             for title, data in (('训练',train),('测试',test)):
                 for row in sides[title]:
                     if row.get('img_sha256') and data.sources[row['img']]['sha256'] != row['img_sha256']:
                         raise DataError('EXPERIMENT_INPUT_CHANGED', 'IMG 内容与配对清单不一致，请重新配对。')
         source_manifest = {**train.sources, **(test.sources if test is not None else {}), **split_source}
-        if expected_sources is not None and {key: item['sha256'] for key, item in source_manifest.items()} != expected_sources:
+        if not managed_test and expected_sources is not None and {key: item['sha256'] for key, item in source_manifest.items()} != expected_sources:
             raise DataError('EXPERIMENT_INPUT_CHANGED', '实验输入自方案核验后发生变化，请重新检查并展示方案')
         _, split_checks = split_preflight(config, source_manifest, local=self.paths)
         if test is not None:
@@ -378,11 +386,11 @@ class ExperimentService:
             members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
         members += inputs(self.paths, None, split_source, 'split_manifest')
         partition = training(self.paths.database, identifier, config, members, source_claim)
-        if not workspace:
+        if not workspace and not managed_test:
             model, train_features = fit_training(train)
             if has_test and progress:
                 progress('testing')
-        else:
+        elif workspace:
             split_checks.update(workspace_audit=config.workspace_evidence['audit'], accesses=accesses)
         role_sets = [("train", train, train_features)]
         if test is not None:

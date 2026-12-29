@@ -534,6 +534,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # the two can disagree after an upgrade, and only the live catalogue describes
         # what the model may actually call. Custom prompts and examples retain their original scope.
         tools = machine.tools.snapshot()
+        canvas = getattr(machine.tools, 'annotation_workspace', None) or {}
+        no_canvas = not canvas.get('cube_id') or canvas.get('canvas_detached')
+        canvas_hint = '单图波段试算需先打开标注画布。训练数据的波长请在方案卡查看波长详情。'
+        if no_canvas:
+            # Historical validation reports do not require the original canvas.
+            report = 'annotations.band_validation'
+            tools = [t for t in tools if t['function']['name'] not in BAND_READS
+                     or (requested_read == report and t['function']['name'] == report)]
+            if trial_only and (requested_read is None or requested_read in BAND_READS - {report}):
+                yield from finish_query(canvas_hint, 'needs_input', 'needs_input')
+                return
         available_names = {tool['function']['name'] for tool in tools}
         from .session_facts import machine_facts
         include_document = 'experiments.draft_get' in available_names
@@ -1068,6 +1079,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     native_calls += len(reply.tool_calls)
                     if native_calls > MAX_TOOL_CALLS:
                         raise DataError('AGENT_BUDGET_EXCEEDED', '本轮工具调用已达上限，已保留进度。')
+                if no_canvas and selected & BAND_READS - available_names:
+                    yield from finish_query(canvas_hint, 'needs_input', 'needs_input')
+                    return
+                if (single and not (observing or continuation or business_started or write_attempted or prepared)
+                        and selected & {'experiments.inference_update', 'experiments.inference_inspect'}
+                        and selected <= {'experiments.inference_update', 'experiments.inference_inspect',
+                                        'experiments.inference_get', 'experiments.session_summary', 'experiments.history_list'}
+                        and selected <= offer.names and single.stage_restart(reply.tool_calls)):
+                    yield from present()
+                    return
                 if (selected and not selected & available_names and not trial_only and not write_attempted
                         and not continuation and not correction_used and not unavailable_replanned):
                     # No arguments were admitted and no handler ran. Correcting a
@@ -1324,6 +1345,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             if arguments['adapter'] not in ('experiments.pipeline','csv.preprocess','preprocess.image_run'):
                                 raise DataError('TOOL_ARGS_INVALID','当前仅查询真实可试算的预处理适配器。')
                         elif trial_only:
+                            if no_canvas and call.name in BAND_READS and arguments.get('mode') != 'report':
+                                raise DataError('OPERATION_NOT_AUTHORIZED', canvas_hint)
                             from .band_trials import validate_input
                             validate_input(call, arguments, machine.tools)
                         if call.name == ENABLE_KIT:
@@ -1340,7 +1363,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             single.prepare(call.name, arguments, content, offer)
                             if (call.name == 'experiments.inference_inspect' and single.context.closed_inference
                                     and single.context.paths and len(names) != 1):
-                                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '新建推理请求须单独核对输入。')
+                                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '新建推理不能与其他业务操作混合执行，旧记录已保留。')
                         if not selected_plan and not trial_only:
                             arguments = memory.resolve_arguments(state, call.name, arguments)
                         calls.append({"id": call.id, "name": call.name, "arguments": arguments})

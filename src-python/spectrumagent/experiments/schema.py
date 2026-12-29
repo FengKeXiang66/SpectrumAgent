@@ -214,6 +214,7 @@ class ManagedRoster(InputModel):
 class ManagedInput(InputModel):
     """Internal reference only. The local session owns the receipt and source evidence."""
     kind: Literal['managed_v1']
+    holdout: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     binding: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
     revision: Annotated[int, Field(ge=1)]
     csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row', 'external']
@@ -687,9 +688,16 @@ class ExperimentConfig(InputModel):
             raise ValueError('已绑定双侧划分清单时须同时提供训练与测试数据')
         sides = (self.train, self.test) if self.test is not None else (self.train,)
         if any(d.kind == 'managed_v1' for d in sides):
-            if (self.test is not None or self.workspace_evidence or self.training_sampling
+            if (self.train.kind != 'managed_v1' or self.train.holdout
+                    or (self.test is not None and self.test != self.train.model_copy(update={'holdout': True}))
+                    or self.workspace_evidence or self.training_sampling
                     or self.target_unit != self.train.target_unit):
-                raise ValueError('受管样本仅支持训练侧，不能替换单位、混用外测或重复取谱')
+                raise ValueError('受管样本的两侧须来自同一划分，不可替换单位、混用来源或重复取谱')
+            if 'unknown' in (self.train.spectrum.quantity, self.train.spectrum.stage):
+                if self.test_usage == 'independent_test':
+                    raise ValueError('物理量或数值阶段未声明，仅可作探索性开发验证。')
+                if any(step.op == 'absorbance' for step in self.preprocessing):
+                    raise ValueError('吸光度转换需要先核实反射率及缩放，当前物理量或数值阶段未声明。')
             if self.sample_evaluation and self.sample_evaluation.mode != 'MIXED':
                 from .evaluation_definition import definition_for
                 definition_for(self, training_only=True)

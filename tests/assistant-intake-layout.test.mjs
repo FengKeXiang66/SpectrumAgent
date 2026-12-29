@@ -25,7 +25,7 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     card:{...intake,...changes}, active:true,enabled:true,message(){},send(){},edit(){},...props,
   });
   const session = {
-    canSend:true,enabled:true,content:'',projectId:'p',projects:[{id:'p',name:'测试'}],
+    goals:{state:null},canSend:true,enabled:true,content:'',projectId:'p',projects:[{id:'p',name:'测试'}],
     records:[],choices:[],historyBefore:null,activeSessionId:'chat',
     active:{id:'chat',project_id:'p',current_intake:{...intake,labels},
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
@@ -38,6 +38,12 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       saved_images:Array.from({length:14},(_,n)=>({id:String(n),ref:'job'+n,name:'图'+n}))};
     const html = render(Task,{id:'s',initial,session});
     assert.match(html,/查看已保存标注 · 14 张/);
+    const saved = {...initial,total:14};
+    assert.match(render(Task,{id:'s',initial:saved,session}),/已全部保存 14 张 · 展开/);
+    for(const state of [{failed:1},{empty:1},{pending:1},{images:[{id:'1'}]}]){
+      assert.match(render(Task,{id:'s',initial:{...saved,...state},session}),/收起/);
+    }
+    assert.doesNotMatch(render(Task,{id:'s',initial:{...saved,status:'running'},session}),/收起|已全部保存/);
     assert.doesNotMatch(html,/查看结果|核对并保存|核对标注状态/);
     const mixed = render(Task,{id:'s',initial:{...initial,images:[{id:'15',ref:'new',name:'其他'}]},session});
     assert.match(mixed,/核对并保存 · 1 张/);
@@ -127,6 +133,7 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     const scope=chat({...card,guide:'scope'});
     assert.deepEqual(buttons(scope).filter(t=>['本批全部','整个项目','确认开始自动标注','预览本批自动标注'].includes(t)),['本批全部','整个项目']);
     assert.doesNotMatch(scope,/查看自动标注方案/);
+    assert.match(chat({...card,guide:'method',mapping_intake_id:'batch'}),/按文件夹绑定类别/);
     const method=chat({...card,guide:'method'});
     assert.match(method,/自动筛选单波段阈值.*SAM 自动选区/);
     assert.doesNotMatch(method,/确认开始自动标注/);
@@ -152,14 +159,15 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     const choose = card({stage:'choose_mode',imported_count:0});
     assert.deepEqual(buttons(beforeMore(choose)),['尚未标注','已有标注']);
     assert.match(choose,/<summary>更多操作<\/summary>.*检查目录中的标注文件.*取消本次导入/);
-    assert.deepEqual(buttons(beforeMore(card())),['创建标签','进入人工标注']);
+    assert.deepEqual(buttons(beforeMore(card())),['创建标签名','进入人工标注']);
     assert.match(card(),/更多操作.*预览本批自动标注.*补充标注文件/);
     const simple = card({}, {projectId:'p',sessionId:'s'});
-    assert.deepEqual(buttons(beforeMore(simple)),['按文件夹创建标签','手动创建']);
+    assert.deepEqual(buttons(beforeMore(simple)),['按文件夹绑定类别','创建标签名']);
     assert.doesNotMatch(simple,/建议标签|标签已确认|按标签查看|设置预期类别|再导一批/);
     assert.match(simple,/更多操作.*继续导入.*进入人工标注/);
     assert.deepEqual(buttons(beforeMore(card({}, {projectId:'p',sessionId:'s',mappingPaused:true}))),
-      ['按文件夹创建标签','手动创建']);
+      ['按文件夹绑定类别','创建标签名']);
+    assert.match(beforeMore(card({labels},{projectId:'p',sessionId:'s',mappingRecorded:true})),/按文件夹绑定类别.*预览本批自动标注/);
     assert.doesNotMatch(card({}, {projectId:'p',sessionId:'s',mappingReview:true}),/继续导入|手动创建|创建标签|查看分类/);
     assert.match(beforeMore(card({issue_count:1})),/查看接入异常/);
     assert.doesNotMatch(card({label_form_open:true}),/更多操作|进入人工标注/);
@@ -193,7 +201,8 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     assert.doesNotMatch(html,/导入 0 张/);
     assert.equal(buttons(html).filter(name=>name==='进入人工标注').length,1);
     assert.equal(buttons(html).filter(name=>name.includes('自动标注')).length,1);
-    assert.match(beforeMore(html),/预览自动标注.*进入人工标注/);
+    assert.match(beforeMore(html),/按文件夹绑定类别/);
+    assert.doesNotMatch(beforeMore(html),/预览自动标注|预览本批自动标注/);
   });
   await t.test('a blocked preview offers inspection without starting a task', () => {
     const card = {kind:'automatic',operation:'start',review_ref:'a'.repeat(32),blocked:true,workbench:[{id:'1',name:'图一'}]};

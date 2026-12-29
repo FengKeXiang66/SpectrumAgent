@@ -463,7 +463,7 @@ def describe(document, *, wavelengths_nm=None):
             lines.append(title + '：已核验受管光谱，按观测记录计算')
             continue
         if spec.get('kind') == 'reserved':
-            lines.append(title + '：已声明留出，仅开放训练侧开发')
+            lines.append(title + '：已隔离，确认训练并完成拟合后才用于评价')
             continue
         if spec.get('kind') == 'npz':
             lines.append(title + '：光谱归档 ' + '、'.join(spec.get('source_refs', [])))
@@ -1085,6 +1085,10 @@ class ExperimentDialogue:
                     break
             try:
                 document['train'] = managed.configuration(self.service.paths, record, training_only)
+                if document.get('test') and not training_only:
+                    # Both roles refer to one immutable split binding. The test
+                    # receipt is private and is never a draft or model argument.
+                    document['test'] = dict(document['train'], holdout=True)
             except DataError as error:
                 raise DraftIssue(error.payload.detail) from None
             document.pop('csv_selection', None)

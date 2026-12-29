@@ -12,6 +12,7 @@ export default function AutomaticTaskCard({id,initial,session}:{
   id:string; initial:AutomaticProgress; session:AssistantSession;
 }) {
   const [task,setTask] = useState(initial);
+  const [expanded,setExpanded] = useState<boolean>();
   const [warning,setWarning] = useState('');
   const {readAutomatic,enabled} = session;
   useEffect(()=>{
@@ -49,9 +50,19 @@ export default function AutomaticTaskCard({id,initial,session}:{
   const outcome = task.status==='completed' && task.failed>0
     ? (task.failed===task.total?'全部失败':'部分失败') : status[task.status];
   const canAct = session.canSend && !session.state.pending && !session.annotationLocked;
-  const saved = task.review_saved ?? 0;
+  const saved = task.review_saved ?? task.saved_images?.length ?? 0;
+  const allSaved = task.status==='completed' && saved>0 && saved===task.total &&
+    !task.failed && !task.empty && !task.pending && !task.canceled && !task.untouched &&
+    !task.images?.length && !task.missing_images?.length && !Object.keys(task.errors).length;
+  if (!running && !warning && !(expanded ?? !allSaved)) return <button type="button"
+    aria-expanded={false} onClick={()=>setExpanded(true)}>
+    {operation[task.operation]} · {allSaved ? `已全部保存 ${saved} 张` : outcome} · 展开
+  </button>;
   return <section className="draft-review auto-job-card" aria-label="自动标注任务" onKeyDown={event=>event.stopPropagation()}>
-    <strong>{operation[task.operation]} · {task.scheme} · {outcome}</strong>
+    <div className="work-actions">
+      <strong>{operation[task.operation]} · {task.scheme} · {outcome}</strong>
+      {!running && !warning && <button type="button" aria-expanded onClick={()=>setExpanded(false)}>收起</button>}
+    </div>
     <p>{task.description} · 已处理 {task.done}/{task.attempt} 张
       {running && task.status==='running' && ' · '+task.phase}</p>
     {running && <progress aria-label="本次处理进度" max={task.attempt} value={task.done} style={{width:'100%'}}/>}
@@ -61,7 +72,7 @@ export default function AutomaticTaskCard({id,initial,session}:{
       task.pending && '待处理 '+task.pending+' 张'].filter(Boolean).join(' · ')}</p>
     {!running && !warning && !!task.images?.length &&
       <button className="draft-primary" disabled={!canAct}
-        onClick={()=>session.openChatScope({batch:task.job_ref,items:task.images!})}>{saved===task.images.length?'查看已保存标注':'核对并保存'} · {task.images.length} 张</button>}
+        onClick={()=>session.openChatScope({batch:task.job_ref,items:task.images!})}>核对并保存 · {task.images.length} 张</button>}
     {Object.keys(task.errors).length>0 && <p>异常摘要 · {Object.entries(task.errors).map(([key,count])=>key+' × '+count).join('，')}</p>}
     {!!warning && <p role="status">{warning}</p>}
     <fieldset disabled={!canAct}>

@@ -422,6 +422,18 @@ def test_closed_draft_is_not_a_pending_task_even_after_followups(single_app, tmp
     assert session_summary(base, owner(single_app))['training_draft_state'] == 'absent'
 
 
+def test_training_axis_visible_without_band_canvas(single_app, tmp_path):
+    sid, base, _ = imported(single_app, tmp_path)
+    from spectrumagent.agent.experiment_context import draft_metadata
+    assert draft_metadata(base, sid)['wavelength_step_range_nm'] == [10.,10.]
+    model = Model(enable('experiment','draft'), say('间隔为 10 nm。'))
+    send_request(single_app, sid, '这份训练数据波长间隔是多少？', model)
+    assert any(json.loads(m['content']).get('experiment_draft', {}).get('wavelength_step_range_nm') == [10.,10.]
+               for messages,_ in model.requests for m in messages
+               if m['role'] == 'system' and m['content'].startswith('{"experiment_draft":'))
+    assert all(not any(n.startswith('annotations.band_') for n in names(tools)) for _,tools in model.requests)
+
+
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
     from builtins import open as file_open
     from io import open as io_open
@@ -450,8 +462,11 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
     def answer(messages, tools):
         context = next(json.loads(message['content']) for message in messages
                        if message['role'] == 'system' and message['content'].startswith('{"experiment_draft":'))
-        assert context['experiment_draft'] == draft_metadata(base, sid, compact=True)
-        assert all(context['experiment_draft'][key] == value for key, value in metadata.items() if key != 'plan')
+        from spectrumagent.agent.model_facts import fact
+        safe = fact('experiment.facts', {'experiment_draft': draft_metadata(base, sid, compact=True)})
+        assert context['experiment_draft'] == safe['experiment_draft']
+        assert context['experiment_draft']['revision'] == revision
+        assert 'classes' not in context['experiment_draft']
         assert 'plan' not in context['experiment_draft']
         assert not any(str(path) in str(messages) for path in sources)
         assert '以 experiment_draft 为准，已知修订与参数无需再查。' in system_messages(messages)
@@ -560,7 +575,9 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     preview = json.loads(receipt['inference_card_json'])
     assert preview['ready'] and preview['advice'] == '无真值推理无需标签。', events
     assert preview['notes'] == '本轮已按已选模型配置。'
-    assert all(preview[key] in events[-1][1]['question'] for key in ('advice', 'notes'))
+    # The progress note is already rendered by InferenceDraftCard and must not be duplicated.
+    assert preview['advice'] in events[-1][1]['question']
+    assert preview['notes'] not in events[-1][1]['question']
     assert 'advice' not in inference.read(sid)['document'] and len(model.requests) == 2
     assert all(str(path) not in json.dumps(messages, ensure_ascii=False) for messages, _ in model.requests)
     assert inference.read(sid)['run_id'] is None

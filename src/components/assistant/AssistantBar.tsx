@@ -458,7 +458,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         unsavedWorkspacePrompt(state.entries, owner?.workflow_state);
       // Keep unsaved values recoverable even if a new revision replaces the edited card.
       const adjustment=edit&&owner&&<InferenceAdjustmentForm key={owner.id+':'+edit.revision}
-        edit={edit} save={session.setInferenceEdit} conflict={conflict}
+        edit={edit} card={latestCard} sessionId={owner.id} enabled={enabled} save={session.setInferenceEdit} conflict={conflict}
         canAct={!conflict&&session.canSend&&!state.busy&&!state.pending}
         send={sendAction} onCancel={()=>session.setInferenceEdit()}/>;
       let adjustmentAttached=false;
@@ -482,6 +482,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       const editStep = logs.find(row=>row.event==='step' && row.data.status==='ok' && row.data.tool==='experiment.edit_review');
       const editOffer = editStep?.event==='step' ? editStep.data.result_summary : undefined;
       const showNext=!canvas && lastReply>=requestStart && nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
+        !(nextAnnotation.data.result_summary.kind==='labels' && intake.mode==='unlabeled' && !facts?.mapping_record) &&
         !intake.annotation_retry && !['queued','running','canceling'].includes(facts?.task?.status??'');
       const manualOnly=nextAnnotation?.event==='step' && nextAnnotation.data.result_summary.kind==='manual';
       const reply=state.entries[lastReply];
@@ -507,7 +508,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         sessionId={owner.id} active enabled={session.canSend && !state.pending}
         records={session.catalogPhase==='ready'?records:undefined}
         projectId={session.projectId} projectName={currentProjectName(session)} send={sendAction}
-        mappingPaused={owner.mapping_paused} hideMapping={!!review&&review.kind!=='mapping'}
+        mappingRecorded={facts?.mapping_record} mappingPaused={owner.mapping_paused} hideMapping={!!review&&review.kind!=='mapping'}
         mappingReview={review?.kind==='mapping'} hasNextActions={showNext} manualRequested={manualRequested}
         labelCount={facts?.stage==='imported' ? facts.label_count : undefined}
         canPreview={!review && !showNext && !['queued','running','canceling'].includes(facts?.task?.status??'')}

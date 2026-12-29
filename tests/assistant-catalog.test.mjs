@@ -225,7 +225,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       }
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 0);
-      assert.equal((html.match(/<button class="draft-primary">预览本批自动标注<\/button>/g) ?? []).length, 1);
+      assert.equal((html.match(/>按文件夹绑定类别<\/button>/g) ?? []).length, 1);
+      assert.doesNotMatch(html, /class="draft-primary"[^>]*>预览本批自动标注/);
       assert.doesNotMatch(html, /<button[^>]*>(?:SAM 智能选物（推荐）|逐张生成超像素|提前生成全部)<\/button>/);
       assert.equal((html.match(/aria-label="数据接入"/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);

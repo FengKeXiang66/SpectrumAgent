@@ -1,4 +1,6 @@
 """Experiment adapter for one conversational request. No registration or execution."""
+import json
+
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error
 from .experiment_arguments import IMAGE_HINT, IMAGE_READS, MODEL_HINT, RESULT_TOPIC_HINT, TABLE_HINT, validate_arguments
@@ -21,6 +23,40 @@ class SingleLoop:
     def __init__(self, machine, tools, content, workflow, *, observation=False):
         self.context = ExperimentContext(machine, tools, content, workflow, observation=observation)
         self.receipts = ExperimentReceipts(self.context)
+
+    def stage_restart(self, calls):
+        """Offer a fresh draft from local references, never dispatch a patch against a closed run."""
+        context = self.context
+        if not context.closed_inference or context.image_read_only:
+            return False
+        updates = [c for c in calls if c.name == 'experiments.inference_update']
+        if len(updates) > 1 or not updates and not context.paths:
+            return False
+        # Keep the normal audited receipt for a single valid inspect. Invalid
+        # selectors cannot authorize reads, but local attachments can still be staged.
+        if not updates and len(calls) == 1:
+            from .tools.experiments import InspectInput
+            try:
+                InspectInput.model_validate_json(calls[0].arguments_json)
+            except ValueError:
+                pass
+            else:
+                return False
+        model = None
+        if updates:
+            try:
+                args = json.loads(updates[0].arguments_json)
+            except ValueError:
+                return False
+            if not isinstance(args, dict) or args.get('probe_id'):
+                return False
+            model = args.get('model_id')
+            if model is not None and not isinstance(model, str):
+                return False
+        # Only the user's original attachments and a project-verified model can
+        # enter the token-bound choice. Never copy proposed paths or parameters.
+        return context.inference.request_restart(context.owner, context.raw, online=True,
+                                                 expected=context.infer, proposed_model=model)
 
     def prepare(self, name, arguments, content, offer):
         if self.context.image_read_only and (name not in IMAGE_READS or arguments.get('mode') == 'discard'):

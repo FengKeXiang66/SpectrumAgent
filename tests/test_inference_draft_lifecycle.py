@@ -100,6 +100,37 @@ def test_repeated_request_offers_choice_then_uses_new_input(application, tmp_pat
     assert files(dialogue, model, run) == artifacts
 
 
+def test_second_inference_stages_only_local_inputs_before_patch_validation(application, tmp_path):
+    model, dialogue, owner, _, run, _ = completed(application, tmp_path)
+    before, artifacts = dialogue.read(owner), files(dialogue, model, run)
+    other = tmp_path / 'other'
+    other.mkdir()
+    new_model, _ = train(application, other, image=True)
+    images = [tmp_path / 'new-a.hdr', tmp_path / 'new-b.hdr']
+    for path in images:
+        envi_scene(path, np.arange(1100,1145,5))
+    request = f'换用 {new_model} 推理 "{images[0]}" 和 "{images[1]}"'
+    batch = tool('experiments.inference_inspect', {'source_ref':'I1'})
+    batch.tool_calls.extend(tool('experiments.inference_inspect', {'source_ref':'I2'}).tool_calls)
+    only_model = card(chat(application, owner, f'改用模型 {new_model} 发起另一轮推理',
+                           tool('experiments.inference_update', {'model_id':new_model})))
+    assert only_model['restart_token'] and new_model[:8] in only_model['todo'] and '输入待选择' in only_model['todo']
+    malformed = card(chat(application, owner, request, tool('experiments.inference_inspect', {'source_refs':['I1']})))
+    assert malformed['restart_token'] and '2 个新输入源' in malformed['todo']
+    first = card(chat(application, owner, request, batch))
+    assert first['restart_token'] and not first['editable']
+    update = tool('experiments.inference_update', {'model_id':new_model, 'source_refs':['I999']})
+    second = card(chat(application, owner, request, update))
+    assert second['restart_token'] and first['restart_token'] != second['restart_token']
+    assert dialogue.read(owner) == before
+    opened = card(action(application, owner, 'inference_restart', revision=second['revision'], token=second['restart_token']))
+    assert opened['editable']
+    row = dialogue.read(owner)
+    assert row['sources'] == {'I1':str(images[0]), 'I2':str(images[1])}
+    assert row['document'] == {'model_id':new_model}
+    assert files(dialogue, model, run) == artifacts
+
+
 def test_restart_operations_reject_a_foreign_session(application):
     dialogue = application.state.agent_tools.experiment_dialogue.inference
     project = projects.Projects(dialogue.database).create('其他项目')['id']
