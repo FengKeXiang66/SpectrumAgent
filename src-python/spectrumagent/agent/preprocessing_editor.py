@@ -9,6 +9,10 @@ from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
 from spectrumagent.operator_catalog import editor_operators
 
+from .sidebar_training import Change, apply_change
+from .workflow_rules import training_editable
+from . import goals
+
 PREFIX = '提交预处理表单 '
 
 
@@ -33,6 +37,7 @@ class FormCommand(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     steps: Annotated[list[dict], Field(max_length=30)] | None = None
     axis_cube_id: str | None = None
+    change: Change | None = None
 
 
 def editor_view(tools, sid, kind, cube_id=None):
@@ -43,6 +48,8 @@ def editor_view(tools, sid, kind, cube_id=None):
               'recipe_id': None, 'name': '', 'recipes': [], 'axis': [], 'bands': 0, 'axis_cube_id': cube_id,
               'operators': editor_operators(kind)}
     with connect_database(runner.database) as db:
+        if kind == 'classification':
+            result['goal_version'] = goals.latest(db, sid)[1]
         receipt = db.execute("SELECT status,result_summary FROM agent_step WHERE session_id=? AND tool='preprocess.form_update' ORDER BY seq DESC LIMIT 1", (sid,)).fetchone()
     if receipt:
         result.update(last_form_ok=receipt[0] == 'ok', last_form_id=json.loads(receipt[1]).get('form_id'))
@@ -51,7 +58,10 @@ def editor_view(tools, sid, kind, cube_id=None):
         if record and record['document']:
             result.update(draft_id=sid, revision=record['revision'],
                           steps=record['document'].get('preprocessing', []),
-                          busy=not record['active'] or record['run_status'] == 'running')
+                          model=record['document'].get('model') or {},
+                          task_type=record['document'].get('task_type', 'classification'),
+                          comparison=record['document'].get('comparison'),
+                          busy=not training_editable(record))
     else:
         draft = runner.drafts.get(sid)
         if draft:
@@ -72,6 +82,8 @@ def editor_view(tools, sid, kind, cube_id=None):
             result.update(axis=list(dataset.wavelengths) if dataset.wavelengths is not None else [], bands=dataset.shape[2])
     if result.get('last_form_ok'):
         form = json.loads(receipt[1])
+        if kind == 'classification':
+            result['preflight_ready'] = form.get('preflight_ready')
         result['last_form_ok'] = (form.get('kind') == kind and
             form.get('revision', result['revision']) == result['revision'] and
             form.get('draft_id', result['draft_id']) == result['draft_id'])
@@ -98,18 +110,25 @@ def generate(machine, payload):
         base = getattr(machine.tools, 'base', machine.tools)
         runner = base.data_intake.runner
         summary = {'kind': command.kind, 'action': command.action, 'form_id': command.form_id}
+        if command.change and (command.kind != 'classification' or command.model_fields_set -
+                {'kind','action','form_id','draft_id','expected_revision','change'}):
+            raise DataError('INVALID_FORM', '单项修改不能携带其他表单参数。')
         if command.kind == 'classification':
             machine.tools.resolve('experiments.draft_update')
-            if command.action != 'update' or command.draft_id != sid or command.expected_revision is None or command.steps is None:
+            if command.action != 'update' or command.draft_id != sid or command.expected_revision is None or (command.steps is None and not command.change):
                 raise DataError('INVALID_REQUEST', '请先打开当前分类方案再提交参数')
             record = base.experiment_dialogue._read(sid)
-            if not record or not record['active'] or record['run_status'] != 'idle':
+            if not training_editable(record) or (not command.change and record['run_status'] != 'idle'):
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿已切换或忙碌，请重新核对。')
             from .tools.experiments import DraftUpdate
-            view = base.experiment_dialogue.update(sid, DraftUpdate.model_validate({
-                'expected_revision': command.expected_revision, 'preprocessing': command.steps}))
+            if command.change:
+                view = apply_change(base.experiment_dialogue, sid, record, command.expected_revision, command.change)
+                summary['preflight_ready'] = bool(view.get('can_review'))
+            else:
+                view = base.experiment_dialogue.update(sid, DraftUpdate.model_validate({
+                    'expected_revision': command.expected_revision, 'preprocessing': command.steps}))
             summary['revision'] = view['revision']
-            answer = '已处理预处理参数更新，尚未执行训练。'
+            answer = ('训练方案已更新' if view.get('draft_changed') else '训练方案未变化') + '，尚未执行训练。'
         elif command.action == 'open':
             machine.tools.resolve('preprocess.draft_get')
             source = None

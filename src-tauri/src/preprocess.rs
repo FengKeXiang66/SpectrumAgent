@@ -41,6 +41,13 @@ pub enum PreprocessRequest {
         session_id: Option<String>,
     },
     ListOperators,
+    SidebarCatalog,
+    OperatorIssue { session_id: String, request_id: String, body: Value },
+    OperatorSubmit { session_id: String, body: Value },
+    OperatorCard { session_id: String, id: String },
+    OperatorByCard { session_id: String, id: String },
+    OperatorReceipt { session_id: String, id: String },
+    OperatorTask { session_id: String, id: String },
     DraftCurrent {
         session_id: String,
     },
@@ -187,13 +194,50 @@ pub fn parse_request(value: Value) -> Result<PreprocessRequest, ForwardError> {
         serde_json::from_value(value).map_err(|_| invalid_request())?;
     if matches!(
         request,
-        PreprocessRequest::ListRecipes | PreprocessRequest::ListOperators | PreprocessRequest::CurrentState
+        PreprocessRequest::ListRecipes | PreprocessRequest::ListOperators
+            | PreprocessRequest::SidebarCatalog | PreprocessRequest::CurrentState
     ) && extra_unit_fields
     {
         return Err(invalid_request());
     }
     request.validate()?;
     Ok(request)
+}
+
+// No caller-controlled destination, authority or transport options. The
+// engine also validates nested discriminated schemas and the signed intent.
+fn operator_body(body: &Value, signed: bool) -> Result<(), ForwardError> {
+    let fields = body.as_object().ok_or_else(invalid_request)?;
+    let extra: &[&str] = match body["kind"].as_str() {
+        Some("operator_add_to_plan") => &["insert_at", "steps"],
+        Some("operator_execute_once") => &["variant"],
+        Some("operator_compare_plans") => &["variants", "split_id", "seed"],
+        _ => return Err(invalid_request()),
+    };
+    let mut keys = vec!["plan_id", "plan_revision", "inputs", "kind"];
+    keys.extend_from_slice(extra);
+    if signed {
+        keys.extend_from_slice(&["card_id", "idempotency_key"]);
+        uuid(body["card_id"].as_str().ok_or_else(invalid_request)?, "INVALID_CARD_ID")?;
+        if !body["idempotency_key"].as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err(invalid_request());
+        }
+    }
+    if fields.len() != keys.len() || keys.iter().any(|k| !fields.contains_key(*k))
+        || !body["plan_revision"].is_u64() || body.to_string().len() > 512 * 1024 {
+        return Err(invalid_request());
+    }
+    uuid(body["plan_id"].as_str().ok_or_else(invalid_request)?, "INVALID_DRAFT_ID")?;
+    let inputs = body["inputs"].as_array().ok_or_else(invalid_request)?;
+    if inputs.len() != 1 { return Err(invalid_request()); }
+    let input = &inputs[0];
+    if signed {
+        uuid(input["resource_id"].as_str().ok_or_else(invalid_request)?, "INVALID_CUBE_ID")?;
+    } else {
+        uuid(input["cube_id"].as_str().ok_or_else(invalid_request)?, "INVALID_CUBE_ID")?;
+        uuid(input["annotation_version_id"].as_str().ok_or_else(invalid_request)?, "INVALID_ANNOTATION_ID")?;
+    }
+    Ok(())
 }
 
 impl PreprocessRequest {
@@ -240,6 +284,18 @@ impl PreprocessRequest {
                     uuid(id, "INVALID_SESSION_ID")?;
                 }
                 Ok(())
+            }
+            Self::OperatorIssue { session_id, body, .. } | Self::OperatorSubmit { session_id, body } => {
+                if let Self::OperatorIssue { request_id, .. } = self {
+                    uuid(request_id, "INVALID_REQUEST_ID")?;
+                }
+                uuid(session_id, "INVALID_SESSION_ID")?;
+                operator_body(body, matches!(self, Self::OperatorSubmit { .. }))
+            }
+            Self::OperatorCard { session_id, id } | Self::OperatorByCard { session_id, id }
+            | Self::OperatorReceipt { session_id, id } | Self::OperatorTask { session_id, id } => {
+                uuid(session_id, "INVALID_SESSION_ID")?;
+                uuid(id, "INVALID_ACTION_ID")
             }
             Self::DraftCurrent { session_id }
             | Self::DraftCreate { session_id, .. }
@@ -376,7 +432,8 @@ impl PreprocessRequest {
                 uuid(dataset_id, "INVALID_DATASET_ID")?;
                 uuid(recipe_id, "INVALID_RECIPE_ID")
             }
-            Self::ListRecipes | Self::ListOperators | Self::CurrentState | Self::CreateRecipe { .. } => Ok(()),
+            Self::ListRecipes | Self::ListOperators | Self::SidebarCatalog
+            | Self::CurrentState | Self::CreateRecipe { .. } => Ok(()),
         }
     }
 
@@ -400,6 +457,19 @@ impl PreprocessRequest {
                 None,
             ),
             Self::ListOperators => ("/api/v1/preprocess/operators".into(), Method::GET, None),
+            Self::SidebarCatalog => ("/api/v1/preprocess/sidebar-catalog".into(), Method::GET, None),
+            Self::OperatorIssue { session_id, body, .. } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions/cards"), Method::POST, Some(body.clone())),
+            Self::OperatorSubmit { session_id, body } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions"), Method::POST, Some(body.clone())),
+            Self::OperatorCard { session_id, id } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions/cards/{id}"), Method::GET, None),
+            Self::OperatorByCard { session_id, id } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions/cards/{id}/receipt"), Method::GET, None),
+            Self::OperatorReceipt { session_id, id } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions/{id}"), Method::GET, None),
+            Self::OperatorTask { session_id, id } => (
+                format!("/api/v1/agent/sessions/{session_id}/operator-actions/tasks/{id}"), Method::GET, None),
             Self::DraftCurrent { session_id } => (
                 format!("/api/v1/preprocess/sessions/{session_id}/drafts/current"),
                 Method::GET,
@@ -637,6 +707,9 @@ pub fn forward(identity: &Handshake, request: &PreprocessRequest) -> Result<Valu
     if let PreprocessRequest::Submit { submission_ref, .. } = request {
         outgoing = outgoing.header("X-Submission-Ref", submission_ref);
     }
+    if let PreprocessRequest::OperatorIssue { request_id, .. } = request {
+        outgoing = outgoing.header("X-Operator-Request-Id", request_id);
+    }
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
@@ -748,6 +821,24 @@ pub fn forward(identity: &Handshake, request: &PreprocessRequest) -> Result<Valu
     if !status.is_success() {
         return Err(serde_json::from_value(value)
             .unwrap_or_else(|_| ForwardError::new("HTTP_ERROR", "数据引擎返回错误")));
+    }
+    if matches!(request, PreprocessRequest::OperatorSubmit { .. } | PreprocessRequest::OperatorByCard { .. }
+        | PreprocessRequest::OperatorReceipt { .. } | PreprocessRequest::OperatorTask { .. }) {
+        return public_receipt(value);
+    }
+    Ok(value)
+}
+
+fn public_receipt(mut value: Value) -> Result<Value, ForwardError> {
+    let row = value.as_object_mut().ok_or_else(invalid_request)?;
+    row.retain(|key, _| matches!(key.as_str(), "receipt_id" | "project_id" | "session_id" |
+        "card_id" | "kind" | "status" | "task_id" | "plan_revision" | "members"));
+    for item in row.get_mut("members").and_then(Value::as_array_mut).ok_or_else(invalid_request)? {
+        let mean = item.pointer("/result/metrics/snr/mean").and_then(Value::as_f64);
+        let code = item.pointer("/error/error").and_then(Value::as_str)
+            .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
+        *item = json!({"member_id":item["member_id"], "variant_id":item["variant_id"],
+            "status":item["status"], "run_id":item["run_id"], "snr_mean":mean, "code":code});
     }
     Ok(value)
 }
@@ -868,6 +959,40 @@ mod tests {
             }
         }
         Ok(result)
+    }
+
+    #[test]
+    fn operator_routes_are_closed_and_receipts_redacted() -> TestResult {
+        for (op, suffix) in [("operator_card", format!("cards/{ID}")),
+            ("operator_by_card", format!("cards/{ID}/receipt")),
+            ("operator_receipt", ID.to_string()), ("operator_task", format!("tasks/{ID}"))] {
+            let (url, method, body) = parse_request(json!({"op":op,"session_id":OTHER,"id":ID}))?.destination(8080)?;
+            assert_eq!(method, Method::GET);
+            assert!(body.is_none());
+            assert_eq!(url.path(),format!("/api/v1/agent/sessions/{OTHER}/operator-actions/{suffix}"));
+            assert!(parse_request(json!({"op":op,"session_id":ID,"id":"../x"})).is_err());
+            assert!(parse_request(json!({"op":op,"session_id":ID,"id":ID,"url":"x"})).is_err());
+        }
+        let mut body=json!({"kind":"operator_add_to_plan","plan_id":ID,"plan_revision":1,"insert_at":0,
+            "steps":[],"inputs":[{"cube_id":ID,"annotation_version_id":OTHER}]});
+        assert!(parse_request(json!({"op":"operator_issue","session_id":ID,"request_id":OTHER,"body":body})).is_ok());
+        body["handler"]=json!("forged");
+        assert!(parse_request(json!({"op":"operator_issue","session_id":ID,"request_id":OTHER,"body":body})).is_err());
+        let safe=public_receipt(json!({"evidence_directory":"secret","idempotency_key":"secret",
+            "members":[{"confirmation_id":"secret","result":{"artifacts":["secret"]},"error":{"detail":"secret"}}]}))?;
+        assert!(!safe.to_string().contains("secret"));
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_catalog_only_accepts_a_fixed_read() -> TestResult {
+        let (url, method, body) = parse_request(json!({"op":"sidebar_catalog"}))?.destination(1234)?;
+        assert_eq!(url.path(), "/api/v1/preprocess/sidebar-catalog");
+        assert!(url.query().is_none() && body.is_none());
+        assert_eq!(method, Method::GET);
+        assert!(parse_request(json!({"op":"sidebar_catalog","body":{}})).is_err());
+        assert!(parse_request(json!({"op":"sidebar_catalog","url":"other"})).is_err());
+        Ok(())
     }
 
     #[test]

@@ -3605,6 +3605,25 @@
         }
       }
     },
+    "/api/v1/preprocess/sidebar-catalog": {
+      "get": {
+        "tags": [
+          "preprocess"
+        ],
+        "summary": "Sidebar Catalog",
+        "operationId": "sidebar_catalog_api_v1_preprocess_sidebar_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preprocess/operator-catalog": {
       "get": {
         "tags": [
@@ -14618,7 +14637,7 @@
             "additionalProperties": false,
             "properties": {
               "topic": {
-                "description": "progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。筛选字段仅用于 references。",
+                "description": "progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。references 查已保存图片和区域，默认只给摘要，明细才传 page。正式保存即确认，实物编号仅用于分组。",
                 "enum": [
                   "progress",
                   "results",

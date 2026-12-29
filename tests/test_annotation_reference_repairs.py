@@ -38,10 +38,15 @@ def test_republish_retains_group_not_consent(library, tmp_path, workspace, group
     before = files(s)
     s,app = reopen(workspace)
     r = call(s,target,grouping=grouping)['rows'][0]
-    assert not r['allowed'] and r['key']!=old['key'] and r[field]==old[field]
+    with lib.connect_database(s.paths.database) as db:
+        with pytest.raises(DataError):
+            lib.check_permissions(db, lib.load(db,token), [target])
+    assert r['allowed'] and r['key']!=old['key'] and r[field]==old[field]
     assert r['reserved'] and 'reserved' in r['restrictions'][0]
     with pytest.raises(DataError):
         call(s,target,'configure',changes=[change(r,**{field:''},purpose='reference',allowed=True)])
+    with pytest.raises(DataError):
+        call(s,target,'configure',changes=[change(r,**{field:'other'},purpose='reference',allowed=True)])
     call(s,target,'configure',changes=[change(r,purpose='reference',allowed=True)])
     with pytest.raises(DataError):
         freeze(s,target,[r['key']],grouping=grouping)
@@ -64,16 +69,20 @@ def test_explicit_release_is_audited_and_scoped(library, workspace):
     result = call(s,t)
     assert len(result['history'])==2
     fresh = result['rows'][0]
+    assert fresh['allowed'] and fresh['reserved']
     with pytest.raises(DataError):
         call(s,t,'configure',changes=[dict(key=fresh['key'],purpose='reference',allowed=True)])
+    with pytest.raises(DataError):
+        freeze(s,t,[fresh['key']])
     assert len(call(s,t)['history'])==2
     for h in result['history']:
         next_catalog = call(s,t,'configure',changes=[change(h)])
-        assert not next_catalog['rows'][0]['allowed']
+        assert next_catalog['rows'][0]['allowed']
         assert next_catalog['rows'][0]['reserved']==bool(next_catalog['history'])
         with pytest.raises(DataError):
             call(s,t,'configure',changes=[change(h)])
     assert not next_catalog['history']
+    assert freeze(s,t,[fresh['key']])
     assert next_catalog['rows'][0]['object_id']==a['object_id']
     with lib.connect_database(s.paths.database) as db:
         assert db.execute('SELECT COUNT(*) FROM annotation_reference_audit WHERE successor IS NULL').fetchone()==(2,)

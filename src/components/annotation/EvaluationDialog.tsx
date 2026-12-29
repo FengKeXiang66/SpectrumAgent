@@ -169,7 +169,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
       const [list,catalog,source]=await Promise.all([evaluation.catalog(id,records.map(r=>r.id)),
         automatic.references(id,{action:'catalog'}),automatic.standards(id,{action:'current'})]);
       setSamples(list.images);
-      setRefs(catalog.rows.filter(r=>r.allowed&&r.purpose==='reference'&&!r.reason&&!r.reserved));
+      setRefs(catalog.rows.filter(r=>r.allowed&&r.purpose==='reference'&&!r.reason&&!r.reserved&&!r.mapping_excluded));
       setStandard(source);
     });
     return ()=>{serial.current++;node.close();};
@@ -220,7 +220,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
               return <div className="ev-line" key={k}>
                 <label><input type="checkbox" checked={t.instances.includes(k)} onChange={()=>change({...t,instances:toggle(t.instances,k),unknown:t.unknown.filter(i=>i!==k)})}/>
                   {r.name} · {k} · {r.pixels} px</label>
-                <small>{r.purpose==='test'?'独立测试':r.allowed?'已授权参考':'未用于学习'} · {r.origin}</small>
+                <small>{r.purpose==='test'?'独立测试':r.allowed?'参考':'暂不用'} · {r.origin}</small>
                 <input aria-label={'实物编号 '+k} placeholder="实物编号" readOnly={!!r.object_id} maxLength={80} value={r.object_id||t.objects[k]||''}
                   onChange={e=>change({...t,objects:{...t.objects,[k]:e.target.value}})}/>
                 <input aria-label={'批次 '+k} placeholder="批次" readOnly={!!r.batch} maxLength={80} value={r.batch||t.batches[k]||''}
@@ -231,7 +231,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
         </div>;
       })}
       <h3>2　选择对照方法</h3>
-      <p>默认只评估分割。使用当前 RGB 视图与 SAM 生成设置。仅勾选测试范围之外、已授权的参考实物。</p>
+      <p>默认只评估分割。使用当前 RGB 视图与 SAM 生成设置。按实物留出时，请选择测试范围外、已登记实物编号的参考区域。</p>
       <div className="ev-line">
         <label><input type="checkbox" checked={external} disabled={!standard?.active||!!standard.issue}
           onChange={()=>setExternal(!external)}/>外部标准谱 · {standard?.issue||standard?.active?.metadata.version||'需先导入 CSV'}</label>
@@ -239,9 +239,10 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
       <details open><summary>项目参考谱 · 已选 {selected.length} 条</summary>
         {external ? <p>外部标准谱需核实参考图和目标图的测量信息，仅支持已校正的反射率。</p> :
           !!selected.length && <AcquisitionScope checked={crossAcquisition} onChange={setCrossAcquisition}/>}
-        {!refs.length&&<p>无可用参考。请先在项目参考谱中登记用途与实物编号。</p>}
+        {!refs.length&&<p>暂无可用参考，可继续评估分割。</p>}
         {refs.map(r=><label key={r.key} className="ev-ref"><input type="checkbox" checked={selected.includes(r.key)}
-          disabled={!selected.includes(r.key)&&targets.some(t=>t.cube===r.cube_id)}
+          disabled={!selected.includes(r.key)&&(!r.object_id.trim() || (grouping==='batch'&&!r.batch.trim()) ||
+            targets.some(t=>t.cube===r.cube_id))}
           onChange={()=>setSelected(toggle(selected,r.key))}/>{r.name} · {r.image} / {r.region_id} · {r.object_id||'未登记实物'} · {r.batch||'未登记批次'}</label>)}
       </details>
       {!search&&<p>请先加载本图的 RGB 视图。</p>}

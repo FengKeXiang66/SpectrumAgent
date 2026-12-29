@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Body
+from fastapi import APIRouter, BackgroundTasks, Body, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse
@@ -29,8 +29,14 @@ def make_router(service):
     router=APIRouter(prefix='/api/v1/agent/sessions/{session_id}/operator-actions',tags=['operator-actions'],route_class=ActionRoute)
 
     @router.post('/cards',response_model=IssuedAction)
-    def issue(session_id:UUID,body:Annotated[CardProposal,Body()]):
-        return service.issue(str(session_id),body.model_dump())
+    def issue(session_id:UUID,body:Annotated[CardProposal,Body()],request:Request):
+        ref=request.headers.get('X-Operator-Request-Id')
+        if ref is not None:
+            try:
+                ref=str(UUID(ref))
+            except ValueError:
+                reject('签卡请求标识无效','ACTION_INVALID')
+        return service.issue(str(session_id),body.model_dump(),request_id=ref)
 
     @router.get('/cards/{card_id}',response_model=IssuedAction)
     def card(session_id:UUID,card_id:UUID):

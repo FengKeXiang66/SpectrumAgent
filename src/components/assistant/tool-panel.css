@@ -1,0 +1,60 @@
+.app-main .assistant-s01-right .work-tabs.side-tabs {
+  flex:none; flex-wrap:nowrap; padding:9px 8px; gap:3px;
+}
+.app-main .assistant-s01 .assistant-s01-right :is(.tool-panel,.side-tabs) button {
+  font-size:13px; line-height:1.45; padding:5px 7px; border-radius:8px; min-width:0;
+}
+.app-main .assistant-s01 .assistant-s01-right .side-tabs button {
+  border-color:transparent; font-weight:550; white-space:nowrap;
+}
+.app-main .assistant-s01 .assistant-s01-right :is(.side-tabs,.tool-panel) button[aria-pressed=true] {
+  color:var(--brand-d); border-color:var(--brand-line); background:var(--brand-soft);
+}
+.tool-panel {display:flex; flex:1; flex-direction:column; min-height:0; font-size:13px; line-height:1.55; color:var(--ink-soft)}
+.tool-panel[hidden],.tool-panel [hidden],.assistant-s01-right .work-panel[hidden] {display:none}
+.tool-head {padding:3px 10px 8px; border-bottom:1px solid var(--line)}
+.tool-head input,.tool-detail input,.tool-detail select {
+  box-sizing:border-box; width:100%; min-width:0; font:inherit; color:var(--ink);
+  background:var(--paper); border:1px solid var(--line); border-radius:9px; padding:7px;
+}
+.tool-panel small {display:block; font-size:12px; line-height:1.5; color:var(--ink-muted)}
+.tool-filters,.tool-actions,.tool-return {display:flex; flex-wrap:wrap; gap:5px; margin:8px 0}
+.app-main .assistant-s01 .assistant-s01-right .tool-filters button {padding:3px 7px; font-size:12px; border-radius:18px}
+.tool-scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:4px 10px 16px}
+.tool-return,.tool-panel .guide-fill-note {margin:0 10px 6px; justify-content:space-between; align-items:center}
+.app-main .assistant-s01 .assistant-s01-right .tool-group {
+  display:flex; width:100%; align-items:center; justify-content:space-between; margin:3px 0;
+  padding:8px 5px; font-weight:600; font-size:14px; background:var(--side); border:0;
+}
+.tool-row {display:grid; grid-template-columns:26px minmax(0,1fr) auto; align-items:center; gap:2px; padding:2px 0; border-bottom:1px solid var(--line)}
+.app-main .assistant-s01 .assistant-s01-right .tool-row .tool-name {
+  text-align:left; padding:4px 2px; border-color:transparent; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.app-main .assistant-s01 .assistant-s01-right .tool-row .tool-shortcut {
+  padding:2px 7px; color:var(--brand-d); font-size:12px;
+}
+.tool-row strong {font-size:13px; font-weight:550}
+.tool-detail {overflow-wrap:anywhere}
+.tool-detail label {display:block;margin:6px 0}
+.tool-detail :is(input,select) {padding:5px 7px}
+.tool-detail fieldset {min-width:0;border:1px solid var(--line);border-radius:9px;margin:10px 0;padding:8px}
+.tool-detail legend {color:var(--brand-d);font-weight:600}
+.tool-detail [role=alert] {color:#a04424}
+.tool-detail ol {margin:4px 0;padding-left:20px}
+.tool-detail button {max-width:100%;white-space:normal}
+@media(max-width:1059px){.assistant-sidebar-frame .assistant-sidebar-resizer{display:none}}
+.tool-detail summary {color:var(--brand-d); font-size:12px}
+.app-main .assistant-s01 .assistant-s01-right .tool-panel .tool-star {
+  border:0; background:transparent; font-size:19px; color:var(--ink-muted); padding:1px 4px;
+}
+.app-main .assistant-s01 .assistant-s01-right .tool-panel .tool-star[aria-pressed=true] {color:#a86a08}
+.tool-detail :is(h3,h4,p) {margin:6px 0 9px}
+.tool-detail select {display:block; margin-top:5px}
+.tool-detail summary {cursor:pointer; padding:7px 0; font-size:13px}
+.tool-note {background:var(--side); padding:9px; margin:10px 0; border-radius:10px}
+.tool-note p:empty {display:none}
+.tool-note p:last-child {margin-bottom:0}
+.tool-param {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:3px; padding:7px 0; border-top:1px solid var(--line)}
+.tool-param small {width:100%}
+.tool-param span {color:var(--brand-d)}
+.app-main .assistant-s01 .assistant-s01-right .tool-panel .tool-fill:not(:disabled) {background:var(--brand); border-color:var(--brand); color:white}

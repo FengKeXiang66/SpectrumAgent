@@ -83,6 +83,7 @@ def input_binding(runner, sessions, reference):
     if not np.any(annotation.label_map>=0) and not np.any(annotation.label_map==-1):
         reject('没有可处理像素')
     core=dict(cube_id=cube,annotation_version_id=version,registration=registered,source_hashes=source_hashes,
+              binary_sha256=source_hashes[str(Path(dataset.data_path).resolve())],
               annotation_parts=annotation.parts,snapshot_ref=annotation.snapshot_ref,
               confirmation=list(saved[:3]),shape=list(dataset.shape),wavelengths=dataset.wavelengths)
     from spectrumagent.preprocess.recipes import annotation_identity, input_fingerprint
@@ -133,6 +134,9 @@ def check_pipeline(pipeline, facts, numeric, *, executing):
     checks=[]
     for index,step in enumerate(pipeline['steps']):
         row=describe('preprocess.image_run',step['op'],step['params'],context=state)
+        if (step['op'] in ('sg_smooth','sg_derivative') and step['params'].get('mode','interp')=='interp'
+                and step['params']['window']>state['feature_count']):
+            reject('SG 插值窗口超过当前步骤输入波段数')
         cap=row['capabilities']['execute' if executing else 'plan']
         pending=list(cap['pending'])
         resolved=[]

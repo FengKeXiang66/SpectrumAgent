@@ -217,6 +217,11 @@ def make_router(runner, comparison):
     def operators():
         return capabilities(runner.operators)
 
+    @router.get('/preprocess/sidebar-catalog')
+    def sidebar_catalog():
+        from spectrumagent.sidebar_catalog import public_catalog
+        return public_catalog()
+
     @router.get('/preprocess/operator-catalog')
     def operator_catalog(adapter: Annotated[str | None, Query(max_length=80)] = None):
         if adapter is not None and adapter not in ADAPTERS:

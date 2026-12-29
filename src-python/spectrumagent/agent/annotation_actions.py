@@ -67,7 +67,7 @@ LABELS = {
     'bright': '亮目标', 'dark': '暗目标', 'auto': '自动判断明暗', 'trim': '剪边',
     'single': '每张图只有一个主体', 'multiple': '一张图可能有多个物体', 'interior': '使用内部取样提纯',
     'samples': '使用人工参考样本提纯', 'expected': '使用已确认的图片类别', 'defaults': '恢复默认设置',
-    'previous': '上一页', 'next': '下一页', 'use_all': '使用已授权参考样本', 'replace': '更换参考样本',
+    'previous': '上一页', 'next': '下一页', 'use_all': '使用可用参考样本', 'replace': '更换参考样本',
     'close': '关闭参考目录', 'catalog': '查看参考样本', 'rounds': '查看参考轮次',
     'use': '使用参考轮次', 'renew': '重新预览参考轮次', 'progress': '查看当前任务',
     'stop': '停止当前自动标注', 'errors': '查看失败原因', 'results': '查看本次自动标注结果',

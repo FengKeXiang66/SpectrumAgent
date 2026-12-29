@@ -16,7 +16,7 @@ from spectrumagent.data import DataError
 from spectrumagent.exports.snapshots import publication_lock
 from . import contours, image_class
 from .draft import Input, conflict, folder_suffix
-from .raster import decode_rle, polygon_mask, rasterize_with_conflicts_v1
+from .raster import rle_window, polygon_mask, rasterize_with_conflicts_v1
 from .review import latest, update
 from .publication import fingerprint
 from .projection_io import project_config_path
@@ -105,10 +105,15 @@ def _counts(document, shape):
     counts = Counter()
     for region in reversed(document['regions']):
         g = region['geometry']
-        mask = polygon_mask(shape, g['points']) if g['type'] == 'polygon' else decode_rle(g['rows'], shape)
-        if region['op'] == 'add' and np.any(mask & remaining):
+        if g['type'] == 'polygon':
+            view = remaining
+            mask = polygon_mask(shape, g['points'])
+        else:
+            window, mask = rle_window(g['rows'], shape)
+            view = remaining[window]
+        if region['op'] == 'add' and np.any(mask & view):
             counts[document['classes'][region['class_index']]['name']] += 1
-        remaining[mask] = False
+        view[mask] = False
     return dict(counts)
 
 

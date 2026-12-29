@@ -219,7 +219,7 @@ def partition(scope, images, usage):
             if (not r or not r['allowed'] or r['purpose'] != 'reference' or not refs.group_id(r['object_id'])
                     or scope.grouping == 'batch' and not refs.group_id(r['batch'])
                     or group_keys(r, scope.grouping) & (held | reserved)):
-                fail('参考项未授权、缺少分组，或与目标及独立测试组重叠，请核对范围')
+                fail('参考项已排除、缺少分组，或与目标及独立测试组重叠，请核对范围')
     return refs.digest(sorted(held)), missing
 
 
@@ -295,7 +295,7 @@ def plan(auto, scope):
             'SELECT id,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0', (project,))}
         library = None
         if scope.selected:
-            rows, skipped, axes = refs.catalog(auto, db, project, scope.selected)
+            rows, skipped, axes = refs.catalog(auto, db, project, scope.selected, grouping=scope.grouping)
             if skipped:
                 fail(skipped[0]['reason'])
             req = refs.ReferenceRequest(action='preview', targets=ids, selected=scope.selected, grouping=scope.grouping,
@@ -326,7 +326,7 @@ def plan(auto, scope):
                                       examples=[{k: r[k] for k in fields} for r in examples],
                                       groups=refs.group_counts(examples), digest=refs.digest(library))
         elif scope.standard_id:
-            fail('外部库需要从评估范围外选择已授权的本机参考样品')
+            fail('外部库需要从评估范围外选择可用的本机参考样品')
         for info in images:
             ds, _ = auto.registry.readable(info['cube'], db=db) if library else auto.registry.get(info['cube'])
             if max(search.view.bands) >= ds.shape[2]:

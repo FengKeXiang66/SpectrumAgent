@@ -168,8 +168,8 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
           <label>实物编号 <input maxLength={80} value={object} onChange={e=>setObject(e.target.value)}/></label>
           <label>批次 <input maxLength={80} value={batch} onChange={e=>setBatch(e.target.value)}/></label>
           <select aria-label="参考用途" value={purpose} onChange={e=>setPurpose(e.target.value as ReferencePurpose|'')}>
-            <option value="">保留用途</option><option value="reference">授权作为参考</option><option value="test">保留为独立测试</option>
-            <option value="exclude">排除参考用途</option><option value="revoke">撤销参考授权</option>
+            <option value="">保留用途</option><option value="reference">用于参考</option><option value="test">保留为独立测试</option>
+            <option value="exclude">暂不用</option>
           </select>
           <div className="work-actions">
             <button disabled={!change} onClick={()=>register()}>预览登记</button>

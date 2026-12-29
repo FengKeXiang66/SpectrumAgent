@@ -84,9 +84,14 @@ def test_noisy_examples_keep_manual_review_and_permissions(library, tmp_path):
     assert submit(service, cube, ticket(service,cube))['results'][0]['saved']
     row = next(r for r in call(service,target)['rows'] if r['cube_id']==cube)
     selected = [*keys,row['key']]
-    with pytest.raises(DataError, match='未授权'):
+    initial = freeze(service,target,selected,edge_mode='spectral')
+    with connect_database(service.paths.database) as db:
+        assert [r['key'] for r in references.load(db,initial)['skipped']] == [row['key']]
+    call(service,target,'configure',changes=[dict(key=row['key'],purpose='exclude',allowed=False)])
+    with pytest.raises(DataError, match='排除'):
         freeze(service,target,selected,edge_mode='spectral')
-    configure(service,target,[row])
+    call(service,target,'configure',changes=[dict(key=row['key'],revision=1,object_id='obj0',
+                                                 purpose='reference',allowed=True)])
     reviewed = freeze(service,target,selected)
     with connect_database(service.paths.database) as db:
         frozen = references.load(db,reviewed)
