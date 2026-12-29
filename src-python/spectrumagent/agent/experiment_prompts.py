@@ -189,7 +189,7 @@ def rules(request, context, facts):
         _inputs(request, context)
         if facts.sampled_table:
             add('inputs.sampled', 'sampled_table 是本对话上次采样的项目表。用户明确接着用这张表时复用 table_id，无需再次采样或导入。'
-                '用户问下一步先引导选择保留原谱或 SNV。预览只试算，不代表已应用。物理量和缩放未核对的表不能直接训练，改用标注原图须用户明确选择。建稿后先核对分组留出。仅导出则结束，不自动训练。')
+                '用户问下一步先引导选择保留原谱或 SNV。预览只试算，不代表已应用。物理量或阶段未声明的表仅按原值探索性建模，不推定反射率，不作独立评价。改用原图须用户明确选择。建稿后先核对分组留出。仅导出则结束，不自动训练。')
     if 'workspace' in groups and names & {IMAGE_PREVIEW, 'experiments.workspace_split'}:
         _workspace(request, context, facts)
     if 'draft' in groups:

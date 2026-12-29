@@ -15,8 +15,8 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
-@pytest.mark.parametrize('preset', [None, 'snv'])
-def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path, preset):
+@pytest.mark.parametrize('source,preset', [('table', None), ('table', 'snv'), ('images', None), ('images', 'snv')])
+def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path, source, preset):
     import time
     from test_experiment_conversation import ScriptedModel, tool
     from test_workspace_training import request
@@ -49,8 +49,8 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
     assert result['status']=='succeeded', result.get('error')
     assert result['shape']==[review['estimated_rows'],6]
     assert set(result['exports'])=={'csv'}
-    # The upstream managed-table path now requires an explicit measurement
-    # review. Never infer a physical quantity from a successful extraction.
+    # A successful extraction does not establish reflectance. The managed
+    # table can now supply an exploratory draft without a unit conversion.
     assert result['measurement_pending']
     data=application.state.extraction.store.read(result['table_id'])
     assert data.metadata.rows.grouping_basis=='source' and len(set(data.metadata.rows.group_ids))==4
@@ -81,16 +81,19 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
         np.testing.assert_allclose(preview['processed'], (values-values.mean())/values.std(ddof=1))
         assert preview['bands']==[1,2,3,4,5,6]
         assert native.current_card(caller)==result
-    events=action(client,sid,'csv_start_training',table_id=result['table_id'],**options)
-    assert '物理量' in events[-1]['question'] and '缩放' in events[-1]['question']
-    assert not (base._read(sid) or {}).get('document')
-    assert base.tasks.latest(sid) is None
-    # Only an explicit choice of the original images may open an image draft.
-    cubes=result['spec']['cube_ids']
-    events=action(client,sid,'annotation_complete',cube_ids=cubes,**options)
-    assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
-    doc=base._read(sid)['document']
-    assert [r['cube_id'] for r in doc['workspace_selection']]==cubes
+    if source == 'table':
+        events=action(client,sid,'csv_start_training',table_id=result['table_id'],**options)
+        assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
+        doc=base._read(sid)['document']
+        assert doc['csv_selection']['table_id']==result['table_id']
+        assert '探索性建模' in doc['notes'] and '不推定为反射率' in doc['notes']
+        assert 'workspace_selection' not in doc
+    else:
+        cubes=result['spec']['cube_ids']
+        events=action(client,sid,'annotation_complete',cube_ids=cubes,**options)
+        assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
+        doc=base._read(sid)['document']
+        assert [r['cube_id'] for r in doc['workspace_selection']]==cubes
     assert doc['preprocessing']==([dict(op='snv',ddof=1)] if preset else [])
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
 

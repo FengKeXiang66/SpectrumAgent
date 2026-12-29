@@ -8,7 +8,7 @@ type Preview={preset:Preset;original:number[];processed:number[];bands:number[]}
 type Props={
   sessionId?:string;token:string;tableId:string;command?:ChatCommand;send:SendAction;
   images?:string[];disabled:boolean;canTrain:boolean;newChat?:boolean;
-  pending?:boolean;canModel:boolean;regression:boolean;
+  pending?:boolean;canModel:boolean;
 };
 
 export function preprocessingChoice(text:string):Preset|undefined {
@@ -42,7 +42,7 @@ const notes={
 };
 
 export default function SamplingPreprocess({sessionId,token,tableId,command,send,images,
-  disabled,canTrain,newChat,pending,canModel,regression}:Props){
+  disabled,canTrain,newChat,pending,canModel}:Props){
   const [preset,select]=useState<Preset>();
   const [data,setData]=useState<Preview>();
   const [busy,setBusy]=useState(false);
@@ -98,16 +98,25 @@ export default function SamplingPreprocess({sessionId,token,tableId,command,send
         <small>第 1 条光谱 · 第 1–{data.bands.at(-1)} 波段 · 两图纵轴刻度不同，原表未修改。</small>
       </div>}
       {!canModel?<small>目前只有一类。要做分类，请再补充其他类别的标注。</small>:
-        pending?<small>采样表的物理量和缩放方式待核对。{images?'可改用标注原图按像元建方案。':'请核对后再建'+(regression?'回归':'训练')+'方案。'}</small>:
-        <small>建方案后先划分训练集和测试集，确认后才训练。</small>}
-      {canModel&&(images||!pending)&&!canTrain&&<small>请先处理当前对话的待办，再新建方案。</small>}
-      {canModel&&(images||!pending)&&<div className="work-actions">
-        <button type="button" className="draft-primary" disabled={disabled||!canTrain}
-          onClick={()=>void send(images?{kind:'annotation_complete',cube_ids:images,preset}:
-            {kind:'csv_start_training',table_id:tableId,preset})}>
-          {images?'用标注原图建方案':'用采样表建方案'}{newChat?'（新对话）':''}
-        </button>
-      </div>}
+        <SamplingDraftActions preset={preset} images={images} disabled={disabled} tableId={tableId}
+          canTrain={canTrain} pending={pending} newChat={newChat} send={send}/>}
     </>}
   </section>;
+}
+
+export function SamplingDraftActions({preset,images,disabled,canTrain,pending,tableId,newChat,send}:
+  Pick<Props,'images'|'disabled'|'canTrain'|'pending'|'tableId'|'newChat'|'send'>&{preset:Preset}){
+  return <>
+    <small>{pending?'物理量或数值阶段未声明。采样表仅用于探索，不能作为独立测试依据。':
+      '建方案后先划分训练集和测试集，确认后才训练。'}</small>
+    {!canTrain&&!images&&<small>请先处理当前对话的待办，再新建方案。</small>}
+    <div className="work-actions">
+      <button type="button" className="draft-primary" disabled={disabled||!canTrain}
+        onClick={()=>void send({kind:'csv_start_training',table_id:tableId,preset})}>
+        {pending?'用采样表建探索方案':'用采样表建方案'}{newChat?'（新对话）':''}
+      </button>
+      {images&&<button type="button" disabled={disabled}
+        onClick={()=>void send({kind:'annotation_complete',cube_ids:images,preset})}>改用标注原图建方案</button>}
+    </div>
+  </>;
 }

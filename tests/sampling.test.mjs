@@ -44,7 +44,19 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.deepEqual(samplingChoice(text),{method:'patch_mean'});
   for(const text of ['改成 13×15','13×13合适吗','13×13每类最多50条','取消采样','不要采样','12x12','1×1','确认采样'])
     assert.equal(samplingChoice(text),undefined);
-  const {preprocessingChoice}=await server.ssrLoadModule(root+'SamplingPreprocess.tsx');
+  const {preprocessingChoice,SamplingDraftActions}=await server.ssrLoadModule(root+'SamplingPreprocess.tsx');
+  const requests=[];
+  const options={preset:'snv',tableId:'spectra',pending:true,canTrain:true,images:['a','b'],send:action=>requests.push(action)};
+  const draftActions=render(h(SamplingDraftActions,options));
+  assert.match(draftActions,/仅用于探索.*不能作为独立测试依据.*用采样表建探索方案.*改用标注原图建方案/);
+  const [tableButton,imageButton]=SamplingDraftActions(options).props.children.at(-1).props.children;
+  tableButton.props.onClick();
+  imageButton.props.onClick();
+  assert.deepEqual(requests,[{kind:'csv_start_training',table_id:'spectra',preset:'snv'},
+    {kind:'annotation_complete',cube_ids:['a','b'],preset:'snv'}]);
+  const unavailable=render(h(SamplingDraftActions,{...options,images:undefined,canTrain:false}));
+  assert.match(unavailable,/disabled="">用采样表建探索方案/);
+  assert.doesNotMatch(unavailable,/标注原图/);
   assert.equal(preprocessingChoice('试试 SNV'),'snv');
   assert.equal(preprocessingChoice('L2 归一化'),'l2');
   assert.equal(preprocessingChoice('保留原谱'),'raw');

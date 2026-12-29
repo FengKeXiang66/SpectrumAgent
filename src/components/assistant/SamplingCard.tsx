@@ -348,8 +348,8 @@ function SamplingProgress({progress}:{progress?:Progress}){
   </div>;
 }
 
-export default function SamplingCard({card,command,confirming,sessionId,canTrain=true,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
-  command?:ChatCommand;confirming?:boolean;sessionId?:string;canTrain?:boolean;newChat?:boolean;
+export default function SamplingCard({card,command,confirming,sessionId,canTrain=true,canUseImages=canTrain,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
+  command?:ChatCommand;confirming?:boolean;sessionId?:string;canTrain?:boolean;canUseImages?:boolean;newChat?:boolean;
   owner?:string;onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const {review_token,spec:s,table_id}=card;
   const running=card.status==='running'||(card.status==='review'&&(confirming||!!card.progress));
@@ -391,7 +391,7 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
   const targets=regression&&!check?.length?measuredTargets(card,values):null;
   const unitChecks=check?.filter(key=>values[key]?.trim())??[];
   const cubes=s.cube_ids;
-  const imageDraft=card.measurement_pending&&!regression&&!newChat&&!card.external&&canModel&&
+  const imageDraft=canUseImages&&card.measurement_pending&&!regression&&!newChat&&!card.external&&canModel&&
     cubes&&cubes.length===card.images&&cubes.length<=1000;
   const folderAction=sessionId&&(card.exports?.csv||card.exports?.npz)&&<button
     className={purpose==='export'?'draft-primary':undefined} onClick={()=>void showFolder()}>打开所在文件夹</button>;
@@ -471,7 +471,7 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
       {!!card.export_failed?.length&&<p role="alert">{card.export_failed.join('、')} 导出失败。请在采样详情中另存，无需重新采样。</p>}
       {purpose!=='export'&&<SamplingPreprocess key={table_id} sessionId={sessionId} tableId={table_id} token={review_token}
         command={command} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
-        regression={regression} pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>}
+        pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>}
       {purpose==='export'&&folderAction}
       <details className="sampling-options">
         <summary>采样详情与导出</summary>

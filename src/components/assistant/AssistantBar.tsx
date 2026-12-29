@@ -384,12 +384,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const otherBatch=!!(sampling?.card?.status==='succeeded'&&intakeOrigin&&imported?.stage==='imported'&&
     (intakeOrigin.id!==imported.id||intakeOrigin.count!==imported.imported_count));
   const imageEntry=objectFor(view,'training','entry',undefined,'workspace');
-  const canPrepareTraining=sampling?.card?.measurement_pending&&imageEntry?
-    showInteraction(imageEntry,'prepare'):canPrepareCsv(view);
+  const canUseImages=imageEntry?showInteraction(imageEntry,'prepare'):canPrepareCsv(view);
   const samplingCard=sampling?.card&&!sampling.hidden&&
       <SamplingCard command={!sampling.restored&&!otherBatch&&!session.active?.annotation_card&&
         (sampling.card.status==='review'||!session.active?.workflow_state?.training_draft?.active)?samplingCommand:undefined}
-        confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareTraining} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+        confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareCsv(view)} canUseImages={canUseImages} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),sampling.card.missing?'edit':'confirm')} send={sendAction}/>;
   const samplingItem=samplingCard&&<li key="sampling" data-event="sampling">

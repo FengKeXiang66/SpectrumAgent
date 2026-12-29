@@ -156,6 +156,8 @@ pub enum UiAction {
     InferenceAdjust {
         expected_revision: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
+        neighborhood: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         probe_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         quality: Option<QualityAdjustment>,
@@ -428,6 +430,10 @@ pub enum ForegroundAdjustment {
         #[serde(skip_serializing_if = "Option::is_none")]
         threshold: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        top_min: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bottom_min: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         left_min: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         right_min: Option<u64>,
@@ -643,7 +649,8 @@ impl UiAction {
                 rev(*revision)?;
                 optional_id(token.as_deref())
             }
-            Self::InferenceAdjust { expected_revision, quality, foreground, probe_id } => {
+            Self::InferenceAdjust { expected_revision, neighborhood, quality, foreground, probe_id } => {
+                boundary(neighborhood.is_none_or(|n| (1..=MAX_SAFE_INTEGER).contains(&n)))?;
                 rev(*expected_revision)?;
                 optional_id(probe_id.as_deref())?;
                 if let Some(q) = quality {
@@ -652,11 +659,12 @@ impl UiAction {
                         && q.min_std.is_none_or(|x| x >= 0.)
                         && q.max_zero_fraction.is_none_or(|x| (0. ..=1.).contains(&x)))?;
                 }
-                if let Some(ForegroundAdjustment::BrightnessEdges { wavelengths_nm, threshold, left_min,
-                    right_min, edge_search_columns, edge_bad_fraction, edge_low, edge_high }) = foreground {
+                if let Some(ForegroundAdjustment::BrightnessEdges { wavelengths_nm, threshold,
+                    top_min, bottom_min, left_min, right_min, edge_search_columns, edge_bad_fraction, edge_low, edge_high }) = foreground {
                     boundary([*threshold, *edge_bad_fraction, *edge_low, *edge_high].into_iter().flatten().all(f64::is_finite)
                         && edge_bad_fraction.is_none_or(|x| x > 0. && x <= 1.)
-                        && [*left_min, *right_min, *edge_search_columns].into_iter().flatten().all(|x| x <= MAX_SAFE_INTEGER)
+                        && [*top_min, *bottom_min, *left_min, *right_min, *edge_search_columns]
+                            .into_iter().flatten().all(|x| x <= MAX_SAFE_INTEGER)
                         && wavelengths_nm.as_ref().is_none_or(|xs| (1..=10000).contains(&xs.len())
                             && xs.iter().all(|x| x.is_finite() && *x > 0.)))?;
                 }
@@ -910,6 +918,23 @@ mod csv_action_tests {
         ] {
             assert!(!serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok()));
         }
+    }
+
+    #[test]
+    fn inference_adjustment_forwards_window_and_four_borders() {
+        let body = json!({"kind":"inference_adjust","expected_revision":3,"neighborhood":13,
+            "foreground":{"mode":"brightness_edges","top_min":0,"bottom_min":2,"left_min":1,"right_min":3}});
+        let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+        assert!(action.validate().is_ok());
+        assert_eq!(serde_json::to_value(action).unwrap(), body);
+        for key in ["top_min", "bottom_min"] {
+            let mut invalid = body.clone();
+            invalid["foreground"][key] = json!(super::MAX_SAFE_INTEGER + 1);
+            assert!(serde_json::from_value::<UiAction>(invalid).unwrap().validate().is_err());
+        }
+        let mut invalid = body;
+        invalid["neighborhood"] = json!(0);
+        assert!(serde_json::from_value::<UiAction>(invalid).unwrap().validate().is_err());
     }
 
     #[test]
