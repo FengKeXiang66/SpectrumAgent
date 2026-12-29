@@ -13,6 +13,7 @@ from spectrumagent.contracts.schema_v2 import OperationIdentity
 from spectrumagent.data import DataError
 from spectrumagent.csv_store.progress import counted
 from spectrumagent.exports import region_map
+from . import patches
 from spectrumagent.annotation.raster import rasterize
 
 METHODS=('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean','patch_mean','region_cluster')
@@ -24,19 +25,27 @@ def fail(detail,code='EXTRACTION_INVALID'):
     raise DataError(code,detail)
 
 
-def identity(method):
+def versions(method):
+    return (1, 2) if method=='patch_mean' else (1,)
+
+
+def identity(method, version=None):
     if method not in METHODS:fail('未知提取方法')
-    return OperationIdentity(canonical_id='spectral.extract.'+method,adapter='extraction.image',implementation_version='1')
+    available=versions(method)
+    if version is None:
+        version=str(available[-1])
+    if version not in {str(v) for v in available}:fail('未知提取算法版本')
+    return OperationIdentity(canonical_id='spectral.extract.'+method,adapter='extraction.image',implementation_version=version)
 
 
-def declaration(method, values):
+def declaration(method, values, *, version=None):
     """Fill frozen constants, never invent missing scientific parameters."""
     if method in ('patch_mean','region_cluster'):
         schema=v3.PatchParams if method=='patch_mean' else v3.ClusterParams
         defaults=dict(max_per_class=None,max_per_region=None,seed=42,finite_spectrum=False,metric='cosine',representative='mean')
         params=schema.model_validate({k:v for k,v in {**defaults,**values}.items() if k in schema.model_fields})
         return TypeAdapter(v3.Extraction).validate_python(dict(definition_version=1,method=method,params=params,
-            row_semantics='region_aggregate',implementation=identity(method).model_dump()))
+            row_semantics='region_aggregate',implementation=identity(method, version).model_dump()))
     fixed={
         'specified_pixels':dict(duplicate_policy='reject',invalid_policy='reject'),
         'region_center':dict(distance='squared_euclidean_to_geometric_centroid',tie_break='row_then_col',selection_domain='final_valid_region'),
@@ -81,15 +90,22 @@ def erode_region(mask, radius):
     return minimum_filter(mask, size=2*radius+1, mode='constant', cval=0) > 0
 
 
+def check_axes(rasters):
+    expected=None
+    for source in rasters:
+        ds=source.dataset
+        key=(np.dtype(ds.dtype).name,ds.wavelengths,ds.shape[2])
+        if expected is not None and key!=expected:
+            fail('多源 dtype、特征数量和轴必须完全相同，不能隐式对齐或转换')
+        expected=key
+
+
 def selections(rasters, extraction):
     """Select exact final-region support without reading source spectral values."""
     method=extraction.method;params=extraction.params;groups=[];lookup={}
-    dtype=None;axis=None;bands=None
+    check_axes(rasters)
     for source in rasters:
         ds=source.dataset;h,w,b=ds.shape
-        key=(np.dtype(ds.dtype).name,ds.wavelengths,b)
-        if dtype is not None and key!=(dtype,axis,bands):fail('多源 dtype、特征数量和轴必须完全相同，不能隐式对齐或转换')
-        dtype,axis,bands=key
         snap=source.snapshot
         regions=snap.document['regions']
         if source.ownership is not None:
@@ -99,6 +115,10 @@ def selections(rasters, extraction):
             if not np.array_equal(actual,snap.label_map):fail('保存JSON与保存标签图不一致','EXTRACTION_SNAPSHOT_INVALID')
             owner,index=region_map.replay(snap.document,source.source_id,ds.shape)
         valid=(snap.label_map>=0)&(owner>=0)
+        if method=='patch_mean' and extraction.implementation and extraction.implementation.implementation_version=='2':
+            for region in patches.regions(source, owner, index, valid):
+                groups.extend(region.tiles(params.patch_size))
+            continue
         if method=='specified_pixels':lookup[source.source_id]=(owner,valid,index)
         by_id={r['region_id']:r for r in snap.document['regions'] if r['op']=='add'}
         for i,item in enumerate(index):
@@ -147,14 +167,21 @@ def selections(rasters, extraction):
         # Explicit coordinate order is preserved above; other pixel methods use source, row, col.
         order={s.source_id:i for i,s in enumerate(rasters)}
         groups.sort(key=lambda g:(order[g.raster.source_id],*g.pixels[0]))
-    if not groups or not sum(len(g.pixels) for g in groups):fail('已保存标注或最终采样没有有效输出','EXTRACTION_EMPTY')
+    if not groups or not any(g.pixels for g in groups):fail('已保存标注或最终采样没有有效输出','EXTRACTION_EMPTY')
     return groups
 
 
 def blocks(selection, *, block_bytes=BLOCK_BYTES):
-    """Contiguous row spans only; no bounding-box reset, scaling or float cast."""
+    """Bounded raw rectangles or row spans, without scaling or float casts."""
     ds=selection.raster.dataset;pixels=selection.pixels
     width=max(1,block_bytes//(np.dtype(ds.dtype).itemsize*ds.shape[2]))
+    if isinstance(selection, patches.Tile) and len(pixels)<=width:
+        y,x,k=selection.row,selection.col,selection.size
+        array=ds.read_region(y,y+k,x,x+k)
+        if array.shape!=(k,k,ds.shape[2]) or array.dtype.name!=np.dtype(ds.dtype).name:
+            fail('原始分块布局/dtype变化','EXTRACTION_SOURCE_CHANGED')
+        yield pixels,array.reshape(-1,ds.shape[2])
+        return
     start=0
     while start<len(pixels):
         row,col=pixels[start];stop=start+1
@@ -203,7 +230,7 @@ def median_workspace(shape,dtype,*,memory_bytes,temporary_root):
             matrix._mmap.close()
 
 
-def sampled_groups(groups, extraction, block_bytes):
+def sampled_groups(groups, extraction, block_bytes=BLOCK_BYTES, *, allow_empty=False):
     from collections import defaultdict
     from dataclasses import replace
     p=extraction.params
@@ -211,7 +238,7 @@ def sampled_groups(groups, extraction, block_bytes):
         rng=np.random.default_rng(p.seed)
         if p.finite_spectrum:
             groups=[g for g in groups if all(np.isfinite(a).all() for _,a in blocks(g,block_bytes=block_bytes))]
-        if not groups:fail('质量过滤后没有完整有效块','EXTRACTION_EMPTY')
+        if not groups and not allow_empty:fail('质量过滤后没有完整有效块','EXTRACTION_EMPTY')
         for cap,key in ((p.max_per_region,lambda g:(g.raster.source_id,g.region_id)),
                         (p.max_per_class,lambda g:g.raster.snapshot.document['classes'][g.class_index]['code'])):
             if cap is None:continue
@@ -273,6 +300,14 @@ def compute(groups, extraction, *, expanded=None,block_bytes=BLOCK_BYTES,median_
             X.append(row);supports.append(group.pixels)
             continue
         for pixels,values in blocks(group,block_bytes=block_bytes):
+            if isinstance(group, patches.Tile):
+                selected.extend(pixels)
+                n+=len(pixels)
+                # Accumulate in row-major order even across bounded read chunks.
+                with np.errstate(invalid='ignore',over='ignore'):
+                    for value in values:
+                        np.add(acc,value,out=acc,casting='unsafe')
+                continue
             for point,value in zip(pixels,values):
                 if extraction.method=='eroded_mean' and extraction.params.quality_filter.mode=='enabled':
                     keep=True

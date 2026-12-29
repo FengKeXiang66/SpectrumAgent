@@ -1,7 +1,7 @@
 import numpy as np
 
 from spectrumagent.annotation.draft import Document
-from spectrumagent.annotation.raster import decode_rle, polygon_mask
+from spectrumagent.annotation.raster import rle_window, polygon_mask
 from spectrumagent.contracts import RegionMap
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard as storage
@@ -15,15 +15,18 @@ def replay(document, source_id, shape):
     index = []
     for region in document['regions']:
         geometry = region['geometry']
-        mask = (polygon_mask(output.shape, geometry['points']) if geometry['type'] == 'polygon'
-                else decode_rle(geometry['rows'], output.shape))
+        if geometry['type'] == 'polygon':
+            target, mask = output, polygon_mask(output.shape, geometry['points'])
+        else:
+            window, mask = rle_window(geometry['rows'], output.shape)
+            target = output[window]
         if region['op'] == 'add':
             if len(index) >= np.iinfo(np.int32).max:
                 raise DataError('EXPORT_TOO_LARGE', '区域数量超过 int32 索引范围')
             index.append({'source_id': source_id, 'region_id': region['region_id']})
-            output[mask] = len(index) - 1
+            target[mask] = len(index) - 1
         else:
-            output[mask] = -1
+            target[mask] = -1
     return output, index
 
 

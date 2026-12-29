@@ -24,7 +24,7 @@ def test_full_tiles(k):
     a=np.arange(12*23*2,dtype=float).reshape(12,23,2)
     r=raster(a,regions=[region('r-0001','add',[[i,1,11] for i in range(1,12)]),
                         region('r-0002','add',[[i,12,11] for i in range(1,12)]),region('r-0003','erase',[[2,2,1]])])
-    method=declaration('patch_mean',dict(patch_size=k))
+    method=declaration('patch_mean',dict(patch_size=k),version='1')
     groups=selections([r],method)
     rows,points=compute(groups,method)
     expected=[a[i:i+k,j:j+k].mean((0,1)) for start in (1,12) for i in range(1,13-k,k)
@@ -104,6 +104,44 @@ def test_current_preserves_exact_subset_until_explicit_new_sampling(saved, clien
     with pytest.raises(DataError) as stale:
         service.sampling.action(caller, confirm(card))
     assert stale.value.code == 'CSV_REVIEW_STALE'
+
+    # Starting from a saved intake must not pick the other project image or
+    # reuse the stale ready_ids snapshot from import time.
+    act('sampling_cancel', review_token=replacement['review_token'])
+    with connect_database(service.database) as db:
+        db.execute('INSERT INTO dataset_intake VALUES (?,?)',
+                   (sid, json.dumps(dict(id='batch', stage='imported', imported_ids=[cube], ready_ids=[]))))
+    start = dict(purpose='inspect', images=1, intake_id='batch')
+    guided = act('sampling_start', **start)
+    assert guided['spec']['method']=='region_mean' and guided['spec']['purpose']=='inspect'
+    assert guided['spec']['cube_ids']==[cube] and guided['estimated_rows']==guided['regions']==1
+    assert list(guided['class_sources'].values())==[1]
+    assert service.sampling.read(caller)['selected']==[dict(cube_id=cube, annotation_version_id=version)]
+    from spectrumagent.extraction.sampling import StartSampling
+    with pytest.raises(DataError, match='已有采样方案'):
+        service.sampling.action(caller,StartSampling(kind='sampling_start',**start))
+    assert service.sampling.current_card(caller)==guided
+    act('sampling_cancel',review_token=guided['review_token'])
+    for invalid in ({'intake_id':'old'},{'images':2}):
+        with pytest.raises(DataError,match='变化'):
+            service.sampling.action(caller,StartSampling(kind='sampling_start',**{**start,**invalid}))
+    service.sampling.draft(sid,SamplingDraft(purpose='classify', current_batch=True))
+    with connect_database(service.database) as db:
+        db.execute('UPDATE dataset_intake SET document_json=? WHERE session_id=?',
+                   (json.dumps(dict(id='next',stage='imported',imported_ids=[second])),sid))
+    service.sampling.draft(sid,SamplingDraft(export_npz=True))
+    changed=service.sampling.current_card(caller)
+    assert changed['spec']['cube_ids']==[cube] and changed['spec']['purpose']=='classify'
+    assert changed['spec']['export_npz'] and changed['spec']['method']=='region_mean'
+    act('sampling_cancel',review_token=changed['review_token'])
+    exact=act('sampling_start',purpose='export',images=1,cube_ids=[second])
+    assert exact['spec']['cube_ids']==[second]
+    with connect_database(service.database) as db:
+        assert db.execute('SELECT COUNT(*) FROM spectral_table').fetchone()[0]==0
+        db.execute('UPDATE annotation_draft SET revision=revision+1 WHERE cube_id=?',(second,))
+    with pytest.raises(DataError,match='标注已变化'):
+        service.sampling.action(caller,confirm(exact))
+    assert service.sampling.current_card(caller)['status']=='review'
 
 
 def test_blank_session_does_not_load_sampling(application):
@@ -374,7 +412,8 @@ def test_native_workspace_patch(saved,client):
         if card['status']!='running':break
         time.sleep(.05)
     assert card['status']=='succeeded',card
-    expected=[X[:3,:3].mean(axis=(0,1))]
+    assert review['patch_preview']['recommended']==5 and review['estimated_rows']==1
+    expected=[X.mean(axis=(0,1))]
     np.testing.assert_array_equal(service.store.read(card['table_id']).X,expected)
     url="/api/v1/agent/spectral-tables/"+card['table_id']+"/files/"
     response = client.get(url+'readable.csv')
@@ -566,6 +605,28 @@ def test_measurements_follow_effective_pixels_not_roi_order():
     assert set(a.values()).isdisjoint(refs([0,0,1,1]).values())
 
 
+def test_goal_driven_sampling_followup_keeps_scope(saved):
+    app,service,caller,cube,*_=saved
+    sid=caller.session_id
+    app.state.agent_sessions.activate(sid)
+    name='experiments.sampling_draft'
+    first=ScriptedModel(enable_kit('experiment','sampling'),tool(name,dict(purpose='inspect',cube_ids=[cube])))
+    events=list(machine_for(app,sid,first).message(content='我想看这些已标注区域的光谱差异，先帮我选取谱方法'))
+    card=service.sampling.current_card(caller)
+    assert card['status']=='review' and card['spec']['method']=='region_mean'
+    assert card['estimated_rows']==card['regions'] and events[-1][0]=='clarify'
+    second=ScriptedModel(tool(name,dict(method='region_median',export_npz=True)))
+    list(machine_for(app,sid,second).message(content='改为中位数，再给我一份 NPZ'))
+    review=service.sampling.current_card(caller)
+    assert review['spec']['method']=='region_median' and review['spec']['purpose']=='inspect'
+    assert review['spec']['export_npz'] and review['spec']['cube_ids']==[cube]
+    assert card['review_token'] not in str(second.requests)
+    assert 'inspect' in str(second.requests)
+    assert not review.get('table_id')
+    with pytest.raises(DataError):
+        service.sampling.action(caller,confirm(card))
+
+
 def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
     app,service,caller,cube,*_=saved
     sampling=service.sampling
@@ -576,9 +637,9 @@ def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
         method='patch_mean',max_per_class=4,export_npz=True,cube_ids=[cube])))
     events=list(machine_for(app,sid,first).message(content='指定图片用块均值，每类最多四条，同时保存 NPZ'))
     card=sampling.read(caller)['card']
-    assert card['missing']=='patch_size' and '边长' in events[-1][1]['question']
-    with pytest.raises(DataError,match='边长'):
-        sampling.action(caller,confirm(card))
+    assert 'missing' not in card and '5×5' in events[-1][1]['question']
+    assert card['patch_preview']['recommended']==5 and card['status']=='review'
+    assert 'patch_size' not in card['supplied']
     second=ScriptedModel(tool(name,dict(patch_size=3)))
     events=list(machine_for(app,sid,second).message(content='用三乘三'))
     review=sampling.read(caller)['card']
@@ -586,6 +647,7 @@ def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
     assert review['spec']['max_per_class']==4 and review['spec']['cube_ids']==[cube]
     assert review['spec']['export_npz'] and review['spec']['patch_size']==3
     assert 'patch_size' in str(second.requests) and card['review_token'] not in str(second.requests)
+    assert 'patch_estimate' in str(second.requests) and 'patch_positions' not in str(second.requests)
     assert sampling.action(caller,confirm(review))['status']=='running'
     with pytest.raises(DataError):sampling.action(caller,confirm(review))
     for _ in range(600):
@@ -594,6 +656,12 @@ def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
         time.sleep(.05)
     assert result['status']=='succeeded' and set(result['exports'])=={'csv','npz'},result
     table=service.store.read(result['table_id'])
+    from test_single_loop_agent import say
+    next_turn=ScriptedModel(say('可以用刚才的光谱表。'))
+    list(machine_for(app,sid,next_turn).message(content='刚采样的这张表下一步怎么做？'))
+    assert result['table_id'] in str(next_turn.requests[0][0])
+    assert result['review_token'] not in str(next_turn.requests[0][0])
+    assert result['exports']['csv'] not in str(next_turn.requests[0][0])
     with np.load(result['exports']['npz'],allow_pickle=False) as data:
         np.testing.assert_array_equal(data['X'],table.X)
     csv=Path(result['exports']['csv'])
@@ -790,3 +858,71 @@ def test_sampling_digest_scope_is_exclusive_and_released_on_error(tmp_path):
             raise RuntimeError('cancel')
     raw.write_bytes(b'other')
     assert digest(raw)!=expected
+
+
+@pytest.mark.parametrize('size',[3,5,7])
+def test_v2_matches_best_regular_grid_and_preserves_holes(size):
+    from spectrumagent.extraction.patches import origins
+    rng=np.random.default_rng(125)
+    for _ in range(16):
+        mask=rng.uniform(size=(19,22))>.042
+        actual=list(origins(mask,size))
+        alternatives=[[(r,c) for r in range(y,20-size,size) for c in range(x,23-size,size)
+                       if mask[r:r+size,c:c+size].all()] for y in range(size) for x in range(size)]
+        assert actual in alternatives and len(actual)==max(map(len,alternatives))
+        assert actual==list(origins(mask,size))
+    assert list(origins(np.ones((5,5),bool),3))==[(1,1)]
+
+
+def test_patch_plan_caps_filtered_pixels_and_minority_coverage():
+    from spectrumagent.extraction.sampling import patch_plan
+    from spectrumagent.extraction import patches
+    from spectrumagent.exports.region_map import replay
+    X=np.arange(24*12*2,dtype=float).reshape(24,12,2)
+    X[2,2,:]=np.nan
+    source=raster(X,regions=[region('r-0001','add',[[i,0,12] for i in range(12)]),
+                             region('r-0002','add',[[i,0,7] for i in range(12,19)],1),
+                             region('r-0003','add',[[i,0,9] for i in range(19,24)])])
+    owner,index=replay(source.snapshot.document,source.source_id,X.shape)
+    items=list(patches.regions(source,owner,index,owner>=0))
+    spec=SamplingDraft(method='patch_mean',patch_size=3,max_per_region=4,max_per_class=3,finite_spectrum=True)
+    preview,positions,used=patch_plan([source],items,spec)
+    assert preview['recommended']==5 and preview['rows']==6
+    method=declaration('patch_mean',spec.params())
+    selected=selections([source],method)
+    rows,points=compute(selected,method,block_bytes=32)
+    assert positions==[[p[0] for p in points]] and len(used)==preview['covered']
+    assert len(points)==preview['rows'] and len({tuple(p) for block in points for p in block})==9*len(points)
+    for row,block in zip(rows,points):
+        y,x=block[0]
+        assert len(set(owner[i,j] for i,j in block))==1
+        assert np.isfinite(row).all()
+        np.testing.assert_array_equal(row,X[y:y+3,x:x+3].mean((0,1)))
+
+
+def test_preview_bound_to_review_and_no_too_large_fallback(saved,client):
+    import base64
+    from PIL import Image
+    _,service,caller,cube,*_=saved
+    s=service.sampling
+    first=s.prepare(caller,SamplingDraft(method='patch_mean',patch_size=3,cube_ids=[cube]))
+    query=dict(session_id=caller.session_id,review_token=first['review_token'],image_index=0)
+    images=call(client,'current',query)
+    layer=np.asarray(Image.open(BytesIO(base64.b64decode(images['overlay']))).convert('RGBA'))
+    assert layer.shape==(5,5,4) and np.array_equal(layer[:,:,3]>0,np.pad(np.ones((3,3),bool),1))
+    assert 'patch_positions' not in first and 'overlay' not in json.dumps(s.read(caller))
+    large=s.action(caller,Update(kind='sampling_update',review_token=first['review_token'],
+                   spec=SamplingDraft(method='patch_mean',patch_size=13,cube_ids=[cube])))
+    assert large['estimated_rows']==0 and large['patch_preview']['recommended']==5
+    assert client.post('/api/v1/agent/extractions/current',json=query).status_code>=400
+    with pytest.raises(DataError,match='没有可采样'):
+        s.action(caller,confirm(large))
+
+
+def test_patch_catalog_preserves_legacy_grid_identity():
+    from spectrumagent.operator_catalog import describe, catalog
+    current=next(row for row in catalog('extraction.image') if row['op']=='patch_mean')
+    assert current['version']==2 and current['identity']['implementation_version']=='2'
+    legacy=describe('extraction.image','patch_mean',version=1)
+    assert legacy['version']==1 and legacy['identity']['implementation_version']=='1'
+    assert not describe('extraction.image','region_mean',version=2)['implemented']

@@ -20,7 +20,7 @@ from spectrumagent.csv_store.progress import stage
 from spectrumagent.tasks import Adapter,Caller,InputEvidence,Resolution
 from spectrumagent.tasks.service import digest
 from spectrumagent.preprocess import submissions
-from .kernel import METHODS,declaration,identity,selections,fail
+from .kernel import METHODS,declaration,identity,selections,sampled_groups,versions,fail
 from .inputs import frozen,external_frozen,inputs_for
 from .models import Prepare
 from .result import bundle
@@ -82,8 +82,10 @@ class ExtractionService(CsvIntake):
         for method in METHODS:
             self.drafts.registry.register(Provider(PROVIDER+method,1,fields(method)))
             self.drafts.registry.register(Provider(PROVIDER+method,2,fields(method,include_method=True)))
-            self.protocol.registry.register(Adapter(identity(method),'extraction.service.execute','1',self.verify_inputs,
-                self.execute,self.verify_result,self.reconcile,read_result=self.store.result))
+            # Replays of committed v1 tasks keep the fixed top-left grid.
+            for version in versions(method):
+                self.protocol.registry.register(Adapter(identity(method,str(version)),'extraction.service.execute','1',
+                    self.verify_inputs,self.execute,self.verify_result,self.reconcile,read_result=self.store.result))
 
     def _binding(self,caller,identifier):
         with connect_database(self.database) as db:
@@ -246,7 +248,7 @@ class ExtractionService(CsvIntake):
         binding,sha=self._binding(caller,ref['reference_id'])
         if sha!=ref['content_sha256'] or digest(binding)!=sha:fail('固定输入绑定不符','EXTRACTION_SOURCE_CHANGED')
         method=intent['operation']['canonical_id'].removeprefix('spectral.extract.')
-        params=intent['parameters'];extract=declaration(method,params)
+        params=intent['parameters'];extract=declaration(method,params,version=intent['operation']['implementation_version'])
         if params['target_kind']=='regression' and any(type(v) is int and abs(v)>2**53 for v in params['regression_targets'].values()):
             fail('回归目标整数不能经float64损失转换')
         if params['source_ids']!=[s['cube_id'] for s in binding['selections']]:fail('来源参数不能替换固定输入','EXTRACTION_SOURCE_CHANGED')
@@ -259,6 +261,8 @@ class ExtractionService(CsvIntake):
         with inputs_for(self.sessions,binding) as (rasters,_):
             groups=selections(rasters,extract)
             if intent['parameters']['target_kind']=='regression':
+                if extract.method=='patch_mean' and extract.implementation.implementation_version=='2':
+                    groups=sampled_groups(groups,extract)
                 expected={g.raster.source_id+':'+g.region_id for g in groups}
                 if set(intent['parameters']['regression_targets'])!=expected:
                     fail('回归映射须逐一对应最终输出区域；缺目标请明确设为空')

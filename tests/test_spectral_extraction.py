@@ -190,7 +190,10 @@ def test_real_n02_missing_answers_are_reviewed_not_execution_authority(saved):
     from test_experiment_conversation import machine_for,ScriptedModel,tool
     model=ScriptedModel(tool('draft.propose',{'changes':[dict(field='step',action='set',value=2),
         dict(field='ordinary_without_complete_batches',action='set',value=True)]}))
-    events=list(machine_for(app,c.session_id,model).message(content='步长二，暂按普通数据保存，保留未知批次。'))
+    # A multi-field edit must bind to the exact native draft and revision.
+    handle=initial['draft']
+    events=list(machine_for(app,c.session_id,model).message(
+        content=f"草稿 {handle['draft_id']} 修订 {handle['revision']}：步长二，暂按普通数据保存，保留未知批次。"))
     assert events[-1][0]=='clarify'
     current=s.review(c,initial['operation_ref'])
     assert current['draft']['status']=='pending_review' and current['review_token'] is None
@@ -282,6 +285,10 @@ def test_new_recovery_boundaries_never_recompute_and_reuse_original_task(saved,p
     drafts=DraftService(s.database);protocol=TaskProtocol(s.paths,drafts,Registry())
     native=CsvIntake(s.paths,protocol)
     restart=ExtractionService(s.sessions,native)
+    # A new service in the same live process is not a restart.
+    assert restart.resume(c,review['operation_ref'])['task']['status']=='needs_reconciliation'
+    from spectrumagent import execution_owner
+    monkeypatch.setattr(execution_owner,'may_be_active',lambda owner:owner!=s.protocol.executor)
     reconciled=restart.resume(c,review['operation_ref'])
     assert reconciled['task']['task_id']==task and calls==[1]
     assert reconciled['task']['status']==('succeeded' if point=='after_publication' else 'needs_reconciliation')

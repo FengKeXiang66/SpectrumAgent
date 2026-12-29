@@ -391,6 +391,8 @@ class WorkflowFacts:
     intake_document: dict | None = None
     sampling_missing: str | None = None
     sampling_spec: dict | None = field(default=None, repr=False)
+    patch_estimate: dict | None = field(default=None, repr=False)
+    sampled_table: dict | None = field(default=None, repr=False)
     has_project_tables: bool = False
     has_saved_annotations: bool = False
 
@@ -559,7 +561,14 @@ def _imports_in(db, facts, tables, *, include_document=False):
             json_extract(state_json,'$.card.review_token'),
             CASE WHEN ? AND json_extract(state_json,'$.card.status')='review'
                  AND json_type(state_json,'$.card.spec')='object' THEN json_extract(state_json,'$.card.spec') END,
-            json_extract(state_json,'$.card.missing')
+            json_extract(state_json,'$.card.missing'), json_extract(state_json,'$.card.table_id'),
+            json_extract(state_json,'$.card.spec.purpose'),
+            json_extract(state_json,'$.card.patch_preview.recommended'),
+            json_extract(state_json,'$.card.patch_preview.covered'),
+            json_extract(state_json,'$.card.regions'),
+            json_extract(state_json,'$.card.estimated_rows'),
+            json_extract(state_json,'$.card.patch_preview.threshold'),
+            json_extract(state_json,'$.card.patch_preview.meets_goal')
             FROM sampling_review WHERE session_id=?""",
             (include_document, sid)).fetchone()
         if row:
@@ -568,6 +577,16 @@ def _imports_in(db, facts, tables, *, include_document=False):
             facts.sampling_missing = row[3]
             if row[2]:
                 facts.sampling_spec = json.loads(row[2])
+                # Keep local paths, image names, masks and per-block positions out of chat.
+                if all(type(value) is int for value in row[6:12]):
+                    facts.patch_estimate = dict(recommended=row[6], covered=row[7], regions=row[8],
+                        estimated_rows=row[9], min_class_percent=row[10], meets_goal=bool(row[11]))
+            if (include_document and row[0]=='succeeded' and row[4] and 'spectral_table' in tables
+                    and db.execute('SELECT 1 FROM spectral_table WHERE id=? AND project_id=?',
+                                   (row[4],project)).fetchone()):
+                facts.sampled_table = {'table_id': row[4]}
+                if row[5] in ('classify','inspect','export'):
+                    facts.sampled_table['purpose'] = row[5]
             if row[1] and {'csv_intake_request','csv_user_operation','configuration_draft'} <= tables:
                 binding = db.execute("""SELECT r.reference,d.id,d.revision FROM csv_intake_request r
                     JOIN csv_user_operation u USING(project_id,session_id,reference)

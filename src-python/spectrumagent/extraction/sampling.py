@@ -21,7 +21,8 @@ from spectrumagent.tasks import Caller
 from spectrumagent.exports import region_map
 from spectrumagent.exports.common import pinned_source_digests
 from .inputs import frozen, external_frozen
-from .kernel import fail
+from . import patches
+from .kernel import check_axes, fail, declaration, sampled_groups
 from .models import Prepare
 
 Ref = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
@@ -58,7 +59,12 @@ def measurement_refs(raster, owner, index, external):
     return {index[i]['region_id']: h.hexdigest() for i, h in hashes.items()}
 
 
+Purpose = Literal['classify','inspect','export']
+
+
 class SamplingDraft(Closed):
+    purpose: Purpose | None = Field(default=None, description='按标注区域分类、了解光谱差异或仅导出。整图染色请使用原图训练。')
+    current_batch: bool = Field(default=False, description='本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。')
     target_kind: Literal['classification','regression'] = Field(default='classification',
         description='工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。')
     cube_ids: list[str] | None = None
@@ -68,7 +74,8 @@ class SamplingDraft(Closed):
     method: Literal['stride','patch_mean','region_mean','region_median','eroded_mean','region_cluster']='stride'
     export_npz: bool = Field(default=False, description='始终保存 CSV。明确需要 NPZ 时再额外导出。')
     step: int = Field(default=1,ge=1)
-    patch_size: int = Field(default=3,ge=3)
+    patch_size: int | None = Field(default=None,ge=3,
+        description='无重叠块均值。省略或传 null 按标注推荐边长，用户指定时传奇数，例如 13。')
     max_per_class: int | None = Field(default=None,ge=1)
     max_per_region: int | None = Field(default=None,ge=1)
     seed: int = Field(default=42,ge=0,le=2**32-1)
@@ -81,8 +88,10 @@ class SamplingDraft(Closed):
 
     @model_validator(mode='after')
     def valid(self):
-        if self.patch_size%2==0 or not self.name.strip():
+        if (self.patch_size is not None and self.patch_size%2==0) or not self.name.strip():
             raise ValueError('请填写表名并使用奇数块边长')
+        if self.current_batch and (self.cube_ids is not None or self.image_refs):
+            raise ValueError('本批和指定来源不能同时使用')
         if bool(self.image_refs)!=bool(self.annotation_refs) or (self.image_refs and self.cube_ids is not None):
             raise ValueError('请选择工作台样品或同时提供外部原图和标注引用')
         if any(v==[] or v and len(set(v))!=len(v) for v in (self.cube_ids,self.image_refs,self.annotation_refs)):
@@ -98,6 +107,23 @@ class SamplingDraft(Closed):
 
 class Open(Closed):
     kind: Literal['sampling_open']
+
+
+class StartSampling(Closed):
+    # A goal chosen in chat is a request for a preview, never a confirmation.
+    kind: Literal['sampling_start']
+    purpose: Purpose
+    images: int = Field(ge=1)
+    intake_id: str | None = None
+    cube_ids: list[str] | None = None
+
+    @model_validator(mode='after')
+    def scoped(self):
+        if bool(self.intake_id) == (self.cube_ids is not None):
+            raise ValueError('请指定本批或所选图片')
+        if self.cube_ids is not None and len(set(self.cube_ids)) != len(self.cube_ids):
+            raise ValueError('图片不能重复')
+        return self
 
 
 class Update(Closed):
@@ -123,7 +149,7 @@ class Confirm(Closed):
 
 class SamplingAction(Closed):
     session_id: str
-    ui_action: Annotated[Open | Update | Confirm | Cancel,Field(discriminator='kind')]
+    ui_action: Annotated[Open | StartSampling | Update | Confirm | Cancel,Field(discriminator='kind')]
 
 
 class SamplingQuery(Closed):
@@ -131,8 +157,24 @@ class SamplingQuery(Closed):
     sampling: Literal[True]
 
 
+class PatchQuery(Closed):
+    session_id: str
+    review_token: str
+    image_index: int = Field(ge=0)
+
+
+def patch_plan(rasters, items, spec):
+    check_axes(rasters)
+    advice = patches.recommendation(items)
+    size = spec.patch_size or advice['recommended']
+    method = declaration('patch_mean', dict(spec.params(), patch_size=size))
+    tiles = [tile for item in items for tile in item.tiles(size)]
+    groups = sampled_groups(tiles, method, allow_empty=True)
+    return patches.summarize(items, rasters, groups, size, advice)
+
+
 QUESTIONS = {
-    'method': '请选择取谱方式。单像元可指定步长（默认 1），无重叠块均值请说明奇数边长（如 5×5，可限制每类或每区域条数），每区域一条可选均值、中位数或腐蚀后均值，聚类请说明每区域 K 条（K ≥ 2）。默认保存 CSV，可加存 NPZ。',
+    'method': '请选择取谱方式。单像元可指定步长（默认 1），无重叠块均值可自动推荐边长或指定 5×5 等尺寸，每区域一条可选均值、中位数或腐蚀后均值，聚类请说明每区域 K 条（K ≥ 2）。默认保存 CSV，可加存 NPZ。',
     'patch_size': '请说明无重叠块的边长，例如 3×3 或 5×5（奇数且至少 3）。可选每类或每区域上限，默认不限。',
     'n_clusters': '每个标注区域要聚为几簇？请指定整数 K ≥ 2。距离可选余弦或欧氏，代表谱可选均值或中位数，默认余弦和均值。',
 }
@@ -141,7 +183,7 @@ QUESTIONS = {
 def missing_parameter(spec, supplied):
     if 'method' not in supplied:
         return 'method'
-    required = {'patch_mean': 'patch_size', 'region_cluster': 'n_clusters'}.get(spec.method)
+    required = {'region_cluster': 'n_clusters'}.get(spec.method)
     return required if required not in supplied else None
 
 
@@ -206,23 +248,48 @@ class Sampling:
                 pair['source_id']=str(uuid5(NAMESPACE_URL,caller.project_id+':'+pair['hdr']))
             selected=[dict(cube_id=p['source_id'],annotation_version_id=p['annotation_sha256']) for p in pairs]
             return selected,pairs
-        saved={r['cube_id']:r['annotation_version_id'] for r in self.service.inputs(caller)['inputs'] if r['annotation_version_id']}
+        saved=self.confirmed(caller)
         ids=spec.cube_ids or list(saved)
         missing, _ = check_inputs('sampling', 'workspace', images=bool(ids), annotation_version=set(ids)<=saved.keys())
         if missing:fail('请先在本项目保存所选图像的标注')
         return [dict(cube_id=i,annotation_version_id=saved[i]) for i in ids],None
 
+    def confirmed(self,caller):
+        # A previous export can still exist when a manual correction is unsaved.
+        with connect_database(self.database) as db:
+            self.service.protocol._scope(db,caller)
+            return dict(db.execute('''SELECT c.cube_id,c.annotation_version_id
+                FROM annotation_confirmation_state c JOIN dataset_registry r ON r.id=c.cube_id
+                JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
+                JOIN annotation_version v ON v.id=c.annotation_version_id
+                WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS
+                (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid''',
+                (caller.project_id,)))
+
+    def batch_ids(self,caller,intake_id=None):
+        from spectrumagent.experiments.session_state import _intake_document
+        with connect_database(self.database) as db:
+            batch=_intake_document(db,caller.session_id)
+        if not batch or batch['stage']!='imported' or (intake_id and batch['id']!=intake_id):
+            fail('导入批次已变化，请刷新后重新选择本批。')
+        saved=self.confirmed(caller)
+        ids=[i for i in batch['imported_ids'] if i in saved]
+        if not ids:fail('本批还没有可采样的已保存标注，请先核对并保存。')
+        return ids
+
     def draft(self,owner,args,*,request_id=None):
         caller=self.caller(owner)
         with self.lock:
             old=self.read(caller).get('card',{})
+            if 'patch_size' in args.model_fields_set and 'method' not in args.model_fields_set:
+                args=args.model_copy(update={'method':'patch_mean'})
             patch=args.model_dump(exclude_unset=True)
             # Only inherit explicitly supplied fields. Schema defaults must not
             # turn an unanswered question into a confirmed sampling method.
             if old.get('status')=='review':
                 previous=old['spec']
                 inherited={k:previous[k] for k in old.get('supplied',previous) if k in previous}
-                if patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
+                if patch.get('current_batch') or patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
                     for key in ('cube_ids','image_refs','annotation_refs'):
                         inherited.pop(key,None)
                 if 'method' in patch and patch['method']!=previous['method'] and old.get('missing')!='method':
@@ -231,16 +298,30 @@ class Sampling:
                         inherited.pop(key,None)
                     inherited.pop('finite_spectrum',None)
                 args=SamplingDraft.model_validate({**inherited,**patch})
+            elif args.purpose and not args.model_fields_set.intersection(
+                    {'cube_ids','image_refs','annotation_refs','current_batch'}):
+                # A goal-only reply belongs to the current intake. Require an
+                # explicit scope to widen it, even when the model omits the flag.
+                from spectrumagent.experiments.session_state import _intake_document
+                with connect_database(self.database) as db:
+                    batch=_intake_document(db,caller.session_id)
+                if batch and batch.get('stage')=='imported':
+                    args=args.model_copy(update={'current_batch':True})
+            if args.purpose and 'method' not in args.model_fields_set and not (
+                    args.model_fields_set & {'step','patch_size','max_per_class','max_per_region','n_clusters','radius'}):
+                args=args.model_copy(update={'method':'region_mean'})
             supplied=args.model_fields_set
             missing=missing_parameter(args,supplied)
-            if not missing and args.method!='patch_mean' and (args.max_per_class or args.max_per_region):
-                fail('每类或每区域上限仅适用于无重叠块均值，请调整采样方式或取消上限。')
             card=self.prepare(caller,args,request_id=request_id,missing=missing)
             summary=dict(status='review',images=card['images'],regions=card['regions'])
             if missing:
                 summary['missing']=missing
             else:
                 summary['method']=args.method
+                if preview:=card.get('patch_preview'):
+                    summary.update(patch_size=preview['size'], covered=preview['covered'],
+                                   auto_size='patch_size' not in card['supplied'],meets_goal=preview['meets_goal'],
+                                   estimated_rows=preview['rows'], recommended=preview['recommended'])
             if args.target_kind=='regression':
                 summary['target_kind']='regression'
             return summary
@@ -248,8 +329,17 @@ class Sampling:
     @pinned_source_digests()
     def prepare(self,caller,spec,*,request_id=None,missing=None):
         if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
+        if not missing and spec.method!='patch_mean' and (spec.max_per_class or spec.max_per_region):
+            fail('每类或每区域上限仅适用于无重叠块均值，请调整采样方式或取消上限。')
+        if spec.current_batch:
+            # Freeze the identities now. A later change of intake must not retarget an edit.
+            spec=spec.model_copy(update=dict(current_batch=False,cube_ids=self.batch_ids(caller)))
         selected,pairs=self.select(caller,spec)
         targets=[]
+        patch_items=[]
+        preview=None
+        positions=None
+        supplied=spec.model_fields_set.copy()
         names={}
         if spec.target_kind=='regression':
             if pairs:
@@ -258,39 +348,94 @@ class Sampling:
             else:
                 names=self.service.sessions.registry.display_names()
         with (external_frozen(pairs) if pairs else frozen(self.service.sessions,selected)) as (rasters,fixed):
-            classes=set()
-            regions=0
+            class_sources=Counter()
+            regions=pixels=0
             for r in rasters:
                 doc=r.snapshot.document
                 owner,index=r.ownership if r.ownership is not None else region_map.replay(doc,r.source_id,r.dataset.shape)
                 refs = measurement_refs(r, owner, index, bool(pairs)) if spec.target_kind=='regression' else {}
-                visible={index[i]['region_id'] for i in np.unique(owner[owner>=0])}
+                image_classes=set()
+                valid=(owner>=0)&(r.snapshot.label_map>=0)
+                if spec.method=='patch_mean' and not missing:
+                    patch_items.extend(patches.regions(r,owner,index,valid))
+                if spec.method=='stride' and missing!='method':
+                    pixels+=int(np.count_nonzero(valid[::spec.step,::spec.step]))
+                visible={index[i]['region_id'] for i in np.unique(owner[valid])}
                 for region in doc['regions']:
                     if region['op']=='add' and region['region_id'] in visible:
                         regions+=1
-                        classes.add(doc['classes'][region['class_index']]['name'])
+                        image_classes.add(doc['classes'][region['class_index']]['name'])
                         if spec.target_kind=='regression':
                             targets.append(dict(key=r.source_id+':'+region['region_id'],
                                 measurement_ref=refs[region['region_id']],
                                 name=names[r.source_id],region=region['region_id'],source_id=r.source_id))
+                class_sources.update(image_classes)
             if not regions:fail('没有已标注区域')
+            if patch_items:
+                preview,positions,participating=patch_plan(rasters,patch_items,spec)
+                if spec.patch_size is None:
+                    supplied.discard('patch_size')
+                spec=spec.model_copy(update={'patch_size':preview['size']})
+                targets=[row for row in targets if row['key'] in participating]
+                class_sources={row['name']:row['sources'] for row in preview['classes']}
         card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
-                  regions=regions,classes=sorted(classes),external=bool(pairs))
-        card['supplied']=sorted(spec.model_fields_set)
+                  regions=regions,classes=sorted(class_sources),class_sources=dict(class_sources),external=bool(pairs))
+        if not missing:
+            if spec.method in ('region_mean','region_median','eroded_mean'):
+                card['estimated_rows']=regions
+            elif spec.method=='stride':
+                card['estimated_rows']=pixels
+            elif spec.method=='region_cluster':
+                card['estimated_rows']=regions*spec.n_clusters
+        if preview:
+            card.update(patch_preview=preview,estimated_rows=preview['rows'])
+        card['supplied']=sorted(supplied)
         if missing:
             card.update(missing=missing,question=QUESTIONS[missing])
         if targets:
-            if len({row['key'] for row in targets}) != regions:
+            if len({row['key'] for row in targets}) != (preview['covered'] if preview else regions):
                 fail('区域标识重复，请先核对原图和标注配对。')
             card['target_rows']=targets
-        self.save(caller,dict(card=card,selected=selected,external=pairs,fixed=fixed),request_id=request_id)
+        state=dict(card=card,selected=selected,external=pairs,fixed=fixed)
+        if positions is not None:
+            state['patch_positions']=positions
+        self.save(caller,state,request_id=request_id)
         return card
+
+    @pinned_source_digests()
+    def preview_image(self, caller, query):
+        state=self.read(caller)
+        card=state.get('card',{})
+        i=query.image_index
+        if (review_issue(query.review_token,card.get('review_token'),active=card.get('status')=='review')
+                or not card.get('patch_preview') or i>=len(state.get('patch_positions',[]))):
+            fail('采样方案已变化，请重新预览','CSV_REVIEW_STALE')
+        selected=state['selected'][i]
+        expected=[state['fixed'][i]]
+        if state['external']:
+            source=external_frozen([state['external'][i]],expected)
+        else:
+            if self.confirmed(caller).get(selected['cube_id'])!=selected['annotation_version_id']:
+                fail('标注已变化，请重新预览','CSV_REVIEW_STALE')
+            source=frozen(self.service.sessions,[selected],expected)
+        with source as (rasters,_):
+            r=rasters[0]
+            owner,_=r.ownership if r.ownership is not None else region_map.replay(
+                r.snapshot.document,r.source_id,r.dataset.shape)
+            return patches.render(r,owner,state['patch_positions'][i],card['patch_preview']['size'])
 
     def action(self,caller,action):
         with self.lock:
             state=self.read(caller)
             if isinstance(action,Open):return self.prepare(caller,SamplingDraft(),missing='method')
             card=state.get('card',{})
+            if isinstance(action,StartSampling):
+                if card.get('status') in ('review','running'):
+                    fail('当前对话已有采样方案，请先继续或取消原方案。','CSV_REVIEW_STALE')
+                ids=self.batch_ids(caller,action.intake_id) if action.intake_id else action.cube_ids
+                if not ids or len(ids)!=action.images:
+                    fail('可采样的图片已变化，请重新核对保存状态。')
+                return self.prepare(caller,SamplingDraft(cube_ids=ids,purpose=action.purpose,method='region_mean'))
             if review_issue(action.review_token, card.get('review_token'), active=card.get('status')=='review'):
                 fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
             if isinstance(action,Cancel):
@@ -300,10 +445,26 @@ class Sampling:
             if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')
             if card.get('missing'):fail(QUESTIONS[card['missing']])
             spec=SamplingDraft.model_validate(card['spec'])
+            if spec.method=='patch_mean':
+                if not card.get('patch_preview'):
+                    fail('划块规则已更新，请重新预览后确认。','CSV_REVIEW_STALE')
+                if not card['estimated_rows']:
+                    fail('没有可采样的完整块，请减小边长或改用区域均值。','EXTRACTION_EMPTY')
+            from spectrumagent.actions.evidence import output_root
+            try:
+                output_root(self.service.paths,caller.project_id)
+            except DataError as error:
+                if error.code!='ACTION_OUTPUT_UNAVAILABLE':
+                    raise
+                fail('请先在左侧「保存位置」选择可用的项目输出目录，再确认采样。','ACTION_OUTPUT_UNAVAILABLE')
+            if not card['external']:
+                saved=self.confirmed(caller)
+                if any(saved.get(i['cube_id'])!=i['annotation_version_id'] for i in state['selected']):
+                    fail('标注已变化，请核对并保存后重新预览采样方案。','CSV_REVIEW_STALE')
             target=dict(target_kind=spec.target_kind)
             if spec.target_kind=='regression':
                 keys={row['key'] for row in card.get('target_rows',())}
-                if not keys or len(keys)!=card['regions'] or keys!=set(action.regression_targets or {}):
+                if not keys or len(keys)!=card.get('patch_preview',{}).get('covered',card['regions']) or keys!=set(action.regression_targets or {}):
                     fail('请逐一填写当前卡片全部区域的实测值，不能沿用其他图片或区域。')
                 if action.target_unit is not None and not action.target_unit.strip():
                     fail('请填写有效单位或明确留空。')
@@ -318,6 +479,7 @@ class Sampling:
                            input_label='核对确认时的原图与标注'), pinned_source_digests()):
                 review=self.service.prepare(caller,body,external=state['external'],expected=state['fixed'])
             if not review.get('review_token'):fail('采样参数未齐备，请重新核对方案')
+            state.pop('patch_positions',None)
             card.update(status='running')
             self.save(caller,state)
             response=dict(card)

@@ -105,6 +105,8 @@ export const TOOL_PHASES:Record<string,string> = {
   'tools.enable_kit':'正在展开工具目录', 'tasks.observe':'正在查询任务状态',
   'workspace.current':'正在核对项目数据', 'experiments.tables_list':'正在查询项目光谱表',
   'experiments.draft_get':'正在读取训练方案', 'experiments.csv_training_prepare':'正在从光谱表建立训练方案',
+  'experiments.sampling_draft':'正在核对标注范围和取谱方式',
+  'experiments.sampling_presentation':'正在整理采样预览',
   'experiments.workspace_training_prepare':'正在从已保存标注建立训练方案',
   'experiments.csv_split':'正在核对测试数据与划分',
   'experiments.pairing_preview':'正在核对配对预览', 'experiments.center_replay':'正在核验中心取谱',

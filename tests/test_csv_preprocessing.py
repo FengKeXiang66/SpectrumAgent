@@ -231,7 +231,7 @@ def test_native_suggestion_acceptance_keeps_invalid_dependency_as_field_issue(cs
     with connect_database(s.database) as db:assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0]==1
 
 @pytest.mark.parametrize('point,terminal',[('after_computation',False),('after_publication',True)])
-def test_new_compute_publish_boundary_never_recomputes_on_reconcile(csv_env,tmp_path,point,terminal):
+def test_new_compute_publish_boundary_never_recomputes_on_reconcile(csv_env,tmp_path,point,terminal,monkeypatch):
     record=seed(csv_env,tmp_path);app,s,c=stage(csv_env);calls=[]
     review=s.prepare(c,request(c,record,[dict(op='l2')]))
     def fault(p):
@@ -239,6 +239,11 @@ def test_new_compute_publish_boundary_never_recomputes_on_reconcile(csv_env,tmp_
     s.fault=fault
     with pytest.raises(RuntimeError):s.commit(c,review['operation_ref'],review['review_token'])
     state=s.query(c,review['operation_ref']);assert state['task']['status']=='needs_reconciliation'
+    # Reconciliation must first refuse to take over a live process, even if
+    # its output is already registered. Then simulate a restart of that owner.
+    assert s.resume(c,review['operation_ref'])['task']['status']=='needs_reconciliation'
+    from spectrumagent import execution_owner
+    monkeypatch.setattr(execution_owner,'may_be_active',lambda owner: owner!=s.protocol.executor)
     reconciled=s.resume(c,review['operation_ref'])
     assert reconciled['task']['task_id']==state['task']['task_id'] and calls==[point]
     assert reconciled['task']['status']==('succeeded' if terminal else 'needs_reconciliation')

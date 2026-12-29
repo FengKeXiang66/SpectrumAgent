@@ -15,6 +15,47 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
+def test_saved_intake_sampling_preview_to_grouped_training_draft(application, client, tmp_path):
+    import time
+    from test_experiment_conversation import ScriptedModel, tool
+    from test_workspace_training import request
+    from spectrumagent.extraction.sampling import Confirm
+
+    from spectrumagent.api.project_paths import set_project_paths
+    paths=application.state.experiments.paths
+    with connect_database(paths.database) as db:
+        project=projects.current(db)
+    set_project_paths(paths,project,'',str(tmp_path/'outputs'))
+    sid, base, _ = imported(application, tmp_path, 4, prepare_training=False)
+    native = application.state.extraction.sampling
+    caller = native.caller(sid)
+    model = ScriptedModel(tool('experiments.sampling_draft', {'purpose':'classify','current_batch':True}))
+    events = request(application, sid, model, content='想区分这批图片里不同品种，先帮我选合适的采样方案')
+    assert 'experiments.sampling_draft' in {item['function']['name'] for item in model.requests[0][1]}
+    review = native.current_card(caller)
+    assert review and review['status']=='review', events
+    assert review['images']==4 and review['spec']['method']=='region_mean'
+    assert sorted(review['class_sources'].values())==[2,2]
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    native.action(caller,Confirm(kind='sampling_confirm', review_token=review['review_token'],
+                                 ordinary_without_complete_batches=True))
+    for _ in range(600):
+        result=native.current_card(caller)
+        if result['status']!='running':
+            break
+        time.sleep(.05)
+    assert result['status']=='succeeded', result.get('error')
+    assert result['shape']==[review['estimated_rows'],6]
+    assert set(result['exports'])=={'csv'}
+    events=action(client,sid,'csv_start_training',table_id=result['table_id'])
+    card=step(events,'experiments.draft_presentation')
+    assert card['csv_grouped'] and card['needs_test']
+    selection=base._read(sid)['document']['csv_selection']
+    assert selection['table_id']==result['table_id'] and selection['group_kind']=='source'
+    assert len(selection['groups'])==4
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+
+
 def test_offline_open_training_card_is_a_draft_request_only():
     from spectrumagent.agent.training_handoff import intent
     assert intent('打开训练草稿卡开始配置') == 'prepare'

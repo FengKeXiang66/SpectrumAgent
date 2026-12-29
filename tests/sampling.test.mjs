@@ -22,8 +22,39 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.match(html,/项目光谱表.*CSV.*确认执行采样.*取消采样/);
     assert.doesNotMatch(html,/secret|<select|<input|应用修改|disabled=""/);
   }
+  const {changeSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const old={review_token:'pending',spec:{...spec,cube_ids:['c'],method:'stride',export_npz:true},missing:'method'};
+  const edit=changeSampling(old,{purpose:'inspect',method:'region_mean'});
+  assert.deepEqual(edit,{kind:'sampling_update',review_token:'pending',spec:{...old.spec,purpose:'inspect',method:'region_mean'}});
+  assert.equal(old.spec.method,'stride');
+  const partialUpdate=changeSampling({...old,supplied:['cube_ids','export_npz']},{purpose:'classify',method:'region_mean'});
+  assert.equal(partialUpdate.spec.export_npz,true);
+  assert.deepEqual(partialUpdate.spec.cube_ids,['c']);
+  assert.equal('n_clusters' in partialUpdate.spec,false);
+  assert.equal('patch_size' in partialUpdate.spec,false);
+  const {default:Goals}=await server.ssrLoadModule(root+'SamplingGoals.tsx');
+  const goals=canClassify=>render(h(Goals,{images:4,canClassify,disabled:false,choose:assert.fail,image:assert.fail}));
+  assert.match(goals(true),/已保存 4 张.*按区域分类.*看光谱差异.*只导出光谱.*给新图上色/s);
+  assert.doesNotMatch(goals(false),/按区域分类|给新图上色/);
   const missing=view('stride',{missing:'method',question:'请选择取谱方式'});
-  assert.match(missing,/待补充.*请选择取谱方式.*取消采样/);
+  assert.match(missing,/待补充.*按区域分类.*看光谱差异.*只导出光谱.*<details.*请选择取谱方式.*取消采样/);
+  const guide=view('region_mean',{estimated_rows:4, class_sources:{PE:1,PP:1}});
+  assert.match(guide,/预计 4 条光谱.*补充独立原图.*按原图分组.*调整取谱方式和导出格式/);
+  assert.match(guide,/智能分块预览/);
+  const patch_preview={size:13,recommended:13,meets_goal:true,threshold:95,rows:6,covered:3,
+    classes:[{name:'PE',total:2,covered:2,rows:4},{name:'PP',total:2,covered:1,rows:2}],
+    images:[],candidates:[{size:13,covered:4}]};
+  const preview=view('patch_mean',{patch_preview,estimated_rows:6,spec:{...spec,method:'patch_mean',patch_size:13}});
+  assert.match(preview,/预计 6 条光谱.*覆盖 3 .*未采样 1 个.*11×11.*推荐 13×13.*15×15.*PP 覆盖率最低.*50.0%/s);
+  assert.match(preview,/查看各类别与推荐依据.*确认执行采样/s);
+  const zero=view('patch_mean',{patch_preview:{...patch_preview,rows:0,covered:0},estimated_rows:0});
+  assert.match(zero,/没有符合条件的完整块.*disabled="">确认执行采样/s);
+  const single=view('region_mean',{status:'succeeded',table_id:'one',shape:[4,2],classes:['PE'],counts:{PE:4}});
+  assert.match(single,/补充其他类别.*查看数据分布/);
+  assert.doesNotMatch(single,/新建训练方案/);
+  const classified=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify'},
+    status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2}});
+  assert.match(classified,/先核对分组.*用此表新建训练方案.*查看数据分布.*更多操作/s);
   assert.match(missing,/<table.*取谱方式.*参数说明.*回复示例.*单像元.*无重叠块均值.*每区域一条.*区域聚类.*<\/table>.*默认保存 CSV.*NPZ/);
   assert.equal(missing.match(/scope="row"/g).length,4);
   assert.doesNotMatch(missing,/确认执行采样|<input|<select/);
@@ -92,6 +123,12 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const card={status:'review',review_token:'secret',spec:{...spec,method:'stride'},images:2,regions:4,classes:['PE']};
   const chat=patch=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries}},sampling:{card,...patch}}));
   assert.match(chat({actError:'腐蚀后保留像元不足'}),/role="alert">腐蚀后保留像元不足/);
+  const savedBatch=(count,status)=>render(h(Bar,{session:{...base,projectId:'test',activeSessionId:'s',
+    active:{id:'s',project_id:'test',current_intake:{id:'batch',stage:'imported',imported_count:3,ready_count:count,image_names:[],annotation_names:[]}},
+    state:{...base.state,entries}},sampling:{status,act:assert.fail}}));
+  assert.match(savedBatch(3),/已保存 3 张，接下来想做什么/);
+  assert.doesNotMatch(savedBatch(2),/选择分析目标/);
+  for(const status of ['review','running','succeeded'])assert.doesNotMatch(savedBatch(3,status),/选择分析目标/);
   const guideEntries=[
     {...entries[0],data:{...entries[0].data,result_summary:{missing:'method'}}},entries[1],entries[2],
   ];
@@ -132,7 +169,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const restored=chat({restored:true,card:{...completed,exports:{csv:'exports/test.csv'}}});
   assert.match(restored,/<details class="sampling-history"><summary>光谱采样已完成.*exports\/test.csv/s);
   assert.doesNotMatch(restored,/确认执行采样/);
-  assert.match(render(h(Card,{card:{...completed,exports:{csv:'exports/test.csv'}},sessionId:'sid'})),/已保存至.*打开所在文件夹/s);
+  assert.match(render(h(Card,{card:{...completed,exports:{csv:'exports/test.csv'}},sessionId:'sid'})),/更多操作.*打开所在文件夹.*已保存至/s);
   assert.equal(shouldReadSampling('succeeded','running'),true);
   assert.equal(shouldReadSampling('succeeded','succeeded'),false);
   for(const status of ['review','running','failed'])assert.equal(shouldReadSampling(status),true);
@@ -220,12 +257,12 @@ test('guide and project entries use the actual screen callbacks and never replac
   function ProbeGuide(){
     const els=nodes(Guide({session:{...session,active:{id:'s',workflow_state:{stage:'empty'}},
       content:'原输入',records:[{workflow_status:'ready'}]},onFill:prompt=>filled=prompt,onSampling:assert.fail}));
-    insert=els.find(el=>el.props.children==='采样提取为轻数据（CSV / NPZ）').props.onClick;
+    insert=els.find(el=>el.props.children==='从已保存标注提取光谱').props.onClick;
     return null;
   }
   render(h(ProbeGuide));
   insert();
-  assert.match(filled,/原输入\n.*5×5.*4000.*CSV/);
+  assert.match(filled,/原输入\n.*已保存.*分析目标.*取谱方式/);
   function controls(active){
     session.active=active;
     let buttons,bar;

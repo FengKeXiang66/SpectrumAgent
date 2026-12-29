@@ -34,6 +34,7 @@ import InferenceAdjustmentForm from './InferenceAdjustmentForm';
 import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
+import SamplingGoals from './SamplingGoals';
 import SpatialSplitCard from './SpatialSplitCard';
 import {DraftChanges} from './DraftReview';
 import StudyPreview from './StudyPreview';
@@ -122,6 +123,14 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
   const plan=typeof card.draft_plan==='string'?card.draft_plan:undefined;
   const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
+  const tableStep=active&&card.csv_selection===true&&!card.draft_awaiting_edit&&(
+    card.needs_test===true
+      ?card.csv_grouped===true?'先展开分组清单，确认同一实物的图片在同一侧。可以直接告诉我哪些组用于测试。'
+        :'当前表缺少可用分组。优先准备独立测试表，避免同一实物的光谱拆到两侧。'
+      :card.draft_ready===true?card.has_preprocessing===true
+        ?'先看预处理前后的训练集分布。核对模型和划分后，再开始训练。'
+        :'可先用原始光谱建立基线，或在训练集内试算 SNV，再确认模型。'
+      :null);
   return <section className="draft-review" aria-label="训练方案">
     <strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
       {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>
@@ -132,6 +141,7 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
     <p className="draft-todo">{active
       ? canConfirm||card.draft_ready===true?note??todo:todo
       : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>
+    {tableStep&&<p className="draft-advice">{tableStep}</p>}
     <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
     {summary&&<p className="draft-summary">{summary}</p>}
     {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
@@ -286,7 +296,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     samplingTarget.scrollIntoView({block:'start'});
   },[active,samplingTarget,sampling?.location]);
   async function submit(){
-    if(!session.canSend||state.busy)return;
+    if(!session.canSend||state.busy||sampling?.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
     }
@@ -499,9 +509,19 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         ? {...intake,ready_count:facts.saved} : intake;
       const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
         intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
+      const showGoals=sampling&&intakeComplete&&!review&&!canvas&&!state.pending&&!manualRequested&&
+        !sampling.status&&!sampling.error&&!owner?.workflow_state?.training_draft?.active&&
+        !owner?.workflow_state?.inference?.active&&!['queued','running','canceling'].includes(facts?.task?.status??'')&&
+        (!view||showInteraction(objectFor(view,'sampling','entry',undefined,'workspace'),'prepare'));
+      const task=owner?.automatic_task;
+      const finishedAuto=task?.status==='completed'&&intakeComplete;
+      const autoCard=owner&&task&&!canvas&&!(finishedAuto&&sampling?.card&&!sampling.hidden)&&
+        (review?.kind!=='automatic'||['queued','running','canceling'].includes(task.status))&&
+        <AutomaticTaskCard key={[owner.id,owner.boot_id,task.job_ref,task.control_ref].join('-')}
+          id={owner.id} initial={task} session={session}/>;
       const liveIntake=!canvas && review?.kind!=='automatic' && intakeCard && owner && <DataIntakeCard
         key={[owner.id,intakeCard.id,review?.review_ref,owner.mapping_paused].join('-')}
-        card={intakeCard}
+        card={intakeCard} guided={!!showGoals}
         sessionId={owner.id} active enabled={session.canSend && !state.pending}
         records={session.catalogPhase==='ready'?records:undefined}
         projectId={session.projectId} projectName={currentProjectName(session)} send={sendAction}
@@ -905,14 +925,22 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             {liveIntake}</div></li>}
           {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.saved?'saved:':'')+(canvas.batch??canvas.items[0].id)}>
             <Suspense fallback={<p>正在打开标注…</p>}>
-              <ChatCanvas session={session} scope={canvas} command={canvasCommand}/>
+              <ChatCanvas session={session} scope={canvas} command={canvasCommand} sampling={sampling}/>
             </Suspense>
           </li>}
-          {!canvas && owner?.automatic_task && (review?.kind!=='automatic' ||
-            ['queued','running','canceling'].includes(owner.automatic_task.status)) && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
-            <AutomaticTaskCard key={[owner.id,owner.boot_id,owner.automatic_task.job_ref,owner.automatic_task.control_ref].join('-')}
-              id={owner.id} initial={owner.automatic_task} session={session}/>
+          {autoCard&&<li className="agent-msg agent-msg-ai"><div className="agent-bubble">
+            {finishedAuto&&showGoals?<details className="sampling-options">
+              <summary>查看已完成的自动标注</summary>{autoCard}
+            </details>:autoCard}
           </div></li>}
+          {showGoals&&intakeCard&&<li className="agent-msg agent-msg-ai" data-event="sampling-goals">
+            <div className="agent-bubble">
+              <SamplingGoals images={intakeCard.ready_count} disabled={nextDisabled||sampling.busy}
+                canClassify={facts?.label_count!==1}
+                choose={purpose=>void sampling.act({kind:'sampling_start',purpose,images:intakeCard.ready_count,intake_id:intakeCard.id})}
+                image={()=>void sendAction({kind:'intake_start_training',intake_id:intakeCard.id})}/>
+            </div>
+          </li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {review.kind==='mapping' ? liveIntake :
               review.kind==='automatic' && !review.guide && !review.chat_method ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
@@ -950,7 +978,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
       <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
-        placeholder={canvas?'试试“下一张”“手绘补标”“橡皮”或“保存本图”':welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
+        placeholder={canvas?'试试“下一张”“手绘补标”“橡皮”或“保存本图”':sampling?.card?.status==='review'&&!sampling.hidden?
+          (sampling.card.patch_preview?'可以说“改成 11×11”“每个区域只取一块”或“恢复推荐”':
+            '可以说“智能分块预览”“每个区域取中位数”或“同时保存 NPZ”'):welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
       {welcome && pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
       <div className="assistant-compose-actions">
@@ -958,7 +988,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           <SidebarIcon name="plus"/>添加数据</button>
         <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>
-        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
+        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !!sampling?.busy || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>
     {welcome && <p className="welcome-keys">Enter 发送<span>·</span>Shift + Enter 换行</p>}

@@ -19,7 +19,7 @@ _NAME = r'[a-zA-Z0-9_.:-]+'
 _BOUND = re.compile(
     rf'(?:(?P<action>确认草稿更新|取消草稿)|(?:采用建议 (?P<suggestion>{_NAME}) )?草稿) '
     rf'(?P<identifier>{_NAME}) 修订 (?P<revision>[1-9]\d*)(?:[：:]\s*(?P<answer>.+))?', re.S)
-_QUERY = re.compile(r'(?:请)?(?:再试一次|重试|(?:查询|查看)(?:原)?任务(?:状态)?)[。！!？?\s]*')
+_QUERY = re.compile(r'(?:请)?(?:(?P<retry>再试一次|重试)|(?:查询|查看)(?:原)?任务(?:状态)?)[。！!？?\s]*')
 _BATCH_FIELD = 'ordinary_without_complete_batches'
 _ORDINARY = re.compile(
     r'(?:(?:是的?|可以|好的?|同意|确认|批次未知|没有批次信息)[，, ]*)?(?:请)?(?:就)?(?:暂时?|先)?'
@@ -30,6 +30,12 @@ _CHANNELS = {'csv.primary_intake': 'native-csv', 'csv.preprocessing': 'native-cs
 
 def bound_reply(content):
     return _BOUND.fullmatch(content.strip())
+
+
+def retry_receipt(content):
+    # A bare retry can recover an existing native task, never authorize a second run.
+    query = _QUERY.fullmatch(content.strip())
+    return bool(query and query['retry'])
 
 
 def active(machine, *, for_query=False):
@@ -117,10 +123,8 @@ def _receipt(task, extraction):
     label = '原提取任务' if extraction else '原CSV任务'
     card = '提取卡片' if extraction else '原任务卡片'
     status = task_phase(task['status'])
-    if status == 'needs_reconciliation':
-        note = f'结果尚待核对，请在{card}核对原任务。本次不会重新提取、计算或训练。'
-    else:
-        note = f'请在{card}查询或核对原任务；本条消息不会' + ('重新提取。' if extraction else '重新计算或训练。')
+    note = '结果尚待核对。' if status == 'needs_reconciliation' else ''
+    note += f'请在{card}查看原任务。本次不会' + ('重新提取。' if extraction else '重新计算或训练。')
     yield 'done', dict(content=f"{label}状态：{status}。{note}\n任务 ID：{task['task_id']}",
                        task=task, task_result=receipt_outcome(status), step_count=0,
                        request_status='finished', reply_status='replied')
@@ -138,7 +142,7 @@ def route(machine, content):
     text = content.strip()
     reply = bound_reply(text)
     query = _QUERY.fullmatch(reply['answer'].strip() if reply and reply['answer'] else text)
-    if query and not reply:
+    if query and not reply and not query['retry']:
         from .annotation_planner import enabled
         if enabled(getattr(machine, 'llm', None)):
             return None
@@ -176,6 +180,8 @@ def route(machine, content):
                 return None
             if query:
                 fail('TASK_NOT_FOUND', '此草稿尚无原任务记录，请核对原卡片，未提交新任务。')
+        if query and not reply:
+            return None
         return _reply(machine, content, service, draft, text, reply, batch_answer)
     except DataError as error:
         return iter([_error(error)])

@@ -223,6 +223,10 @@ class DraftStore:
                 from .segmentation_resources import unique_bytes
                 resources.ensure(unique_bytes(document)*3+allocation,cube=cube_id)
             text, timestamp = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")), now()
+            # Large annotation JSON can escalate SQLite's writer lock. Do not
+            # open a second registry connection after the write has started.
+            if not on_write:
+                shape = self.registry.get(cube_id)[0].shape[:2]
             if before_write:
                 before_write(db)
             if row is None:
@@ -236,7 +240,7 @@ class DraftStore:
             else:
                 from .review import record_edit
                 record_edit(db, cube_id, revision, row[1] if row else None, document,
-                            self.registry.get(cube_id)[0].shape[:2], protected_add=bool(after_edit))
+                            shape, protected_add=bool(after_edit))
                 if after_edit:
                     after_edit(db, document, revision + 1)
         return {"revision": revision + 1, "document": document, "updated_at": timestamp, **result}

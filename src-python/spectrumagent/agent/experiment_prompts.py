@@ -41,7 +41,8 @@ def _inputs(request, context):
         add('inputs.split', 'csv_split 按原组号、比例、测试表或每类末尾行数划分。其他规则请说明限制。')
     if 'experiments.workspace_training_prepare' in names:
         add('inputs.workspace', '要用已保存标注的原图建方案时，直接调用 experiments.workspace_training_prepare，一次提交全部已知设置。'
-            '用指定类别或文件夹选图和按文件夹确定类别是不同要求。指定部分图片先查 D 引用。未限定范围沿用本批，不擅自扩大范围。')
+            '用指定类别或文件夹选图和按文件夹确定类别是不同要求。指定部分图片先查 D 引用。未限定范围沿用本批，不擅自扩大范围。'
+            '标注保存后若只说下一步，先问想分品种、看光谱差异、导出还是给新图上色。按区域分类或看差异时用 sampling 组预览本批区域取谱，未启用时先启用。上色用原图像元方案。')
     if 'experiments.archive_split' in names and any(
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')
@@ -68,6 +69,8 @@ def _draft(request, facts):
     names, add = request.names, request.add
     add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
         '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。')
+    if (facts.training_document or {}).get('csv_selection'):
+        add('draft.guide', '每次只引导一步。先核对分组和独立测试来源，避免同一实物跨组。只用训练数据比较原始光谱和 SNV，分类可从 PLS-DA、回归可从 PLSR 开始。训练前请用户确认。评价时区分训练、交叉验证和留出成绩。')
     if (facts.training_document or {}).get('comparison') and 'experiments.draft_update' in names:
         add('draft.grid', '当前为并列候选。单独用 draft_update 的 comparison 修改候选维度，'
             'preprocessing 和 models 各自传该维度保留的完整列表。省略另一维度即沿用，不改来源或划分。')
@@ -90,7 +93,13 @@ def _sampling(request):
     names, add = request.names, request.add
     add('sampling', '采样导出与训练取谱分开。外部来源绑定已核对的 S 引用和用途，不能借用工作台图片编号。工作台或外部配对的逐区域实测值用 target_kind=regression，仅在本地审阅卡填写。')
     if 'experiments.sampling_draft' in names:
-        add('sampling.card', '单独提取光谱表用 experiments.sampling_draft，训练或寻优取谱修改走各自草稿。仅传用户指定项，续改继承，缺参数可传 {} 让本机说明选项，勿猜方式/块大小/簇数。默认项目全部已保存标注，指定图片先核对 cube_ids，外部配对用 image_refs/annotation_refs。单像元 stride 可指定 step，完整块 patch_mean 需奇数 patch_size≥3，可设 max_per_class/max_per_region。每区域一条 region_mean、region_median 或 eroded_mean，聚类 region_cluster 需 n_clusters≥2。默认自动保存 CSV，加存 NPZ 用 export_npz=true。更换目录用本地另存，不传路径。只在卡片确认一次才执行。')
+        add('sampling.card', '单独取谱用 experiments.sampling_draft，训练或寻优取谱修改走各自草稿。'
+            '用户想按区域分类、看光谱差异或仅导出，传 purpose=classify/inspect/export，未指定方法时推荐每区域一条平均谱。'
+            '本批已保存图片传 current_batch=true，全部项目图片明确传 current_batch=false，指定图片先核对 cube_ids，外部配对用 image_refs/annotation_refs。'
+            '续改仅传变化项，不重传来源。目标和方法都不明确可传 {} 让本机追问。单像元 stride 可指定 step，无重叠块均值、智能分块或推荐块大小用 patch_mean，未指定边长则省略 patch_size 让本机预估，恢复推荐传 null。若指定 13×13 则传 patch_size=13，仅接受奇数且≥3，可设 max_per_class/max_per_region。'
+            '每区域仅一块用 max_per_region=1。解释当前预估用 patch_estimate，不用重新建卡。推荐按每类能放下完整块的区域比例，在 3–31 中选最大达标奇数，不代表分类精度。'
+            '每区域一条 region_mean、region_median 或 eroded_mean，聚类 region_cluster 需 n_clusters≥2。默认保存 CSV，加存 NPZ 用 export_npz=true。'
+            '更换目录用本地另存，不传路径。只在卡片确认一次才执行。新图逐像元上色应用原图建训练草稿。')
     if 'experiments.pairing_preview' in names:
         add('sampling.pair', '外部原图与标注用 experiments.pairing_preview 核对配对、训练与测试角色和异常。可分轮补齐，不猜同名对应。')
     if 'experiments.group_split_preview' in names:
@@ -171,6 +180,9 @@ def rules(request, context, facts):
             'experiments.workspace_training_prepare', 'experiments.csv_split', 'experiments.archive_split',
             'experiments.csv_import_draft', 'experiments.data_profile', 'experiments.input_inspect'}:
         _inputs(request, context)
+        if facts.sampled_table:
+            add('inputs.sampled', 'sampled_table 是本对话上次采样的项目表。用户明确接着用这张表时复用 table_id，无需再次采样或导入。'
+                '看光谱差异先体检。分类先建草稿并核对分组留出。仅导出则结束，不自动启动训练。')
     if 'workspace' in groups and names & {IMAGE_PREVIEW, 'experiments.workspace_split'}:
         _workspace(request, context, facts)
     if 'draft' in groups:

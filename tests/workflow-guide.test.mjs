@@ -177,14 +177,14 @@ test('the panel fills only the composer and preserves the original input across 
     for (const [entry,stage] of [[ready,'training_draft_ready'],[archive,'archived_result']]) {
       const panel=samplingPanel([entry],'need_preprocess');
       assert.ok(panel.includes('data-stage="'+stage+'"'));
-      assert.equal(panel.split('采样提取为轻数据（CSV / NPZ）').length,2);
+      assert.equal(panel.split('从已保存标注提取光谱').length,2);
     }
-    assert.match(samplingPanel([],'ready'),/用当前已保存标注建立分类训练方案.*采样提取为轻数据/);
-    assert.doesNotMatch(samplingPanel([],'ready','sampling_review',false),/采样提取为轻数据/);
-    assert.match(samplingPanel([],'ready','sampling_review',true),/<button type="button">采样提取为轻数据（CSV \/ NPZ）/);
+    assert.match(samplingPanel([],'ready'),/用当前已保存标注建立分类训练方案.*从已保存标注提取光谱/);
+    assert.doesNotMatch(samplingPanel([],'ready','sampling_review',false),/从已保存标注提取光谱/);
+    assert.match(samplingPanel([],'ready','sampling_review',true),/<button type="button">从已保存标注提取光谱/);
     for (const hidden of [false,true])
-      assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/采样提取为轻数据/);
-    assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/采样提取为轻数据/);
+      assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/从已保存标注提取光谱/);
+    assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/从已保存标注提取光谱/);
     const operator = /<button type="button"><span>波段聚合<\/span>/;
     for(const panel of [render([archive],null,true),samplingPanel([],'ready'),render([study],null,true),render([inference(true)],null,true)]){
       assert.match(panel,/全部已支持算子与模型速查.*点击即可填入输入框，直接编辑或续改方案。/s);
@@ -219,7 +219,7 @@ test('the panel fills only the composer and preserves the original input across 
     const sampling = renderToStaticMarkup(createElement(GuideActions, {
       items: [{label:'配置训练',prompt:'配置训练'}], disabled:false, fill, onSampling:assert.fail,
     }));
-    assert.match(sampling, /<div class="guide-actions"><button[^>]*><span>配置训练<.*<button[^>]*>采样提取为轻数据.*<\/button><\/div>/);
+    assert.match(sampling, /<div class="guide-actions"><button[^>]*><span>配置训练<.*<button[^>]*>从已保存标注提取光谱.*<\/button><\/div>/);
     for (const button of Children.toArray(tree.props.children)) {
       assert.equal(button.props.type, 'button');
       button.props.onClick();

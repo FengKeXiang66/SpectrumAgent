@@ -23,9 +23,9 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
+export default function DataIntakeCard({ card, guided, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
   message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
-  mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
+  guided?:boolean; mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
   children?:React.ReactNode;
   canPreview?:boolean;
   message?(text:string):void; mappingPaused?:boolean; hideMapping?:boolean;
@@ -128,7 +128,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   const manualFirst = standard && manualRequested;
   const annotate = standard && remaining > 0 && !manualFirst;
   const createFirst = annotate && !hasLabels && !card.ready_count;
-  const trainFirst = standard && !remaining && !manualFirst;
+  const trainFirst = standard && !remaining && !manualFirst && !guided;
   const folderLabels = mapping && !mappingReview && !hideMapping && remaining>0 &&
     <button type="button" className={createFirst ? 'draft-primary' : undefined}
       disabled={!canAct||mappingBusy} onClick={()=>act('intake_preview_folders')}>按文件夹创建标签</button>;

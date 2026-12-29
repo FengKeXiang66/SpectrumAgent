@@ -183,8 +183,8 @@ const guide = (stage: GuideStage, progress: number, note: string, ...actions: Gu
   ({ stage, progress, note, actions });
 const firstLine = (value: unknown) => typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0] : '';
 const listData = link('data','查看已导入的数据');
-export const samplingExample='从项目已保存标注中采样，按 5×5 无重叠像元块取平均光谱，每类最多 4000 条，保存为 CSV。';
-export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
+export const samplingExample='我想从项目全部已保存的标注中提取光谱表，先帮我按分析目标选择取谱方式。';
+export const samplingLabel='从已保存标注提取光谱';
 const training = link('train','用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = link('auto','预览自动标注', '开始自动标注');
 const manual = link('manual','进入人工标注');

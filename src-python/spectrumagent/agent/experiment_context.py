@@ -425,6 +425,11 @@ class ExperimentContext:
             select('draft', 'archive_focus')
         if not document and facts.has_saved_annotations and not self.paths and not (focus or selected_archive):
             select('inputs', 'saved_annotations')
+            if (facts.intake and facts.intake.stage == 'imported' and facts.intake.ready_count
+                    and facts.intake.ready_count == facts.intake.imported_count and not facts.sampling):
+                select('sampling', 'saved_annotations')
+        if facts.sampled_table and not document and not self.paths and not (focus or selected_archive):
+            select('inputs', 'sampled_table')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -634,6 +639,8 @@ class ExperimentContext:
                                            paired=item.paired_count, missing_labels=item.missing_labels)
             if intake:
                 data['experiment_inputs'] = intake
+        if 'inputs' in groups and facts.sampled_table and names & {'experiments.csv_training_prepare','experiments.data_profile'}:
+            data.setdefault('experiment_inputs', {})['sampled_table']=facts.sampled_table
         if 'sampling' in groups:
             data['sampling_state'] = dict(status=facts.sampling, pairing_pending=facts.pairing_pending,
                                           pairing_ready=facts.pairing_ready, split_pending=facts.split_pending,
@@ -645,6 +652,8 @@ class ExperimentContext:
                 plan = _pick(spec, 'target_kind', 'method', 'step', 'patch_size', 'max_per_class', 'max_per_region',
                              'seed', 'finite_spectrum', 'radius', 'minimum_retained_pixels', 'n_clusters',
                              'metric', 'representative', 'image_refs', 'annotation_refs')
+                if spec.get('purpose'):
+                    plan['purpose']=spec['purpose']
                 if spec.get('cube_ids'):
                     plan['cube_count'] = len(spec['cube_ids'])
                 if spec.get('export_npz'):
@@ -653,6 +662,8 @@ class ExperimentContext:
                     plan.pop(facts.sampling_missing,None)
                     data['sampling_state']['missing']=facts.sampling_missing
                 data['sampling_state']['plan'] = plan
+                if facts.patch_estimate:
+                    data['sampling_state']['patch_estimate'] = facts.patch_estimate
             if facts.sampling_draft:
                 data['sampling_state']['revision'] = facts.sampling_draft[1]
         if 'study' in groups and any(name.startswith('experiments.study_') for name in names):
