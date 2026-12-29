@@ -52,7 +52,8 @@ def authorized(row):
 
 
 def eligible(row):
-    return authorized(row) and not row['reason'] and not row['reserved'] and not row.get('mapping_excluded')
+    return (authorized(row) and not row['reason'] and not row['reserved']
+            and not row.get('mapping_excluded') and row.get('reference_eligible', True))
 
 
 def number(row):
@@ -72,21 +73,37 @@ def missing(row):
     if row['reason']:
         return row['reason']
     if row['purpose']=='test' or row['reserved']:
-        return '独立测试保留或重叠'
+        return '保留为独立测试' if row['purpose']=='test' else '与独立测试重叠'
     if row.get('mapping_excluded'):
-        return '映射已跳过该图片'
-    if not authorized(row):
-        return '尚未授权'
-    if not declared(row):
-        return '缺少真实实物编号'
-    return '' if row.get('reference_eligible') else '当前映射或来源不适用'
+        return '所在图片已跳过'
+    return '' if authorized(row) else '暂不用'
+
+
+def source_name(row):
+    return {'image': '自动轮廓，按整图类别采纳', 'batch': '自动轮廓，批量采纳',
+            'folder': '自动轮廓，按目录采纳', 'reclassified': '人工改类',
+            'manual_l2': '人工核查', 'sam_manual': 'SAM 选区人工赋类',
+            'manual': '人工绘制', 'algorithm': '辅助选区'}.get(row['origin'], '已保存')
 
 
 def describe(row):
-    use = '独立测试' if row['purpose']=='test' else '已授权' if authorized(row) else '未授权'
+    group = (f" · 实物 {row['object_id']}" if declared(row) else '')
+    group += f" · 批次 {row['batch']}" if row['batch'] else ''
     return (f"{number(row)} · {row['name']} · {row['image'][:60]} / {row['region_id'][:40]} · "
-            f"{use} · 实物 {declared(row) and row['object_id'] or '未登记'} · 批次 {row['batch'] or '未登记'}"
-            +(' · '+missing(row) if missing(row) else ''))
+            f"{source_name(row)} · {missing(row) or '可用'}{group}")
+
+
+def saved_summary(rows, skipped):
+    images = len({r['cube_id'] for r in rows})
+    note = f'{images} 张图片已保存，共 {len(rows)} 个区域。' if rows else '当前范围没有可核实的已保存区域。'
+    issues = Counter(why for r in rows if (why := missing(r)))
+    if rows and not issues:
+        note += '已保存的标注可直接使用。'
+    elif issues:
+        note += '其中' + '，'.join(f'{n} 个区域{clean(why)}' for why,n in issues.items()) + '。'
+    for why,n in Counter(r['reason'] for r in skipped).items():
+        note += f'另有 {n} 张图片{clean(why)}，未计入。'
+    return note
 
 
 def catalog(turn,args):
@@ -114,8 +131,6 @@ def catalog(turn,args):
     while len(handles)>256:
         handles.pop(next(iter(handles)))
     counts = Counter(r['name'] for r in rows)
-    reasons = Counter(missing(r) for r in rows if missing(r))
-    unreadable = Counter(r['reason'] for r in data['skipped'])
     total = len(rows)
     manual = sum(refs.manual_source(r) for r in rows)
     images = len({r['cube_id'] for r in rows})
@@ -124,16 +139,11 @@ def catalog(turn,args):
     usable = sum(eligible(r) for r in rows)
     tests = sum(r['purpose']=='test' for r in rows)
     missing_ids = sum(not declared(r) for r in rows)
-    registerable = sum(not r['reason'] and not r['reserved'] for r in rows)
-    note = (f'已保存区域 {total} 个，来自 {images} 张图片。人工来源 {manual} 个，可登记 {registerable} 个，实物编号去重 {objects} 个。'
-            f'已授权 {permitted} 个，未授权 {total-permitted} 个，独立测试 {tests} 个，缺实物编号 {missing_ids} 个。'
-            f'轮廓提纯候选 {usable} 个，需按目标预览校准。')
-    if not usable:
-        note += '仍可用 SAM 原始轮廓、内部取样提纯或手动画区。'
+    note = saved_summary(rows, data['skipped'])
+    if args.show == 'missing':
+        note += f'未登记实物编号的区域有 {missing_ids} 个。'
     if turn.state.chosen_round:
         note += ' 上次选择 '+round_number(turn.state.chosen_round['token'])+'，可查看轮次核实当前适用性。'
-    issues = ['区域 · '+clean(k)+f' {n} 个' for k,n in reasons.most_common(4)]
-    issues += ['图片 · '+clean(k)+f' {n} 张' for k,n in unreadable.most_common(3)]
     workbench = []
     if not usable:
         try:
@@ -151,15 +161,13 @@ def catalog(turn,args):
             note += ' '+error.payload.detail
     card = dict(kind='catalog',view_ref=uuid4().hex,title='绑定版本参考区域' if turn.machine.tools.work else '项目参考区域',
                 total=len(filtered),page=args.page,more=start+len(page)<len(filtered),
-                note=note,lines=[describe(r) for r in page],issues=issues,
+                note=note,lines=[describe(r) for r in page],issues=[],
                 classes=[f'{n} {v} 个' for n,v in counts.most_common(12)],
                 workbench=workbench,cube_id=page[0]['cube_id'] if usable and page else None,
                 samples=[number(r) for r in page],usable=usable)
     turn.state.card = card
     turn.state.view = dict(tool='references.catalog',args=args.model_dump())
-    message = note+f' 当前筛选共 {len(filtered)} 个。'+'、'.join(f'{clean(k)} {n} 个' for k,n in counts.most_common(6))
-    if issues:
-        message += '\n'+'。'.join(issues[:4])
+    message = note if args.show == 'all' else note+f' 当前筛选共 {len(filtered)} 个。'
     return dict(stage='catalog',kind='catalog',total=total,manual=manual,images=images,objects=objects,authorized=permitted,
                 tests=tests,missing_ids=missing_ids,candidates=usable,message=message)
 
@@ -259,7 +267,7 @@ def configure(turn,args):
             raise invalid('一次只登记一个实物和批次。请分别选择同一实物的区域再登记。')
     if not turn.ui_action and args.purpose=='reference' and (not re.search('授权|允许|用作参考|作为参考|设为参考',text)
             or re.search('测试|排除|撤销|取消|不授权|不允许|禁止',text)):
-        raise invalid('请明确指定要授权的参考区域。')
+        raise invalid('请明确指定要恢复参考用途的区域。')
     if not turn.ui_action and (args.purpose=='test' and '测试' not in text or args.purpose in ('exclude','revoke')
             and not re.search('排除|撤销|取消|停用|禁用|不再',text)):
         raise invalid('请明确指定区域用途。')
@@ -270,14 +278,14 @@ def configure(turn,args):
         if r['purpose']=='test' and purpose!='test' or permit and (r['reason'] or r['reserved']):
             raise invalid('独立测试或受限区域不能改作参考。请在参考管理中核对。')
         obj,batch = args.object_id or r['object_id'],args.batch or r['batch']
-        if permit and (not obj.strip() or re.fullmatch(r'样本-[0-9a-f]{10}',obj,re.I)):
+        if args.object_id and re.fullmatch(r'样本-[0-9a-f]{10}',obj,re.I):
             raise invalid('请为所选区域提供真实实物编号，同一实物请填写同一编号。')
         change = refs.Permission(key=r['key'],revision=r['revision'],purpose=purpose,allowed=permit,
                                  object_id=obj,batch=batch)
         if all(getattr(change,k)==r[k] for k in ('object_id','batch','purpose','allowed')):
             continue
         changes.append(change)
-        use = '授权参考' if permit else '独立测试' if purpose=='test' else '不授权参考'
+        use = '参考' if permit else '独立测试' if purpose=='test' else '暂不用'
         lines.append(describe(r)+f" → {use}，实物 {obj or '未登记'}，批次 {batch or '未登记'}")
     if not changes:
         raise invalid('所选区域已是该设置，无需重复修改。')
@@ -299,7 +307,7 @@ def configure(turn,args):
         use_binding = refs.test_binding(db, proposed, 'object') if proposed else None
     req = refs.ReferenceRequest(action='configure',changes=changes)
     card = dict(title='核对参考用途及实物身份',lines=lines,total=len(lines),
-                note=f'将修改 {len(lines)} 个区域。请逐项核对实物编号、批次及授权。修改后旧轮次需重新核验。')
+                note=f'将修改 {len(lines)} 个区域。请逐项核对实物编号、批次及用途。修改后旧轮次需重新核验。')
     turn.state.publish(Review('permission',dict(cubes=cubes,handles=handles(turn),stamp=fingerprint,project=project,request=req,
                                                 proposed=proposed,use_binding=use_binding,
                                                 intake=turn.intake.get('id')),card))
@@ -467,11 +475,11 @@ def round_plan(turn,args):
                             use_all(turn.text)):
             samples = [r for r in rows if eligible(r)]
         if not samples:
-            raise invalid('请在参考样本列表明确选择已授权区域，或指定原轮次重新预览。无参考时仍可使用原始轮廓。')
+            raise invalid('请在参考样本列表选择可用区域，或指定原轮次重新预览。无参考时仍可使用原始轮廓。')
         if len(samples)>256:
             raise invalid(f'已选 {len(samples)} 个区域，单轮最多 256 个。请缩小范围。')
         if not all(eligible(r) for r in samples):
-            raise invalid('所选区域包含测试、不可用或未授权样本，请先核对用途。')
+            raise invalid('所选区域包含测试、已排除或不适用的样本，请先核对用途。')
         req = refs.ReferenceRequest(action='preview',selected=[r['key'] for r in samples],targets=targets,
                 grouping=args.grouping,remaining_only=True,cross_acquisition=args.cross_acquisition,edge_mode=args.edge_mode)
         data['sources'] = {r['cube_id'] for r in samples}
@@ -490,7 +498,7 @@ def round_plan(turn,args):
     kind = 'reuse' if args.operation=='reuse' else 'freeze'
     grouping = verified['params']['grouping'] if kind=='reuse' else args.grouping
     note = (f"已选目标 {len(targets)} 张，合格参考 {q['examples']} 个，"+exclusion_note
-            +('按实物和批次隔离。' if grouping=='batch' else '按实物隔离。')+qualification(q))
+            +('核对已登记的实物和批次。' if grouping=='batch' else '核对已登记的实物。')+qualification(q))
     lines = [f"{number(r)} · {r['name']} · {r['image'][:48]} · 实物 {r['object_id'] or '未登记'} · 批次 {r['batch'] or '未登记'}"
              +(' · '+skipped[r['key']] if r['key'] in skipped else '') for r in samples]
     title = '使用参考轮次 '+round_number(data['token']) if kind=='reuse' else '冻结参考轮次'

@@ -101,11 +101,12 @@ def selections(rasters, extraction):
         valid=(snap.label_map>=0)&(owner>=0)
         if method=='specified_pixels':lookup[source.source_id]=(owner,valid,index)
         by_id={r['region_id']:r for r in snap.document['regions'] if r['op']=='add'}
-        for i,item in enumerate(index):
-            pixels=np.argwhere(valid&(owner==i)).tolist()
+        supports=region_map.supports(owner,len(index),valid)
+        for i,(item,coords) in enumerate(zip(index,supports)):
+            pixels=coords.tolist()
             if not pixels:continue  # overwritten/erased regions have no final ownership
             region=by_id[item['region_id']]
-            if np.any(snap.label_map[valid&(owner==i)]!=region['class_index']):fail('最终区域类别与标签图不一致')
+            if np.any(snap.label_map[tuple(coords.T)]!=region['class_index']):fail('最终区域类别与标签图不一致')
             selected=pixels
             if method=='region_center':
                 n=len(pixels);sr=sum(p[0] for p in pixels);sc=sum(p[1] for p in pixels)

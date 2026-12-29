@@ -59,7 +59,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const settingsVisible=!loading && !running && !following && !resultsVisible && (!compact || expanded);
   const {catalog,refresh} = useCatalog(id,records,auto && !!projectId && settingsVisible,
     JSON.stringify([projectId,labels.map(l=>[l.id,l.code,l.name,l.color_hex,l.is_background]),version,job?.job_ref,job?.status]));
-  const samples = useSamples(catalog,auto && chosenSource==='folder_spectral');
+  const samples = useSamples(catalog);
   const source = chosenSource ?? (catalog?.expectedOnly || catalog?.folder ? 'folder' : 'direct');
   const combined = auto && source === 'folder_spectral';
   const folderMode = auto && (source === 'folder' || combined);
@@ -139,7 +139,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const combinedIssue = !boundByMapping || !catalog || running ? '' :
     fromBrush && !targetBrush ? '请在当前图的波段选区中绘制目标笔画。' :
     fromSamples && !samples.selected.length ? '请选择已确认保存的人工前景区域，或改用自动内部取样。' :
-    fromSamples && (samples.selected.length>256 || samples.selected.some(r=>!r.object_id.trim())) ? '请在「核对样本与实物编号」中补全编号或取消勾选，最多 256 条。' :
+    fromSamples && samples.selected.length>256 ? '请缩小本轮参考范围，最多 256 个区域。' :
     !targetsOnly.length ? '当前选择没有可处理的目标图，请查看处理范围中的跳过原因。' :
     !included.length ? '未找到有效图片类别，请核对范围。' : '';
   const representative = included.includes(id)?id:included[0];
@@ -217,7 +217,6 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     setTrial(undefined);
     void perform(async()=>{
       const reference_id = fromSamples ? await freezeSamples(id,samples,[representative],'purify') : undefined;
-      if(fromSamples && samples.fresh.length) refresh();
       const result = await schemes.compare(id,{project_id:projectId,cube_ids:[representative],
         class_source:assignment,single_object:singleObject,edge_trim_radius:radius,min_pixels:minimum,
         reference_id,references_available:!!reference_id},[plan]);
@@ -306,7 +305,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const canStart = level !== 'L0' && !locked && !incompatible && !(auto && editingScheme) && !overLimit && !!included.length && !combinedIssue &&
     (!auto || (!!view && (folderMode ? mapped || (!!folder.plan && !folder.error) : labels.some(l=>l.id===targetLabel && !l.is_background))));
   const prepare = () => { if (canStart) start(); };
-  const action = !auto ? '提前生成超像素' : (fromSamples && samples.fresh.length ? '授权并开始自动标注' : '开始自动标注') +
+  const action = !auto ? '提前生成超像素' : '开始自动标注' +
       (scope==='current' || !included.length || overLimit ? '' : ' '+included.length+' 张');
   const settings = level !== 'L0' && <div className="aw-setup">
     {loadingCatalog && <p role="status">正在识别图片和类别来源…</p>}
@@ -350,7 +349,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       {folderMode && !mapped && !loadingCatalog && !included.length && !!targetsOnly.length && <p className="annotation-warning">未找到可用的目录类别。数字目录需与项目标签同名，请在「管理项目标签」中核对名称和目录层级。</p>}
       {combinedIssue && <p className="annotation-warning">{combinedIssue}</p>}
       <details open={scope==='custom' && custom.size===1 && !!plan || undefined}><summary>轮廓方案与光谱提纯</summary>
-      <button className="aw-link" disabled={locked} onClick={()=>setReferencesOpen(true)}>管理参考样本与授权</button>
+      <button className="aw-link" disabled={locked} onClick={()=>setReferencesOpen(true)}>管理参考样本</button>
       {projectId && <SchemePicker key={projectId} id={id} project={projectId} ids={included} records={records}
         active={combined?undefined:plan} previous={job?.scheme} locked={locked} source={assignment}
         purifying={combined}
@@ -368,7 +367,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         <label className="ap-field"><span>光谱参考</span><select value={purificationSource} disabled={locked}
           onChange={e=>setPurificationSource(e.target.value as PurificationSource)}>
           <option value="interior">自动内部取样</option>
-          <option value="samples">已保存的人工前景</option>
+          <option value="samples">已保存的前景区域</option>
           {drawTarget && <option value="brush">目标笔画 · 仅本图</option>}
         </select></label>
         <small className="ap-caption">{fromSamples?'修边共用所选前景谱。参考图不参与分割。':
@@ -385,7 +384,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         : '自动保留主体，忽略背景和碎片。'}</small>}
       {combined && representative && <div>
         <button type="button" disabled={locked || !!combinedIssue} onClick={tryPurification}>
-          {fromSamples && samples.fresh.length?'授权并试运行':'试运行'} · 复用已有 SAM 轮廓</button>
+          试运行 · 复用已有 SAM 轮廓</button>
         <small className="ap-caption">{records.find(r=>r.id===representative)?.display_name??representative} · 不写入标注</small>
         {preview && <div>
           <div style={{display:'flex',gap:6}}>
@@ -494,6 +493,6 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       : <>{tabs}{resultsVisible ? results() : !following && settings}</>}
     {(error || progressError) && <p className="annotation-error" role="alert">{error || progressError}
       {progressError && !error && <button disabled={working} onClick={() => { void perform(() => preparation.read(id)); }}>重新读取任务</button>}</p>}
-    {(error || progressError)?.includes('有效光谱不足') && <p className="annotation-hint" role="note">请在上方「核对样本与实物编号」里取消勾选提示的样本区域，或重新勾画该区域（只框物体主体，避开暗背景与过曝像素）并确认保存后再试。</p>}
+    {(error || progressError)?.includes('有效光谱不足') && <p className="annotation-hint" role="note">请在上方「本轮参考区域」里取消勾选提示的样本区域，或重新勾画该区域（只框物体主体，避开暗背景与过曝像素）并确认保存后再试。</p>}
   </section>;
 }

@@ -87,12 +87,12 @@ test('single-image playback keeps its cursor through rapid completion, including
 });
 
 const quick=compile('../src/components/annotation/QuickAnnotation.tsx',()=>({}));
-test('quick annotations only propose unused manual examples or active permissions',()=>{
-  const sample={key:'new',purpose:'exclude',unregistered:true,allowed:false,object_id:''};
+test('quick annotations accept saved regions without inferring object identities',()=>{
+  const sample={key:'new',purpose:'reference',unregistered:false,allowed:true,object_id:''};
   const allowed={key:'old',purpose:'reference',allowed:true,object_id:'p1'};
   const choices=quick.sampleChoices([sample,allowed,
-    {...sample,reason:'自动采纳'}, {...sample,reserved:true}, {...sample,unregistered:false},
-    {...allowed,object_id:''}, {...allowed,purpose:'test'}, {...allowed,allowed:false}]);
+    {...sample,reason:'自动采纳'}, {...sample,reserved:true}, {...sample,mapping_excluded:true},
+    {...sample,purpose:'exclude',allowed:false,unregistered:true}, {...allowed,purpose:'test'}, {...allowed,allowed:false}]);
   assert.deepEqual(choices.map(r=>r.key),['new','old']);
   // Independent physical identities cannot be inferred from a new region.
   assert.equal(choices[0].object_id,'');
@@ -360,22 +360,21 @@ test('a dark spectral scheme is opt-in and can replace an unreviewed folder cont
   }finally{ui.close();}
 });
 
-test('manual samples share scope and freeze only after explicit authorization',async()=>{
+test('saved samples preview and freeze without writing configuration',async()=>{
   const calls=[],starts=[];
   const rows=['a','b','c','d'].map((key,i)=>({key,cube_id:key,label_id:i<2?'pe':'pp',
-    unregistered:true,allowed:false,purpose:'exclude',revision:0,object_id:'sample-'+key,batch:''}));
+    unregistered:false,allowed:true,purpose:'reference',revision:0,object_id:'',batch:''}));
   const helpers=compile('../src/components/annotation/QuickAnnotation.tsx',name=>name.includes('auto-api')?{
     automatic:{references:async(_,body)=>{
       calls.push(body);
-      return {preview:'frozen',examples:rows.map(r=>({...r,revision:r.revision+1}))};
+      return {preview:'frozen',examples:rows};
     }}}:{});
   assert.deepEqual(calls,[]);
-  const token=await helpers.freezeSamples('one',{fresh:rows,selected:rows,crossAcquisition:false},['two'],'purify');
-  assert.deepEqual(calls.map(c=>c.action),['configure','preview','freeze']);
-  assert.deepEqual(calls[0].changes.map(c=>c.object_id),rows.map(r=>r.object_id));
-  assert.deepEqual(calls[2].targets,['two']);
-  assert.deepEqual(calls.slice(1).map(c=>c.edge_mode), ['purify','purify']);
-  assert.ok(calls[0].changes.every(c=>c.allowed&&c.purpose==='reference'));
+  const token=await helpers.freezeSamples('one',{selected:rows,crossAcquisition:false},['two'],'purify');
+  assert.deepEqual(calls.map(c=>c.action),['preview','freeze']);
+  assert.deepEqual(calls[0].selected,rows.map(r=>r.key));
+  assert.deepEqual(calls[1].targets,['two']);
+  assert.deepEqual(calls.map(c=>c.edge_mode), ['purify','purify']);
   assert.equal(token,'frozen');assert.deepEqual(starts,[]);
 });
 
@@ -629,4 +628,15 @@ test('same names use stable ids and a late retry cannot follow into another scop
     retry();await ui.flush();assert.equal(calls.length,1);
     assert.doesNotMatch(ui.text,/重试未就绪项/);
   }finally{ui.close();}
+});
+
+test('reference controls expose purpose and grouping without a second authorization',()=>{
+  const source=file=>readFileSync(new URL('../src/components/'+file+'.tsx',import.meta.url),'utf8');
+  const panel=source('annotation/ReferenceDialog');
+  assert.match(panel,/暂不用.*参考.*独立测试/);
+  assert.match(panel,/dirty.length&&<button.*保存修改/);
+  for(const file of ['annotation/ReferenceDialog','annotation/BatchPreparation','annotation/EvaluationDialog',
+                      'annotation/QuickAnnotation','assistant/AnnotationReviewCard']){
+    assert.doesNotMatch(source(file),/允许参考|授权|尚未授权/);
+  }
 });

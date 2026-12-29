@@ -726,11 +726,11 @@ def preview(turn,args):
         details[2:4] = [f"逐图筛选 · Otsu 阈值 · {polarity}",
                         f"剪边 {config['radius']} px · 最小区域 {config['minimum']} px"]
     if blocked and turn.state.chosen_round:
-        details.append('可从参考轮次列表重新预览原轮次的授权样本。')
+        details.append('可从参考轮次列表重新预览原轮次的可用样本。')
     if reference:
         q=reference['qualification']
         details.append(f"{reference_dialogue.round_number(reference['reference_id'])} · {q['examples']} 个区域，"
-                       f"{reference['objects']} 件实物。"+reference_dialogue.qualification(q))
+                       f"已登记 {reference['objects']} 件实物。"+reference_dialogue.qualification(q))
     simple = config['operation']=='start' and not config['use_reference'] and config['method'] in ('screen','sam','interior')
     if simple:
         note = f"{desc} · 处理 {len(members)} 张"
@@ -922,7 +922,7 @@ def task(turn,args):
         with connect_database(turn.service.database) as db:
             library = references.load(db,token)
         objects = len({reference_dialogue.declared(r) for r in library['examples']}-{''})
-        lines.append(f"原参考轮次 {reference_dialogue.round_number(token)} · {len(library['examples'])} 个区域，{objects} 件实物。"
+        lines.append(f"原参考轮次 {reference_dialogue.round_number(token)} · {len(library['examples'])} 个区域，已登记 {objects} 件实物。"
                      +reference_dialogue.qualification(references.qualification(library)))
     if selected:
         lines.extend(clean(r['display_name'])[:60] for r in items if r['cube_id'] in selected and len(lines)<10)

@@ -36,7 +36,7 @@ TOOLS = {
     'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
     'mapping.plan': (dialogue.MappingIntent, '查看或增量预览整个导入批次的预期类别映射。'),
     'labels.plan': (dialogue.LabelIntent, '查看项目标签，names 预览新增或复用，改名另传 rename_from。'),
-    'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览参考登记。不能划分训练图片。'),
+    'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览用途或分组修改。不能划分训练图片。'),
     'references.round': (dialogue.RoundIntent, '为已选目标预览冻结或复用参考轮次。引用由服务端核验。'),
 }
 
@@ -49,7 +49,7 @@ def register_planning(registry, sessions):
                           (lambda args, name=name: dispatch(name, args)) if sessions is not None else None)
 
 
-POLICY = """仅标注请求可用标注规划工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。标注操作的状态以实际回执为准，未取得执行回执时不得声称已执行。项目标签、映射、参考授权和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
+POLICY = """仅标注请求可用标注规划工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。标注操作的状态以实际回执为准，未取得执行回执时不得声称已执行。项目标签、映射、参考用途和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
 
 
 def brief(service, sid, state, memory, *, session=None):
@@ -87,14 +87,9 @@ def brief_in(db, sid, project, scope, intake):
         (project,intake.intake_id)).fetchone())
     labels = db.execute("""SELECT name,count(*) OVER () FROM label WHERE project_id=?
         AND deleted_at IS NULL AND is_background=0 ORDER BY sort_order,id LIMIT 8""",(project,)).fetchall()
-    approved = db.execute("""SELECT 1 FROM annotation_reference_usage u WHERE u.project_id=?
-        AND u.purpose='reference' AND u.allowed=1 AND (?='global' OR EXISTS (
-        SELECT 1 FROM agent_session_member a WHERE a.session_id=? AND a.cube_id=u.cube_id)) LIMIT 1""",
-        (project,scope,sid)).fetchone()
     return dict(stage=intake.stage if intake else scope,imported=imported,saved=saved,
                 remaining=max(0,imported-saved),label_count=labels[0][1] if labels else 0,
-                labels=[clean(r[0])[:40] for r in labels],mapping_record=mapped,
-                reference_authorized=bool(approved))
+                labels=[clean(r[0])[:40] for r in labels],mapping_record=mapped)
 
 
 def present_brief(base, state, memory, task):
@@ -148,7 +143,7 @@ def guide(turn,args):
                 '请说明要修改哪个设置？' if facts.get('pending') else '请说明要处理哪些图片？')
     elif args.mode=='explain':
         note = ('轮廓分割用于定位物体，预期类别用于核对图片类别。'
-                '参考样本可用于轮廓提纯，仍需单独核对授权和实物独立性。候选需人工核查后保存。')
+                '人工核查并正式保存后即可使用标注。按实物隔离时才需核对实物编号。')
     elif args.mode=='manual':
         note = '可以进入工作台逐张点选区域、核对类别并保存。'
     elif facts.get('pending'):
@@ -452,7 +447,7 @@ def instructions(request, turn, state, session):
     if 'labels.plan' in names and ('annotation.guide' in names or kind == 'labels' or view == 'labels.plan'):
         add('labels', 'labels.plan 仅按明确名称预览。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
     if 'references.plan' in names:
-        add('references.permission', 'references.plan 仅用本条用户提供的 R 区域，仅按明确授权预览用途、实物或批次。test 是参考用途，不能据此划分训练图片。')
+        add('references.permission', 'references.plan 仅用本条用户提供的 R 区域，仅按明确要求预览用途、实物或批次。test 是参考用途，不能据此划分训练图片。')
     if 'references.round' in names and (view == 'references.catalog' or facts.get('round_selected')
                                         or kind in {'freeze', 'reuse', 'permission'}):
         add('references.round', 'references.round 仅针对已选目标预览冻结、复用或更换轮次。轮次和参考用途须分别核验。')
@@ -462,7 +457,7 @@ def instructions(request, turn, state, session):
     if 'automatic.task' in names:
         keys.add('task')
     if 'automatic.plan' in names:
-        keys.update(('config', 'last_parameter', 'mapping_record', 'reference_authorized', 'round_selected', 'selected', 'browsed'))
+        keys.update(('config', 'last_parameter', 'mapping_record', 'round_selected', 'selected', 'browsed'))
     if 'mapping.plan' in names:
         keys.add('mapping')
     if not request.has_fact('experiment_inputs', 'workspace'):

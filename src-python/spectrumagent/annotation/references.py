@@ -15,7 +15,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from spectrumagent.data.readers.measurement import LABELS, header_declaration, norm
-from spectrumagent.exports import snapshots
+from spectrumagent.exports import snapshots, region_map
 from spectrumagent.exports.common import digest as file_digest
 from spectrumagent.experiments.workspace_training import confirmed_cube_ids
 from spectrumagent.extraction import kernel
@@ -75,9 +75,10 @@ def fail(reason=STALE):
 
 def bind(db, cube, operation, source, directory):
     # Called only in the transaction publishing this exact snapshot.
-    parts = {'annotation/'+p: file_digest(directory/p) for p in snapshots.PARTS}
+    parts = digest({'annotation/'+p: file_digest(directory/p) for p in snapshots.PARTS})
     db.execute('INSERT OR REPLACE INTO annotation_reference_proof VALUES (?,?,?,?)',
-               (cube, operation, source, digest(parts)))
+               (cube, operation, source, parts))
+    return parts
 
 
 def declaration(ds):
@@ -390,32 +391,112 @@ def index_previous(db, cube, directory, shape):
     if not prior or not directory.is_dir():
         return
     operation, source, parts = prior
-    from spectrumagent.exports.region_map import replay
     if digest({'annotation/'+p:file_digest(directory/p) for p in snapshots.PARTS}) != parts:
         return
     doc = json.loads((directory/'annotation.json').read_text('utf8'))
     labels = json.loads((directory/'label_index.json').read_text('utf8'))
-    owner, index = replay(doc, cube, shape)
+    owner, index = region_map.replay(doc, cube, shape)
     regions = {r['region_id']:r for r in doc['regions']}
-    for i, item in enumerate(index):
+    for item, coords in zip(index, region_map.supports(owner, len(index))):
         rid = item['region_id']
         region = regions[rid]
         label = labels[str(region['class_index'])]
         key = digest([cube, operation, parts, rid, label])
         if db.execute('SELECT 1 FROM annotation_reference_usage WHERE identity=?',(key,)).fetchone():
-            fp = identity(source, region, label, np.argwhere(owner == i))
+            fp = identity(source, region, label, coords)
             db.execute('INSERT OR IGNORE INTO annotation_reference_identity VALUES (?,?,?,?)',
                        (key, fp, rid, cube))
 
 
-def permissions(db, project):
-    return {key:dict(key=key, object_id=obj, batch=batch, purpose=purpose, allowed=bool(allowed),
+def saved_regions(doc, cube, shape, labels, source):
+    """Prepare final supports outside the publication write transaction."""
+    owner, index = region_map.replay(doc, cube, shape)
+    regions = {r['region_id']: r for r in doc['regions']}
+    result = []
+    for item, coords in zip(index, region_map.supports(owner, len(index))):
+        region = regions[item['region_id']]
+        label = labels[region['class_index']]
+        if len(coords) >= 4 and not provenance_status(region, source, label)[1]:
+            result.append((region['region_id'], label, identity(source, region, label, coords)))
+    return result
+
+
+def provenance_status(region, source, label):
+    provenance = region.get('provenance') or {}
+    method = provenance.get('method')
+    origin = provenance.get('choice') or region['source']
+    if method == 'band_threshold':
+        return origin, '波段阈值选区仅用于几何标注，不参与参考谱学习'
+    if method == 'automatic_l2':
+        if (provenance.get('review_status') != 'human_accepted' or provenance.get('source_hash') != source
+                or provenance.get('reviewed_label_id') != label or not provenance.get('auto_job_ref')
+                or not provenance.get('auto_candidate_ref')):
+            return origin, '人工核查来源无法核实'
+        return ('manual_l2' if origin == 'manual' else origin), ''
+    if region['source'] == 'model' and not method and provenance.get('candidate_ref'):
+        return 'sam_manual', ''
+    return origin, '' if region['source'] in ('manual', 'algorithm') else '无法核实人工来源'
+
+
+def prior_assignments(usage, cube, binary):
+    # Exact support is required to inherit grouping. An explicit opt-out also
+    # survives relabeling or trimming the same region on the same source.
+    previous, excluded = {}, {}
+    for u in usage.values():
+        if u['cube_id'] != cube or u.get('retired') or not u['fingerprint']:
+            continue
+        previous[u['fingerprint']] = u
+        if u['binary'] == binary:
+            if u['purpose'] == 'exclude' or u['purpose'] == 'reference' and not u['allowed']:
+                excluded[u['region_id']] = u
+            else:
+                excluded.pop(u['region_id'], None)
+    return previous, excluded
+
+
+def inherited_usage(prior):
+    # Historical tests stay independently releasable. Their scope is enforced
+    # by restrictions() even when the new snapshot has different geometry.
+    if prior and prior['purpose'] != 'test':
+        return prior['purpose'], prior['allowed']
+    return 'reference', True
+
+
+def authorize_saved(db, project, cube, operation, parts, image, binary, regions):
+    """Called after finish, in the same transaction as the receipt and proof."""
+    if cube not in confirmed_cube_ids(db, only={cube}):
+        fail('保存确认状态不一致')
+    previous, excluded = prior_assignments(permissions(db, project, cube=cube), cube, binary)
+    assignments, identities = [], []
+    for rid, label, fp in regions:
+        key = digest([cube, operation, parts, rid, label])
+        prior = previous.get(fp)
+        purpose, allowed = inherited_usage(excluded.get(rid, prior))
+        assignments.append((key, project, cube, binary, prior['object_id'] if prior else '',
+                            prior['batch'] if prior else '', purpose, allowed, 0))
+        identities.append((key, fp, rid, image))
+    db.executemany('INSERT INTO annotation_reference_usage VALUES (?,?,?,?,?,?,?,?,?)', assignments)
+    db.executemany('INSERT INTO annotation_reference_identity VALUES (?,?,?,?)', identities)
+
+
+class Usage(dict):
+    """Keep test checks proportional to the number of holds, not all saved regions."""
+    def __init__(self, entries):
+        super().__init__(entries)
+        self.tests = [r for r in self.values() if r['purpose'] == 'test']
+
+
+def permissions(db, project, *, cube=None):
+    retired = {k for k, in db.execute('SELECT identity FROM annotation_reference_audit '
+                                     'WHERE project_id=? AND successor IS NULL', (project,))}
+    return Usage({key:dict(key=key, object_id=obj, batch=batch, purpose=purpose, allowed=bool(allowed),
                      revision=rev, cube_id=cube, binary=binary, fingerprint=fp,
-                     region_id=region or '旧区域', image=image or cube)
+                     region_id=region or '旧区域', image=image or cube, **({'retired': True} if key in retired else {}))
             for key,obj,batch,purpose,allowed,rev,cube,binary,fp,region,image in db.execute(
                 'SELECT identity,object_id,batch,purpose,allowed,revision,cube_id,binary_hash,'
                 'fingerprint,region_id,image FROM annotation_reference_usage LEFT JOIN '
-                'annotation_reference_identity USING(identity) WHERE project_id=?', (project,))}
+                'annotation_reference_identity USING(identity) WHERE project_id=? AND (? IS NULL OR cube_id=?) '
+                'ORDER BY annotation_reference_usage.rowid', (project, cube, cube))})
 
 
 def test_binding(db, rows, grouping):
@@ -463,7 +544,7 @@ def confirmed_snapshot(sessions, db, cube, proof):
     return snap
 
 
-def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False):
+def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False, grouping_mode="object"):
     operation, source, parts = proof
     snap = confirmed_snapshot(service.sessions, db, cube, proof)
     doc = snap.document
@@ -490,6 +571,7 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
     groups = kernel.selections([kernel.Raster(cube, ds, snap, {}, {})], kernel.declaration('region_median', {}))
     regions = {r['region_id']:r for r in doc['regions']}
     document_hash = digest(doc)
+    previous, excluded = prior_assignments(usage, cube, binary)
     result = []
     for group in groups:
         region = regions[group.region_id]
@@ -500,41 +582,32 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
             fail('正式标注类别已删除或身份变化')
         key = digest([cube, operation, parts, group.region_id, label])
         fingerprint = identity(source, region, label, group.pixels)
-        prior = next((u for u in usage.values() if u['cube_id']==cube
-                      and u['fingerprint']==fingerprint and u['key']!=key), None)
-        meta = usage.get(key, {})
+        meta = usage.get(key)
+        prior = previous.get(fingerprint)
+        if prior and prior['key'] == key:
+            prior = None
         grouping = meta or prior or {}
-        provenance = region.get('provenance') or {}
-        choice = provenance.get('choice')
-        source_kind = region['source']
-        if choice == 'manual':
-            choice = 'manual_l2'
-        reason = ''
+        purpose, allowed = ((meta['purpose'], meta['allowed']) if meta
+                            else inherited_usage(excluded.get(group.region_id, prior)))
+        origin, reason = provenance_status(region, source, label)
         if not current or current != (definition['code'], definition['name'], 0):
             reason = '背景、标签已删除或类别身份变化'
-        elif provenance.get('method') == 'band_threshold':
-            reason = '波段阈值选区仅用于几何标注，不参与参考谱学习'
-        elif provenance.get('method') == 'automatic_l2':
-            if (provenance.get('review_status') != 'human_accepted' or provenance.get('source_hash') != source
-                    or provenance.get('reviewed_label_id') != label):
-                reason = '人工核查来源无法核实'
-            elif choice not in ('manual_l2','reclassified'):
-                reason = '按图片类别直接保留的自动轮廓不作为独立人工参考'
-        elif source_kind == 'model' and not provenance.get('method') and provenance.get('candidate_ref'):
-            # SAM 智能选物：模型只给轮廓，类别由人工点选，按人工来源对待。
-            choice = 'sam_manual'
-        elif source_kind not in ('manual','algorithm'):
-            reason = '无法核实人工来源'
         if group.original < 4:
             reason = '最终有效区域不足 4 像素'
         row = dict(key=key, cube_id=cube, region_id=group.region_id, label_id=label,
                    name=definition['name'], code=definition['code'], document_hash=document_hash, image=ds.name, binary=binary, source_hash=source,
                    operation=operation, version=snap.version_id, parts=parts, pixels=group.original,
-                   origin=choice or source_kind, reason=reason, fingerprint=fingerprint,
+                   origin=origin, reason=reason, fingerprint=fingerprint,
                    inherited=prior['key'] if prior else None, object_id=grouping.get('object_id',''),
-                   batch=grouping.get('batch',''), purpose=meta.get('purpose','exclude'),
-                   allowed=meta.get('allowed',False), revision=meta.get('revision',0))
+                   batch=grouping.get('batch',''), purpose=purpose,
+                   allowed=bool(allowed and not reason), revision=meta['revision'] if meta else 0)
+        if not meta and not reason:
+            # Old publications may have a partial or empty ledger. Only a verified
+            # snapshot can supply a default, never a draft or a missing proof.
+            row['derived'] = True
         if extract and key in extract and not reason:
+            if not row['allowed'] or purpose != 'reference' or reserved(usage, row, grouping_mode):
+                fail('参考区域已排除或与独立测试数据重叠')
             counts = {}
             try:
                 _, stats = pixels(spectral, np.asarray(group.pixels), lambda: None, counts,
@@ -567,14 +640,51 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
     return result, spec
 
 
-def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=lambda: None, browse=False):
+def selected_cubes(db, project, selected, usage, allowed_cubes, check):
+    """Locate old keys without reading any raw cube. capture rechecks all evidence."""
+    from .image_class import saved_ids
+    wanted = {usage[k]['cube_id'] for k in selected if k in usage}
+    missing = set(selected).difference(usage)
+    if not missing:
+        return wanted
+    for cube, op, parts, document in db.execute("""
+            SELECT p.cube_id,p.operation,p.parts,d.document_json
+            FROM annotation_reference_proof p JOIN dataset_registry r ON r.id=p.cube_id
+            JOIN annotation_confirmation_state c USING(cube_id)
+            JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
+            WHERE r.project_id=? AND NOT EXISTS (
+                SELECT 1 FROM annotation_review_open o WHERE o.cube_id=p.cube_id)""", (project,)):
+        check()
+        if allowed_cubes is not None and cube not in allowed_cubes:
+            continue
+        labels = saved_ids(db, cube)
+        if len(labels) != 1:
+            continue
+        label = labels.pop()
+        for region in json.loads(document)['regions']:
+            key = digest([cube, op, parts, region['region_id'], label])
+            if key in missing:
+                wanted.add(cube)
+                missing.remove(key)
+                if not missing:
+                    return wanted
+    fail()
+
+
+def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=lambda: None, browse=False,
+            grouping='object'):
     usage = permissions(db, project)
     labels = {key:(code, name, bg) for key,code,name,bg in db.execute(
         'SELECT id,code,name,is_background FROM label WHERE project_id=? AND deleted_at IS NULL',(project,))}
-    confirmed = set(confirmed_cube_ids(db))
+    wanted = selected_cubes(db, project, selected, usage, allowed_cubes, check) if selected else allowed_cubes
+    if selected:
+        if skipped_members(db, project, wanted):
+            fail('参考包含已明确跳过的图片，请重新选择')
+        if any(test['cube_id'] in wanted for test in usage.tests):
+            fail('参考与独立测试数据重叠')
+    confirmed = set(confirmed_cube_ids(db, only=wanted))
     rows, skipped, axes = [], [], {}
     names = service.registry.display_names()
-    wanted = {usage[k]['cube_id'] for k in selected if k in usage} if selected else None
     for cube, op, source, parts in db.execute("""SELECT d.id,p.operation,p.source_hash,p.parts
         FROM dataset_registry d LEFT JOIN annotation_reference_proof p ON p.cube_id=d.id
         WHERE d.project_id=? ORDER BY d.rowid""", (project,)).fetchall():
@@ -583,10 +693,15 @@ def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=la
             continue
         try:
             if cube not in confirmed:
-                fail('未确认保存、有未保存修改或核查尚未完成')
+                if db.execute('SELECT 1 FROM annotation_review_open WHERE cube_id=?', (cube,)).fetchone():
+                    fail('核查尚未完成')
+                if not db.execute('SELECT 1 FROM annotation_version WHERE cube_id=?', (cube,)).fetchone():
+                    fail('尚未正式保存')
+                fail('存在未保存修改或类别冲突')
             if not op:
                 fail('旧记录缺少确认时的源文件凭据')
-            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected, browse=browse)
+            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected, browse=browse,
+                                   grouping_mode=grouping)
             rows.extend(groups)
             axes[cube] = spec
         except (DataError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -615,7 +730,7 @@ def overlaps_target(usage, cube, rows, grouping):
 
 def restrictions(usage, row, grouping):
     """Also protect historical matches when an edit left the identity ambiguous."""
-    for test in usage.values():
+    for test in getattr(usage, "tests", usage.values()):
         if test['purpose'] != 'test':
             continue
         why = []
@@ -792,7 +907,7 @@ def independent_sample(row):
     import re
     return bool(group_id(row['object_id']) and not re.fullmatch(
         r'样本-[0-9a-f]{10}', group_id(row['object_id'])) and
-        manual_source(row))
+        (manual_source(row) or row['origin'] in ('image', 'batch', 'folder')))
 
 
 def material_library(data):
@@ -915,7 +1030,7 @@ def catalog_eligibility(db, project, rows, *, scoped=True):
             r['mapping_excluded'] = r['cube_id'] in excluded
         r['reference_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
                                    and not r['reason'] and r['allowed']
-                                   and r['purpose'] == 'reference' and independent_sample(r))
+                                   and r['purpose'] == 'reference')
 
 
 def request(service, cube, req, *, guard=None, check=lambda: None):
@@ -935,21 +1050,22 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
             fail('图片不在会话范围内')
         if req.action in ('preview','freeze'):
             if not req.selected or req.changes:
-                fail('请先保存参考用途并勾选有效区域')
+                fail('请选择有效的参考区域')
             # Confirm permissions before extracting any spectral values.
             usage = permissions(db, project)
             for k in req.selected:
                 r = usage.get(k)
-                if (not r or allowed_cubes is not None and r['cube_id'] not in allowed_cubes
+                if not r:
+                    continue  # Resolved against a verified historical publication in catalog.
+                if (allowed_cubes is not None and r['cube_id'] not in allowed_cubes
                         or not r['allowed'] or r['purpose']!='reference' or reserved(usage,r,req.grouping)):
-                    fail('样例未授权或与独立测试数据重叠')
+                    fail('参考区域已排除或与独立测试数据重叠')
             if req.edge_mode and req.standard_id:
                 fail('外部标准库请使用标准光谱核对流程')
-            if req.remaining_only and req.edge_mode in ('sam', 'purify'):
-                members = {usage[key]['cube_id'] for key in req.selected} | set(req.targets)
-                if skipped_members(db, project, members):
-                    fail('参考或目标包含已明确跳过的图片，请重新选择')
-            rows, skipped, axes = catalog(service, db, project, req.selected, allowed_cubes=allowed_cubes, check=check)
+            if skipped_members(db, project, req.targets):
+                fail('目标包含已明确跳过的图片，请重新选择')
+            rows, skipped, axes = catalog(service, db, project, req.selected, allowed_cubes=allowed_cubes,
+                                          check=check, grouping=req.grouping)
             if skipped:
                 reasons = list(dict.fromkeys(r['reason'] for r in skipped))
                 fail(reasons[0] + (f'；另有 {len(skipped)-1} 张图片的参考区域不可用' if len(skipped) > 1 else ''))
@@ -992,10 +1108,12 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                 if guard and (not r or (old or usage.get(r['inherited']) or {}).get('purpose') == 'test'
                               and change.purpose != 'test' or change.allowed and reserved(usage,r,req.grouping)):
                     fail('独立测试声明受保护，或区域已变化，请重新核对')
-                if req.remaining_only and (not r or old or r['inherited'] or r['reason']
+                explicit = old and (old['revision'] or old['purpose'] != 'reference'
+                                    or not old['allowed'] or old['object_id'] or old['batch'])
+                if req.remaining_only and (not r or explicit or r['inherited'] or r['reason']
                                            or reserved(usage, r, req.grouping)
                                            or not change.allowed or not change.object_id.strip()):
-                    fail('样本登记已变化，请重新核对本轮授权')
+                    fail('样本用途或分组已变化，请重新核对')
                 if not r:
                     # An unlinked declaration can be explicitly retired, never
                     # converted into a permission to extract an old snapshot.
@@ -1013,6 +1131,9 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                 obj, batch = change.object_id.strip(), change.batch.strip()
                 if guard and change.allowed and reserved(usage,dict(r,object_id=obj,batch=batch),req.grouping):
                     fail('新登记的实物或批次与独立测试重叠，请核对')
+                if change.allowed and any(t['cube_id'] == r['cube_id'] and t['key'] != r['key']
+                                          for t in usage.tests) and (not old or old['purpose'] != 'test'):
+                    fail('请先明确解除对应的独立测试声明')
                 old = old or usage.get(r['inherited'])
                 if old:
                     # Partial updates (e.g. revoking permission) must not clear grouping.
@@ -1020,13 +1141,15 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                         obj = old['object_id']
                     if 'batch' not in change.model_fields_set or change.purpose!='reference' and not batch:
                         batch = old['batch']
-                    if old['key']!=r['key'] and old['purpose']=='test' and change.purpose!='test':
-                        # Legacy direct clients can explicitly reassign a known
-                        # object. A bare opt-in must never retire a test hold.
-                        if not (change.allowed and (obj or batch)
-                                and {'object_id','batch'} <= change.model_fields_set
-                                and obj==old['object_id'] and batch==old['batch']):
-                            fail('请先明确解除对应的历史独立测试声明')
+                    if old['key'] != r['key'] and old['purpose'] == 'test':
+                        fail('请先明确解除对应的历史独立测试声明')
+                    if old['purpose'] == change.purpose == 'test' and (
+                            old['object_id'] and group_id(obj) != group_id(old['object_id'])
+                            or old['batch'] and group_id(batch) != group_id(old['batch'])):
+                        fail('请先明确解除原独立测试声明，再更改已登记的分组')
+                    if (reserved(usage, r, 'batch') and old['purpose'] != 'test'
+                            and (group_id(obj), group_id(batch)) != (group_id(r['object_id']), group_id(r['batch']))):
+                        fail('不能通过修改分组解除独立测试限制')
                     if change.purpose=='reference' and (old['object_id'] and not obj or old['batch'] and not batch):
                         fail('已登记的实物或批次不能直接清空，请核对后纠正')
                     replace_usage(db, project, old, r['key'])
@@ -1046,11 +1169,12 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
             r['object_group'] = group_id(r['object_id'])
             r['batch_group'] = group_id(r['batch'])
             if req.remaining_only:
-                r['unregistered'] = r['key'] not in usage and not r['inherited']
+                r['unregistered'] = r['key'] not in usage and not r.get('derived') and not r['inherited']
             r.pop('fingerprint')
             r.pop('inherited')
             for key in ('parts','source_hash','document_hash','binary','operation','version'):
                 r.pop(key,None)
+        catalog_eligibility(db, project, rows)
         current = {r['key'] for r in rows}
         history = [{field:u[field] for field in ('key','revision','image','region_id','object_id','batch')}
                    for k,u in usage.items() if k not in current and u['purpose']=='test'
@@ -1071,7 +1195,6 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
             if rescans:
                 result['rescans'] = rescans
             if req.action == 'catalog':
-                catalog_eligibility(db, project, rows, scoped=bool(guard))
                 from .folders import quick_scope, has_expectations
                 result['expected_only'] = has_expectations(db, project, status)
                 if result['expected_only']:
@@ -1210,15 +1333,27 @@ def check_permissions(db, data, targets):
             fail('参考图片或目标图片的映射已变化，请重新预览并冻结')
     usage = permissions(db, data['project'])
     grouping = data['params']['grouping']
-    if (data.get('remaining_only') or data.get('material')) and skipped_members(
-            db, data['project'], members | {r['cube_id'] for r in data['examples']}):
+    if skipped_members(db, data['project'], members | {r['cube_id'] for r in data['examples']}):
         fail('参考范围已被排除，请重新准备')
     if any(overlaps_target(usage, cube, data['examples'], grouping)
            for cube in members.intersection(u['cube_id'] for u in usage.values())):
         fail('参考样本与目标实物或留出组重叠，请重新核对')
-    confirmed = set(confirmed_cube_ids(db))
+    confirmed = set(confirmed_cube_ids(db, only={r['cube_id'] for r in data['examples']}))
+    proofs = {}
     for r in data['examples']:
         u = usage.get(r['key'])
+        cube = r['cube_id']
+        if cube not in proofs:
+            proofs[cube] = db.execute("""SELECT p.operation,p.source_hash,p.parts,c.annotation_version_id,
+                c.document_sha256 FROM annotation_reference_proof p
+                JOIN annotation_confirmation_state c USING(cube_id)
+                JOIN annotation_save_item i ON i.operation=p.operation AND i.cube_id=p.cube_id
+                WHERE p.cube_id=? AND json_valid(i.result)
+                AND json_extract(i.result,'$.saved.id')=c.annotation_version_id""", (cube,)).fetchone()
+        if proofs[cube] != (r['operation'], r['source_hash'], r['parts'], r['version'], r['document_hash']):
+            fail()
+        if not u and r.get('derived') and r['revision'] == 0:
+            u = r
         if (r['cube_id'] not in confirmed or not u or u['revision'] != r['revision']
                 or not u['allowed'] or u['purpose'] != 'reference' or reserved(usage, r, grouping)
                 or any(group_id(u[k]) != group_id(r[k]) for k in ('object_id', 'batch'))):

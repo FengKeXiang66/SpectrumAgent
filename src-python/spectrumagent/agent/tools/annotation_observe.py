@@ -11,7 +11,7 @@ from ..tool_context import observation_request, owner_session
 
 class AnnotationObserve(ToolInput):
     topic: Literal['progress', 'results', 'errors', 'empty', 'references', 'rounds'] = Field(
-        description='progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。筛选字段仅用于 references。')
+        description='progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。references 查已保存图片和区域，默认只给摘要，明细才传 page。正式保存即确认，实物编号仅用于分组。')
     page: int = Field(default=1, ge=1, le=100000, description='仅 errors、empty、references、rounds，从 1 开始')
     show: Literal['all', 'authorized', 'unauthorized', 'missing', 'test', 'excluded', 'eligible'] = 'all'
     grouping: Literal['object', 'batch'] = 'object'

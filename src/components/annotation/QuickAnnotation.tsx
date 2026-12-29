@@ -13,10 +13,7 @@ type Catalog = { key:string; states:Record<string,QuickState>; rows:ReferenceRow
   expectations?:ReferenceCatalog['expectations']; expectedOnly?:boolean; folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
 
 export function sampleChoices(rows:ReferenceRow[]) {
-  return rows.filter(r=>!r.reason && !r.reserved && (
-    (r.purpose==='reference' && r.allowed && r.object_id.trim()) ||
-    (r.unregistered && r.purpose==='exclude' && !r.allowed)
-  ));
+  return rows.filter(r=>!r.reason && !r.reserved && !r.mapping_excluded && r.purpose==='reference' && r.allowed);
 }
 
 export function coverage(rows:ReferenceRow[]) {
@@ -174,48 +171,43 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
   </>;
 }
 
-export function useSamples(catalog:Catalog|undefined, requireObject=false) {
+export function useSamples(catalog:Catalog|undefined) {
   const [crossAcquisition,setCrossAcquisition]=useState(false);
   const [omitted,setOmitted]=useState(new Set<string>());
-  const [names,setNames]=useState<Record<string,string>>({});
-  const rows=(catalog?.rows??[]).map(r=>r.unregistered && (requireObject || names[r.key]!==undefined)
-    ? {...r,object_id:names[r.key]??''} : r);
+  const rows=catalog?.rows??[];
   const selected=rows.filter(r=>!omitted.has(r.key));
-  const fresh=selected.filter(r=>r.unregistered);
-  return {rows,omitted,selected,fresh,requireObject,crossAcquisition,setCrossAcquisition,...coverage(selected),
-    select:(key:string)=>setOmitted(toggle(omitted,key)),
-    edit:(key:string,value:string)=>setNames({...names,[key]:value})};
+  return {rows,omitted,selected,crossAcquisition,setCrossAcquisition,...coverage(selected),
+    selectRange:(start:number)=>setOmitted(new Set(rows.filter((_,i)=>i<start || i>=start+256).map(r=>r.key))),
+    select:(key:string)=>setOmitted(toggle(omitted,key))};
 }
 
 export function SampleOptions({samples,locked,purify=false}:{samples:ReturnType<typeof useSamples>;locked:boolean;purify?:boolean}) {
-  const {rows,selected,groups,images,omitted,fresh,ready}=samples;
+  const {rows,selected,groups,images,omitted,ready}=samples;
   return <>
     <div className="aq-tags">{Array.from(groups,([id,items])=><span key={id}>
-      {selected.find(r=>r.label_id===id)?.name} · {items.size} 件 / {images.get(id)?.size} 图
+      {selected.find(r=>r.label_id===id)?.name} · {images.get(id)?.size} 图{!purify && <> / {items.size} 件已登记实物</>}
     </span>)}</div>
     {!!rows.length && <AcquisitionScope checked={samples.crossAcquisition} onChange={samples.setCrossAcquisition} disabled={locked}/>}
-    {!rows.length ? <p className="annotation-hint">尚无可用的人工样本。请确认标注已保存，并在样本管理中查看未纳入原因及授权。</p> :
+    {!rows.length ? <p className="annotation-hint">暂无可用区域。请在「管理参考样本」中查看未纳入原因。</p> :
       !purify && !ready && <p className="annotation-hint">参考样本不足，可改用区域内部取样提纯。</p>}
-    {selected.length>256 && <p className="annotation-warning">每次最多使用 256 个区域，请取消部分样本。</p>}
-    {!!rows.length && <details><summary>核对样本与实物编号 · 已选 {selected.length} 个</summary>
+    {rows.length>256 && <label>本轮范围（最多 256 个区域）
+      <select disabled={locked} value="" onChange={e=>samples.selectRange(Number(e.target.value))}>
+        <option value="" disabled>选择一组区域</option>
+        {Array.from({length:Math.ceil(rows.length/256)},(_,i)=>
+          <option key={i} value={i*256}>{i*256+1}–{Math.min((i+1)*256,rows.length)} · {rows[i*256].image} 起</option>)}
+      </select>
+    </label>}
+    {!!rows.length && <details><summary>本轮参考区域 · 已选 {selected.length} 个</summary>
       <div className="aq-list">{rows.map(r=><div key={r.key}>
         <label><input type="checkbox" disabled={locked} checked={!omitted.has(r.key)} onChange={()=>samples.select(r.key)}/>
           {r.name} · {r.image}</label>
-        <input type="text" aria-label={r.image+' '+r.name+' 实物编号'} maxLength={80} value={r.object_id}
-          disabled={locked || !r.unregistered || omitted.has(r.key)} onChange={e=>samples.edit(r.key,e.target.value)}/>
+        <small>{r.region_id}</small>
       </div>)}</div>
     </details>}
-    {!!fresh.length && <p className="annotation-hint">将授权 {fresh.length} 个新区域用于本项目。{samples.requireObject?'请展开上方列表填写真实实物编号，':'请填写实物编号，'}同一实物请使用相同编号，测试样品请取消勾选。</p>}
   </>;
 }
 
 export async function freezeSamples(id:string, samples:ReturnType<typeof useSamples>, targets:string[], refine:boolean|'purify'=true, angleLimit?:number, allowEmpty=false) {
-  if(samples.fresh.length) {
-    await automatic.references(id,{action:'configure',remaining_only:true,grouping:'object',
-      changes:samples.fresh.map(({key,revision,object_id,batch})=>({
-        key,revision,object_id:object_id.trim(),batch,purpose:'reference',allowed:true
-      }))});
-  }
   const scope={remaining_only:true,cross_acquisition:samples.crossAcquisition,selected:samples.selected.map(r=>r.key),targets,grouping:'object' as const,
     edge_mode:refine==='purify'?'purify' as const:refine?'spectral' as const:'sam' as const, ...(angleLimit ? {angle_limit:angleLimit} : {})};
   const preview=await automatic.references(id,{action:'preview',...scope});
@@ -223,7 +215,7 @@ export async function freezeSamples(id:string, samples:ReturnType<typeof useSamp
     if(allowEmpty)return undefined;
     const skipped=preview.skipped??[];
     const reasons=skipped.slice(0,3).map(r=>r.name+' · '+r.image+' / '+r.region_id+'：'+r.reason);
-    if (skipped.length>3) reasons.push('另有 '+(skipped.length-3)+' 条，请在「管理样本与授权」中预览全部原因');
+    if (skipped.length>3) reasons.push('另有 '+(skipped.length-3)+' 条，请在「管理参考样本」中预览全部原因');
     throw new Error([preview.params.reason,...reasons].join('。'));
   }
   const chosen=new Map(samples.selected.map(row=>[row.key,row]));
@@ -231,8 +223,8 @@ export async function freezeSamples(id:string, samples:ReturnType<typeof useSamp
     const prior=chosen.get(row.key);
     return !prior || row.object_id.trim()!==prior.object_id.trim() || row.batch!==prior.batch ||
       row.cube_id!==prior.cube_id || row.label_id!==prior.label_id || row.origin!==prior.origin ||
-      row.revision!==prior.revision+(prior.unregistered?1:0);
-  }))throw new Error('参考授权或实物信息已变化，请重新核对。');
+      row.revision!==prior.revision;
+  }))throw new Error('参考用途或实物信息已变化，请重新核对。');
   const frozen=await automatic.references(id,{action:'freeze',...scope,preview:preview.preview});
   if(frozen.preview!==preview.preview)throw new Error('样本有变化，请重新核对。');
   return frozen.preview;
