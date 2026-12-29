@@ -254,7 +254,7 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
     source_label = SOURCE_LABELS.get(summary.get('source_kind', ''), summary.get('source_kind', ''))
     wave_range = summary.get('wavelength_range_nm')
     range_text = f'{_num(wave_range[0])}–{_num(wave_range[1])} nm' if wave_range else '按特征序号'
-    sg_text = ('波长等距，可直接配置 SG 窗口等参数。' if summary.get('sg_ready') else
+    sg_text = summary.get('sg_note') or ('波长等距，可直接配置 SG 窗口等参数。' if summary.get('sg_ready') else
                '波长非等距，需先对齐等距网格再做 SG。' if wave_range and summary.get('equidistant') is False else
                '波长轴或波段数暂不满足直接做 SG 的条件。')
     quality = summary.get('quality') or {}

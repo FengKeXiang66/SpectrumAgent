@@ -68,11 +68,12 @@ def _suggestions(rows):
 
 def business_line(facts):
     """Only session-scoped status, counts and validated operator names. No card tokens."""
+    from .model_views import count, operator, models as model_kind
     w = facts.workflow
     train = w.training
     draft = '未创建'
     if train:
-        draft = f'revision={train.revision}'
+        draft = f'revision={count(train.revision)}'
         if not train.active:
             draft += '（已关闭）'
         elif doc := w.training_document:
@@ -80,7 +81,8 @@ def business_line(facts):
             ops = grid.get('preprocessing') or [step.get('op') for step in doc.get('preprocessing') or []]
             models = grid.get('models') or [(doc.get('model') or {}).get('kind')]
             for name, values in [('预处理', ops), ('模型', models)]:
-                kinds = [v for v in values if isinstance(v, str) and re.fullmatch('[a-z0-9_]{1,24}', v)]
+                validate = operator if name == '预处理' else model_kind
+                kinds = [v for v in values if validate(v)]
                 if kinds:
                     draft += f'，{name}=' + '/'.join(kinds[:3]) + ('…' if len(kinds) > 3 else '')
             if grid:

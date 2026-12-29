@@ -6,7 +6,7 @@ export const riskNames = {normal:'轮廓正常',background:'疑似背景',unknow
 export type Risk = keyof typeof riskNames;
 export type ReferenceRow = {
   key:string; cube_id:string; region_id:string; image:string; name:string; label_id:string;
-  reference_eligible?:boolean; unregistered?:boolean; object_group?:string; batch_group?:string;
+  mapping_excluded?:boolean; reference_eligible?:boolean; unregistered?:boolean; object_group?:string; batch_group?:string;
   origin:string; pixels:number; valid?:number; spread?:number; reason:string; reserved?:boolean; restrictions?:string[];
   object_id:string; batch:string; allowed:boolean; purpose:'reference'|'exclude'|'test'; revision:number;
 };

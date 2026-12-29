@@ -1,5 +1,6 @@
 """Small, typed projections of local profile reports for model messages."""
 import json
+from .egress import _DECODER
 import math
 import re
 
@@ -11,7 +12,7 @@ def _object(value):
         if not isinstance(value, str) or len(value) > 256_000:
             break
         try:
-            value = json.loads(value)
+            value = _DECODER.decode(value)
         except (ValueError, RecursionError):
             break
     return {}
@@ -73,7 +74,7 @@ def profile_context(value, depth=0):
             return value
         try:
             if len(value) <= 256_000:
-                return json.dumps(profile_context(json.loads(value), depth+1), ensure_ascii=False)
+                return json.dumps(profile_context(_DECODER.decode(value), depth+1), ensure_ascii=False)
         except (ValueError, RecursionError):
             pass
         return '' if 'data_profile' in value or 'facts_json' in value else value

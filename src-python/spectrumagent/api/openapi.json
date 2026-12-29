@@ -3605,6 +3605,25 @@
         }
       }
     },
+    "/api/v1/preprocess/sidebar-catalog": {
+      "get": {
+        "tags": [
+          "preprocess"
+        ],
+        "summary": "Sidebar Catalog",
+        "operationId": "sidebar_catalog_api_v1_preprocess_sidebar_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preprocess/operator-catalog": {
       "get": {
         "tags": [
@@ -12069,6 +12088,96 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/instructions": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Instruction Status",
+        "operationId": "instruction_status_api_v1_agent_sessions__session_id__instructions_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Interrupt",
+        "operationId": "interrupt_api_v1_agent_sessions__session_id__instructions_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Instruction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/requests/{request_id}": {
       "get": {
         "tags": [
@@ -14531,7 +14640,7 @@
             "additionalProperties": false,
             "properties": {
               "topic": {
-                "description": "progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。筛选字段仅用于 references。",
+                "description": "progress 查任务进度，results 查正式保存与核查状态。两者只传 topic。references 查已保存图片和区域，默认只给摘要，明细才传 page。正式保存即确认，实物编号仅用于分组。",
                 "enum": [
                   "progress",
                   "results",
@@ -24348,6 +24457,25 @@
         ],
         "title": "EvaluationRequest"
       },
+      "ExcludedRange": {
+        "properties": {
+          "start_nm": {
+            "type": "number",
+            "title": "Start Nm"
+          },
+          "stop_nm": {
+            "type": "number",
+            "title": "Stop Nm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_nm",
+          "stop_nm"
+        ],
+        "title": "ExcludedRange"
+      },
       "ExecuteOnce": {
         "properties": {
           "card_id": {
@@ -24536,12 +24664,16 @@
               },
               {
                 "$ref": "#/components/schemas/ImageInput"
+              },
+              {
+                "$ref": "#/components/schemas/ManagedInput"
               }
             ],
             "title": "Train",
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "managed_v1": "#/components/schemas/ManagedInput",
                 "npz": "#/components/schemas/ArchiveInput",
                 "roi_images": "#/components/schemas/ImageInput"
               }
@@ -24556,11 +24688,15 @@
                   },
                   {
                     "$ref": "#/components/schemas/ImageInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ManagedInput"
                   }
                 ],
                 "discriminator": {
                   "propertyName": "kind",
                   "mapping": {
+                    "managed_v1": "#/components/schemas/ManagedInput",
                     "npz": "#/components/schemas/ArchiveInput",
                     "roi_images": "#/components/schemas/ImageInput"
                   }
@@ -24579,6 +24715,28 @@
             "type": "array",
             "minItems": 2,
             "title": "Wavelengths Nm"
+          },
+          "excluded_ranges_nm": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedRange"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Excluded Ranges Nm"
+          },
+          "unmasked_wavelengths_nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unmasked Wavelengths Nm"
           },
           "task_type": {
             "type": "string",
@@ -26786,6 +26944,63 @@
         ],
         "title": "Inspect"
       },
+      "Instruction": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Project Id"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Request Id"
+          },
+          "goal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Id"
+          },
+          "goal_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Goal Version"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "message",
+              "revise",
+              "keep"
+            ],
+            "title": "Mode"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "request_id",
+          "goal_id",
+          "goal_version",
+          "mode",
+          "content"
+        ],
+        "title": "Instruction"
+      },
       "Intake": {
         "properties": {
           "intake_id": {
@@ -27248,6 +27463,130 @@
           "op"
         ],
         "title": "MSC"
+      },
+      "ManagedInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "managed_v1",
+            "title": "Kind"
+          },
+          "binding": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Binding"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "csv_group_kind": {
+            "type": "string",
+            "enum": [
+              "confirmed_sample",
+              "source",
+              "batch",
+              "row",
+              "external"
+            ],
+            "title": "Csv Group Kind"
+          },
+          "spectrum": {
+            "$ref": "#/components/schemas/SpectrumValues"
+          },
+          "input_stage": {
+            "type": "string",
+            "enum": [
+              "spectra",
+              "pixel",
+              "region_center",
+              "neighborhood_mean",
+              "region_aggregate"
+            ],
+            "title": "Input Stage"
+          },
+          "neighborhood": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Neighborhood"
+          },
+          "evaluation_unit": {
+            "type": "string",
+            "const": "spectrum",
+            "title": "Evaluation Unit"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
+          },
+          "operations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Operations"
+          },
+          "roster": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedRoster"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "binding",
+          "revision",
+          "csv_group_kind",
+          "spectrum",
+          "input_stage",
+          "neighborhood",
+          "evaluation_unit",
+          "target_unit"
+        ],
+        "title": "ManagedInput",
+        "description": "Internal reference only. The local session owns the receipt and source evidence."
+      },
+      "ManagedRoster": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "IMAGE",
+              "MAPPED"
+            ],
+            "title": "Mode"
+          },
+          "identities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Identities"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "identities"
+        ],
+        "title": "ManagedRoster"
       },
       "Mapping": {
         "properties": {
@@ -32753,6 +33092,16 @@
       },
       "SpectrumValues": {
         "properties": {
+          "sampling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableSampling"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quantity": {
             "type": "string",
             "title": "Quantity"
@@ -33725,6 +34074,95 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SuperpixelRequest"
+      },
+      "TableSampling": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "patch_mean",
+              "neighborhood_mean",
+              "stride",
+              "specified_pixels",
+              "region_center",
+              "region_mean",
+              "region_median",
+              "eroded_mean",
+              "region_cluster"
+            ],
+            "title": "Method"
+          },
+          "patch_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 3.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Size"
+          },
+          "radius": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "n_clusters": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Clusters"
+          },
+          "representative": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "mean",
+                  "median"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Representative"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "method"
+        ],
+        "title": "TableSampling",
+        "description": "Upstream extraction only. The matrix reader never resamples spatially."
       },
       "TableViewerRequest": {
         "properties": {

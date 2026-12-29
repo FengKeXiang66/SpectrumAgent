@@ -306,7 +306,7 @@ def instructions(request, facts, inquiry):
                     '本次草稿用 current，最近一次提交用 latest。没有关联任务也须查询，不凭历史推断。')
     if ANNOTATION in request.names:
         request.add('query.annotation', '自动标注用 annotations.observe，进度 progress、总览 results、失败 errors、'
-                    '未检出 empty、已保存区域 references、轮次 rounds。仅明细与目录有页码。只核实，不登记或选中。')
+                    '未检出 empty、已保存区域 references、轮次 rounds。正式保存即可使用，只有查询明细才传页码。只核实，不登记或选中。')
     if inquiry:
         context.update(topic=inquiry.topic, domain=inquiry.domain, **inquiry.params)
         if inquiry.tool:

@@ -119,7 +119,7 @@ def plan_summary(document, params=None):
 
 def _training_fields(document, requested=()):
     """Only draft parameters and safe references. Never serialize raw documents."""
-    result = _pick(document, 'name', 'target_name', 'target_unit', 'additional_metrics',
+    result = _pick(document, 'name', 'target_name', 'target_unit', 'additional_metrics', 'excluded_ranges_nm',
                    'split_id', 'split_seed', 'split_counts', 'split_test_uncovered', 'unapplied_requests')
     if axis := document.get('axis'):
         result['axis'] = _pick(axis, 'kind', 'role', 'start_nm', 'stop_nm', 'step_nm', 'method',
@@ -184,7 +184,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         # Class and grouping names may be literal CSV cells. Keep display values local.
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
-    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage'))
+    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage', 'excluded_ranges_nm'))
     if not compact:
         summary['plan'] = dialogue.describe_plan(document)
     if summary['active'] and 'draft_edit' in facts.training_missing:
@@ -246,7 +246,10 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
         if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
+            excluded = document.get('excluded_ranges_nm', ())
             uniform = not grid_hint(waves)
+            if excluded:
+                summary['uniform_within_segments'] = not grid_hint(waves, excluded)
             summary['wavelength_uniform'] = uniform
             if uniform and csv:
                 last_grid = next((op for op in reversed(csv.get('axis_operations', []))
@@ -316,11 +319,12 @@ class ExperimentContext:
         self.requested.update(ordinal(value) for value in re.findall(r'[一二三四五六七八九]十[一二三四五六七八九]?', text))
         self.requested_refs = {ref.upper() for ref in re.findall(r'(?<![a-z0-9])[si]\d+(?![a-z0-9])',
                                                                  text, re.I)}
+        self.field_aliases = {}
         self.csv_names = set()
         self.probed_csv = {}
         self.captured = set()
         self.image_read_only = False
-        self.edit = self.initial_training = None
+        self.edit = self.initial_training = self.preflight = None
         if not observation and not machine.tools.work and 'experiments.draft_get' in self.names:
             from .experiment_authorization import pin
             state = pin(self)
@@ -506,6 +510,59 @@ class ExperimentContext:
                     self.sources['inference'] = self.projected['sources']
         self.csv_names.update(PureWindowsPath(path).name for refs in self.sources.values()
                               for path in refs.values() if path.lower().endswith('.csv'))
+
+    def remember_fields(self, name, result):
+        """Only the current request's successful, authorized inspection can issue aliases."""
+        from .model_views import decode
+        inference = name == 'experiments.inference_inspect'
+        namespace = 'inference' if inference else 'experiment'
+        ref = result.get('source_ref')
+        path = self.sources[namespace].get(ref)
+        if not path:
+            return
+        prefix = '' if inference else 'file_1_'
+        aliases = {f'@F{i}': result.get(f'{prefix}field_{i}_name') for i in range(1, 13)}
+        columns = decode(result.get('csv_columns_json'))
+        if isinstance(columns, list) and len(columns) <= 512:
+            aliases.update({f'@C{i}': c for i, c in enumerate(columns, 1)})
+        self.field_aliases[namespace, ref] = (path, aliases)
+
+    def resolve_fields(self, name, args):
+        """Bind before validation, authorization and dispatch. Never substitute across sources."""
+        if name not in ('experiments.archive_split', 'experiments.draft_update', 'experiments.inference_update'):
+            return False
+        inference = name == 'experiments.inference_update'
+        namespace = 'inference' if inference else 'experiment'
+        updated = False
+        for spec in ([args] if name == 'experiments.archive_split' else
+                     [args.get(k) for k in (('input',) if inference else ('train', 'test'))]):
+            if not isinstance(spec, dict):
+                continue
+            refs = spec.get('path_refs') or spec.get('source_refs') or [spec.get('source_ref')]
+
+            def resolve(value, prefix):
+                nonlocal updated
+                if not isinstance(value, str) or not value.startswith(prefix):
+                    return value
+                resolved = set()
+                for ref in refs:
+                    path, aliases = self.field_aliases.get((namespace, ref), (None, {}))
+                    field = aliases.get(value)
+                    if (not path or path != self.sources[namespace].get(ref)
+                            or not isinstance(field, str) or not 0 < len(field) <= 256):
+                        raise DataError('TOOL_ARGS_INVALID', '请重新核对当前来源和字段引用。')
+                    resolved.add(field)
+                if len(resolved) != 1:
+                    raise DataError('TOOL_ARGS_INVALID', '不同来源字段不一致，请分别核对。')
+                updated = True
+                return resolved.pop()
+
+            for key in ('spectra_key', 'wavelengths_key', 'labels_key', 'groups_key'):
+                if key in spec:
+                    spec[key] = resolve(spec[key], '@F')
+            if spec.get('spectral_columns'):
+                spec['spectral_columns'] = [resolve(c, '@C') for c in spec['spectral_columns']]
+        return updated
 
     def verify_sources(self, db):
         from .experiment_authorization import snapshot

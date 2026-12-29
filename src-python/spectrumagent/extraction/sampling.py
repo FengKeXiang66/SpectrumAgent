@@ -212,6 +212,17 @@ class Sampling:
             row=db.execute('SELECT state_json FROM sampling_review WHERE session_id=?',(caller.session_id,)).fetchone()
         return json.loads(row[0]) if row else {}
 
+    def prepare_training(self, caller, table, review, *, request_id, test_fraction=None, seed=42):
+        """Desktop-only declaration. No model-facing fields or execution ticket."""
+        from spectrumagent.experiments.saved_spectra import LocalReview, prepare_saved
+        if caller.channel != 'native-extraction' or not request_id:
+            fail('请在本机采样卡确认已保存取谱版本。')
+        self.read(caller)
+        return prepare_saved(self.dialogue, self.service.sessions, caller.session_id, table,
+                             LocalReview.model_validate(review), request_id=request_id,
+                             verify=lambda db: self.service.protocol._scope(db, caller),
+                             test_fraction=test_fraction, seed=seed)
+
     def current_card(self,caller):
         card=self.read(caller).get('card')
         if card and card['status'] in ('review','running'):
@@ -224,6 +235,9 @@ class Sampling:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self.service.protocol._scope(db,caller)
+            if state.get('card',{}).get('status') == 'running':
+                from spectrumagent.agent.goals import enqueue
+                enqueue(db, state['card']['review_token'], 'sampling')
             if request_id:
                 from spectrumagent.agent.observations import digest
                 stamp=digest(['sampling',state['card']['review_token']])
@@ -425,6 +439,19 @@ class Sampling:
             return patches.render(r,owner,state['patch_positions'][i],card['patch_preview']['size'])
 
     def action(self,caller,action):
+        from backend.database import guarded_by
+        from spectrumagent.agent import goals
+        from uuid import uuid4
+        with connect_database(self.database) as db:
+            gid, version, _ = goals.latest(db, caller.session_id)
+        binding = goals.Binding(self.database, caller.session_id, caller.project_id, gid, version, str(uuid4()))
+        try:
+            with guarded_by(binding):
+                return self._action(caller,action)
+        except goals.Obsolete:
+            fail('目标已变化或插话待处理，请重新核对采样方案','CSV_REVIEW_STALE')
+
+    def _action(self,caller,action):
         with self.lock:
             state=self.read(caller)
             if isinstance(action,Open):return self.prepare(caller,SamplingDraft(),missing='method')
@@ -487,8 +514,17 @@ class Sampling:
             return response
 
     def run(self,caller,state,review):
+        from backend.database import write_guard, guarded_by
+        binding = write_guard.get()
+        with guarded_by(None):
+            self._run(caller, state, review, binding)
+
+    def _run(self,caller,state,review,binding):
+        from spectrumagent.agent.goals import start_task
         card=state['card']
         try:
+            start_task(binding, card['review_token'], claim=True)
+            start_task(binding, card['review_token'])
             with (tracking(self.progress,(caller.session_id,card['review_token']),'核对任务与输入',
                            input_label='锁定本次采样输入'),
                   projects.activity(self.database,caller.project_id), pinned_source_digests(), sampling_publication()):
@@ -505,6 +541,7 @@ class Sampling:
                 card.update(status='succeeded',table_id=table_id,shape=list(data.X.shape),
                     counts=Counter(doc.targets.classes.get(y,y) for y in data.table.y) if doc.targets.kind=='classification' else {},
                     target_unit=doc.targets.unit,
+                    measurement_pending=doc.values.stage=='unknown' or doc.values.quantity=='unknown',
                     zero_removed=sum(zeros.values()),wavelengths=[min(waves),max(waves)] if waves else None)
                 self.export(card,data)
         except Exception as error:

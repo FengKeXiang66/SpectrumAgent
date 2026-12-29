@@ -236,7 +236,16 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
                 (sid,)).fetchall()==[(1,)]
         history = compressed()
         assert (body['content'] in str(history)) == (next_step == 'timeout'), history
-        assert record['review_turn'] not in str(history)
+        assert record['document']['test'] == {'kind': 'reserved'}
+        assert record['review_turn'] is record['reviewed_revision'] is record['review_sources_json'] is None
+        assert not base.confirmation(sid, 'experiment')
+        assert record['run_status'] == 'idle' and not record['experiment_id']
+        cards = [entry['result_summary'] for event, entry in events
+                 if event == 'step' and entry['tool'] == 'experiments.draft_presentation']
+        assert len(cards) == 1 + int(applied)
+        assert all(not card['draft_ready'] and 'draft_review_token' not in card for card in cards)
+        assert 'experiments.run' not in steps(events) and not base.study.latest(sid)
+        assert_private_training_history(record, history, model, tmp_path)
         recovery = list(stream(app, sid, {'recover_request_id':request}, replay, str(uuid4())))
         assert recovery[-1][0]=='done' and '没有再次建稿' in str(recovery[-1]), recovery[-1]
         assert f"第 {record['revision']} 版" in recovery[-1][1]['content']
@@ -245,6 +254,53 @@ def test_prepare_and_configure_same_request(csv_env, tmp_path, next_step):
             with connect_database(base.database) as db:
                 db.execute('UPDATE agent_request_progress SET stopped=1 WHERE session_id=? AND request_id=?', (sid,request))
             assert body['content'] not in str(compressed())
+
+
+def assert_private_training_history(record, history, model, tmp_path):
+    doc = record['document']
+    assert model.requests
+    for payload in (str(history), str([messages for messages, _ in model.requests])):
+        for secret in (doc['train']['binding'], 'review_sources_json', 'draft_review_token',
+                       'manifest_sha256', 'test_mask_hex', '8-0', 'PET', str(tmp_path), repr(str(tmp_path))[1:-1]):
+            assert secret not in payload
+        assert 'review_token' not in payload
+
+
+def test_training_review_token_stays_local(csv_env, tmp_path, monkeypatch):
+    from test_experiment_conversation import machine_for
+    from test_model_planning import end
+    from spectrumagent.agent.conversation import journal_messages
+    from spectrumagent.data import DataError
+    from spectrumagent.experiments import csv_training
+
+    app, worker, caller = csv_env
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    base = app.state.agent_tools.experiment_dialogue
+    table = publish(csv_env, tmp_path, group='source')
+    csv_training.prepare_from_csv(base, worker.paths, sid, table)
+    # The real presentation is journalled by the normal message loop.
+    model = ScriptedModel(tool('experiments.draft_update', dict(expected_revision=1, test_usage='none')), end())
+    events = run(app, sid, '本次明确不设测试集，只更新方案，先不要训练。', model)
+    record = base._read(sid)
+    card = step(events, 'experiments.draft_presentation')
+    token = record['review_turn']
+    assert isinstance(token, str) and token and card['draft_ready'] and card['draft_review_token'] == token
+    assert record['revision'] == record['reviewed_revision'] == 2 and record['review_sources_json']
+    assert base.confirmation(sid, 'experiment') == ('experiment', 2, token)
+    reader = ScriptedModel(end())
+    history = journal_messages(base.database, sid, budget=500, machine=machine_for(app, sid, reader))
+    assert record['review_turn'] not in str(history)
+    run(app, sid, '解释一下预处理的含义，不要执行。', reader)
+    assert len(reader.requests) == 1 and token not in str(reader.requests) and token not in str(model.requests)
+    assert_private_training_history(record, history, reader, tmp_path)
+    base.invalidate_review(sid)
+    assert not base.confirmation(sid, 'experiment')
+    monkeypatch.setattr(base.service, 'acquire_compute', lambda: pytest.fail('unexpected compute'))
+    with pytest.raises(DataError) as expired:
+        base.tasks.submit_action(sid, str(uuid4()), revision=2, review_token=token)
+    assert expired.value.code == 'EXPERIMENT_CONFIRMATION_REQUIRED'
+    assert not base.tasks.latest(sid) and base._read(sid)['run_status'] == 'idle'
 
 
 def test_partition_failure_preserves_previous_draft(csv_env, tmp_path, monkeypatch):

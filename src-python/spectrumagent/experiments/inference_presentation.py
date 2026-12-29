@@ -135,15 +135,17 @@ def display_groups(document, model, waiting=False):
     else:
         field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
     common = {**model, **spec}
-    field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
+    if spec.get('kind') != 'csv':
+        field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
     field('模型与输入','评价单位',common,'evaluation_unit',
           lambda value: ('标注区域（训练）→ 单像元染色（推理）'
                          if spec.get('kind') == 'envi' and value == 'region' and model.get('input_stage') == 'roi_images'
                          else EVALUATION_UNITS.get(value, value)))
     field('模型与输入','光谱字段',spec,'spectra_key')
     field('模型与输入','波长字段',spec,'wavelengths_key')
-    field('模型与输入','输入阶段',spec,'input_stage',lambda value:{
-        'spectra':'未做空间均值的光谱','neighborhood_mean':'已完成邻域均值的光谱'}.get(value,value))
+    field('模型与输入','输入阶段',spec,'input_stage',lambda value:
+          '逐条使用已有光谱，不重复做空间平均' if spec.get('kind') == 'csv' else
+          {'spectra':'未做空间均值的光谱','neighborhood_mean':'已完成邻域均值的光谱'}.get(value,value))
     field('模型与输入','排除规则引用',spec,'exclusions_ref')
     field('模型与输入','文件排除规则',spec,'exclusions',
           lambda value:f"前缀 {len(value.get('prefixes', []))} 项 · 关键词 {len(value.get('name_fragments', []))} 项 · 编码 {len(value.get('codes', {}))} 项" if value else '未启用')
@@ -156,6 +158,9 @@ def display_groups(document, model, waiting=False):
     if waves:
         field('光谱处理','模型目标波长',model,'wavelengths_nm',
               lambda value:f'{number(value[0])}–{number(value[-1])} nm · {len(value)} 个波段')
+    if model.get('excluded_ranges_nm'):
+        from .schema import exclusion_summary
+        field('光谱处理','波段屏蔽',model,'excluded_ranges_nm',exclusion_summary)
     field('光谱处理','复用训练预处理',model,'preprocessing',pipeline)
 
     quality = spec.get('quality', {})

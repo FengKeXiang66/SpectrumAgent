@@ -641,6 +641,14 @@ def resolve_arguments(state, name, arguments):
                 if item:return item['id']
         return value
     arguments=references(arguments)
+    if name == 'experiments.workspace_training_prepare' and arguments.get('cube_ids'):
+        # Draft ordinals and unresolved D references are not registry IDs.
+        # Reject before ownership checks so the planner can correct the field.
+        from spectrumagent.data import DataError
+        from .experiment_arguments import IMAGE_HINT
+        ids = arguments['cube_ids']
+        if not isinstance(ids, list) or any(not isinstance(cube, str) or not _UUID.fullmatch(cube) for cube in ids):
+            raise DataError('TOOL_ARGS_INVALID', IMAGE_HINT)
     targets = {"annotations.apply_candidate": ("candidate", "candidate_ref"),
                "annotations.reject_candidate": ("candidate", "candidate_ref"),
                "preprocess.run_default": ("recipe", "recipe_version_id"),

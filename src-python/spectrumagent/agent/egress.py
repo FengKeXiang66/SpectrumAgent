@@ -21,10 +21,20 @@ DENY_TEXT = re.compile(
     r"|(?:本地(?:路径|目录|文件夹)|位于|来自)/(?=\S)"
     rf"|{_LOCATION}(?={_PART}/)|{_HAN_PART}/(?=[a-z0-9_.-])"
     r"|\.(?:img|hdr|mat)(?![a-z0-9_])"
-    r"|[\w-]\.(?:npz|npy|csv|xlsx?|json|ya?ml|dat|raw|tiff?|txt|h5|bin)(?![a-z0-9_])"
+    r"|[\w-]\.(?:npz|npy|csv|xlsx?|json|ya?ml|dat|raw|tiff?|txt|h5|bin|png|jpe?g|bmp|gif|webp|hdf5|envi|bil|bip|bsq)(?![a-z0-9_])"
     r"|(?<![a-z0-9_])label_map(?![a-z0-9_])", re.I)
 _DRIVE = re.compile(r"(?<![a-z0-9_])[a-z]:[\\/]", re.I)
 _LOCAL_FIELD = re.compile(r"(?:.*_)?(?:path|paths|directory|folder|filename|file_path|(?:本地)?(?:路径|目录|文件夹))", re.I)
+_PRIVATE_DATA = re.compile(
+    r"(?:.*_)?(?:review_token|preview_token|confirmation_token|restart_token|draft_token|confirmation_id|"
+    r"ticket|ticket_id|review_turn|check_id|study_preview_id|split_preview_id|review_ref|receipt_ref|"
+    r"control_ref|deletion_ref|base64_image|raw_image|spectral_data|sample_id|row_ids|spectral_vector|"
+    r"spectra_json|operation_ref|apply_ref|apply_refs|confirmation_binding|"
+    r"split_binding|control_proof|expected_sha256|spectra|spectrum_values|spectral_values|raw_spectrum|"
+    r"raw_pixels|images_base64|image_data|image_base64|png_base64|pixel_values|coordinates|coords|vertices|geometry|polygon|sample_records|"
+    r"sample_rows|per_sample|predictions|sample_predictions|filenames?|raw_spectra|spectral_matrix|spectrum_array)", re.I)
+_RAW_TEXT = re.compile(r"data:image/|(?:^|[^\w])(?:review_token|preview_token|confirmation_token|"
+                       r"restart_token|draft_token|ticket_id|study_preview_id|split_preview_id|confirmation_id)\s*[:=：]\s*\S", re.I)
 _MATRIX = re.compile(r"\[\s*\[")
 _CN_FIELD = r"(?:密钥|秘钥|密码|令牌|口令)"
 _API_FIELD = rf"(?:(?:openai|llm|x)[\s_-]*)?api[\s_-]*(?:key|token|secret|{_CN_FIELD})"
@@ -94,8 +104,30 @@ _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 # Strip TeX tokens only, never their arguments or path components.
 # A control word can end immediately before a closing math delimiter.
+_USER_MATH = re.compile(r"\\(?:frac|sqrt|bar|sum|sigma|alpha|beta|mu|theta|left|right|mathrm|mathbf|log|exp|times|cdot)\b")
 _LATEX_COMMAND = re.compile(
     r"(?<![\\\w])\\[A-Za-z]{2,}(?![\w/]|\\(?![)\]]))|(?<!\\)\\[()[\]{}%,;! ]")
+_MATH_DELIMITER = re.compile(r'(?<!\\)(?:\$\$? | \\[()[\]])', re.X)
+_INDEXED_COMMAND = re.compile(r'(?<![\\\w])\\[A-Za-z]{2,}(?=_(?:\{|[a-zA-Z0-9](?!\w)))')
+
+
+def _tex_literal(text, replacement):
+    # A subscript can also look like a folder name. Only recognize indexed
+    # commands inside paired math delimiters. Inspect the entire index as data.
+    if '_' in text and '\\' in text:
+        pieces, offset, closing = [], 0, None
+        for delimiter in _MATH_DELIMITER.finditer(text):
+            token = delimiter.group()
+            if closing is None:
+                closing = {'$':'$', '$$':'$$', r'\(':r'\)', r'\[':r'\]'}.get(token)
+                start = delimiter.end()
+            elif token == closing:
+                pieces.append(text[offset:start])
+                pieces.append(_INDEXED_COMMAND.sub(replacement, text[start:delimiter.start()]))
+                offset, closing = delimiter.start(), None
+        if pieces:
+            text = ''.join(pieces) + text[offset:]
+    return _LATEX_COMMAND.sub(replacement, text)
 
 
 class _Inspection:
@@ -110,7 +142,7 @@ class _Inspection:
         self.chars -= len(text)
         if self.chars < 0 or depth > 48 or self.key and self.key in text:
             return True
-        if self.arrays and _MATRIX.search(text):
+        if self.arrays and (_MATRIX.search(text) or _RAW_TEXT.search(text)):
             return True
         if self.paths and _DRIVE.search(text):
             # In quoted user prose a Windows separator can look like a JSON
@@ -141,10 +173,14 @@ class _Inspection:
             else:
                 if self.visit(decoded, depth + 1):
                     return True
+        if reasoning == 'math':
+            # Remove only recognized math control tokens, never their arguments.
+            literal = _USER_MATH.sub(' ', text)
+            return self.paths and bool(DENY_TEXT.search(literal))
         if reasoning:
             # Ignore TeX control sequences only in the path check. Raw separators,
             # network paths, absolute paths and file names still require protection.
-            literal = _LATEX_COMMAND.sub(" ", text)
+            literal = _tex_literal(text, " ")
             return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
@@ -163,14 +199,21 @@ class _Inspection:
         if self.nodes < 0 or depth > 48:
             return True
         if isinstance(data, str):
-            return self.text(data, depth, pattern=kind == "pattern", reasoning=kind == "reasoning")
+            return self.text(data, depth, pattern=kind == "pattern", reasoning="math" if kind == "math" else kind == "reasoning")
         if isinstance(data, (list, tuple)):
+            if self.arrays and len(data) > 16 and all(type(v) in (float, int) for v in data):
+                # Integer step enums and ordinal selections are not spectra.
+                if any(type(v) is float for v in data) or len(data) > 128 and kind != 'branches':
+                    return True
             child = {"tools": "tool", "branches": "schema", "messages": "message",
                      "calls": "call_item"}.get(kind, "")
             return any((self.arrays and isinstance(v, (list, tuple)))
                        or self.visit(v, depth + 1, kind=child, private=private) for v in data)
         if not isinstance(data, dict):
             return data is not None and type(data) not in (int, float, bool)
+        if self.arrays and any(all(type(data.get(k)) in (float, int) for k in pair)
+                               for pair in (('x', 'y'), ('row', 'col'))):
+            return True
         for name, value in data.items():
             if not isinstance(name, str) or self.text(name, depth, pattern=kind == "patternProperties"):
                 return True
@@ -187,6 +230,9 @@ class _Inspection:
                 # A saved tool argument string must decode unambiguously.
                 if len(value) > self.chars or not isinstance(_DECODER.decode(value), dict):
                     return True
+            elif (kind == "message" and data.get("role") == "user" and name == "content"
+                  and isinstance(value, str) and _USER_MATH.search(value)):
+                child = "math"
             elif (kind == "message" and data.get("role") == "assistant"
                   and name in ("content", "reasoning_content") and isinstance(value, str)):
                 # Assistant-authored natural language (may contain LaTeX formulas)
@@ -210,10 +256,18 @@ class _Inspection:
                     child = "pattern"
             elif kind in {"properties", "patternProperties"}:
                 child = "schema"
+            if self.arrays and name == 'reasoning_content' and (kind != 'message' or data.get('role') != 'assistant'):
+                return True
             sensitive = bool(_SECRET_FIELD.fullmatch(name.strip()))
             present = value is not None and value != ""
             declaration = kind == "properties" and isinstance(value, dict) and bool(
                 value.keys() & {"type", "anyOf", "oneOf", "allOf", "$ref"})
+            confidential = bool(_PRIVATE_DATA.fullmatch(name.strip()))
+            if self.arrays and present and not declaration and (
+                    confidential or name == 'image' and type(value) not in (bool, int)):
+                return True
+            if self.arrays and name in ('images', 'pixels', 'samples', 'sample_ids', 'spectrum', 'records') and isinstance(value, list):
+                return True
             if sensitive and present and not declaration:
                 return True
             if self.paths and _LOCAL_FIELD.fullmatch(name) and not declaration:
@@ -224,7 +278,7 @@ class _Inspection:
                     return True
             if private and present and name in {"default", "const", "enum", "example", "examples", "value"}:
                 return True
-            if self.visit(value, depth + 1, kind=child, private=private or sensitive):
+            if self.visit(value, depth + 1, kind=child, private=private or sensitive or confidential):
                 return True
         return False
 
@@ -265,7 +319,7 @@ class ReplyPreview:
             # A command and a path have indistinguishable prefixes. Only
             # release complete, short mathematical text after all checks.
             sample = self.context + self.pending
-            literal = _LATEX_COMMAND.sub('x', sample)
+            literal = _tex_literal(sample, 'x')
             if (literal == sample or not re.fullmatch(r'[a-zA-Z0-9_{}^+*=().,，。、“”‘’$\s\-]+', literal)
                     or _SECRET_FIELD.search(sample) or _DEFER.search(literal.replace('{', ''))
                     or any(s in sample.casefold() for s in self.private)

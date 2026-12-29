@@ -363,6 +363,18 @@ async def _parse_stream(response, preview, control, record_usage):
                       finish_reason=finish)
 
 
+class _Replay(str):
+    # Only the in-memory provider response owns this provenance. JSON persistence
+    # cannot recreate it, and neither the client nor audit retains the text.
+    def __new__(cls, value, scope, origin, call_ids):
+        obj = super().__new__(cls, value)
+        obj.scope, obj.origin, obj.call_ids = scope, origin, call_ids
+        return obj
+
+    def __repr__(self):
+        return '<protected>'
+
+
 class OpenAICompatibleClient(LLMClient):
     def __init__(self, database: Path, *, transport: httpx.BaseTransport | None = None,
                  session_id: str | None = None, default_timeout: float | None = None):
@@ -373,13 +385,14 @@ class OpenAICompatibleClient(LLMClient):
         # supplies a bounded value so an unconfigured timeout cannot hang the UI.
         self.default_timeout = default_timeout
         self._reasoning_origin = None
+        self._issuer = object()
 
-    def chat_cancellable(self, messages, tools, control, *, available_names=(), on_delta=None, filenames=()):
+    def chat_cancellable(self, messages, tools, control, *, available_names=(), on_delta=None, filenames=(), replay_scope=None):
         return self.chat(messages, tools, control=control, available_names=available_names,
-                         stream=on_delta is not None, on_delta=on_delta, filenames=filenames)
+                         stream=on_delta is not None, on_delta=on_delta, filenames=filenames, replay_scope=replay_scope)
 
     def chat(self, messages, tools, *, stream=False, control=None, available_names=(),
-             on_delta=None, filenames=()) -> ChatResult:
+             on_delta=None, filenames=(), replay_scope=None) -> ChatResult:
         started = perf_counter_ns()
         audit_id = str(uuid4())
         self.last_audit_id = audit_id
@@ -400,6 +413,18 @@ class OpenAICompatibleClient(LLMClient):
             if (self._reasoning_origin and self._reasoning_origin != (address, actual_model)
                     and any(m.get("reasoning_content") for m in messages)):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
+            origin = (self._issuer, address, actual_model)
+            for message in messages:
+                value = message.get('reasoning_content')
+                if value is None:
+                    continue
+                if isinstance(value, _Replay):
+                    ids = tuple(c.get('id') for c in message.get('tool_calls', ()))
+                    if (replay_scope is None or value.scope is not replay_scope or value.origin != origin or not ids
+                            or not set(ids).issubset(value.call_ids) or message.get('role') != 'assistant'):
+                        raise LLMError("EGRESS_BLOCKED", "blocked")
+                elif replay_scope is not None:
+                    raise LLMError("EGRESS_BLOCKED", "blocked")
             original = {"messages": messages, "tools": tools}
             if blocked(original, key, paths=False, request=True):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
@@ -415,6 +440,11 @@ class OpenAICompatibleClient(LLMClient):
             if blocked(address, key, paths=False, arrays=False):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
             endpoint = address.rstrip("/") + "/chat/completions"
+            def protocol(items):
+                return [(index, m.get('role'), tuple(c.get('id') for c in m.get('tool_calls') or ()),
+                         m['reasoning_content']) for index, m in enumerate(items) if 'reasoning_content' in m]
+
+            expected = protocol(messages)
             wire_messages, wire_tools, reverse_names = _workflow_wire(messages, tools, available_names)
             payload = {"model": actual_model, "messages": wire_messages, "stream": stream}
             if wire_tools:
@@ -429,7 +459,10 @@ class OpenAICompatibleClient(LLMClient):
             # name mapping, schema expansion and insertion of settings.
             try:
                 body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-                unsafe = blocked(json.loads(body), key, request=True)
+                decoded = json.loads(body)
+                unsafe = blocked(decoded, key, request=True)
+                if not unsafe:
+                    unsafe = protocol(decoded['messages']) != expected
             except (TypeError, ValueError, RecursionError, OverflowError):
                 unsafe = True
             if unsafe:
@@ -454,6 +487,8 @@ class OpenAICompatibleClient(LLMClient):
                     nonlocal http_status
                     async with httpx.AsyncClient(transport=self.transport, timeout=bounded_timeout, trust_env=False,
                                                  follow_redirects=False) as client:
+                        if control:
+                            control.check_goal()
                         async with client.stream("POST", endpoint, content=body, headers=headers) as response:
                             http_status = response.status_code
                             if preview and response.is_success:
@@ -468,6 +503,9 @@ class OpenAICompatibleClient(LLMClient):
             else:
                 with httpx.Client(transport=self.transport, timeout=timeout, trust_env=False,
                               follow_redirects=False) as client:
+                    from backend.database import write_guard
+                    if binding := write_guard.get():
+                        binding.check()
                     response = client.post(endpoint, content=body, headers=headers)
                     http_status = response.status_code
                     response.raise_for_status()
@@ -491,7 +529,8 @@ class OpenAICompatibleClient(LLMClient):
                 preview.finish()
             if result.reasoning_content is not None:
                 self._reasoning_origin = (address, actual_model)
-                result.reasoning_content = redact_reasoning(result.reasoning_content)
+                result.reasoning_content = _Replay(redact_reasoning(result.reasoning_content), replay_scope,
+                                                   origin, tuple(c.id for c in result.tool_calls))
             status, error = "ok", None
             return result
         except RequestCancelled:
@@ -521,14 +560,10 @@ class OpenAICompatibleClient(LLMClient):
                         "invalid_role_sequence" if "role" in raw_msg else
                         "invalid_request" if http_status == 400 else ""
                     )
-                    ptype = str(err_body.get("type") or "")
-                    pcode = str(err_body.get("code") or "")
                     import structlog
                     structlog.get_logger().warning(
                         "llm_http_rejected",
                         http_status=http_status,
-                        provider_type=ptype[:40] if ptype.replace("_", "").replace("-", "").isalnum() else "",
-                        provider_code=pcode[:40] if pcode.replace("_", "").replace("-", "").isalnum() else "",
                         hint=hint,
                     )
             except Exception:
@@ -547,7 +582,8 @@ class OpenAICompatibleClient(LLMClient):
         finally:
             _model_request.reset(request_context)
             elapsed = (perf_counter_ns() - started) // 1_000_000
-            with connect_database(self.database) as db:
+            from backend.database import guarded_by
+            with guarded_by(None), connect_database(self.database) as db:
                 db.execute("INSERT INTO llm_call "
                            "(id,session_id,model,prompt_sha256,tool_names,prompt_tokens,completion_tokens,"
                            "total_tokens,latency_ms,status,error,created_at,http_status,error_stage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

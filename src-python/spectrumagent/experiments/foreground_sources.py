@@ -45,6 +45,7 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
     archive = dialogue.base.service
     meta = archive.archive.model_metadata(model, check=check)
     require(meta['task_type'] == 'classification', '回归模型不适用于整图分类筛选。')
+    require(not meta.get('spatial'), '受管模型使用归档的质量规则，不支持另行探测前景。')
     require(supports_envi_staining(meta), '该模型按光谱样本训练，无法比较整图前景筛选。')
     preset = dialogue.preset(model)
     incomplete = None
@@ -129,7 +130,7 @@ def open_scene(path, frozen, check, *, representative=True):
     header = open_envi(path, raw=True)
     require(header.shape[2]*len(meta['wavelengths_nm']) <= 16*1024**2,
             '波长映射矩阵超过 64 MiB，无法在本次预算内核验。')
-    dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header)
+    dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header, excluded_ranges_nm=meta.get('excluded_ranges_nm', ()))
     h, w = dataset.shape[:2]
     require(min(h, w) >= meta['neighborhood'], '原图尺寸小于模型邻域。')
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')

@@ -15,7 +15,7 @@ from .confirmation import command as confirmation_command
 from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
+from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description, exclusion_summary, segment_steps
 from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
@@ -319,6 +319,8 @@ def draft_changes(previous, current):
     before, after = previous.get('preprocessing', []), current.get('preprocessing', [])
     key = lambda step: json.dumps(step, sort_keys=True, ensure_ascii=False)
     changes = []
+    if previous.get('excluded_ranges_nm', []) != current.get('excluded_ranges_nm', []):
+        changes.append(exclusion_summary(current.get('excluded_ranges_nm')) or '已取消波段屏蔽')
     for kind,a,b,c,d in SequenceMatcher(a=list(map(key,before)), b=list(map(key,after)), autojunk=False).get_opcodes():
         if kind == 'equal':
             continue
@@ -412,6 +414,14 @@ def grid_wavelengths(axis):
 
 
 def draft_wavelengths(document):
+    waves = _unmasked_wavelengths(document)
+    if waves is not None and document.get('excluded_ranges_nm'):
+        from .schema import retained_bands
+        return np.asarray(waves)[retained_bands(waves, document['excluded_ranges_nm'])]
+    return waves
+
+
+def _unmasked_wavelengths(document):
     axis = document.get('axis') or {}
     try:
         if axis.get('kind') == 'grid':
@@ -449,6 +459,12 @@ def describe(document, *, wavelengths_nm=None):
         if not spec:
             lines.append(title + '：待补充')
             continue
+        if spec.get('kind') == 'managed_v1':
+            lines.append(title + '：已核验受管光谱，按观测记录计算')
+            continue
+        if spec.get('kind') == 'reserved':
+            lines.append(title + '：已声明留出，仅开放训练侧开发')
+            continue
         if spec.get('kind') == 'npz':
             lines.append(title + '：光谱归档 ' + '、'.join(spec.get('source_refs', [])))
             lines.append('  光谱字段 ' + spec.get('spectra_key', '待补充') + '，标签字段 ' + spec.get('labels_key', '待补充')
@@ -457,7 +473,8 @@ def describe(document, *, wavelengths_nm=None):
             if spec.get('groups_key'):
                 lines.append('  分组字段 ' + spec['groups_key'])
             stages = {'spectra': '未做空间平均的光谱矩阵', 'neighborhood_mean': '已完成邻域均值的光谱矩阵'}
-            lines.append('  输入阶段：' + stages.get(spec.get('input_stage'), '待补充'))
+            lines.append('  输入阶段：' + ('项目光谱表，直接使用已有光谱' if spec.get('csv_group_kind')
+                                       else stages.get(spec.get('input_stage'), '待补充')))
         else:
             members = spec.get('members', [])
             count = document.get('split_counts', {}).get('训练' if role == 'train' else '测试', len(members))
@@ -476,6 +493,9 @@ def describe(document, *, wavelengths_nm=None):
                 lines.append(f"  每类最多抽样 {spec['max_per_class']} 个合格中心，种子 {spec.get('sampling_seed',42)}。实际数量取谱后统计。")
         neighborhood = spec.get('neighborhood')
         spatial = '空间邻域：' + str(neighborhood if neighborhood is not None else '待补充')
+        if spec.get('csv_group_kind'):
+            from .csv_training import sampling_label
+            spatial = '来源取谱：' + sampling_label(spec.get('spectrum')) + '，本步不做空间平均'
         if spec.get('kind') == 'roi_images':
             if spec.get('region_method'):
                 spatial = region_description(spec['region_method'], spec.get('erosion_radius', 1))
@@ -617,6 +637,33 @@ def field_name(location):
                       for part in location if part not in {'npz', 'roi_images', 'savgol'}) or '配置'
 
 
+class TrainingPreflight:
+    """Request-local configuration check. No ticket or authority to execute."""
+
+    def __init__(self, dialogue, owner):
+        self.dialogue, self.owner = dialogue, owner
+        self.state = self.view = None
+
+    def inspect(self, *, include_changes, expected_revision, expected_record=None):
+        self.state = self.dialogue._training_state(self.owner)
+        record = self.state[0]
+        if not record or record['revision'] != expected_revision or (
+                expected_record is not None and record != expected_record):
+            if expected_record is None:
+                # The save transaction has already returned. A conflicting
+                # readback cannot be treated as a rejected, retryable edit.
+                raise DataError('WRITE_RESULT_UNKNOWN', '保存后修订已变化，请按请求号核对。')
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '输入或方案已变化，请重新核对。')
+        self.view = self.dialogue.view(self.owner, include_changes=include_changes, _state=self.state)
+        return dict(self.view)
+
+    def take(self, dialogue, owner, state):
+        if self.dialogue is not dialogue or self.owner != owner or self.state != state or self.view is None:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '预检后方案或待办已变化，请重新核对。')
+        view, self.view = self.view, None
+        return view
+
+
 class ExperimentDialogue:
     # Keep the scientific dependencies behind the already assembled service.
     describe_plan = staticmethod(describe)
@@ -628,6 +675,8 @@ class ExperimentDialogue:
         self.service, self.database = service, service.paths.database
         with connect_database(self.database) as db:
             initialize(db)
+            from . import managed
+            managed.initialize(db)
             from .workspace_evidence import initialize as initialize_usage
             initialize_usage(db)
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_group_split (
@@ -732,9 +781,12 @@ class ExperimentDialogue:
                          'FROM experiment_dialogue WHERE session_id=?', (session_id,)).fetchone()
         if row is None:
             return None
-        return dict(zip(('revision', 'document', 'sources', 'active', 'reviewed_revision', 'review_turn', 'run_status', 'experiment_id', 'review_sources_json',
+        result = dict(zip(('revision', 'document', 'sources', 'active', 'reviewed_revision', 'review_turn', 'run_status', 'experiment_id', 'review_sources_json',
                          'previous_document_json', 'base_experiment_id'),
                         (row[0], json.loads(row[1]), json.loads(row[2]), *row[3:])))
+        if ((result['document'] or {}).get('train') or {}).get('kind') == 'managed_v1':
+            result['managed_owner'] = session_id
+        return result
 
     def verify_centers(self, session_id, preview_id, check, release=None):
         from .center_replay import replay
@@ -958,7 +1010,7 @@ class ExperimentDialogue:
         if kind == 'grid':
             return grid_wavelengths(axis)
         if kind == 'saved_native':
-            if (document.get('train') or {}).get('kind') == 'npz' and axis.get('declared_unit') == 'nm':
+            if (document.get('train') or {}).get('kind') in ('npz', 'managed_v1') and axis.get('declared_unit') == 'nm':
                 return np.asarray(axis['wavelengths'])
             unit = (document.get('train') or {}).get('wavelength_unit')
             if not unit:
@@ -999,6 +1051,10 @@ class ExperimentDialogue:
             step_axis = self._axis_wavelengths(axis_inputs, axis)
         except (OSError, KeyError, ValueError, TypeError, AttributeError, DataError):
             return None
+        excluded = document.get('excluded_ranges_nm', ())
+        if excluded:
+            from .schema import retained_bands
+            step_axis = np.asarray(step_axis)[retained_bands(step_axis, excluded)]
         filled = set()
         for step in document['preprocessing']:
             step_axis = step_output_axis(step_axis, step)
@@ -1006,7 +1062,7 @@ class ExperimentDialogue:
                 break
             if step['op'] != 'savgol' or step.get('delta_nm') is not None:
                 continue
-            delta = np.diff(step_axis)
+            delta = segment_steps(step_axis, excluded)
             if delta.size and np.isfinite(delta).all() and delta[0] > 0 and np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10):
                 step['delta_nm'] = float(delta[0])
                 filled.add(step['delta_nm'])
@@ -1021,6 +1077,18 @@ class ExperimentDialogue:
         comparison = document.pop('comparison', None)
         document.pop('split_preview', None)
         no_test = training_only or (document.get('test_usage') == 'none' and not document.get('test'))
+        from . import managed
+        if managed.marked(document):
+            for rule in reversed((document.get('csv_selection') or {}).get('axis_operations', [])):
+                if isinstance(rule, dict) and rule.get('kind') == 'resample' and 'method' in rule:
+                    document['resample_method'] = rule['method']
+                    break
+            try:
+                document['train'] = managed.configuration(self.service.paths, record, training_only)
+            except DataError as error:
+                raise DraftIssue(error.payload.detail) from None
+            document.pop('csv_selection', None)
+            document.pop('csv_snapshot', None)
         if csv_selection := document.pop('csv_selection', None):
             for rule in reversed(csv_selection.get('axis_operations', [])):
                 if rule['kind'] == 'resample':
@@ -1030,9 +1098,11 @@ class ExperimentDialogue:
             try:
                 # Adoption validates the full configuration after the trial's frozen
                 # manifest/partition checks. Never open the held-out archive here.
+                from . import csv_usage
+                with connect_database(self.database) as db:
+                    csv_usage.guard_managed(db, csv_selection['table_id'])
                 verify_snapshot(document, record['sources'], training_only=no_test)
                 if not no_test and document.get('test_usage') == 'independent_test' and document.get('test'):
-                    from . import csv_usage
                     with connect_database(self.database) as db:
                         csv_usage.check_experiment(db, self, record)
             except DataError as error:
@@ -1182,7 +1252,9 @@ class ExperimentDialogue:
                 for key in ('labels_key', 'wavelengths_key'):
                     if not document[role].get(key):
                         raise DraftIssue(f'{role}.{key}：请明确归档标签与波长字段，或先检查输入源')
-        if training_only and 'train' in document:
+        if training_only and (document.get('train') or {}).get('kind') == 'managed_v1':
+            document.update(test=None, test_usage='none')
+        elif training_only and 'train' in document:
             document['test'] = deepcopy(document['train'])
             document['test'].pop('max_per_class', None)
             if document.get('test_usage') == 'none':
@@ -1207,7 +1279,8 @@ class ExperimentDialogue:
             # Check all candidates against the same resolved wavelength axis. No fitting.
             from .schema import Comparison
             waves = config.wavelengths_nm
-            delta = float(waves[1] - waves[0]) if len(waves) > 1 else None
+            steps = segment_steps(waves, config.excluded_ranges_nm)
+            delta = float(steps[0]) if len(steps) else None
             for candidate in Comparison.model_validate(comparison).combinations(delta):
                 ExperimentConfig.model_validate({**document, **candidate})
         return normalize_config(config, training_only=no_test) if normalize_evaluation else config
@@ -1423,12 +1496,18 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档文件损坏或不完整，无法恢复为训练方案。')
         if archive_config is not None and document != archive_config:
             raise DataError('EXPERIMENT_ARTIFACT_CHANGED','归档配置已变化，请重新选择')
+        if document['train']['kind'] == 'managed_v1':
+            checked = self.service.archive.managed_evidence(model_id)
+            message = ('训练快照与本机归档证据已核验。' if checked['status'] == 'verified'
+                       else '缺少完整的受管快照证明。')
+            raise DraftIssue(message + '此归档只读，不能恢复执行或复用原确认。')
         document.pop('training_sampling',None)
         declared = self.service.sample_evaluations.declared(model_id)
         if declared is not None and not document.get('workspace_evidence'):
             document['sample_evaluation'] = declared
         stored_split = document.pop('split_manifest', None)
         waves = document.pop('wavelengths_nm')
+        waves = document.pop('unmasked_wavelengths_nm', None) or waves
         document.update(axis={'kind':'archived_axis', 'wavelengths_nm':waves},
                         classes=[{'label':int(key), 'name':name} for key,name in document['classes'].items()])
         if stored_split:
@@ -1620,6 +1699,11 @@ class ExperimentDialogue:
                     shown[role].update(mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm)
         display_config = config or train_config
         plan = describe(shown, wavelengths_nm=display_config.wavelengths_nm if display_config is not None else None)
+        if shown.get('excluded_ranges_nm'):
+            kept = total = None
+            if display_config and display_config.unmasked_wavelengths_nm:
+                kept, total = len(display_config.wavelengths_nm), len(display_config.unmasked_wavelengths_nm)
+            plan += '\n' + exclusion_summary(shown['excluded_ranges_nm'], kept, total)
         if record['base_experiment_id']:
             plan = '基于归档实验 ' + record['base_experiment_id'] + ' 修改。\n' + plan
         previous = record['previous_document_json']
@@ -1629,7 +1713,10 @@ class ExperimentDialogue:
         if config is not None:
             waves = config.wavelengths_nm
             if config.sample_evaluation:
-                plan += f'\n实物评价定义：{config.sample_evaluation.mode}；有效观测阈值 {config.sample_evaluation.minimum_valid}；真值唯一，合并观测投票，平票排除。'
+                from .sample_evaluation import FIXED_COHORT_SCORING
+                fixed = config.train.kind == 'managed_v1' or (config.study_selection and config.study_selection.scoring == FIXED_COHORT_SCORING)
+                tie = '平票保留并计识别失败' if fixed else '平票排除'
+                plan += f'\n实物评价定义为 {config.sample_evaluation.mode}，有效观测阈值 {config.sample_evaluation.minimum_valid}，真值唯一，合并观测投票，{tie}。'
             if config.split_manifest and config.split_manifest.one_image_one_sample:
                 plan += '\n实物口径：用户声明每幅图对应独立实物。'
             plan += f'\n已核验目标波长：{len(waves)}个，{waves[0]:g}至{waves[-1]:g} nm。'
@@ -1644,7 +1731,7 @@ class ExperimentDialogue:
                 question = ('尚未指定测试集。建议先留出测试组，参与寻优的数据以后只能作开发验证。'
                             '正式训练前可按下方编号指定，例如“将第2、4张设为测试，其余用于训练”。')
             if can_study and shown.get('csv_selection') and not shown.get('test'):
-                question = ('尚未划分测试集。建议先按比例、编号或另一张项目 CSV 留出测试集。也可先发起 Study，'
+                question = ('尚未划分测试集。可按比例、编号留出测试集，或明确不设测试集。也可先发起 Study，'
                             '但随后从同一表划出的测试只作开发复现核验。')
             if shown.get('split_id') and not shown.get('axis'):
                 question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
@@ -1730,6 +1817,7 @@ class ExperimentDialogue:
         workspace_notes = ''
         csv = document.get('csv_selection')
         if csv:
+            shown_managed = (document.get('train') or {}).get('kind') == 'managed_v1'
             sizes = csv['split_counts']
             groups = csv.get('split_group_counts') or {}
             def size(role):
@@ -1751,7 +1839,7 @@ class ExperimentDialogue:
             summary.extend(spectra)
             summary.append(document['notes'])
             if document.get('task_type') != 'regression':
-                summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
+                summary.append(('训练类别：' if shown_managed else '原表类别：')+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
             pictures = [f"第 {item['number']} 组 · {item['name']} · " + '、'.join(
                 f'{name} {count} 行' for name,count in item['counts'].items()) for item in csv['groups']]
         if document.get('workspace_selection'):
@@ -1857,6 +1945,7 @@ class ExperimentDialogue:
         elif (waves := saved_native_wavelengths_nm(document)) is not None and len(waves):
             summary.append(f"波长范围：{float(waves[0]):g}–{float(waves[-1]):g} nm（{len(waves)} 波段）")
         plan_lines = view['plan'].splitlines()
+        summary.extend(line for line in plan_lines if line.startswith('屏蔽波段（'))
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
             details = [line.partition('：')[2] for line in preprocessing]
@@ -1906,7 +1995,7 @@ class ExperimentDialogue:
                     for r in roles]
         if detail and document.get('test'):
             result['draft_split_detail'] = detail
-        result.update(input_kind=(document.get('train') or {}).get('kind'),
+        result.update(input_kind='npz' if csv else (document.get('train') or {}).get('kind'),
                       needs_test=not document.get('test') and document.get('test_usage') != 'none')
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
@@ -1954,7 +2043,7 @@ class ExperimentDialogue:
                 support = roi_group_support(config, rows, kind)
                 if support and (folds := min(3, min(support.values()))) >= 2:
                     grouping = {'region':'按训练区域分组（同图探索）', 'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
-                    sg = '' if grid_hint(config.wavelengths_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
+                    sg = '' if grid_hint(config.wavelengths_nm, config.excluded_ranges_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
                     todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
                             if view['can_run'] else '波长已对齐。可先在训练集内比较预处理和潜变量。正式训练测试前须明确测试集。')
@@ -2144,7 +2233,8 @@ class ExperimentDialogue:
             checkpoint(db, record['revision'] + 1)
         return invalidated
 
-    def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None, checkpoint=None):
+    def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None, checkpoint=None,
+                     preflight=None):
         if not training_editable(original):
             raise DataError('EXPERIMENT_CONFIG_INVALID', '当前训练草稿不可编辑，无法撤销上一步修改。')
         if (original.get('document') or {}).get('resume_pending_revision') == original['revision']:
@@ -2199,7 +2289,8 @@ class ExperimentDialogue:
                     raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
             invalidated_study = self.persist_edit(db, session_id, current, restored, sources=sources,
                                                    checkpoint=checkpoint)
-        view = self.view(session_id, include_changes=True)
+        view = (preflight or TrainingPreflight(self, session_id)).inspect(
+            include_changes=True, expected_revision=revision + 1)
         view.pop('review_token', None)
         view['draft_changed'] = True
         view['draft_notice'] = '已撤销上一步修改，恢复为上一版训练方案。未启动训练或寻优。'
@@ -2227,7 +2318,8 @@ class ExperimentDialogue:
                             else field_name(exc.errors()[0]['loc']) + ' 参数不完整或不适用，未保存。') from exc
         return document
 
-    def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None, checkpoint=None):
+    def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None, checkpoint=None,
+               preflight=None):
         if self.tasks.active(session_id) or self.study.has_active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
@@ -2248,10 +2340,18 @@ class ExperimentDialogue:
                                 (session_id, revision)).fetchone() if crop and not reset and not undo else None)
         self._check_update_revision(original, revision)
         if undo:
-            return self._undo_update(session_id, original, revision, advice=advice, check=check, verify=verify, checkpoint=checkpoint)
+            return self._undo_update(session_id, original, revision, advice=advice, check=check, verify=verify,
+                                     checkpoint=checkpoint, preflight=preflight)
         record = self.focused_training(session_id, original) if resume_focused and not reset else original
         csv_grid = None
         grid = patch.get('axis') or {}
+        if not reset and (record['document'].get('train') or {}).get('kind') == 'managed_v1':
+            if 'target_unit' in patch and patch['target_unit'] != record['document'].get('target_unit'):
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '目标单位须与受管来源一致。')
+            if record['document'].get('test') and patch.get('test_usage') == 'none':
+                raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能删除测试用途。')
+            if not record['document'].get('csv_selection') and {'train','test','classes','axis'} & patch.keys():
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '受管内存来源不能替换输入或目标。')
         if not reset and record['document'].get('csv_selection'):
             if grid.get('kind') == 'grid':
                 csv_grid = patch.pop('axis')
@@ -2369,6 +2469,14 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
                                       reason=reason))
         axis = document.get('axis') or {}
+        if document.get('excluded_ranges_nm') and (crop or csv_grid or 'axis' in patch or 'excluded_ranges_nm' in patch):
+            from .schema import masked_axis
+            waves = _unmasked_wavelengths(document)
+            if waves is not None:
+                try:
+                    masked_axis(waves, document['excluded_ranges_nm'])
+                except ValueError as error:
+                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error)) from None
         if (edits or 'preprocessing' in patch) and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
             steps = document.get('preprocessing') or []
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
@@ -2380,7 +2488,7 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if (
-            edits or patch.keys() & {'preprocessing', 'comparison'} or csv_grid) else None
+            edits or patch.keys() & {'preprocessing', 'comparison', 'excluded_ranges_nm'} or csv_grid) else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
@@ -2422,7 +2530,8 @@ class ExperimentDialogue:
             if changed:
                 invalidated_study = self.persist_edit(db, session_id, current, document, sources=sources,
                                                        reset=reset, checkpoint=checkpoint)
-        view = self.view(session_id, include_changes=changed)
+        view = (preflight or TrainingPreflight(self, session_id)).inspect(
+            include_changes=changed, expected_revision=revision + int(changed))
         view.pop('review_token', None)  # Tool summaries never carry a confirmation credential.
         view['draft_changed'] = changed
         if advice:
@@ -2441,12 +2550,13 @@ class ExperimentDialogue:
             view['unapplied_notes'] = self.redact(session_id, '\n'.join(lines))
         return view
 
-    def presented(self, session_id, turn, *, check=None, include_changes=True, expected_revision=None):
+    def presented(self, session_id, turn, *, check=None, include_changes=True, expected_revision=None, preflight=None):
         state = self._training_state(session_id)
         record, claimed, preview, _ = state
         if expected_revision is not None and (not record or record['revision'] != expected_revision):
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案已更新，请重新核对最新修订。')
-        view = self.view(session_id, include_changes=include_changes, _state=state)
+        view = (preflight.take(self, session_id, state) if preflight else
+                self.view(session_id, include_changes=include_changes, _state=state))
         if not turn or not training_reviewable(active=record['active'], status=record['run_status'],
                 claimed=claimed, preview=preview,
                 awaiting_edit=record['document'].get('resume_pending_revision') == record['revision']):
@@ -2469,6 +2579,8 @@ class ExperimentDialogue:
             check()
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            from .admission import Submission
+            Submission.capture(db, session_id, 'experiment', draft=True).check_session(db)
             if self._training_state(session_id, db) != state:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '审阅期间方案或待办已变化，请重新核对。')
             if view['can_review'] and config.workspace_evidence:
@@ -2490,7 +2602,7 @@ class ExperimentDialogue:
             check()
         reference = config.split_manifest
         if not reference:
-            return split_preflight(config, check=check)
+            return split_preflight(config, check=check, local=self.service.paths)
         from .group_split import load_saved_plan, manifest_path
         path = manifest_path(self.service.paths.exports, reference.split_id)
         sides = load_saved_plan(path, reference.sha256)

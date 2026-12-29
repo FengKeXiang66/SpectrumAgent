@@ -11,6 +11,9 @@ import AssistantSidebar from '../components/assistant/AssistantSidebar';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
 import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
+import ToolPanel from '../components/assistant/ToolPanel';
+import {pages,type Destination} from '../components/assistant/sidebar-catalog';
+import '../components/assistant/tool-panel.css';
 import PreprocessingEditorCard from '../components/assistant/PreprocessingEditorCard';
 import RegressionPlanCard from '../components/assistant/RegressionPlanCard';
 import SpectralTablesPanel from '../components/assistant/SpectralTablesPanel';
@@ -21,14 +24,35 @@ import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../compone
 
 const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', recipe:'配方', regression:'回归方案', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
-export default function S01({ session, initialTab = 'guide',onData,onResult,onResults }: { session: AssistantSession; initialTab?: 'guide' | 'tables' | 'recipe';onData():void;onResult(result:import('../components/project-results/api').ResultRef|null):void;onResults(run?:string):void }) {
+const sideKey='spectrumagent.assistant.work-tab';
+export default function S01({ session, initialTab = 'guide',onData,onResult,onResults,onPage }: { session: AssistantSession; initialTab?: 'guide' | 'tables' | 'recipe';onPage(page:typeof pages[keyof typeof pages]):void;onData():void;onResult(result:import('../components/project-results/api').ResultRef|null):void;onResults(run?:string):void }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>(initialTab);
   useEffect(()=>setTab(initialTab),[initialTab]);
   const panels=useContext(ShellPanels);
   const collapsed=!panels.guide;
-  const menuOpen=panels.left || !session.projectId && !session.loading;
+  const menuOpen=panels.left;
   const sidebarResize = useSidebarResize(collapsed);
+  const [tools,setTools]=useState(()=>{
+    try{return localStorage.getItem(sideKey)!=='guide';}catch{return true;}
+  });
+  const [lookup,setLookup]=useState<{query:string}>();
+  function switchSide(showTools:boolean){
+    setTools(showTools);
+    try{localStorage.setItem(sideKey,showTools?'tools':'guide');}catch{/* In-memory preference. */}
+  }
+  function openToolPage(target:Destination){
+    if(!session.isCurrentEpoch(session.selectionEpoch))return;
+    if(window.innerWidth<1060)panels.showGuide(false);
+    switch(target){
+      case 'tables':case 'context':case 'history':case 'regression':case 'recipe':return openTab(target);
+      case 'training':case 'inference':case 'study':case 'train':return navigateGuide(target);
+      case 'sampling':return openSampling('resume');
+      case 'data':return onData();
+      case 'results':return onResults();
+      default:return onPage(pages[target]);
+    }
+  }
   const [viewer,setViewer] = useState<{owner:string|undefined;project:typeof session.projectId;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
   const historySession = session.activeSessionId ?? sessionId;
@@ -202,8 +226,14 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
     <div className="assistant-sidebar-frame" hidden={collapsed}>
     {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
-      <header className="work-tabs"><strong>操作指引</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button></header>
-      <div className="work-panel">
+      <header className="work-tabs side-tabs">
+        <button type="button" aria-pressed={!tools} onClick={()=>switchSide(false)}>操作指引</button>
+        <button type="button" aria-pressed={tools} onClick={()=>switchSide(true)}>算子与工具</button>
+        <button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button>
+      </header>
+      <ToolPanel key={JSON.stringify([session.generation,session.projectId,sessionId,session.selectionEpoch])}
+        session={session} active={tools&&!collapsed} lookup={lookup} onFill={fillComposer} onOpen={openToolPage}/>
+      <div className="work-panel" hidden={tools}>
         <section aria-label="从项目结果继续">
           {session.active?.regression_rebuild&&<button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>
             {session.active.regression_rebuild.status==='assembled'?'查看原任务与完整回归方案':'查看原任务并继续回归重建'} · 修订 {session.active.regression_rebuild.revision}
@@ -211,6 +241,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
           {session.projectId && !session.chatScope && <button onClick={()=>onResults()}>选择历史训练结果</button>}
         </section>
         <WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
+        onLookup={query=>{setLookup({query});switchSide(true);}}
         tasks={tasks} onNavigate={navigateGuide} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
     </aside>
     </div>

@@ -231,8 +231,8 @@ class ExperimentReceipts:
     def _card(self, name, summary, turn, note, check):
         """Publish the existing desktop cards after a local tool completes."""
 
-        if name in {'experiments.inspect', 'experiments.request_run'}:
-            name = 'experiments.inference_update' if summary['flow'] == 'inference' else 'experiments.draft_update'
+        review = name in {'experiments.inspect', 'experiments.request_run'}
+        if review:
             note = ''
         if name == 'experiments.draft_cancel':
             if summary['cancelled_draft']:
@@ -252,9 +252,10 @@ class ExperimentReceipts:
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
         from .experiment_authorization import TRAINING_WRITES
-        if name in TRAINING_WRITES or name == 'experiments.study_cancel':
+        if name in TRAINING_WRITES or name == 'experiments.study_cancel' or (review and summary['flow'] == 'training'):
+            preflight, self.context.preflight = self.context.preflight, None
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
-                                    redact=self.context.redact, note=note)
+                                    redact=self.context.redact, note=note, preflight=preflight)
         if name == 'experiments.sampling_draft':
             if summary.get('missing'):
                 question = {'method':'请选择取谱方式', 'patch_size':'请指定采样块边长',
@@ -289,15 +290,16 @@ class ExperimentReceipts:
                 card['study_notes'] = self.context.redact(note)
             answer = '\n\n'.join(filter(None, (card.get('study_advice'), card.get('study_notes'), summary['study_reply'])))
             return 'experiments.study_preview', card, answer, True
-        if name == 'experiments.inference_update':
-            view = self.dialogue.inference.presented(self.owner, turn, check=check, previous_document=self.context.previous_inference,
-                                            expected_revision=summary.get('revision'))
+        if name == 'experiments.inference_update' or review:
+            view = self.dialogue.inference.presented(
+                self.owner, turn, check=check, previous_document=self.context.previous_inference,
+                expected_revision=summary.get('revision'), expected_record=self.context.infer if review else None)
             presentation = view['presentation']
             if advice := summary.get('inference_advice'):
                 presentation['advice'] = self.context.redact(advice)
             if note and note != advice:
                 presentation['notes'] = self.context.redact(note)
-            card = {'inference_card_json': _json(presentation)}
+            card = {'inference_card_json': _json(presentation), 'submitted': False}
             if view.get('probe'):
                 card['foreground_probe'] = True
             # The tool round's progress note already belongs to the card.

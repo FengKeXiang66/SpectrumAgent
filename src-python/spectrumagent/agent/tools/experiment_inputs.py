@@ -70,13 +70,26 @@ class WorkspaceTrainingPrepare(ToolInput):
     preprocessing: list[PreprocessingStep] | None = None
     continue_planning: bool = Field(default=False, strict=True,
         description='仅需取得新图片编号后继续划分等操作时启用。已知配置同次传入。')
-    test_usage: Literal['none'] | None = Field(default=None,
-        description='仅当用户明确要求不设测试集、只拟合时传 none。未指定则保留待划分状态。')
+    test_numbers: list[Annotated[int, Field(strict=True, ge=1)]] | None = Field(default=None,
+        min_length=1, max_length=1000, description='新方案所选图片按顺序从 1 编号。整图测试编号，除测试和仅推理图片外，其余训练。')
+    inference_numbers: list[Annotated[int, Field(strict=True, ge=1)]] | None = Field(default=None,
+        min_length=1, max_length=1000, description='新方案内仅推理的整图编号，不得与测试编号重复。')
+    test_usage: Literal['none', 'development_regression', 'independent_test'] | None = Field(default=None,
+        description='仅训练定型传 none；有测试编号时可指定开发验证或独立测试，省略按审计确定。')
     cube_ids: Annotated[list[Reference], Field(min_length=1, description='指定图片时用 datasets.list 返回的 D 引用。与类别、文件夹、全项目选择互斥。')] | None = None
     class_names: list[str] | None = Field(default=None, min_length=1, description='按已保存标注的前景类别名选图，分类至少需要两个类别。')
     folder_names: list[str] | None = Field(default=None, min_length=1, description='用选图界面显示的相对目录、唯一末级目录名或 directory_ref 选择已登记图片。不要传本机绝对路径。')
     all_project_images: bool = Field(default=False, strict=True, description='仅当用户明确要求使用整个项目全部已保存标注图片时设为 true；与 cube_ids、class_names、folder_names 互斥。')
     no_defaults: bool = Field(default=False, strict=True, description='只接入数据、暂不选模型时为 true。显式选模型时使用该模型基础参数并应用用户设置。')
+
+    @model_validator(mode='after')
+    def check_partition(self):
+        if self.test_usage and (self.test_usage == 'none') == bool(self.test_numbers):
+            raise ValueError('测试用途须与测试图片清单一致。')
+        numbers = (self.test_numbers or []) + (self.inference_numbers or [])
+        if len(set(numbers)) != len(numbers):
+            raise ValueError('测试、仅推理图片编号不能重复或重叠。')
+        return self
 
 
 def archived_result_facts(result):
@@ -168,6 +181,7 @@ def register_tools(registry, dialogue):
         prepare(dialogue, intake.registry, intake.sessions, owner, edit.handoff_ids,
                 control.check if control else lambda: None, no_defaults=no_defaults,
                 fit_only=args.test_usage == "none", authorize=edit.verify, checkpoint=edit.checkpoint_draft,
+                test_numbers=args.test_numbers, inference_numbers=args.inference_numbers, test_usage=args.test_usage,
                 initial=initial, class_source=args.class_source)
         return {'status': 'draft', 'revision': edit.revision+1, 'draft_changed': True}
 
@@ -269,7 +283,7 @@ def register_tools(registry, dialogue):
     registry.register('experiments.paired_training_prepare', PairedTrainingPrepare,
                       '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
     registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
-                      '从已保存标注的原图 ROI 一次建立训练方案，直接传范围、取谱、模型、波长和预处理。'
+                      '从已保存标注的原图 ROI 一次建立训练方案，直接传范围、整图测试和仅推理编号、取谱、模型、波长和预处理。'
                       '只保存，不启动训练。', workspace_training)
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)

@@ -144,7 +144,7 @@ def screen(scene, frozen, plans, check):
         check()
         last = min(first+32,h)
         low,high = max(0,first-k//2),min(h,last+k//2)
-        valid = core.quality_block(ds, weights, spec.quality, low, high, w)[1]
+        valid = core.quality_block(ds, weights, spec.quality, low, high, w, masked=bool(meta.get('excluded_ranges_nm')))[1]
         for level,fg,left,right,reasons in ready.values():
             safe = core.valid_centers(valid,k,low,first,last,level,fg,left,right)
             reasons[first:last][safe] = 0

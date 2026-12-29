@@ -567,6 +567,12 @@ def dispatch(machine, action):
     if kind in ('workspace_image_roles', 'apply_explicit_bands', 'spatial_apply', 'spatial_move', 'workspace_split_apply',
                 'workspace_split_discard', 'workspace_repreview') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
+    if kind == 'workspace_image_roles':
+        from .experiment_authorization import UPDATE
+        from .workflow import generate
+        args = dict(expected_revision=action['revision'], test_numbers=action['test_numbers'],
+                    inference_numbers=action['inference_numbers'])
+        return generate(machine, content=content, edit_action=(UPDATE, args))
     if kind == 'data_profile_run':
         if getattr(machine.tools, 'work', False):
             raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')

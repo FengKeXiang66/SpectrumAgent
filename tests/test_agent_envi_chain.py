@@ -181,6 +181,17 @@ def test_envi_roundtrip(csv_env, tmp_path, regression):
     roundtrip(csv_env, tmp_path, regression)
 
 
+def test_csv_sampling_note_distinguishes_missing_and_reused_inputs():
+    from spectrumagent.experiments.csv_inference import input_note
+    spectrum = dict(sampling=dict(method='patch_mean', patch_size=5))
+    model = dict(spectrum=spectrum, csv_partition=dict(train_source_table_id='train', test_source_table_id='test'))
+    assert not input_note(model, 'new', spectrum)
+    assert '未记录取谱方式' in input_note(model, None, None)
+    assert '参数与训练时不同' in input_note(model, 'new', dict(sampling=dict(method='stride', step=1)))
+    assert '重复评价' in input_note(model, 'test', spectrum)
+    assert '训练来源表' in input_note(model, 'train', spectrum)
+
+
 def test_measured_envi_regression_without_csv_reimport(csv_env,tmp_path):
     roundtrip(csv_env,tmp_path,regression=True,measured=True)
 
@@ -208,6 +219,12 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
     record = base._read(sid)
     assert record and record['review_turn'] and record['revision']==2, events[-1]
     assert record['document']['csv_selection']['table_id']==table
+    sampled = measured or not regression
+    if sampled:
+        for role in ('train','test'):
+            spec = record['document'][role]
+            assert spec['spectrum']['sampling'] == dict(method='patch_mean', patch_size=5)
+            assert spec['neighborhood'] == 5 and spec['input_stage'] == 'neighborhood_mean'
     doc = record['document']
     assert doc.get('task_type','classification') == ('regression' if regression else 'classification')
     assert [p['op'] for p in doc['preprocessing']] == ['savgol','snv','band_select']
@@ -256,6 +273,9 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
     identifier = task['experiment_id']
     archived = base.service.get(identifier)
     assert archived['status']=='succeeded'
+    if sampled:
+        assert archived['config']['train']['spectrum']['sampling']['patch_size'] == 5
+        assert '5×5 无重叠块均值' in base.service.artifact(identifier, 'report.html').read_text(encoding='utf-8')
     assert archived['config']['model'].get('kind','plsda') == ('plsr' if regression else 'plsda')
     assert base.service.artifact(identifier, 'model.joblib').stat().st_size > 0
     assert np.isfinite(archived['metrics']['test']['rmse' if regression else 'weighted_f1'])
@@ -264,6 +284,16 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
     receipt = step(analysis, 'experiments.explain_result')
     assert receipt['archived_experiment_id'] == identifier
     assert 'VIP' in receipt['answer'] and identifier[:8] in receipt['answer']
+    if sampled:
+        replay = list(stream(app,sid,{'ui_action':dict(kind='inference_from_csv',table_id=table,model_id=identifier)},
+                             ScriptedModel(),str(uuid4())))
+        view = json.loads(step(replay,'experiments.inference_presentation')['inference_card_json'])
+        assert view['ready'] and '5×5 无重叠块均值' in str(view) and '训练来源表' in str(view)
+        execution = confirm('inference_confirm',view['revision'],view['review_token'])
+        replay_id = step(execution,'experiments.inference_run')['inference_run_id']
+        service = base.inference.service
+        assert wait(service,identifier,replay_id)['status']=='succeeded'
+        assert '训练来源表' in service.result(identifier,replay_id)['note']
     unseen = publish(csv_env,tmp_path,kind='none',seed=47,axis=np.arange(1200.,1360.,5.))
     review = list(stream(app,sid,{'ui_action':dict(kind='inference_from_csv',table_id=unseen,model_id=identifier)},
                          ScriptedModel(),str(uuid4())))

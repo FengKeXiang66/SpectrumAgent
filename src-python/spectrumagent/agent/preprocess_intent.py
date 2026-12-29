@@ -213,13 +213,14 @@ def narrow(offered, tools):
     from spectrumagent.csv_preprocessing.models import MODELS
     for i, item in enumerate(offered):
         if item['function']['name'] == 'preprocess.adoption':
-            groups = tools.adoption_groups
+            from .model_views import uid, letter
+            groups = {s: v for s, v in tools.adoption_groups.items() if s in ('image','training','table') and uid(v)}
             if groups:
                 offered[i] = deepcopy(item)
                 props = offered[i]['function']['parameters']['properties']
                 props['group']['enum'] = list(groups.values())
                 props['source']['enum'] = list(groups)
-                props['plan']['enum'] = tools.adoption_plans
+                props['plan']['enum'] = [p for p in tools.adoption_plans if letter(p)]
                 if 'table' not in groups:
                     props.pop('output_name', None)
             continue

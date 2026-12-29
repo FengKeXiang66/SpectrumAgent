@@ -215,13 +215,10 @@ def _references(tools, db, args, members, hashes, check):
     if args.category:
         rows = [r for r in rows if r['name'].casefold() == args.category.casefold()]
 
-    def candidate(row):
-        return catalog.eligible(row) and row['reference_eligible'] and bool(catalog.declared(row))
-
     filters = dict(all=lambda r: True, authorized=catalog.authorized,
                    unauthorized=lambda r: not catalog.authorized(r), missing=lambda r: not catalog.declared(r),
-                   test=lambda r: r['purpose'] == 'test', eligible=candidate,
-                   excluded=lambda r: r['purpose'] == 'exclude' and r['key'] in usage)
+                   test=lambda r: r['purpose'] == 'test', eligible=catalog.eligible,
+                   excluded=lambda r: r['purpose'] == 'exclude')
     filtered = [r for r in rows if filters[args.show](r)]
     page = _page(args, len(filtered), 8)
     if 'issue_code' in page:
@@ -231,23 +228,17 @@ def _references(tools, db, args, members, hashes, check):
                  unreadable=len(skipped) + len(invalid), manual=sum(refs.manual_source(r) for r in rows),
                  **{k: sum(bool(predicate(r)) for r in rows)
                     for k, predicate in filters.items() if k != 'all'})
-    scope = '绑定版本' if tools.work else '当前项目'
-    grouping = '实物和批次' if args.grouping == 'batch' else '实物'
-    category = ' · ' + _display(args.category) if args.category else ''
-    note = (f"{scope}{category} · 可核实的已保存区域 {len(rows)} 个，来自 {stats['images']} 张图片，"
-            f"人工来源 {stats['manual']} 个，去重实物 {stats['objects']} 个。"
-            f"\n已授权 {stats['authorized']}，未授权 {stats['unauthorized']}，缺实物编号 {stats['missing']}，"
-            f"已登记排除 {stats['excluded']}，独立测试 {stats['test']}（各项可重叠）。"
-            f"按{grouping}隔离后提纯候选 {stats['eligible']}，实际适用性还需按目标校验。"
-            f"范围内另有 {stats['unreadable']} 张未确认保存或无法验证，未计入区域数。")
-    start = (args.page - 1) * 8
-    note += f"\n筛选匹配 {len(filtered)} 个 · 第 {args.page}/{page['pages']} 页"
-    for index, r in enumerate(filtered[start:start+8], start+1):
-        use = ('独立测试' if r['purpose'] == 'test' else '已授权' if catalog.authorized(r)
-               else '已排除' if filters['excluded'](r) else '未授权')
-        why = catalog.missing(r) or '提纯候选'
-        note += (f"\n第 {index} 项 · {_display(r['image'])} · {_display(r['name'])} · 区域 {_display(r['region_id'])}"
-                 f" · {use} · {why}")
+    note = catalog.saved_summary(rows, [*skipped, *({'reason':'来源与会话绑定版本不一致'} for _ in invalid)])
+    if args.category:
+        note = _display(args.category) + ' · ' + note
+    if args.show == 'missing':
+        note += f"未登记实物编号的区域有 {stats['missing']} 个。"
+    if args.page > 1 or args.show != 'all' or 'page' in args.model_fields_set:
+        start = (args.page - 1) * 8
+        note += f"\n筛选匹配 {len(filtered)} 个 · 第 {args.page}/{page['pages']} 页"
+        for index, r in enumerate(filtered[start:start+8], start+1):
+            note += (f"\n第 {index} 项 · {_display(r['image'])} · {_display(r['name'])} · 区域 {_display(r['region_id'])}"
+                     f" · {catalog.source_name(r)} · {catalog.missing(r) or '可用'}")
     return dict(stats, **page, conclusion='observed', local_answer=note, source_binding=source,
                 page_binding=digest([r['key'] for r in filtered]))
 
@@ -317,7 +308,7 @@ def _rounds(tools, db, args, members, hashes, check):
                 reason = '匹配 · ' + catalog.qualification(refs.qualification(verified))
                 matched += 1
             except (DataError, *INVALID):
-                reason = '来源、授权或目标状态未通过核验'
+                reason = '来源、用途或目标状态未通过核验'
         lines.append(f"第 {len(tokens)} 轮记录 · {_display(str(date)[:10])} · {reason}")
     page = _page(args, len(tokens), 4)
     if 'issue_code' in page:
@@ -396,7 +387,7 @@ def read(tools, inquiry, args):
             return _issue('列表已变化，请从第一页重新查询。')
         result.update(query_binding=inquiry.target, query_domain=inquiry.domain,
                       filter_binding=digest(args.model_dump(exclude_unset=True)))
-        if result.get('more'):
+        if result.get('more') and (args.topic != 'references' or args.show != 'all' or 'page' in args.model_fields_set):
             result['local_answer'] += '\n还有更多，可继续查询下一页。'
         return result
 

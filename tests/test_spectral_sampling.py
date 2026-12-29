@@ -152,8 +152,9 @@ def test_blank_session_does_not_load_sampling(application):
     list(machine_for(application, owner(application), model).message(content='你好'))
     names = {t['function']['name'] for t in model.requests[0][1]}
     from spectrumagent.agent import observations, tool_catalog
-    unavailable = {'preprocess.preview', 'experiments.input_inspect', 'experiments.workspace_training_prepare'}
-    assert names == CORE_TOOLS | observations.READS | (tool_catalog.ORCHESTRATION - unavailable) | {'steps.change'}
+    # The goal router owns goals.intent. It isn't offered for a blank message.
+    unavailable = {'goals.intent', 'preprocess.preview', 'experiments.input_inspect', 'experiments.workspace_training_prepare'}
+    assert names == (CORE_TOOLS | observations.READS | tool_catalog.ORCHESTRATION | {'steps.change'}) - unavailable
     discovery = next(t['function'] for t in model.requests[0][1] if t['function']['name'] == 'tools.enable_kit')
     assert 'sampling' in discovery['parameters']['properties']['group']['enum']
     assert 'experiments.sampling_draft' not in names
@@ -510,7 +511,8 @@ def test_csv_sampling_slot_transfer(saved, tmp_path, guard):
         assert csv.drafts.active(caller.project_id, caller.session_id).provider_id == 'csv.primary_intake'
         return
     assert service.prepare(caller, request)['draft']['status'] == 'ready'
-    service.sampling.save(caller, {'card': {'status': 'running'}})
+    from uuid import uuid4
+    service.sampling.save(caller, {'card': {'status': 'running', 'review_token':str(uuid4())}})
     with pytest.raises(DataError) as error:
         csv.prepare(native, external(env, tmp_path))
     assert error.value.code == 'DRAFT_ACTIVE_EXISTS'

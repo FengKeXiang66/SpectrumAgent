@@ -297,13 +297,6 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 workspace_training.split(dialogue, session, spatial_id=ui_action['preview_id'])
                 yield from present({'draft_changed': True})
             return
-        if kind == 'workspace_image_roles':
-            from .tools.experiments import DraftUpdate
-            row = store.new_round(session, content, [], 'running')
-            update = DraftUpdate(expected_revision=ui_action['revision'], test_numbers=ui_action['test_numbers'],
-                                 inference_numbers=ui_action['inference_numbers'])
-            yield from present(dialogue.update(session, update, check=check))
-            return
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')
@@ -325,8 +318,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 split_csv(dialogue, dialogue.service.paths, session, test_table_id=ui_action['test_table_id'],
                           expected_source=(ui_action['revision'], ui_action['table_id']))
             else:
-                prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
-                                 test_table_id=ui_action.get('test_table_id'))
+                try:
+                    prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
+                                     test_table_id=ui_action.get('test_table_id'))
+                except DataError as error:
+                    if error.code != 'SAMPLE_STAGE_INVALID':
+                        raise
+                    yield from finish('尚未创建训练方案。请先核对这张光谱表的物理量、缩放和预处理记录。'
+                                      '如果数值来源不明，请先回到原图核查，避免重复缩放。', clarify=True)
+                    return
             yield from present({'draft_changed': True})
             return
         if kind == 'experiment_confirm':

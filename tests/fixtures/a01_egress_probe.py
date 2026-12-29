@@ -102,7 +102,7 @@ def test_checked_wire_and_late_injection(application, mode, monkeypatch):
 
     client = llm.OpenAICompatibleClient(db, transport=httpx.MockTransport(respond), session_id=sid)
     prose = "NPZ/MAT 和 S/I，kind:'csv'；PE/PET、分类/回归；进度 1/3。S1 / I2"
-    args = {"review_token": "business-ref", "expected_revision": 7, "source_refs": ["S1", "I2"]}
+    args = {"expected_revision": 7, "source_refs": ["S1", "I2"]}
     messages = [dict(role="system", content=prose), dict(role="user", content="核对历史"),
                 dict(history(args), reasoning_content="核对 S1/I2"),
                 dict(role="tool", tool_call_id="original", content='{"count":3}'),
@@ -125,6 +125,17 @@ def test_checked_wire_and_late_injection(application, mode, monkeypatch):
     assert result.tool_calls[0].id == "response"
     last_call(client, "ok", None, 200)
 
+    # Local confirmation may use a ticket. Raw history must never send it.
+    unsafe = copy.deepcopy(messages)
+    unsafe[2].update(history(dict(args, review_token="business-ref")))
+    before = copy.deepcopy(unsafe)
+    with pytest.raises(llm.LLMError) as blocked:
+        send(client, mode, unsafe, tools)
+    assert blocked.value.code == "EGRESS_BLOCKED"
+    assert_private((str(blocked.value), blocked.value.as_dict()), auth, token, "business-ref")
+    assert unsafe == before and (messages, tools) == original and len(sent) == 1
+    last_call(client, "blocked", "EGRESS_BLOCKED")
+
     wire = llm._workflow_wire
     mapped = []
 
@@ -145,7 +156,8 @@ def test_checked_wire_and_late_injection(application, mode, monkeypatch):
     assert mapped == [1] and len(sent) == 1
     with connect_database(db) as conn:
         calls = conn.execute("SELECT * FROM llm_call WHERE session_id=?", (sid,)).fetchall()
-        assert len(calls) == 3
+        # One successful exchange, raw ticket, post-mapping injection, disabled egress.
+        assert len(calls) == 4
         assert_private([tuple(r) for r in calls], auth, token, prose, "business-ref")
 
 

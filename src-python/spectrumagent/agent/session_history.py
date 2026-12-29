@@ -4,7 +4,8 @@ import sqlite3
 from threading import RLock
 from uuid import uuid4
 
-from backend.database import connect_database
+from backend.database import connect_database, guarded_by
+from . import goals
 from .sessions import canonical, digest, identifier
 from .state import _failure, _now, _rows
 from .execution import RequestCancelled, RequestControl
@@ -27,6 +28,11 @@ class SessionHistory:
         self.service.scope(sid)
         with connect_database(self.database) as db:
             rows = _rows(db, 'SELECT request_id,status,events_complete,boot_id FROM agent_session_request WHERE session_id=? AND request_id=?', (sid, request))
+            if not rows:
+                rows = _rows(db, """SELECT request_id,boot_id,0 AS events_complete,
+                    CASE status WHEN 'pending' THEN 'running' WHEN 'interrupted' THEN 'interrupted'
+                    ELSE 'completed' END AS status FROM agent_instruction WHERE session_id=? AND request_id=?""",
+                    (sid,request))
         if not rows:
             raise _failure('REQUEST_NOT_FOUND', '请求不存在', 404)
         with self.lock:
@@ -88,6 +94,13 @@ class SessionHistory:
                 WHERE r.status='running' AND r.boot_id<>?
                 AND (? IS NULL OR (r.session_id=? AND r.request_id=?))""",
                 (self.boot_id, sid, sid, request)).fetchall()
+            pending = db.execute("""SELECT i.seq,e.executor FROM agent_instruction i
+                JOIN engine_instance e ON i.boot_id=e.boot_id WHERE i.status IN ('pending','accepted')
+                AND i.boot_id<>?""", (self.boot_id,)).fetchall()
+            for seq, executor in pending:
+                if executor and not may_be_active(executor):
+                    db.execute("""UPDATE agent_instruction SET status='interrupted'
+                        WHERE seq=? AND status IN ('pending','accepted')""", (seq,))
         for session_id, request_id, executor in rows:
             if executor and not may_be_active(executor):
                 self.finish(session_id, request_id, 'interrupted', False)
@@ -99,6 +112,8 @@ class SessionHistory:
             return
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            from .instructions import recover
+            recover(db, self.boot_id)
             db.execute("UPDATE agent_session_request SET status='interrupted',finished_at=?,events_complete=0 WHERE status='running' AND boot_id<>?",(_now(),self.boot_id))
             db.execute("""UPDATE agent_round SET status='error' WHERE status='running' AND NOT EXISTS
                        (SELECT 1 FROM agent_session_request r WHERE r.session_id=agent_round.session_id
@@ -227,6 +242,8 @@ class SessionHistory:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (sid,)).fetchone():
                 raise _failure('SESSION_ARCHIVED','会话已从列表移除',404)
+            if db.execute('SELECT 1 FROM agent_instruction WHERE session_id=? AND request_id=?', (sid,request)).fetchone():
+                raise _failure('REQUEST_ID_CONFLICT','请求号已用于插话。',409)
             old=_rows(db,'SELECT * FROM agent_session_request WHERE session_id=? AND request_id=?',(sid,request))
             if old:
                 row=old[0]
@@ -387,6 +404,7 @@ class SessionHistory:
             request,old=self.start(sid,body,request_id)
             if old:return self.replay(sid,request,old)
             control = RequestControl(request)
+            control.goal = goals.load(self.database, sid, request)
             control.reply_stream = reply_stream
             self.controls[sid, request] = control
         try:
@@ -400,6 +418,11 @@ class SessionHistory:
                 with self.lock:
                     self.controls.pop((sid, request), None)
                 return iter([(event, payload)])
+            if 'check_id' in body or 'plan_id' in body:
+                # Card ownership and pending state precede goal-version checks:
+                # a foreign or stale card is INVALID_REQUEST, never GOAL_CHANGED.
+                self.service.store.preflight(
+                    sid, check_id=body.get('check_id'), plan_id=body.get('plan_id'))
             from .request_recovery import respond, checkpoint
             restore = 'recover_request_id' in body
             if 'recover_request_id' in body:
@@ -421,16 +444,32 @@ class SessionHistory:
             if hasattr(machine.tools, 'request_id'):
                 machine.tools.control = control
             # Request-id duplicate lookup above precedes AgentStore.preflight.
-            if restore:
-                events = respond(machine,self)
-            else:
-                if hasattr(machine.tools,'request_id'):
-                    checkpoint(machine,'dispatch')
-                events=machine.message(**body)
+            with guarded_by(control.goal):
+                if restore:
+                    events = respond(machine,self)
+                else:
+                    if hasattr(machine.tools,'request_id'):
+                        checkpoint(machine,'dispatch')
+                    events=machine.message(**body)
+        except goals.Obsolete:
+            self.finish(sid, request, 'interrupted', False)
+            with self.lock:
+                self.controls.pop((sid,request),None)
+            return iter([('error',dict(code='GOAL_CHANGED',detail='目标已更新或待核对，本次请求已中断。'))])
         except BaseException:
             self.finish(sid,request,'failed',False)
             with self.lock:self.controls.pop((sid, request), None)
             raise
+        def close_events():
+            close = getattr(events, 'close', None)
+            if close:
+                with guarded_by(control.goal):
+                    try:
+                        close()
+                    except goals.Obsolete:
+                        # The unguarded lease finalizer below settles interrupted rounds.
+                        pass
+
         def stream():
             complete=False;failed=False
             foreground_group = band_group = sam_group = preprocess_group = None
@@ -439,8 +478,16 @@ class SessionHistory:
             try:
                 control.check()
                 index = -1
-                for event,payload in events:
+                source = iter(events)
+                while True:
+                    with guarded_by(control.goal):
+                        try:
+                            event, payload = next(source)
+                        except StopIteration:
+                            break
                     if event in EPHEMERAL_EVENTS:
+                        if event == 'round_state':
+                            control.check_goal()
                         # Only ReplyPreview emits text. A fragment alone is not
                         # a record. Keep progress in the legacy numbering.
                         if reply_stream:
@@ -477,6 +524,10 @@ class SessionHistory:
                     failed=failed or event=='error'
                     yield event,payload
                 complete=True
+            except goals.Obsolete:
+                payload = dict(code='GOAL_CHANGED', detail='目标已更新或插话待核对。旧计划已中断，已提交操作保留。')
+                self.append(sid,'error',payload,request,request+':obsolete')
+                yield 'error', payload
             except RequestCancelled:
                 payload = {'code': 'REQUEST_INTERRUPTED', 'detail': '本次回复已中断。已完成的操作保留，不会自动重发。'}
                 with connect_database(self.database) as db:
@@ -486,10 +537,15 @@ class SessionHistory:
                 self.append(sid,'error',payload,request,request+':cancelled')
                 yield 'error',payload
             finally:
-                events.close()
+                close_events()
                 with self.lock:
                     self.finish(sid,request,'failed' if failed else 'completed' if complete else 'interrupted',complete)
                     self.controls.pop((sid, request), None)
+                    if complete and not failed and (foreground_group or band_group or sam_group or preprocess_group):
+                        try:
+                            control.goal.check()
+                        except goals.Obsolete:
+                            foreground_group = band_group = sam_group = preprocess_group = None
                     if complete and not failed and foreground_group and not control.cancelled.is_set():
                         self.service.foreground_trials.publish(machine.tools, foreground_group, answered)
                         if answered:
@@ -527,7 +583,7 @@ class SessionHistory:
                 try:
                     iterator.close()
                     if not self.started:
-                        events.close()
+                        close_events()
                         outer.finish(sid,request,'interrupted',False)
                         with outer.lock:outer.controls.pop((sid, request), None)
                 finally:self.next_lock.release()

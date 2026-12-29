@@ -20,7 +20,7 @@ from .inputs import file_snapshot, sha256
 from .service import read_json, save_arrays, write_json
 
 
-GROUP_NAMES = {'confirmed_sample': '按 CSV 样品编号列分组', 'source': '按来源保守分组，实物独立性未知',
+GROUP_NAMES = {'external': '按已绑定的防重复组分折，实物独立性未知', 'confirmed_sample': '按 CSV 样品编号列分组', 'source': '按来源保守分组，实物独立性未知',
                'batch': '按采集批次分组，实物独立性未知', 'row': '无分组字段，实物独立性未知'}
 STUDY_OVERLAP = '当前测试行可能已参与此前的寻优，按开发复现核验报告。'
 
@@ -34,13 +34,38 @@ def wavelengths(axis, code='CSV_WAVELENGTH_REQUIRED'):
     raise DataError(code, '请使用已声明波长单位且至少有两个严格递增波段的 CSV；不会根据列名或位置猜测。')
 
 
-def spectrum(doc):
+def spectrum(doc, *, include_sampling=True):
     """Original numeric declarations, separate from the frozen nm axis and fitted pipeline."""
     processing = doc.processing
     steps = ([processing.b01] if processing.b01 else []) + processing.steps
-    return dict(doc.values.model_dump(include={'stage', 'quantity', 'unit', 'scale', 'offset'}),
+    origin = {}
+    # V3 tables store extraction at the root, managed snapshots under geometry.
+    extraction = getattr(doc, 'geometry', doc).extraction
+    if include_sampling and extraction:
+        params = (dict(patch_size=extraction.window) if extraction.method == 'neighborhood_mean' else
+                  extraction.params.model_dump(include={'patch_size','radius','step','n_clusters','representative'}))
+        origin['sampling'] = dict(method=extraction.method, **params)
+    return dict(doc.values.model_dump(include={'stage', 'quantity', 'unit', 'scale', 'offset'}), **origin,
                 wavelength_unit=doc.axis.wavelength_unit, processing=[s.operation.canonical_id for s in steps],
                 transform_fingerprint=processing.transform_fingerprint)
+
+
+def sampling_label(values):
+    spec = (values or {}).get('sampling') or {}
+    method = spec.get('method')
+    if method == 'patch_mean':
+        return f"{spec['patch_size']}×{spec['patch_size']} 无重叠块均值"
+    if method == 'neighborhood_mean':
+        return f"{spec['patch_size']}×{spec['patch_size']} 邻域均值"
+    if method == 'stride':
+        return f"单像元，步长 {spec['step']}"
+    if method == 'eroded_mean':
+        return f"腐蚀后区域均值，半径 {spec['radius']}"
+    if method == 'region_cluster':
+        reducer = '均值' if spec['representative']=='mean' else '中位数'
+        return f"区域聚类，K={spec['n_clusters']}，{reducer}"
+    return {'region_mean':'区域均值','region_median':'区域中位数','region_center':'区域中心像元',
+            'specified_pixels':'指定像元'}.get(method, '取谱方式未记录')
 
 
 def spectrum_label(values):
@@ -54,6 +79,8 @@ def spectrum_label(values):
         parts.append(f"缩放 {values['scale']:g}，偏移 {values['offset']:g}")
     if values['processing']:
         parts.append('已有处理 ' + ' → '.join(values['processing']))
+    if values.get('sampling'):
+        parts.append('来源取谱 ' + sampling_label(values))
     return ' · '.join(parts)
 
 
@@ -84,7 +111,7 @@ def confirmed_samples(rows):
     return rows.sample_mapping_status == 'user_confirmed' and all(rows.sample_ids)
 
 
-def _checked(store, table_id):
+def _checked(store, table_id, *, filtered=False):
     data = store.read(table_id, cache=False)
     targets = data.metadata.targets
     if targets.kind=='regression' and (targets.missing_count or not np.isfinite(np.asarray(data.table.y,float)).all()):
@@ -94,7 +121,7 @@ def _checked(store, table_id):
         raise DataError('CSV_CLASSIFICATION_REQUIRED', '训练需要已声明的分类标签或连续目标。')
     if targets.missing_count or any(label is None for label in data.table.y):
         raise DataError('CSV_MISSING_LABELS', 'CSV 有缺失分类标签，请修正后重新导入。')
-    if not np.isfinite(data.X).all():
+    if not filtered and not np.isfinite(data.X).all():
         raise DataError('CSV_NONFINITE', 'CSV 有 NaN 或无穷值，请修正后重新导入。')
     if data.X.dtype.kind in 'iu' and any(int(float(value)) != int(value) for value in data.X.flat):
         raise DataError('CSV_PRECISION', 'CSV 整数特征无法精确转换为模型输入，请核对数值尺度。')
@@ -125,7 +152,7 @@ def _group_kind(rows):
 
 
 def _groups(rows, kind):
-    if kind == 'row':
+    if kind in ('row', 'external'):
         return None
     field = {'confirmed_sample': 'sample_ids', 'source': 'source_ids', 'batch': 'batch_ids'}[kind]
     # Keep every row with unknown identity together. Never promote row IDs to sample IDs.
@@ -159,9 +186,11 @@ def _selection(dialogue, data, kind, labels, groups):
 
 
 def _archive_spec(ref, kind, spectrum=None):
+    size = ((spectrum or {}).get('sampling') or {}).get('patch_size', 1)
     return dict(kind='npz', source_refs=[ref], spectra_key='X', labels_key='y', wavelengths_key='wavelengths_nm',
-                groups_key='groups' if kind != 'row' else None, csv_group_kind=kind, input_stage='spectra',
-                neighborhood=1, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
+                groups_key='groups' if kind != 'row' else None, csv_group_kind=kind,
+                input_stage='neighborhood_mean' if size > 1 else 'spectra',
+                neighborhood=size, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
 
 
 def _freeze(dialogue, document, axis, splits, manifest):
@@ -347,6 +376,8 @@ def _replay_spectra(X, operations):
 
 
 def _read_manifest(document, sources, *, training_only=False, verify_contents=False):
+    from .managed import marked, require
+    require(not marked(document))
     snapshot = document['csv_snapshot']
     roles = ('train',) if training_only else tuple(snapshot['files'])
     train = Path(sources[snapshot['files']['train']['ref']])
@@ -395,8 +426,9 @@ def _ensure_idle(dialogue, owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再修改方案。')
 
 
-def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=None, verify=None, request_id=None):
+def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=None, verify=None, request_id=None, pending=None):
     _ensure_idle(dialogue, owner)
+    store = CsvStore(dialogue.service.paths) if document.get('csv_selection') else None
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         if verify:
@@ -405,6 +437,18 @@ def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=No
         current = dialogue._read(owner, db)
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请查看最新方案再操作。')
+        if document.get('csv_selection'):
+            from .csv_usage import guard_parent
+            selection = document['csv_selection']
+            for table in (selection['table_id'], selection.get('test_table_id')):
+                if table:
+                    guard_parent(db, store, table)
+        if pending:
+            from .managed import register
+            if pending.get('saved'):
+                from .saved_spectra import recheck
+                recheck(db, dialogue.service.paths, pending)
+            register(db, owner, (previous or {}).get('revision', 0)+1, request_id, document, pending)
         from .csv_usage import check_experiment
         check_experiment(db, dialogue, dict(document=document, sources=sources))
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
@@ -412,7 +456,8 @@ def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=No
                    "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
                    "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False),
-                    json.dumps(previous['document'], ensure_ascii=False) if previous else None, base_experiment_id, owner))
+                    json.dumps(previous['document'], ensure_ascii=False) if previous and not pending else None,
+                    base_experiment_id, owner))
         invalidated = dialogue.study.discard_preview(db, owner)
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
         if request_id:
@@ -425,6 +470,8 @@ def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=No
 
 def _encode(data, classes):
     if not classes:
+        if any(isinstance(v, int) and int(float(v)) != v for v in data.table.y):
+            raise DataError('CSV_PRECISION', '连续目标无法无损转换到计算精度。')
         return np.asarray(data.table.y,dtype=np.float64)
     ids = {entry['name']: entry['label'] for entry in classes}
     try:
@@ -444,7 +491,7 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
         selection.pop('test_mask_hex', None)
     from . import csv_usage
     with connect_database(dialogue.database) as db:
-        if csv_usage.exposed(db, lambda: csv_usage.test_scope(dialogue.data_profiles.csv_store, document, test_table_id)):
+        if csv_usage.exposed(db, lambda: csv_usage.test_scope(CsvStore(dialogue.service.paths), document, test_table_id)):
             document['test_usage'] = 'development_regression'
             document['notes'] += ' ' + csv_usage.USED + ' 本次仅作开发复现。'
     for status_path in dialogue.study.root.glob('*/status.json'):
@@ -489,14 +536,66 @@ def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     return test.X, _encode(test, classes), test_groups
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None):
+def _managed_freeze(store, data, document, saved=None):
+    from spectrumagent.sample_set import Identity, from_v3
+    from . import managed, csv_usage
+    selection = document['csv_selection']
+    identity = Identity(project_id=data.metadata.identity.project_id, asset_id=data.record['id'],
+                        snapshot_id=data.metadata.identity.snapshot_id)
+    with connect_database(store.database) as db:
+        csv_usage.guard_parent(db, store, data.record['id'])
+    parent, proof = saved if saved else (from_v3(store, data.record['id'], identity=identity), None)
+    managed.require(parent.metadata.origin.metadata_sha256 == data.record['metadata_sha256']
+                    and parent.metadata.origin.csv_sha256 == data.record['sha256'])
+    mask = csv_usage.partition(document, data.metadata)
+    managed.require((mask is not None) == bool(selection.get('test_partition_sha256')))
+    selected = mask
+    if saved and mask is not None:
+        selected = mask[proof['positions']]
+    if selected is not None:
+        _, groups = managed.groups_for(parent)
+        if groups:
+            keys = np.asarray(groups)
+            managed.require(not set(keys[selected]).intersection(keys[~selected]))
+    # Scope pins for local preprocessing previews. Lack of bounded proof disables only that preview.
+    scope = None
+    try:
+        metadata = csv_usage.metadata(store, data.record['id'])
+        split = selection.get('test_partition_sha256')
+        scope = dict(train=csv_usage.scope(metadata, None if mask is None else ~mask, side='train', split=split),
+                     reserved=csv_usage.scope(metadata, mask, side='test', split=split) if mask is not None else None)
+    except DataError:
+        if mask is not None:
+            raise
+    with connect_database(store.database) as db:
+        csv_usage.guard_parent(db, store, data.record['id'])
+    if proof:
+        from .saved_spectra import restrict
+        proof = restrict(proof, scope, mask, data.metadata)
+    return managed.prepare(store.paths, parent, document, saved=proof,
+                           indices=np.flatnonzero(~selected) if selected is not None else None, scope=scope)
+
+
+def _external_unsupported():
+    raise DataError('MANAGED_HOLDOUT', '受管版本暂不接入另一张外测表，未读取外测数据。请保留原表。')
+
+
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
     _ensure_idle(dialogue, owner)
     previous = dialogue._read(owner)
+    if test_table_id is not None:
+        _external_unsupported()
     store = CsvStore(paths)
-    data, axis = _checked(store, table_id)
+    from .managed import check_request
+    with connect_database(dialogue.database) as db:
+        projects.require(db, 'session', owner)
+        check_request(db, owner, request_id)
+        from .csv_usage import guard_parent
+        guard_parent(db, store, table_id)
+    data, axis = _checked(store, table_id, filtered=True) if _saved else _checked(store, table_id)
     labels = [str(label) for label in data.table.y]
     classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels), key=class_key), 1)]
     if data.metadata.targets.kind=='regression':
@@ -506,12 +605,17 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         raise DataError('INSUFFICIENT_CLASSES', '分类训练至少需要两种标签。')
     kind = _group_kind(data.metadata.rows)
     groups = _groups(data.metadata.rows, kind)
+    if _saved:
+        components = {m['cube_id']:m['component'] for m in _saved[1]['members']}
+        groups = np.asarray([components[s] for s in data.metadata.rows.source_ids])
+        kind = 'source'
     selection = _selection(dialogue, data, kind, labels, groups)
-    document = dict(name=selection['table_name']+' PLS-DA', csv_selection=selection, classes=classes,
+    selection['table_name'] = '项目训练表'
+    document = dict(name='项目训练表 PLS-DA', csv_selection=selection, classes=classes,
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000),
                     additional_metrics=['kappa'], test_usage='independent_test', notes=GROUP_NAMES[kind]+'。')
     if not classes:
-        document.update(name=selection['table_name']+' PLSR',task_type='regression',target_name=safe_name(((data.evidence.get('provenance') or {}).get('mapping') or {}).get('target_column') or 'y'),
+        document.update(name='项目训练表 PLSR', task_type='regression', target_name='y',
                         target_unit=data.metadata.targets.unit,additional_metrics=[])
         document['model']['kind']='plsr'
     if comparison:
@@ -521,34 +625,31 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
     manifest = {**_identity(data), 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
-    splits = {'train': (data.X, _encode(data, classes), groups)}
     if test_fraction is not None:
-        splits = _partition_table(dialogue, document, manifest, *splits['train'], test_fraction=test_fraction, seed=seed)
-    elif test_table_id:
-        test, test_axis = _checked(store, test_table_id)
-        splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
-        selection['test_table_name'] = safe_name(test.record['name'])
-        manifest.update(test_table_id=test_table_id, test_source=dict(_identity(test), spectrum=spectrum(test.metadata)))
-        _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
-        from .split_detail import table_split
-        document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
-    sources = _freeze(dialogue, document, axis, splits, manifest)
+        _partition_table(dialogue, document, manifest, data.X, _encode(data, classes), groups,
+                         test_fraction=test_fraction, seed=seed, development=True)
+    pending = _managed_freeze(store, data, document, _saved)
+    sources = {}
     if comparison:
+        axis = np.asarray(document['wavelengths_nm'])
         from .schema import grid_hint
         if any(op in ('sg1', 'sg2') for op in comparison.preprocessing) and grid_hint(axis):
             # Keep the original table and native snapshot. All candidates use
             # the same physical grid, without learning from either partition.
             step = float((axis[-1] - axis[0]) / (len(axis) - 1))
-            sources = apply_resample(dialogue, document, sources, float(axis[0]), float(axis[-1]), step)
+            target, _ = _axis_rule(axis, rule := dict(kind='resample', start_nm=float(axis[0]),
+                                                       stop_nm=float(axis[-1]), step_nm=step, method='linear'))
+            selection['axis_operations'] = [rule]
+            document['axis']['wavelengths'] = document['wavelengths_nm'] = target.tolist()
         dialogue._fill_sg_delta(document, dict(document=document, sources=sources))
     if new_owner:
         # Resolve a fresh destination only after the table and split pass validation.
         owner, previous = new_owner(), None
-    _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id)
+    _save(dialogue, owner, previous, document, sources, verify=verify, request_id=request_id, pending=pending)
     return (previous or {}).get('revision', 0) + 1
 
 
-def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None):
+def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None, *, development=False):
     if tail is not None:
         if groups is not None or y.dtype.kind == 'f':
             raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
@@ -563,6 +664,10 @@ def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None):
         if not numbers or not set(numbers) < set(by_number):
             raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
         mask = np.isin(groups, [by_number[number] for number in numbers])
+        if development:
+            # A fixed group assignment cannot depend on which labels occur only on the other side.
+            # projection() enforces the training vocabulary after the role has been fixed.
+            return mask
     elif y.dtype.kind=='f':
         from .archive_split import _partition
         return _partition(y,groups,fraction,'random',seed)
@@ -595,12 +700,13 @@ def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None):
 
 
 def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers=None, test_fraction=None,
-                     seed=42, test_tail_per_class=None):
+                     seed=42, test_tail_per_class=None, development=False):
     """Apply the same partition, usage checks and receipt to new and existing drafts."""
     from .split_detail import table_split
     selection, classes = document['csv_selection'], document['classes']
     kind = selection['group_kind']
-    mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed, test_tail_per_class)
+    mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed, test_tail_per_class,
+                       development=development)
     splits = {role: (X[rows], y[rows], groups[rows] if groups is not None else None)
               for role, rows in (('train', ~mask), ('test', mask))}
     manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed,
@@ -612,6 +718,8 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
         document['notes'] = strategy + '，实物独立性未知。'
     selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
     _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    if development:
+        return splits
     document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
         seed=seed if test_numbers is None and test_tail_per_class is None else None,
         groups=selection['groups'],
@@ -631,8 +739,32 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     selection, classes = document['csv_selection'], document['classes']
     if expected_source and expected_source != (record['revision'], selection['table_id']):
         raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请从当前方案更换测试表。')
-    manifest = _read_manifest(document, record['sources'])
+    from . import managed
+    current = managed.marked(document)
+    if current:
+        if test_table_id is not None:
+            _external_unsupported()
+        managed.configuration(paths, record, True)
+        if document.get('test'):
+            raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能在开发阶段重读混合原表重新划分。')
+        with connect_database(dialogue.database) as db:
+            evidence, _, _ = managed.registered(db, document['train']['binding'], record['revision'])
+        if evidence.get('saved'):
+            raise DataError('INVALID_SPLIT', '请在本机取谱确认时按完整实物分组选择留出比例，不能改用表格行号重划。')
+        origin = evidence['source']
+        manifest = dict(table_id=selection['table_id'], data_csv_sha256=origin['csv_sha256'],
+                        metadata_sha256=origin['metadata_sha256'], axis_operations=selection.get('axis_operations', []))
+    else:
+        manifest = _read_manifest(document, record['sources'])
     store = CsvStore(paths)
+    from .csv_usage import guard_parent
+    with connect_database(dialogue.database) as db:
+        projects.require(db, 'session', owner)
+        if current and request_id:
+            managed.check_request(db, owner, 'split:' + request_id)
+        guard_parent(db, store, selection['table_id'])
+        if test_table_id:
+            guard_parent(db, store, test_table_id)
     data, full_axis = _checked(store, selection['table_id'])
     previous_table = manifest.get('test_table_id')
     previous_partition = selection.get('test_partition_sha256')
@@ -641,6 +773,9 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         raise DataError('CSV_SNAPSHOT_CHANGED', '源 CSV 与首次选表时的摘要不同，请重新建立方案。')
     axis = np.asarray(document['wavelengths_nm'])
     rules = manifest.get('axis_operations', [])
+    if current:
+        from spectrumagent.sample_set.samples import wavelengths as canonical_nm
+        full_axis = canonical_nm(data.metadata.axis)
     operations = _axis_replay(full_axis, axis, rules)
     if not rules and not np.array_equal(full_axis, axis):
         selection['axis_operations'] = [dict(kind='crop', start_nm=float(axis[0]), stop_nm=float(axis[-1]))]
@@ -648,7 +783,11 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     groups = _groups(data.metadata.rows, kind)
     if test_tail_per_class is not None and (kind != 'row' or not classes):
         raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
-    X, y = _replay_spectra(data.X, operations), _encode(data, classes)
+    if current:
+        labels = [str(label) for label in data.table.y]
+        selection['groups'] = _selection(dialogue, data, kind, labels, groups)['groups']
+        classes = [dict(label=i, name=k) for i,k in enumerate(sorted(set(labels), key=class_key), 1)] if classes else []
+    X, y = (data.X if current else _replay_spectra(data.X, operations)), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind, 'spectrum': spectrum(data.metadata)}
     document['notes'] = GROUP_NAMES[kind]+'。'
     if document.get('test_usage') == 'none':
@@ -664,20 +803,36 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     else:
         splits = _partition_table(dialogue, document, manifest, X, y, groups, test_numbers=test_numbers,
-                                  test_fraction=test_fraction, seed=seed, test_tail_per_class=test_tail_per_class)
+                                  test_fraction=test_fraction, seed=seed, test_tail_per_class=test_tail_per_class,
+                                  development=current)
     if (document.get('resume_pending_revision') == record['revision']
             and test_table_id == previous_table and selection.get('test_partition_sha256') == previous_partition):
         raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
     document.pop('resume_pending_revision', None)
-    sources = _freeze(dialogue, document, axis, splits, manifest)
+    pending = None
+    if current:
+        pending = _managed_freeze(store, data, document)
+        pending['operation'] = 'split'
+        document['axis']['wavelengths'] = document['wavelengths_nm'] = axis.tolist()
+        sources = {}
+    else:
+        sources = _freeze(dialogue, document, axis, splits, manifest)
     invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'],
-                        verify=verify, request_id=request_id)
+                        verify=verify, request_id=request_id, pending=pending)
     return dict(revision=record['revision'] + 1,
                 training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
                 study_preview_invalidated=invalidated)
 
 
 def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
+    from .managed import marked
+    if marked(document):
+        axis = np.asarray(document['wavelengths_nm'])
+        target, _ = _axis_rule(axis, rule)
+        if not np.array_equal(target, axis):
+            document['csv_selection'].setdefault('axis_operations', []).append(rule)
+            document['axis']['wavelengths'] = document['wavelengths_nm'] = target.tolist()
+        return sources
     manifest = _read_manifest(document, sources)
     current = document['csv_snapshot']
     axis, snapshot = _axis_source(document, rule)

@@ -68,7 +68,7 @@ class ExperimentModel:
     """Only self-produced trusted joblib artifacts should be loaded by callers."""
     def __init__(self, config):
         self.config = config
-        self.pipeline = SpectralPipeline(config.preprocessing)
+        self.pipeline = SpectralPipeline(config.preprocessing, **config.mask_options)
         self.classes_ = np.asarray(sorted(config.classes), dtype=np.int64)
         self.score_definition = SCORE_DEFINITIONS[config.model.kind]
         self.estimator = make_estimator(config.model.kind, config.model.model_dump())
@@ -272,11 +272,17 @@ class ExperimentService:
                 raise DataError('EXPERIMENT_INPUT_CHANGED', str(error)) from error
         def prepare(role):
             spec = getattr(config, role)
+            if spec.kind == 'managed_v1':
+                if role != 'train' or not source_claim or expected_sources is None:
+                    raise DataError('INVALID_SPLIT', '受管训练须通过当前已审阅的草稿提交。')
+                return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, claim=source_claim,
+                                  **config.mask_options)
             if on_detail:
                 def input_progress(**details):
                     on_detail(**({'role':role, **details} if details else {}))
-                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress)
-            return load_input(spec, config.wavelengths_nm, config.classes)
+                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress,
+                                  local=self.paths, **config.mask_options)
+            return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, **config.mask_options)
 
         def fit_training(train):
             if config.classes and set(train.y.tolist()) != set(config.classes):
@@ -305,6 +311,9 @@ class ExperimentService:
                 raise DataError('EXPERIMENT_INPUT_CHANGED', '输入版本已变化，请重新审阅。')
             accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, 'fit'))
         train = prepare('train')
+        if config.train.kind == 'managed_v1':
+            from .managed_archive import capture, FILE
+            write_json(folder / FILE, capture(self.paths, config))
         if train.sampling:
             config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
             write_json(folder / 'config.json', config.model_dump(mode='json'))
@@ -324,13 +333,13 @@ class ExperimentService:
         source_manifest = {**train.sources, **(test.sources if test is not None else {}), **split_source}
         if expected_sources is not None and {key: item['sha256'] for key, item in source_manifest.items()} != expected_sources:
             raise DataError('EXPERIMENT_INPUT_CHANGED', '实验输入自方案核验后发生变化，请重新检查并展示方案')
-        _, split_checks = split_preflight(config, source_manifest)
+        _, split_checks = split_preflight(config, source_manifest, local=self.paths)
         if test is not None:
             split_checks = check_split(split_checks, train, test)
             enforce_split(config.test_usage, split_checks)
         external_sources = []
         for item in source_manifest.values():
-            if item['path'] in split_source:
+            if config.train.kind == 'managed_v1' or item['path'] in split_source:
                 continue
             path = Path(item['path'])
             # Replays are managed outputs. External-input registration would reject
@@ -428,7 +437,7 @@ class ExperimentService:
         result = {"experiment_id": identifier, "model_id": identifier, "status": "succeeded", "protocol": "explicit_train_test_v1",
                   "created_at": datetime.now(timezone.utc).isoformat(), "config": config_document,
                   "config_sha256": hashlib.sha256(encode(config_document).encode()).hexdigest(),
-                  "model_sha256": sha256(storage.io_path(model_path)), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
+                  "spatial_policy_version": 1, "model_sha256": sha256(storage.io_path(model_path)), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
                   "task_type":config.task_type, "metrics": scores, "datasets": summaries, "fit_warnings": model.fit_warnings,
                   "split_checks": split_checks,
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,

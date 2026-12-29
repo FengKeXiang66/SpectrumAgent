@@ -69,10 +69,11 @@ def same_scope(original, calls):
 
 
 def batch_feedback(selected, reads):
+    from .model_views import canonical
     return json.dumps(dict(error='INVALID_BATCH', field='tool_calls', retryable=True, committed=False,
                            expected='独立提议一项，标注规划仅预览。不要重复已完成项。',
-                           completed=sorted({key[0] for key in reads.answers}),
-                           not_executed=sorted(selected)), ensure_ascii=False)
+                           completed=sorted({canonical(key[0]) for key in reads.answers}),
+                           not_executed=sorted(map(canonical, selected))), ensure_ascii=False)
 
 
 def context_kits(state):

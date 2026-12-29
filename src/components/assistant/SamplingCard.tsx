@@ -25,7 +25,7 @@ type Spec={
 const stages={verify:'核验输入',extract:'提取光谱',publish:'保存与复核',export:'导出文件'};
 type Progress={stage:keyof typeof stages;label:string;completed?:number;total?:number;unit?:string};
 type Card={progress?:Progress;status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
-  patch_preview?:PatchPlan;estimated_rows?:number;class_sources?:Record<string,number>;supplied?:string[];
+  measurement_pending?:boolean;patch_preview?:PatchPlan;estimated_rows?:number;class_sources?:Record<string,number>;supplied?:string[];
   missing?:string;question?:string;exports?:{csv?:string;npz?:string};export_failed?:string[];
   target_rows?:{key:string;source_id:string;name:string;region:string;measurement_ref?:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
@@ -416,9 +416,15 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ne
   const purpose=regression&&s.purpose==='classify'?'inspect':s.purpose??'inspect';
   const targets=regression&&!check?.length?measuredTargets(card,values):null;
   const unitChecks=check?.filter(key=>values[key]?.trim())??[];
-  const trainingAction=table_id&&canModel&&<button className={purpose==='classify'?'draft-primary':undefined}
-    disabled={disabled||!canTrain} onClick={()=>void send({kind:'csv_start_training',table_id})}>
-    用此表新建训练方案{newChat?'（新对话）':''}</button>;
+  const cubes=s.cube_ids;
+  const imageDraft=card.measurement_pending&&!regression&&!newChat&&!card.external&&canModel&&
+    cubes&&cubes.length===card.images&&cubes.length<=1000;
+  const trainingAction=table_id&&canModel&&(card.measurement_pending?
+    imageDraft&&<button type="button" disabled={disabled||!canTrain}
+      onClick={()=>void send({kind:'annotation_complete',cube_ids:cubes})}>用本批原图建方案</button>:
+    <button className={purpose==='classify'?'draft-primary':undefined}
+      disabled={disabled||!canTrain} onClick={()=>void send({kind:'csv_start_training',table_id})}>
+      用此表新建训练方案{newChat?'（新对话）':''}</button>);
   const folderAction=sessionId&&(card.exports?.csv||card.exports?.npz)&&<button
     className={purpose==='export'?'draft-primary':undefined} onClick={()=>void showFolder()}>打开所在文件夹</button>;
   async function saveCopy(){
@@ -500,6 +506,8 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ne
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       {!!card.export_failed?.length&&<p role="alert">项目光谱表已保存，{card.export_failed.join('、')} 导出失败。请另存到可写目录，无需重新采样。</p>}
       <p>{purpose==='export'?'数据已保存在项目里。需要时可以另存一份。':
+        card.measurement_pending&&canModel?'这张表的物理量和缩放还需核对，暂不能直接训练。'+
+          (imageDraft?'也可用已标注原图另建方案。':'可先查看数据分布。'):
         purpose==='classify'&&canModel&&card.images>1?'下一步先核对分组，留出测试图片，再比较预处理效果。':
         regression?'下一步核对实测值分布和分组，再建回归方案。':
         canModel?'下一步看各类光谱的差异，检查异常样本。':'先看这一类的光谱分布，补充其他类别后再训练。'}</p>

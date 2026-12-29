@@ -547,6 +547,9 @@
 .active-action-dock strong::before { content:'●'; color:#18839a; margin-right:6px; }
 .active-action-dock button { padding:5px 8px; }
 .assistant-md { white-space:normal; }
+.assistant-equation { display:block; overflow-x:auto; max-width:100%; padding:.55em 0; }
+.assistant-equation math { margin:auto; font-size:1.15em; }
+.assistant-math,.assistant-equation { white-space:normal; overflow-wrap:normal; }
 .assistant-md p,.assistant-md li { white-space:pre-wrap; }
 .assistant-md :is(h1,h2,h3,h4,p,ol,ul,pre) { padding:0; margin:.5em 0; }
 .assistant-md :is(h1,h2,h3,h4) { font-size:1.12em; color:#164b63; }

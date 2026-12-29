@@ -106,7 +106,7 @@ def compile_steps(meta, plans):
                 report = workspace_parameters.Report()
                 report.facts[prefix] = {}
                 fields = report.group(schema.SG, prefix, p, None, p, candidate=True)
-                workspace_parameters._sg(report, p, axis, prefix, fields)
+                workspace_parameters._sg(report, p, axis, prefix, fields, meta.get('excluded_ranges_nm', ()))
                 if report.issues:
                     issue = report.issues[0]
                     key = issue.field.split('.')[-1]
@@ -181,7 +181,7 @@ def transform(X, entry, compiled, check):
                         data = np.concatenate([engine.resample(block.astype(float), params)[0]
                                                for block in chunks(data, check)])
                     else:
-                        pipe = SpectralPipeline([step])
+                        pipe = SpectralPipeline([step], entry.get('excluded_ranges_nm', ()))
                         if op == 'pca':
                             centered = data.astype(float)
                             centered -= centered.mean(axis=0)

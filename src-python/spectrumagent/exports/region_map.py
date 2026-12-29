@@ -16,18 +16,31 @@ def replay(document, source_id, shape):
     for region in document['regions']:
         geometry = region['geometry']
         if geometry['type'] == 'polygon':
-            target, mask = output, polygon_mask(output.shape, geometry['points'])
+            view = output
+            mask = polygon_mask(output.shape, geometry['points'])
         else:
             window, mask = rle_window(geometry['rows'], output.shape)
-            target = output[window]
+            view = output[window]
         if region['op'] == 'add':
             if len(index) >= np.iinfo(np.int32).max:
                 raise DataError('EXPORT_TOO_LARGE', '区域数量超过 int32 索引范围')
             index.append({'source_id': source_id, 'region_id': region['region_id']})
-            target[mask] = len(index) - 1
+            view[mask] = len(index) - 1
         else:
-            target[mask] = -1
+            view[mask] = -1
     return output, index
+
+
+def supports(owner, count, valid=None):
+    """Group final pixels once, preserving np.argwhere row order in each region."""
+    flat = np.flatnonzero(owner >= 0 if valid is None else valid)
+    ids = owner.ravel()[flat]
+    offsets = np.bincount(ids, minlength=count).cumsum()
+    ordered = flat[np.argsort(ids, kind='stable')]
+    start = 0
+    for end in offsets:
+        yield np.column_stack(np.unravel_index(ordered[start:end], owner.shape))
+        start = end
 
 
 def write(instance, array, index, shape):

@@ -278,16 +278,16 @@ class PromptMachine:
 
     def message(self, *, content, operator_prompt, **unused):
         record = self.service.prepare_send(self.owner, operator_prompt['prompt_id'], operator_prompt['verification_id'], content)
-        self.control.check()
+        self.control.check_goal()
         yield 'step', dict(seq=1, tool='operator.prompt', status='ok', result_summary=dict(
             prompt_ref=record['prompt_id'], verification_ref=record['verification_id'], template_version=VERSION,
             intent_sha256=fingerprint(record['final_definition']), numerical_execution=False))
         try:
-            self.control.check()
+            self.control.check_goal()
             reply = self.llm.chat([
                 dict(role='system', content='这是待讨论的算子意图，不是执行授权。仅解释固定输入、实现、参数及条件；不得调用工具。任何生成或修改定义都是未核验草稿，实际执行必须另经 T04 明确动作受理。'),
                 dict(role='user', content=content)], [], stream=False)
-            self.control.check()
+            self.control.check_goal()
             if reply.tool_calls:
                 fail('模型提出了工具调用；此发送通道不执行任何工具', 'PROMPT_MODEL_TOOL_REJECTED')
             yield 'done', dict(content='AI 回复（待核验草稿，未执行）：\n'+(reply.content or ''), step_count=1,

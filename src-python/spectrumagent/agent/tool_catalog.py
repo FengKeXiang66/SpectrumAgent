@@ -111,7 +111,7 @@ class ToolOffer:
                  planning=(), preferred=(), expanded=False):
         self.observation = observation
         self.tools = {t['function']['name']: t for t in tools
-                      if (p := V2_POLICIES.get(t['function']['name'])) and not p.hidden}
+                      if (p := V2_POLICIES.get(t['function']['name'])) and not p.hidden and p.name != 'goals.intent'}
         self.eligible = self.tools.keys() - set(blocked)
         # A generic client or restored approval has no live planning request.
         self.eligible -= PLANNING - set(planning)
@@ -199,7 +199,10 @@ class ToolOffer:
 
     def steps(self, definition):
         """A request-local control, never a registry capability or resumable approval."""
+        from .step_plan import TOOL
         name = definition['function']['name']
+        if name != TOOL or name in self.tools:
+            raise ValueError('invalid dynamic step binding')
         self.tools[name] = definition
         self.names.add(name)
 

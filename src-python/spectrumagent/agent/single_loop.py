@@ -1,7 +1,7 @@
 """Experiment adapter for one conversational request. No registration or execution."""
 from spectrumagent.data import DataError
-from spectrumagent.data.validation import parameter_answer, safe_error
-from .experiment_arguments import IMAGE_READS, MODEL_HINT, RESULT_TOPIC_HINT, TABLE_HINT, validate_arguments
+from spectrumagent.data.validation import safe_error
+from .experiment_arguments import IMAGE_HINT, IMAGE_READS, MODEL_HINT, RESULT_TOPIC_HINT, TABLE_HINT, validate_arguments
 from .experiment_context import TRAINING_INPUT_TOOLS, ExperimentContext, input_references
 from .experiment_receipts import ExperimentReceipts
 from .tool_policy import V2_POLICIES
@@ -61,13 +61,21 @@ class SingleLoop:
 
     @staticmethod
     def correction_hint(error):
-        detail = parameter_answer(error)
-        if error.payload.detail in (RESULT_TOPIC_HINT, MODEL_HINT, TABLE_HINT, '续改请引用当前候选。'):
+        from .model_views import error_view
+        from .llm import _json
+        summary = error_view(safe_error(error))
+        detail = _json(summary)
+        if error.payload.detail in (RESULT_TOPIC_HINT, MODEL_HINT, TABLE_HINT, IMAGE_HINT, '续改请引用当前候选。'):
             detail = error.payload.detail
         elif error.payload.detail.startswith('请勿将 experiment_task_id 当作实验编号。'):
             detail = '请勿将 experiment_task_id 当作实验编号。请查询历史归档。'
         elif error.payload.detail.startswith(('输入引用不属于当前来源', '当前草稿已有 ')):
-            detail = safe_error(error)['detail']
+            if error.payload.detail.startswith('当前草稿已有 '):
+                detail = '局部修改用 preprocessing_edits，明确替换完整处理链或清空时传 replace_preprocessing=true。'
+            else:
+                import re
+                match = re.fullmatch(r'输入引用不属于当前来源，请核对本轮输入编号。可用引用包含 ([SI][1-9]\d{0,6}(?:、[SI][1-9]\d{0,6}){0,15})。', error.payload.detail)
+                detail = '可用引用包含 ' + match[1] if match else '请核对本轮可用来源引用。'
         if not safe_error(error).get('retryable'):
             return '本次调用被拒绝，未执行。请先核对对象、权限和来源。' + detail
         return '上一组工具参数未通过校验，业务操作未执行。请按字段修正后重试：' + detail

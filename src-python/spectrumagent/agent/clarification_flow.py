@@ -291,12 +291,14 @@ def _reply(machine, content, service, draft, text, reply, batch_answer):
                     if draft.field_version==3:
                         chain='当前为CSV自动寻优：search_models 选择pls/svm/rf，search_components/search_C/search_trees 为相应参数候选列表，search_folds 为训练集内折数，search_preprocessing 是候选链列表，每链由 {op,params} 步骤组成，[] 表示不添加处理。无拟合候选仅支持snv/l2/savgol/absorbance/continuum/crop/resample，SG需要实际物理间距与窗口等参数。training_order 的center/standard_scale/pca/msc在每个训练折独立拟合，第i步拟合参数名 t{i}_{op}_{name} 从0计。选优不查看测试集，之后在完整训练集拟合最佳组合并做一次留出评价。不把拟合结果导出为全表CSV。'
                     messages.insert(1,{'role':'system','content':'当前为指定CSV的监督建模。仅支持明确分类/回归与pls/svm/rf。'+chain+('不支持预测。' if draft.field_version==3 else '不支持寻优或预测。')+'询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
+                if control:
+                    control.check_goal()
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:
                     result = machine.llm.chat(messages, tools)
                 if control:
-                    control.check()
+                    control.check_goal()
                 from .llm import check_reply
                 check_reply(result)
                 if result.tool_calls:

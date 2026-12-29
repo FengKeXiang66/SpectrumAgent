@@ -290,6 +290,8 @@ class AnnotationAuthorization:
             from spectrumagent.projects import current
             db.execute('BEGIN')
             project = current(db)
+            from .goals import latest
+            goal_version = latest(db, sid)[1]
             binding = self.service.scope(sid)
             if binding['scope_kind'] == 'dataset_version':
                 rows = db.execute('SELECT cube_id,content_hash FROM agent_session_member WHERE session_id=? ORDER BY ordinal',
@@ -425,7 +427,7 @@ class AnnotationAuthorization:
         record = {
             'authorization_id': str(uuid4()), 'session_id': sid, 'boot_id': self.service.boot_id,
             'source_request_id': request_id, 'source_user_message_id': (request_id + ':input') if request_id else None,
-            'source_digest': user_digest, 'cube_ids': ids,
+            'goal_version': goal_version, 'source_digest': user_digest, 'cube_ids': ids,
             'target_selection_id': selection_id, 'target_source_request_id': selection_request,
             'catalog_snapshot_id': catalog_snapshot_id,
             'selector': 'ui_selection' if selected_cube_ids is not None else 'all' if all_targets else 'explicit_or_resolved_reference',
@@ -488,6 +490,12 @@ class AnnotationAuthorization:
             with connect_database(self.service.database) as connection:
                 connection.execute('BEGIN')
                 return self.check_scope(grant, ids, args, connection)
+        from .goals import latest
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_binding'").fetchone():
+            original = db.execute("SELECT goal_version FROM agent_goal_binding WHERE session_id=? AND request_id=?",
+                                  (grant['session_id'],grant.get('source_request_id'))).fetchone()
+            if (original or (grant.get('goal_version', 0),))[0] != latest(db, grant['session_id'])[1]:
+                raise DataError('GOAL_CHANGED','标注授权对应的目标已变更。')
         if grant['project'] != projects.current(db):
             raise projects.denied()
         if args.get('erase_superpixel') is not None and grant.get('erase_ids')!=[str(args['erase_superpixel'])]:

@@ -55,6 +55,10 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const classified=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify'},
     status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2}});
   assert.match(classified,/先核对分组.*用此表新建训练方案.*查看数据分布.*更多操作/s);
+  const pending=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify',cube_ids:['a','b']},
+    status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2},measurement_pending:true});
+  assert.match(pending,/物理量和缩放.*用本批原图建方案.*查看数据分布/s);
+  assert.doesNotMatch(pending,/用此表新建训练方案/);
   assert.match(missing,/<table.*取谱方式.*参数说明.*回复示例.*单像元.*无重叠块均值.*每区域一条.*区域聚类.*<\/table>.*默认保存 CSV.*NPZ/);
   assert.equal(missing.match(/scope="row"/g).length,4);
   assert.doesNotMatch(missing,/确认执行采样|<input|<select/);

@@ -9,7 +9,7 @@ from .local_admin import local_hint, require_agent_access
 from . import context as memory
 from . import regression_admission as regression
 from .open_access import OPEN_ACCESS
-from .tool_policy import DraftFact, SCOPES as POLICIES, is_retired
+from .tool_policy import Access, Caller, DraftFact, SCOPES as POLICIES, is_retired
 
 
 from .authorization import canvas_requested as _canvas_requested
@@ -55,6 +55,10 @@ class ScopedToolRegistry:
         self.catalogue_version = getattr(base, 'catalogue_version', 1)
         self.hidden_names = getattr(base, 'hidden_names', frozenset())
         self.binding = service.scope(session_id)
+        # A scoped view must not follow a reassigned session or another application's services.
+        from spectrumagent.projects import session_project
+        database = getattr(service, 'database', None)
+        self.project = session_project(database, session_id) if database is not None else None
         self.work = self.binding['scope_kind'] == 'dataset_version'
         self.call_identity = None
         self.call_round = None
@@ -202,7 +206,8 @@ class ScopedToolRegistry:
                                   tuple(self.service.store.steps(self.session_id)))
 
     def allowed(self, name):
-        if local_hint(name) or name not in POLICIES:
+        # Goal intent is offered only with a live user message by the dedicated planner.
+        if name == 'goals.intent' or local_hint(name) or name not in POLICIES:
             return False
         from .tool_policy import PLANNING
         from .tool_policy import TRIAL_READS
@@ -295,6 +300,8 @@ class ScopedToolRegistry:
         if self.service._scope_in(db, sid) != self.binding:
             raise _failure('SESSION_SCOPE_MISMATCH', '会话范围已变化，请重新审阅。', 409)
         request = step_plan.current_request(sid)
+        if request and request.goal:
+            request.goal.verify(db)
         if request and step_plan.read_in(db, sid) != request.record:
             raise DataError('PLAN_STEP_BOUNDARY', '逐步计划已变化，请核对当前步骤后再确认。')
         for call in original:
@@ -342,13 +349,14 @@ class ScopedToolRegistry:
                 AnnotationAuthorization(self.service).check_scope(grant,grant['cube_ids'],args,db)
 
     def _check_in(self, db, name, args):
-        from .step_plan import validate_tool_in
-        from .observations import is_read
-        from .tool_policy import PLANNING
-        from .tool_policy import TRIAL_READS
-        if (name in PLANNING | TRIAL_READS or is_read(name, args)) and self.service._scope_in(db, self.session_id) != self.binding:
-            raise DataError('SESSION_SCOPE_MISMATCH', '会话范围已变化，请重新核对。')
-        from spectrumagent.projects import check_document, require
+        from .step_plan import current_request, validate_tool_in
+        from spectrumagent.projects import current, check_document, require
+        request = current_request(self.session_id)
+        if (self.service._scope_in(db, self.session_id) != self.binding
+                or self.project != current(db) or self.base.database != self.service.database
+                or request and request.project != self.project):
+            raise DataError('SESSION_SCOPE_MISMATCH', '项目或会话范围已变化，请重新核对。')
+        require(db, 'session', self.session_id)
         if regression.numerical_flow(name, args):
             self._regression_in(db, name, args)
         else:
@@ -362,7 +370,8 @@ class ScopedToolRegistry:
             require(db, 'cube', args['query'])
 
     def _check(self, name, args, *, scientific=False, live_references=True):
-        self.resolve(name)
+        if self.resolve(name).policy.hidden:
+            raise DataError('OPERATION_NOT_AUTHORIZED', '该工具仅可通过专用入口使用。')
         if name in ('annotations.task','modeling.training_task','modeling.classification_task') and args.get('action')=='cancel':
             raise DataError('OPERATION_NOT_AUTHORIZED','请单独说明要停止的任务，不能用模型参数代替停止指令。')
         from spectrumagent.projects import bind, session_project
@@ -628,6 +637,9 @@ class ScopedToolRegistry:
 
     def preflight_group(self, calls):
         require_agent_access(call['name'] for call in calls)
+        for call in calls:
+            if self.resolve(call['name']).policy.hidden:
+                raise DataError('OPERATION_NOT_AUTHORIZED', '该工具仅可通过专用入口使用。')
         state=self.service.store.context(self.session_id)
         # 2026-11-13 ruling: a global session is global. The visible workspace
         # is only the UI's current canvas target, never a boundary on which
@@ -766,6 +778,8 @@ class ScopedToolRegistry:
         return result
 
     def invoke(self, name, arguments):
+        if getattr(self, 'control', None):
+            self.control.check_goal()
         from spectrumagent.projects import bind, session_project
         with bind(session_project(self.service.database, self.session_id)):
             return self._invoke_project(name, arguments)
@@ -778,12 +792,34 @@ class ScopedToolRegistry:
                 return self._invoke_checked(name, arguments)
         return self._invoke_checked(name, arguments)
 
+    def _authorize_execution(self, tool, arguments, args):
+        from .step_plan import current_request
+        from .observations import digest
+        from .tool_context import dispatch, draft_binding
+        source = dispatch.get()
+        caller = Caller.INTERNAL
+        if source is not None:
+            tools, caller, name, proposed = source
+            if tools is not self or name != tool.name or proposed != digest(arguments):
+                raise DataError('OPERATION_NOT_AUTHORIZED', '调用与当前请求不匹配。')
+            if tool.policy.count_as == 'draft' and not args.get('draft_id') and draft_binding.get() is None:
+                raise DataError('DRAFT_BINDING_CHANGED', '草稿绑定已失效，请重新核对。')
+        if tool.policy.numerical:
+            # Proposal and plan approval cannot dispatch a numerical handler.
+            # The domain repeats this check under its INSERT transaction.
+            with connect_database(self.service.database) as db:
+                regression.require_numerical(db, self.session_id, current_request(self.session_id),
+                                             tool.name, self.validate(tool.name, args))
+        return tool.policy.authorize(caller, args), caller
+
     def _invoke_checked(self, name, arguments):
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
         raw=self.validated_arguments(name, arguments)
         args=self.effective_arguments(name,raw)
         self._check(name,args,scientific=True)
+        tool = self.resolve(name)
+        access, caller = self._authorize_execution(tool, arguments, args)
         grant = self.authorize_annotation(name, args)
         self.check_preprocess_discovery(name,args)
         annotation_target = None
@@ -808,7 +844,7 @@ class ScopedToolRegistry:
                 if 'prepare' not in grant['operations']:
                     raise DataError('OPERATION_NOT_AUTHORIZED', '分割授权已撤销')
                 target = AnnotationAuthorization(self.service).verify_target(grant, self.engine, cube)
-                result = self.base.invoke(name,args)
+                result = self.base._invoke(tool, args)
                 return {**result,'task_target_id':target}
             return self.tasks.run_sync(prepare_one)
         if self.tasks and name == 'annotations.prepare_batch':
@@ -891,7 +927,7 @@ class ScopedToolRegistry:
         review = None
         if name == 'workspace.preprocess' and (self.call_round or {}).get('status') in {'plan_check', 'human_check'}:
             review = (self.session_id, self.call_identity)
-        from .experiment_authorization import CSV_EDITS, protected
+        from .experiment_authorization import CSV_EDITS, Edit, verify_csv_target, verify_review
         owner = self.session_id
         target = getattr(self, 'training_target', None)
         if target and (name in CSV_EDITS or name in {'experiments.draft_get', 'experiments.inspect',
@@ -902,7 +938,12 @@ class ScopedToolRegistry:
             request = current_request(self.session_id)
             if not request or request.draft_target != target or request.control is not self.control:
                 raise DataError('OPERATION_NOT_AUTHORIZED', '无法核实新方案的来源请求。')
-            self.service.scope(target)
+            if name not in CSV_EDITS:
+                with connect_database(self.service.database) as db:
+                    record = self.experiment_dialogue._read(target, db)
+                    if not record:
+                        raise DataError('OPERATION_NOT_AUTHORIZED', '新方案不可用。')
+                    verify_csv_target(db, self, target, record['revision'])
             owner = target
         review_token = preprocess_review.set(review)
         token = owner_session.set(owner)
@@ -935,11 +976,17 @@ class ScopedToolRegistry:
                 submission = submissions.Submission(reference, str(slot), self.session_id, source)
             with submissions.execution_context(submission):
                 inputs = experiment_inputs.get()
-                if protected(name, args):
-                    if inputs is None or inputs.owner != owner or not inputs.edit:
+                if access is Access.EDIT:
+                    edit = getattr(inputs, 'edit', None)
+                    if (not isinstance(edit, Edit) or inputs.owner != owner or edit.owner != owner
+                            or edit.dialogue is not self.experiment_dialogue or edit.ui != (caller is Caller.BUTTON)):
                         raise DataError('OPERATION_NOT_AUTHORIZED', '缺少本次实验编辑的独立授权。')
-                    inputs.edit.consume(self, name, args)
-                if inputs is not None and inputs.owner == owner and self.base.resolve(name).policy.experiment:
+                    edit.consume(self, name, args)
+                if access in (Access.INSPECT, Access.REQUEST):
+                    verify_review(self, owner, inputs, args)
+                if inputs is not None and inputs.owner == owner and tool.policy.experiment:
+                    # A failed or unpresented call cannot lend its check to a later edit.
+                    inputs.preflight = None
                     if restart := inputs.bind(name, args):
                         return restart
                 from .tool_context import observation_request
@@ -958,7 +1005,9 @@ class ScopedToolRegistry:
                             result['filter_binding'] = observations.digest(args)
                         return result
                     observations.verify(machine, inquiry)
-                result = self.base.invoke(name, args)
+                if getattr(self, 'control', None):
+                    self.control.check_goal()
+                result = self.base._invoke(tool, args)
                 if request and request[1]:
                     observations.verify(machine, inquiry)
         finally:

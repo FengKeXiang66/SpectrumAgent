@@ -76,6 +76,15 @@ class RequestControl:
         self.phase = 'starting'
         self.reply_stream = False
         self.model_seq = 0
+        self.goal = None
+        self.intent_check = None
+
+    def check_goal(self):
+        self.check()
+        if self.goal:
+            self.goal.check()
+        if self.intent_check:
+            self.intent_check()
 
     def cancel(self):
         with self.lock:
@@ -86,6 +95,7 @@ class RequestControl:
             raise RequestCancelled()
 
     def begin(self, phase):
+        self.check_goal()
         # Cancellation and admission to the next operation share one boundary.
         with self.lock:
             self.check()
@@ -149,6 +159,8 @@ class RequestControl:
                         text += part
                 except Empty:
                     pass
+                if text and self.goal:
+                    self.check_goal()
                 for start in range(0, len(text), 200):
                     self.check()
                     yield 'reply_delta', dict(seq=self.model_seq, text=text[start:start+200])

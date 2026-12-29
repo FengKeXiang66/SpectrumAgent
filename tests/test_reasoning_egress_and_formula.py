@@ -49,6 +49,23 @@ def test_reasoning_latex_backslash_does_not_block_next_http_call(application, mo
     assert key not in json.dumps(calls[1])
 
 
+def test_assistant_formula_history_allows_indices_but_still_inspects_arguments():
+    from spectrumagent.agent.egress import blocked
+
+    def replay(text):
+        return blocked({'messages': [{'role':'assistant', 'content':text},
+                                     {'role':'user', 'content':'查看当前方案'}]}, None, request=True)
+
+    assert not replay(r'$$\bar{x}=\frac{1}{m}\sum_{i=1}^{m}x_i$$')
+    assert not replay(r'$$z_i=\frac{x_i-\bar{x}}{s}=\frac{x_i-\dfrac{1}{m}\sum_{j=1}^{m}x_j}'
+                      r'{\sqrt{\dfrac{1}{m-\text{ddof}}\sum_{j=1}^{m}\left(x_j-\bar{x}\right)^{2}}}$$')
+    assert replay(r'目录 \private_a')
+    assert not replay(r'\(\alpha_i + \beta_2 + \sum_{j=1}^{m}\text{ddof}\)')
+    for value in (r'\sum_{private.csv}', r'\alpha_{/private/data}', r'\sum_{C:\private}',
+                  r'\\server\share', r'\private_folder', r'\text{password=abcdef123456}'):
+        assert replay('$$' + value + '$$')
+
+
 def test_reasoning_preserves_math_delimiters_but_checks_command_arguments():
     formula = r'\(z = \frac{x}{\sigma}\)'
     assert llm.redact_reasoning(formula) == formula

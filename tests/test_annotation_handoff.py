@@ -15,7 +15,7 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
-def test_saved_intake_sampling_preview_to_grouped_training_draft(application, client, tmp_path):
+def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path):
     import time
     from test_experiment_conversation import ScriptedModel, tool
     from test_workspace_training import request
@@ -47,12 +47,20 @@ def test_saved_intake_sampling_preview_to_grouped_training_draft(application, cl
     assert result['status']=='succeeded', result.get('error')
     assert result['shape']==[review['estimated_rows'],6]
     assert set(result['exports'])=={'csv'}
+    # The upstream managed-table path now requires an explicit measurement
+    # review. Never infer a physical quantity from a successful extraction.
+    assert result['measurement_pending']
+    data=application.state.extraction.store.read(result['table_id'])
+    assert data.metadata.rows.grouping_basis=='source' and len(set(data.metadata.rows.group_ids))==4
     events=action(client,sid,'csv_start_training',table_id=result['table_id'])
-    card=step(events,'experiments.draft_presentation')
-    assert card['csv_grouped'] and card['needs_test']
-    selection=base._read(sid)['document']['csv_selection']
-    assert selection['table_id']==result['table_id'] and selection['group_kind']=='source'
-    assert len(selection['groups'])==4
+    assert '物理量' in events[-1]['question'] and '缩放' in events[-1]['question']
+    assert not (base._read(sid) or {}).get('document')
+    assert base.tasks.latest(sid) is None
+    # Only an explicit choice of the original images may open an image draft.
+    cubes=result['spec']['cube_ids']
+    events=action(client,sid,'annotation_complete',cube_ids=cubes)
+    assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
+    assert [r['cube_id'] for r in base._read(sid)['document']['workspace_selection']]==cubes
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
 
 

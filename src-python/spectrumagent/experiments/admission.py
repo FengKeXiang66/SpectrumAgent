@@ -1,5 +1,5 @@
 """Request and step checks shared by numerical tasks. No numerical work."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 
 from spectrumagent import projects
@@ -27,6 +27,15 @@ class Submission:
     request: step_plan.StepRequest | None
     record: dict | None
 
+    goal: object = field(init=False, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'goal', self.request.goal if self.request else None)
+
+    def enqueue(self, db, task):
+        from spectrumagent.agent.goals import enqueue
+        enqueue(db, task, self.flow, self.goal)
+
     @classmethod
     def capture(cls, db, owner, flow, *, draft=False):
         request = step_plan.current_request(owner, draft=draft)
@@ -45,6 +54,8 @@ class Submission:
                     (self.owner, self.project)).fetchone() is not None)
 
     def check_session(self, db):
+        if self.goal:
+            self.goal.verify(db)
         projects.require(db, 'session', self.owner)
         if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (self.owner,)).fetchone():
             raise DataError('SESSION_ARCHIVED', '会话已从列表移除')
@@ -66,6 +77,8 @@ class Submission:
                                    admitted=self.request.record if self.request else step_plan.UNBOUND)
 
     def complete_step(self, db):
+        if self.goal and not self.goal.current(db):
+            return
         # The desktop can change after claim, the owning session cannot.
         if (self.request and self.record and step_plan.current_request(self.owner) is self.request
                 and step_plan.permission(self.record, self.flow, admitted=self.request.record).allowed
@@ -86,6 +99,10 @@ class TaskClaim:
         return (self.submission.flow == flow and self.submission.owner == row.get('session_id')
                 and self.task_id == row.get(key) and self.revision == row.get('revision')
                 and self.started_at == row.get('started_at'))
+
+    def start(self, *, claim=False, cancelled=None):
+        from spectrumagent.agent.goals import start_task
+        start_task(self.submission.goal, self.task_id, claim=claim, cancelled=cancelled)
 
     def complete(self, db, row):
         if row['status'] == 'succeeded' and not row.get('error') and self.matches(self.submission.flow, row):

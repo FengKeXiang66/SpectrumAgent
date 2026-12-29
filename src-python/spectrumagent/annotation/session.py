@@ -540,6 +540,13 @@ class SessionStore:
                 raster_hash = annotation_identity(state.label_map, {str(i): key for i, key in enumerate(state.label_ids)})
                 files = {name: item[-1] for name, item in plan.staged[0][-1].items()
                          if isinstance(item[-1], str)}
+                if not external:
+                    from spectrumagent.dataset_version.store import cube_content_hash
+                    from .references import saved_regions, file_digest, _file_stamp
+                    stamp = _file_stamp(dataset)
+                    binary = file_digest(dataset.data_path)
+                    source = cube_content_hash(file_digest(dataset.header_path), binary)
+                    regions = saved_regions(document, cube_id, state.label_map.shape, state.label_ids, source)
                 transaction_started = perf_counter()
                 with connect_database(self.database) as db:
                     db.execute("BEGIN IMMEDIATE")
@@ -594,12 +601,28 @@ class SessionStore:
                                   elapsed_seconds=perf_counter()-started,
                                   transaction_seconds=perf_counter()-transaction_started,
                                   export=dict(ok=True, path=path, error=None))
+                    if not ticket and not external:
+                        # The manual/L1 endpoint has no preview request. Record its actual
+                        # publication only after validate_write has ruled out automatic work.
+                        operation = uuid4().hex
+                        scope = json.dumps([cube_id, {cube_id: state.revision}])
+                        db.execute('INSERT INTO annotation_save_request VALUES (?,?,?,?)',
+                                   (operation, project, scope, note))
+                        signature = 'manual-' + digest([source, document_hash, state.revision])
+                        db.execute('INSERT INTO annotation_save_item VALUES (?,?,?,NULL)',
+                                   (operation, cube_id, signature))
+                        ticket = (operation, signature)
+                        binding['source'] = source
+                    confirmation.finish(db, cube_id, state, job, ticket, dict(cube_id=cube_id, saved=result))
                     if ticket:
-                        from .references import bind
-                        bind(db, cube_id, ticket[0], binding['source'], directory)
+                        from .references import bind, authorize_saved
+                        if stamp != _file_stamp(dataset) or binding['source'] != source:
+                            raise AnnotationConflict('保存期间源文件已变化，请重新核对')
+                        parts = bind(db, cube_id, ticket[0], binding['source'], directory)
+                        authorize_saved(db, project, cube_id, ticket[0], parts,
+                                        dataset.name, binary, regions)
                     else:
                         db.execute('DELETE FROM annotation_reference_proof WHERE cube_id=?', (cube_id,))
-                    confirmation.finish(db, cube_id, state, job, ticket, dict(cube_id=cube_id, saved=result))
             except BaseException:
                 publication.recover(self, cube_id)
                 raise

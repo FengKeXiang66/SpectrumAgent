@@ -8,6 +8,8 @@ export type EditorState = {
   kind: EditorKind; draft_id: string | null; revision: number | null;
   steps: (Step | ExperimentStep)[]; recipe_id: string | null; name: string;
   recipes: { id: string; name: string }[]; axis: number[]; bands: number; axis_cube_id: string | null; busy?: boolean;
+  task_type?:'classification'|'regression';model?:Record<string,unknown>;goal_version?:number;preflight_ready?:boolean;
+  comparison?:{models:string[];preprocessing:string[];window?:number;polyorder?:number}|null;
   last_form_ok?: boolean; last_form_id?: string;
   operators?: OperatorDescription[];
   members?: { cube_id: string; status: 'ready' | 'need_annotation' | 'need_preprocess'; recipe_id?: string | null }[];

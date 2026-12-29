@@ -19,10 +19,19 @@ def is_archive_path(path):
     return Path(path).suffix.lower() in ARCHIVE_SUFFIXES
 
 
+def _ordinary(path):
+    resolved = Path(path).resolve()
+    if (resolved.name.casefold() == 'samples.npz' and resolved.parent.parent.name.casefold() == 'sample-sets'
+            and (len(resolved.parent.name) == 64 or resolved.parent.name.startswith('.pending-'))):
+        raise DataError('EXPERIMENT_INPUT_INVALID', '受管样本不能按普通归档读取，请使用已登记的草稿。')
+
+
 def archive_files(path):
     path = Path(path)
     files = (sorted(entry for entry in path.rglob('*') if is_archive_path(entry) and entry.is_file())
              if path.is_dir() else [path] if is_archive_path(path) else [])
+    for file in files:
+        _ordinary(file)
     if len({file.suffix.lower() for file in files}) > 1:
         raise ValueError('目录内同时包含 NPZ 与 MAT 文件，请分别指定文件或分开存放')
     return files
@@ -169,6 +178,7 @@ def _reader(function):
     @wraps(function)
     def read(path, *args, **kwargs):
         try:
+            _ordinary(path)
             return function(Path(path), *args, **kwargs)
         except DataError:
             raise

@@ -35,7 +35,7 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
     const d=result.distribution;
     return <section><h4>{result.target_name||'连续值'}{result.target_unit&&'（'+result.target_unit+'）'} · 连续预测分布</h4>
       {origin}
-      {score?.rmse!=null&&<p>新数据真值对照 · {score.n} 条
+      {score?.rmse!=null&&<p>推理真值对照 · {score.n} 条
         {score.r2!=null&&' · R² '+score.r2.toFixed(4)} · RMSE {score.rmse.toFixed(4)}
         {score.mae!=null&&' · MAE '+score.mae.toFixed(4)} · 残差为预测减实测</p>}
       {d&&<><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
@@ -59,7 +59,7 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
   const images=result.kind==='envi';
   return <section aria-label="推理批次汇总">
     {origin}
-    {score?.accuracy!=null&&<><p>新数据真值对照 · {score.n} 条 · 准确率 {percent(score.correct,score.n)}
+    {score?.accuracy!=null&&<><p>推理真值对照 · {score.n} 条 · 准确率 {percent(score.correct,score.n)}
       {score.macro_f1!=null&&' · 宏平均 F1 '+score.macro_f1.toFixed(4)}</p>
       {score.confusion&&<div className="experiment-table"><table><caption>混淆矩阵（计数）</caption>
         <thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>

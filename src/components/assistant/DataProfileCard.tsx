@@ -95,8 +95,8 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
         · 缺失 {profile.target_distribution.missing} · 非有限 {profile.target_distribution.nonfinite}</p></section>}
     <p>有效观测 {profile.valid_count.toLocaleString()} / {profile.total_count.toLocaleString()} · {processed ? comparison.output_feature_count : profile.feature_count} 个特征
       {range ? ' · '+range.map(number).join('–')+' nm' : ' · 按特征序号显示'}</p>
-    {!processed&&<p>{profile.sg_ready ? '波长等距，可继续核对 SG 窗口等参数。'
-      : range && profile.equidistant===false ? '波长非等距，须先对齐等距网格再做 SG。' : '波长轴或波段数暂不满足直接做 SG 的条件。'}</p>}
+    {!processed&&<p>{profile.sg_note ?? (profile.sg_ready ? '波长等距，可继续核对 SG 窗口等参数。'
+      : range && profile.equidistant===false ? '波长非等距，须先对齐等距网格再做 SG。' : '波长轴或波段数暂不满足直接做 SG 的条件。')}</p>}
     <p className="profile-note">{profile.notice}。</p>
     {profile.target_distribution
       ? profile.sampled&&<p className="profile-note">整体光谱曲线抽样 {profile.cap_per_class.toLocaleString()} 条 · 随机种子 {profile.seed}</p>

@@ -111,7 +111,7 @@ def test_end_to_end(library,workspace):
     assert submit(s,target,ticket(s,target))['results'][0]['saved']
     assert len(files(s))==len(before)+7
     r1,r2 = [r for r in call(s,target)['rows'] if r['cube_id']==target]
-    assert all(r['reason'] and not r['allowed'] and r['label_id']==pp for r in (r1,r2))
+    assert all(not r['reason'] and r['allowed'] and r['label_id']==pp for r in (r1,r2))
     doc=s.sessions.drafts.get(target)['document']
     assert all(not r['provenance']['reference_id'] for r in doc['regions'])
 
@@ -564,7 +564,7 @@ def test_remaining_authorization_only_applies_to_new_examples(auto, tmp_path):
     assert 'saved' in submit(s, cube, ticket(s, cube))['results'][0]
     before = files(s)
     row = call(s, cube, remaining_only=True)['rows'][0]
-    assert row['unregistered'] and not row['allowed']
+    assert not row['unregistered'] and row['allowed']
     change = dict(key=row['key'], object_id='sample-1', purpose='reference', allowed=True)
     configured = call(s, cube, 'configure', changes=[change], remaining_only=True)['rows'][0]
     assert not configured['unregistered'] and configured['allowed']
@@ -586,3 +586,151 @@ def test_sam_confirmed_region_is_manual_origin(auto, tmp_path):
     assert 'saved' in submit(s, cube, ticket(s, cube))['results'][0]
     row = call(s, cube)['rows'][0]
     assert row['reason'] == '' and row['origin'] == 'sam_manual', row
+
+
+def test_saved_auto_effective_and_historical(auto, workspace, tmp_path):
+    from types import SimpleNamespace
+    from spectrumagent.agent import annotation_observation
+    from spectrumagent.agent.tools.annotation_observe import AnnotationObserve
+
+    s, app, _, _, pp, _ = auto
+    cube, _ = create(s, tmp_path, 'saved')
+    target, _ = create(s, tmp_path, 'other', .009)
+    project = pp['project_id']
+    assert prepare(app, cube, image_label_id=pp['id'])['status'] == 'ready'
+    assert not call(s, cube)['rows']
+    act(s, cube, 'accept', 0)
+    act(s, cube, 'accept', 1)
+    assert not call(s, cube)['rows']
+    act(s, cube, 'checked')
+    request = ticket(s, cube)
+    assert not call(s, cube)['rows']
+    assert submit(s, cube, request)['results'][0]['saved']
+    rows = call(s, cube, remaining_only=True)['rows']
+    keys = [r['key'] for r in rows]
+    assert len(keys) == 2
+    assert all(r['origin'] == 'image' and r['allowed'] and r['reference_eligible'] and not r['reason'] and
+               not r['object_id'] and not lib.independent_sample(r) for r in rows)
+    with lib.connect_database(s.paths.database) as db:
+        assert set(lib.permissions(db, project)) == set(keys)
+        db.execute('PRAGMA query_only=ON')
+        tools = SimpleNamespace(service=SimpleNamespace(automatic=s), work=False)
+        def query(**kwargs):
+            return annotation_observation._references(tools, db, AnnotationObserve(topic='references', **kwargs),
+                                                      {cube}, {}, lambda: None)
+        summary = query()
+        assert summary['local_answer'] == '1 张图片已保存，共 2 个区域。已保存的标注可直接使用。'
+        assert summary['objects'] == summary['manual'] == 0 and summary['eligible'] == 2
+        detail = query(page=1)['local_answer']
+        assert '按整图类别采纳' in detail and '授权' not in detail and '缺少' not in detail
+    saved = s.sessions.drafts.get(cube)['document']['regions']
+    assert all(r['provenance']['choice'] == 'image' for r in saved)
+    token = freeze(s, target, keys)
+    with lib.connect_database(s.paths.database) as db:
+        verified = lib.verify(s, db, target, token)
+        assert len(verified['examples']) == 2 and not verified['params']['comparisons']
+        assert '缺少实物编号' in verified['params']['reason']
+    s, _ = reopen(workspace)
+    assert call(s, cube, remaining_only=True)['rows'] == rows
+    assert freeze(s, target, keys) == token
+    # Simulate an older, partially registered publication and then an empty ledger.
+    for key in keys:
+        with lib.connect_database(s.paths.database) as db:
+            db.execute('DELETE FROM annotation_reference_usage WHERE identity=?', (key,))
+        s, _ = reopen(workspace)
+        old = freeze(s, target, keys)
+        with lib.connect_database(s.paths.database) as db:
+            assert key not in lib.permissions(db, project)
+            assert len(lib.verify(s, db, target, old)['examples']) == 2
+    call(s, cube, 'configure', changes=[dict(key=keys[0], purpose='exclude', allowed=False)])
+    with lib.connect_database(s.paths.database) as db:
+        with pytest.raises(DataError):
+            lib.check_permissions(db, lib.load(db, old), [target])
+        db.execute('DELETE FROM annotation_reference_proof WHERE cube_id=?', (cube,))
+    assert not call(s, cube)['rows']
+    with pytest.raises(DataError):
+        freeze(s, target, keys[1:])
+
+
+def test_reference_publication_rollback_and_exclusion(auto, workspace, tmp_path, monkeypatch):
+    s, _, _, _, pp, _ = auto
+    cube, _ = create(s, tmp_path, 'manual')
+    target, _ = create(s, tmp_path, 'other', .007)
+    draw(s, cube, pp['id'], 3)
+    before = files(s)
+    original = lib.authorize_saved
+    def rollback(*args):
+        original(*args)
+        raise OSError('synthetic failure after inserting usage')
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, 'authorize_saved', rollback)
+        assert 'error' in submit(s, cube, ticket(s, cube))['results'][0]
+    assert not call(s, cube)['rows'] and files(s) == before
+    with lib.connect_database(s.paths.database) as db:
+        assert not lib.permissions(db, pp['project_id'])
+        assert not db.execute('SELECT 1 FROM annotation_reference_proof').fetchone()
+    assert s.sessions.save(cube)['id']
+    row = call(s, cube)['rows'][0]
+    assert row['origin'] == 'manual'
+    token = freeze(s, target, [row['key']])
+    call(s, cube, 'configure', changes=[dict(key=row['key'], object_id='A', purpose='exclude', allowed=False)])
+    draw(s, cube, pp['id'], 11)
+    assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
+    s, _ = reopen(workspace)
+    with lib.connect_database(s.paths.database) as db:
+        with pytest.raises(DataError):
+            lib.check_permissions(db, lib.load(db, token), [target])
+    held, other = call(s, cube)['rows']
+    assert held['key'] != row['key'] and held['purpose'] == 'exclude'
+    assert not held['allowed'] and held['object_id'] == 'A'
+    with pytest.raises(DataError):
+        freeze(s, target, [held['key']])
+    assert freeze(s, target, [other['key']])
+
+
+def test_saved_summary_and_card_without_object_ids(monkeypatch):
+    from types import SimpleNamespace
+    from spectrumagent.agent import reference_dialogue as dialogue
+    from spectrumagent.agent.annotation_dialogue import ReferenceIntent
+    rows = [dict(cube_id=str(i%18), key=f'{i:010x}', region_id=str(i), image='synthetic', name='PP',
+                 origin='image', purpose='reference', allowed=True, reason='', reserved=False,
+                 object_id='', batch='') for i in range(5389)]
+    monkeypatch.setattr(dialogue, 'read', lambda *_: dict(rows=rows, skipped=[]))
+    turn = SimpleNamespace(state=SimpleNamespace(samples={}, chosen_round=None),
+                           machine=SimpleNamespace(tools=SimpleNamespace(work=False)))
+    result = dialogue.catalog(turn, ReferenceIntent())
+    assert result['message'] == turn.state.card['note'] == '18 张图片已保存，共 5389 个区域。已保存的标注可直接使用。'
+    assert result['objects'] == result['manual'] == 0 and result['candidates'] == 5389
+    assert '授权' not in str(turn.state.card) and '缺少' not in str(turn.state.card)
+    rows[0].update(purpose='test', allowed=False, reserved=True)
+    rows[1].update(purpose='exclude', allowed=False)
+    rows[2].update(mapping_excluded=True)
+    result = dialogue.catalog(turn, ReferenceIntent(page=2))
+    assert result['candidates'] == 5386
+    for reason in ('1 个区域保留为独立测试', '1 个区域暂不用', '1 个区域所在图片已跳过'):
+        assert reason in result['message']
+
+
+def test_batch_saved_and_reclassified_origins(auto, tmp_path):
+    from spectrumagent.annotation import confirmation
+    s, app, _, _, pp, _ = auto
+    other = LabelStore(s.paths.database).add(SimpleLabelRequest(
+        project_id=pp['project_id'], name='PE', color_hex='#2266aa'))
+    cube, _ = create(s, tmp_path, 'batch')
+    assert prepare(app, cube, image_label_id=pp['id'])['status'] == 'ready'
+    plan = confirmation.summary(s, cube, confirmation.Selection(cube_ids=[cube], include_suggestions=True))
+    assert plan['operation'] and not call(s, cube)['rows']
+    request = confirmation.Submit(operation=plan['operation'],
+                                  revisions={cube: plan['items'][0]['revision']})
+    assert submit(s, cube, request)['results'][0]['saved']
+    rows = call(s, cube)['rows']
+    assert len(rows) == 2 and all(r['origin'] == 'image' and r['allowed'] for r in rows)
+    call(s, cube, 'configure', changes=[dict(key=rows[0]['key'], purpose='exclude', allowed=False)])
+    excluded_id = rows[0]['region_id']
+    s.sessions.reclassify(cube, s.sessions._state(cube).revision, other['id'], pp['id'])
+    act(s, cube, 'checked')
+    assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
+    rows = call(s, cube)['rows']
+    assert len(rows) == 2 and all(r['origin'] == 'reclassified' and r['label_id'] == other['id'] for r in rows)
+    assert [r['region_id'] for r in rows if not r['allowed'] and r['purpose'] == 'exclude'] == [excluded_id]
+    assert sum(r['allowed'] for r in rows) == 1

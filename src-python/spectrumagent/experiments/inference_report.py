@@ -27,7 +27,7 @@ def spectra_html(result):
     title = escape(prediction_goal(result))
     body = [f'<!doctype html><html lang="zh"><meta charset="utf-8"><title>{title}</title>',
             '<style>body{max-width:960px;margin:3em auto;font:16px/1.7 sans-serif}td,th{padding:.4em;border:1px solid #aaa}table{border-collapse:collapse}</style>',
-            f'<h1>{title} · 新数据预测</h1>', f'<p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>',
+            f'<h1>{title} · 光谱预测</h1>', f'<p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>',
             f'<p>{escape(result["note"])}</p>', '<p>模型输入光谱 · '+escape(spectrum_label(result.get('model_spectrum')))+'</p>']
     if regression:
         d = result['distribution']

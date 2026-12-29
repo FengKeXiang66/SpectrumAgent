@@ -9,9 +9,9 @@ export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction
   {onSampling&&<button type="button" disabled={disabled} onClick={()=>fill(samplingExample)}>{samplingLabel}</button>}
  </div>;
 }
-type GuideProps={onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?(mode?:'resume'):void;samplingHidden?:boolean};
+type GuideProps={onLookup?(query:string):void;onNavigate?(target:Destination):void;session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt:string):void;onSampling?(mode?:'resume'):void;samplingHidden?:boolean};
 
-export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSampling,samplingHidden}:GuideProps){
+export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSampling,samplingHidden,onLookup}:GuideProps){
  const [lastFill,setLastFill]=useState<GuideFill|null>(null);
  const {stage,steps,actions,note,table,projectCsv}=workflowGuide(session,tasks);
  if(stage==='no_project')return <p className="guide-note">{note}</p>;
@@ -132,7 +132,11 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
     </div>)}
   </section>}
   {editing&&<details className="guide-operators"><summary>当前阶段可用算子与模型 · 填入示例</summary>{groups}</details>}
-  <details className="guide-operators"><summary>全部已支持算子与模型速查</summary>
+  {onLookup?<div className="guide-actions">
+    <button type="button" onClick={()=>onLookup('')}>全部已支持算子与模型速查</button>
+    <button type="button" onClick={()=>onLookup(editing?'分类与回归':table?'光谱预处理':'取谱与采样')}>查看{editing?'分类与回归':table?'光谱预处理':'取谱与采样'}</button>
+  </div>:null}
+  <details className="guide-operators"><summary>{onLookup?'场景说明与对话示例':'全部已支持算子与模型速查'}</summary>
     <section className="guide-group"><h4>训练方案、划分与寻优候选</h4>
       {experimentGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
     </section>
@@ -152,7 +156,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onNavigate,onSa
       <p className="guide-note">需要已授权的原图和本地 SAM 权重。有原始轮廓时可只读比较内缩 0–10 像素、最小面积 4–10000 平方像素，每次最多 3 张图、4 个方案。</p>
       <p className="guide-note">可以说“把 SAM 的 B 带入已选图片，先看方案”。正式处理需核对类别、范围并单独确认。改密度需新搜索，可用 8、16、24、48、64。可直接询问进度、停止或重试失败项。</p>
     </section>
-    {editing ? [...operatorGroups, ...regressionGroups.slice(3)].map(group=>
+    {onLookup?null:editing ? [...operatorGroups, ...regressionGroups.slice(3)].map(group=>
       <section className="guide-group" key={group.title}><h4>{group.title}</h4>
         <p className="guide-note">{group.actions.filter(available).map(item=>item.label).join('、')}</p>
       </section>) :
