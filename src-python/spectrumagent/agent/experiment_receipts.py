@@ -40,13 +40,18 @@ def saved_configuration(record, previous=None):
     result = dict(revision=record.get('revision', 0), preprocessing=_json(doc.get('preprocessing', [])),
                   model=_json(doc.get('model', {})), comparison=_json(doc.get('comparison')),
                   split_counts=_json(split), test_usage=doc.get('test_usage'))
+    from . import model_views as views
+    for key, value in (('extraction', doc.get('train')), ('axis', doc.get('axis')),
+                       ('excluded_ranges_nm', doc.get('excluded_ranges_nm', []))):
+        if (public := views.configuration[key](value)) is not None:
+            result[key] = public
     if selection := doc.get('csv_selection'):
         result.update(partition_facts(doc))
         for key in ('table_id', 'test_table_id'):
             if selection.get(key):
                 result[key] = selection[key]
     if previous is not None:
-        fields = ('name', 'csv_selection', 'train', 'test', 'axis', 'preprocessing', 'model',
+        fields = ('name', 'csv_selection', 'train', 'test', 'axis', 'excluded_ranges_nm', 'preprocessing', 'model',
                   'comparison', 'additional_metrics', 'test_usage', 'sample_evaluation')
         result['changed_fields'] = _json([k for k in fields if previous.get(k) != doc.get(k)])
     return result

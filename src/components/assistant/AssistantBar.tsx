@@ -584,7 +584,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
-            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED')
+            if(entry.event==='error'&&entry.data.code==='REQUEST_STOPPED'&&!draftCard&&!inferCard)
               return <li key={index} className="agent-msg agent-msg-ai" data-event="stopped">
                 <SpeakerName speakers={speakers}/>
                 <WorkTrace trace={traces.replies.get(index)}/>
@@ -617,8 +617,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             }
             const reply = entry.event==='clarify'||entry.event==='done';
             const csvView = reply ? csv : undefined;
-            const card = reply?draftCard:undefined;
-            const inference = reply?inferCard:undefined;
+            const retainedDraft = entry.event==='error' && !!(draftCard || inferCard);
+            const card = reply||retainedDraft?draftCard:undefined;
+            const inference = reply||retainedDraft?inferCard:undefined;
             const draftTitle = inference ? '推理方案' : '训练方案';
             const ready = inference?.ready ?? card?.draft_ready===true;
             const revision = inference?.revision ?? card?.draft_revision;
@@ -636,13 +637,13 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
               && access.visible;
             const studyActive = studyIndex===latestStudyPreview && access.current && (!!workflow||current||retained);
-            if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
+            if(reply||retainedDraft){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
             const draftEnabled = session.canSend && (!!view||actionsEnabled&&!workflow?.stage.endsWith('_running'));
             const progress = entry.event==='done'||entry.event==='clarify'||entry.event==='error'
               ? entry.data.step_plan?.note : undefined;
             const visible=index!==pendingAnchor&&!['step','workspace','progress'].includes(entry.event)
-              && (entry.event!=='error'||!!progress||traces.replies.has(index));
+              && (entry.event!=='error'||retainedDraft||!!progress||traces.replies.has(index));
             const historical=modeChoices.get(index);
             const choice=historical && {...historical,active:historical.active && !!entry.requestId &&
               owner?.annotation_target_request===entry.requestId};
@@ -669,7 +670,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                     revision:inference.revision,probeId:inference.probe_id,values:{}});}}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
-              : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
+              : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
                     roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
                     onSelectTraining={()=>setTrainingPicker(true)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
@@ -702,6 +703,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               <div className="agent-text">
                 {(reply || entry.event === 'error') && draftFacts(state.entries,index).map(fact =>
                   <p key={fact} className="assistant-hint">{fact}</p>)}
+                {retainedDraft && <p role="alert" className="agent-error">{actualText}</p>}
                 {card?.preflight === 'rechecked' && <small>本次已重新预检</small>}
                 {progress && <strong aria-label="计划进度">{progress}</strong>}
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)

@@ -75,10 +75,13 @@ def _training_origin(dialogue, owner, model_id, document, study_id, result):
     return link
 
 
-def inference_origin(dialogue, owner, model_id, run_id):
+def inference_origin(dialogue, owner, model_id, run_id, *, public=None):
     facts = {'model_id': model_id, 'run_id': run_id, 'study_origin': '无法确认'}
     try:
         document = _archived_config(dialogue, model_id)
+        if public is not None:
+            from . import model_views as views
+            public.update(views.project(document, views.origin_config))
         facts['training_method'] = training_method(document)
         selection = document.get('study_selection')
         study_id = selection.get('study_id') if isinstance(selection, dict) else None
@@ -91,6 +94,8 @@ def inference_origin(dialogue, owner, model_id, run_id):
                 facts.update(link, study_origin='已找到来源')
     except (DataError, OSError, ValueError, KeyError, TypeError):
         pass  # Missing or inaccessible history cannot invalidate an inference report.
+    if public is not None:
+        public.update({k:v for k,v in facts.items() if k != 'training_method'})
     return facts
 
 

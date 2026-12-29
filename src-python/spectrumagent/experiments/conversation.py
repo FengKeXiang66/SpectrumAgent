@@ -48,6 +48,12 @@ def merge(old, patch):
             kind = value.get('kind')
             changes = {field: item for field, item in value.items() if field != 'kind' or item is not None}
             result[key] = merge(previous if kind in (None, previous.get('kind', 'plsda')) else {}, changes)
+        elif key == 'quality' and value is None:
+            continue
+        elif key == 'quality' and isinstance(value, dict):
+            # Only saturation has a meaningful explicit null (disable the filter).
+            result[key] = merge(result.get(key) or {}, {
+                k: v for k, v in value.items() if v is not None or k == 'saturation'})
         elif value is None and key == 'saturation':
             result[key] = None
         elif value is None:

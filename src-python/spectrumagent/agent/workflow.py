@@ -363,7 +363,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     retryable=False, next_action='read_revision', operation='write', committed=False, draft_changed=False,
                     detail='版本已变化，未写入。核对当前参数后可按最新修订重新提交。')
 
-    def refresh_training(call, result, note=''):
+    def refresh_training(call, result, note='', *, can_finish=True):
         """Publish the current card, then bind the next edit to the reviewed revision."""
         nonlocal prepared, training_saved, single
         if single.context.owner != getattr(machine.tools, 'training_target', single.context.owner):
@@ -372,8 +372,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             single = SingleLoop(machine, tools, '', target.workflow)
             training_saved = True
         single.context.edit = None
-        yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
-                                            note=note, check=check_request, display_only=True))
+        unchanged = (can_finish and call['name'] == edits.UPDATE and result.get('draft_changed') is False
+                     and not result.get('unapplied_notes'))
+        if (yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
+                                                note=note, check=check_request, display_only=not unchanged))):
+            return True
         pinned = edits.pin(single.context)
         edits.require(pinned['record'].get('revision') == result['revision'])
         before = (single.context.initial_training or {}).get('record') or {}
@@ -1157,6 +1160,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         failed_tools = '、'.join(sorted(reads.argument_errors))
                         correction = (f'{failed_tools} 查询参数未通过校验。请根据工具定义只重试未成功的查询，'
                                       '省略无关的可选字段。成功的查询仍有效，核实前不执行写入。')
+                        if 'experiments.draft_get' in reads.argument_errors and 'experiments.inspect' in offer.names:
+                            correction += '查看完整训练方案卡用 experiments.inspect({})。查询预处理参数须指定步骤 step 或算子 op。'
+                    elif training_saved:
+                        correction = '本轮已保存最新训练修订。若目标已满足，请直接总结答复，不重复提交相同配置。'
                     elif can_plan and step_request.record and not reads.issues:
                         correction = '本轮已查询，计划未改。请依据实际回执继续。'
                     else:
@@ -1439,7 +1446,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             continue
                         edit.readback(result)
                         write_attempted = True
-                        yield from refresh_training(item, result)
+                        if (yield from refresh_training(item, result, can_finish=index == len(calls) and not failures)):
+                            return
                     if failures:
                         correction = '\n'.join(failures + ['按逐项回执继续，只修正未成功项。'])
                     calls = None
@@ -1783,7 +1791,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if (not error and single and not requested_edit and not continuation and not result.get('spatial_id')
                         and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}):
-                    yield from refresh_training(call, result, model_note)
+                    if (yield from refresh_training(call, result, model_note, can_finish=index + 1 == len(calls))):
+                        return
                     revision_retry = range_options = None
                     continue
                 if single and (yield from present(single.after_tool(

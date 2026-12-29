@@ -4,16 +4,14 @@ from . import model_views as v
 n, b, num, uid = v.count, v.boolean, v.number, v.uid
 enum, fields, obj, many = v.enum, v.fields, v.obj, v.many
 
-axis = dict(kind=enum('grid saved_native native train resample'), method=v.method,
-            start_nm=num, stop_nm=num, step_nm=num, declared_unit=enum('nm um'), train_only=b)
+axis = v.axis
 foreground = dict(mode=v.mode, **fields(n, 'left_min right_min edge_search_columns'),
                   **fields(num, 'threshold edge_bad_fraction edge_low edge_high'))
 inputs = dict(kind=v.input_kind, source_refs=many(v.ref, 64), path_refs=many(v.ref, 64), table_ids=many(uid),
-              wavelength_unit=enum('nm um'), input_stage=enum('spectra neighborhood_mean'), evaluation_unit=v.unit,
-              region_method=v.method, non_overlapping=b, shared_extraction=b, foreground=obj(foreground),
+              wavelength_unit=enum('nm um'), input_stage=enum('spectra neighborhood_mean'), **v.extraction,
+              shared_extraction=b, foreground=obj(foreground),
               region=obj(dict(mode=v.mode)), quality=obj(fields(num, 'min_mean min_std max_zero_fraction saturation')),
-              **fields(n, 'sampling_stride neighborhood erosion_radius max_per_class sampling_seed '
-                          'spectral_columns_count wavelengths_nm_count'),
+              **fields(n, 'spectral_columns_count wavelengths_nm_count'),
               **fields(num, 'mapping_window_nm nearest_tolerance_nm'),
               **fields(v.archive_field['name'], 'spectra_key wavelengths_key labels_key groups_key'))
 counts = v.keyed(v.pattern(r'类别[0-9]{1,5}|观测'), n)
@@ -27,7 +25,7 @@ images = dict(**v.page, **fields(n, 'image_count train_count test_count inferenc
 selection = many(obj(dict(number=n, role=enum('train test inference region_split'), regions=n, test_regions=n,
                           annotation_version=n, registry_version=n)), 96)
 parameters = dict(model=obj(v.model), extraction=obj(inputs), preprocessing=v.pipeline)
-draft = dict(**v.header, input_kind=v.input_kind, can_undo=b, missing=many(v.parameter), model=obj(v.model),
+draft = dict(**v.header, validation_issues=many(v.location), excluded_ranges_nm=v.ranges, input_kind=v.input_kind, can_undo=b, missing=many(v.parameter), model=obj(v.model),
              comparison=obj(v.comparison), preprocessing=v.pipeline, train=obj(inputs), test=obj(inputs),
              axis=obj(axis), current_grid=obj(axis), partition=obj(v.partition), csv_selection=obj(csv),
              split_counts=obj(v.split), split_seed=n, evaluation_scope=v.scope_note, sample_evaluation=obj(v.evaluate),
@@ -91,7 +89,7 @@ FACTS = {
     'workspace.facts': dict(workspace_split=obj(dict(**v.header, current=obj(images), workspace_selection=selection,
                                                     pending_image_preview=obj(dict(**v.split_preview, parameters=obj(parameters))), parameters=obj(parameters),
                                                     axis=obj(axis), wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval, inspect_only=b,
-                                                    missing=many(v.parameter), blocked_by_tasks=many(v.kind)))),
+                                                    missing=many(v.parameter), validation_issues=many(v.location), blocked_by_tasks=many(v.kind)))),
     'inference.facts': dict(inference_draft=obj(infer), input_revision=n, input_model_id=uid,
                             model_references=obj(fields(uid, roles)),
                             model_inference_sources=obj(fields(obj(v.capabilities), roles))),

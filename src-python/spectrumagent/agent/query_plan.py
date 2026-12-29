@@ -21,7 +21,7 @@ DISCOVERY_READS = frozenset(CATALOG_READS) | {'datasets.describe'}
 # Standalone operations that can follow a verified read. Keep cancellation,
 # submission and approval out of this path. Normal preflight still applies.
 FOLLOW_UP = frozenset({
-    'experiments.inference_inspect', 'experiments.inference_update',
+    'experiments.inspect', 'experiments.inference_inspect', 'experiments.inference_update',
     'experiments.sampling_draft', 'experiments.data_profile',
     'experiments.workspace_training_prepare', 'experiments.csv_training_prepare',
     'experiments.paired_training_prepare', 'experiments.pairing_preview',
@@ -334,7 +334,7 @@ class ReadPlan:
     def final(self, note=''):
         lines = list(dict.fromkeys(text for text,_ in self.answers.values() if text))
         if self.issues:
-            lines = list(self.issues.values())
+            lines.extend(self.issues.values())
         if note:
             lines.append(note)
         if not lines:

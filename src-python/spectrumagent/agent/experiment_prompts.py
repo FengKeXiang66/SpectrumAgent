@@ -68,7 +68,9 @@ def _workspace(request, context, facts):
 
 def _draft(request, facts):
     names, add = request.names, request.add
-    add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
+    if 'experiments.inspect' in names:
+        add('draft.inspect', '用户要求列出或重新展示训练方案表单卡、重新预检时，直接调用 experiments.inspect({})。draft_get 用于查询参数。')
+    add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。待补字段见 validation_issues；实物编号覆盖率是隔离信息，不等同于缺失配置。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
         '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。'
         'committed 只说明草稿已保存，can_run 只说明可确认。申请执行不提交任务。训练完成须有对应正式任务的成功终态和归档依据。')
     if (facts.training_document or {}).get('comparison') and 'experiments.draft_update' in names:
