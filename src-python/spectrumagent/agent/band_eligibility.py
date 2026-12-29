@@ -71,8 +71,8 @@ def instructions(request, tools):
     prior = previous(tools)
     request.add('annotation.band_eligibility',
         '已保存图片能否验证波段方案、开发验证资格、补充声明、追问某张原因或换图，用 annotations.band_eligibility 单独核验。'
-        '验证方案B第2、4、6张传 {"scheme":"B","images":[2,4,6]}。只传本轮明确的字母、清单与编号。'
-        '第4张为什么不行传 {"images":[4]}。用户确认第4张V版本也只传 images。不要代用户声明。'
+        '验证方案B第2、4、6张时 scheme 传 B、images 传这三张的清单序号。只传本轮明确的字母、清单与编号。'
+        '第4张为什么不行时 images 传第4张序号。用户确认第4张V版本也只传 images。不要代用户声明。'
         '会话清单 session、训练清单 workspace、导入清单 intake，清单未指明省略 scope。'
         '不传图片列清单，指定第几页用 page。不能用 R 区域号。资格不计算分数、不重算方案。')
     if prior.get('scheme_key'):

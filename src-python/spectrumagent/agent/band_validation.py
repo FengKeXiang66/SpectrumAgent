@@ -114,11 +114,11 @@ def relevant(text, tools):
 def instructions(request, tools):
     request.add('annotation.band_validation',
         '冻结方案和已保存标注定量比较用 annotations.band_validation 单独调用。'
-        '按实物比较方案A和B在会话清单第2、3、4张传 {"schemes":["A","B"],"scope":"session","images":[2,3,4],"grouping":"object"}。'
+        '按实物比较方案A和B在会话清单第2、3、4张时，schemes 传方案字母列表、scope 传 session、images 传这三张的清单序号、grouping 传 object。'
         '按批次传 grouping=batch。重复提及同物的图片只列一次，不传身份。换目标只传本轮选项，沿用刚展示的候选和清单。'
         '用户明确每次用其他组挑方案再看留出组才传 protocol=leave_one_group_out，主指标按原文传 objective，不明确省略。'
         '清单未指明省略 scope，消歧只传本轮 scope。不补字母和编号。仅单方案逐图资格用 band_eligibility。'
-        '报告追问第4张用 {"mode":"report","images":[4]}，去掉G2用 {"mode":"report","group":"G2"}，'
+        '报告追问第4张时 mode 传 report、images 传第4张序号；去掉G2时 mode 传 report、group 传 G2，'
         '为什么只有三组、哪个组影响最大、哪一折不可算用 {"mode":"report"}。准备卡的分组依据也用 report。禁止代填声明、启动或应用。')
     prior = prior_read(tools)
     if prior:

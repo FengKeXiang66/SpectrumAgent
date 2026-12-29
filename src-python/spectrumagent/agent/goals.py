@@ -72,7 +72,14 @@ class Binding:
     request: str
 
     def current(self, db):
-        return owned(db, self.sid, self.project) and latest(db, self.sid)[:2] == (self.gid, self.version)
+        # An execution lease belongs to the session's bound project, not to the
+        # singleton project currently selected on the desktop. Selecting another
+        # project must not abort running session writes or card reviews.
+        session_bound = db.execute("""SELECT 1 FROM agent_session s
+            WHERE s.id=? AND s.project_id=?
+            AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)""",
+            (self.sid, self.project)).fetchone()
+        return bool(session_bound) and latest(db, self.sid)[:2] == (self.gid, self.version)
 
     def verify(self, db):
         if not self.current(db) or pending(db, self.sid):

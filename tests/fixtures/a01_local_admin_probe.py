@@ -311,7 +311,10 @@ def test_read_summaries(application, workspace, tmp_path, monkeypatch):
     summary = results['datasets.delete_preview']
     assert summary['cube_count'] == 1 and '数据集界面' in summary['hint']
     assert set(summary) == {'status','cube_count','directory_count','training_runs','total_bytes','hint'}
-    assert any(m['role']=='tool' and json.loads(m['content'])==summary
+    from spectrumagent.agent.model_views import receipt as model_receipt
+    model_view = model_receipt('datasets.delete_preview', summary)
+    assert 'hint' not in model_view
+    assert any(m['role']=='tool' and json.loads(m['content'])==model_view
                for m in json.loads(sent[-1].content)['messages'])
     assert_private([results,res.text,*(r.content for r in sent)],auth,private,previews[0]['preview_token'],
                    'deletion_ref','per_cube','shared_directories',tmp_path.name)

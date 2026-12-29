@@ -418,6 +418,11 @@ class SessionHistory:
                 with self.lock:
                     self.controls.pop((sid, request), None)
                 return iter([(event, payload)])
+            if 'check_id' in body or 'plan_id' in body:
+                # Card ownership and pending state precede goal-version checks:
+                # a foreign or stale card is INVALID_REQUEST, never GOAL_CHANGED.
+                self.service.store.preflight(
+                    sid, check_id=body.get('check_id'), plan_id=body.get('plan_id'))
             from .request_recovery import respond, checkpoint
             restore = 'recover_request_id' in body
             if 'recover_request_id' in body:
