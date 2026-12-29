@@ -64,6 +64,19 @@ class OperatorActions:
                                                     (owner,item['cube_id'])).fetchone():
                 image.reject('成员不在卡片会话的固定范围内','ACTION_SCOPE_MISMATCH')
 
+    @staticmethod
+    def _protect(db,inputs):
+        from spectrumagent.annotation.references import skipped_members
+        from spectrumagent.experiments import source_use, workspace_evidence
+        cubes=[item['cube_id'] for item in inputs]
+        if skipped_members(db,projects.current(db),cubes):
+            image.reject('已排除的影像不能用于本次操作')
+        workspace_evidence.check_profile_holdouts(db,cubes)
+        rows=[source_use.image(item['cube_id'],item['binary_sha256']) for item in inputs]
+        graph=source_use.Graph(db,rows)
+        for row in rows:
+            graph.protect(row)
+
     @contextmanager
     def _locks(self):
         # Matches SessionStore publication order and existing recipe processing.
@@ -78,18 +91,35 @@ class OperatorActions:
             assert_available(db,version_id=draft['source_recipe_version_id'])
         return draft
 
-    def issue(self,owner,proposal):
+    @staticmethod
+    def _goal(db, owner):
+        from spectrumagent.agent import goals
+        if goals.pending(db, owner):
+            image.reject('插话待处理，请重新核对目标', 'GOAL_PENDING')
+        return list(goals.latest(db, owner)[:2])
+
+    @classmethod
+    def _verify_goal(cls, db, binding):
+        # A missing binding on a legacy card cannot grant a new write.
+        if cls._goal(db, binding['session_id']) != binding.get('goal'):
+            image.reject('目标已变化，请重新核对方案', 'GOAL_CHANGED')
+
+    def issue(self,owner,proposal,*,request_id=None):
         proposal=parse(PROPOSAL,proposal)
         body=proposal.model_dump()
+        proposal_hash=fingerprint(body)
         if len({r['cube_id'] for r in body['inputs']})!=len(body['inputs']):
             image.reject('输入资源重复','ACTION_INVALID')
         with self._locks():
             with connect_database(self.database) as db:
                 project=self._scope(db,owner)
                 self._input_scope(db,owner,body['inputs'])
+                goal=self._goal(db,owner)
             root=evidence.output_root(self.paths,project)
             evidence.probe(root)
             bindings=[image.input_binding(self.runner,self.sessions,r) for r in body['inputs']]
+            with connect_database(self.database) as db:
+                self._protect(db,bindings)
             body['inputs']=[dict(resource_id=b['cube_id'],snapshot_id=b['snapshot_id'],data_fingerprint=b['data_fingerprint']) for b in bindings]
             body.update(card_id=str(uuid4()),idempotency_key=uuid4().hex)
             if proposal.kind=='operator_add_to_plan':
@@ -103,6 +133,9 @@ class OperatorActions:
                     variant['steps']=[s.model_dump() for s in steps]
             action=parse(ACTION,body)
             binding=self._prepare(owner,project,action,bindings,str(root))
+            binding['goal']=goal
+            if request_id:
+                binding.update(issue_request=request_id,proposal_hash=proposal_hash)
             now=self.clock()
             card=ActionCard.model_validate(dict(kind='operator_action_card',project_id=project,session_id=owner,
                 card_id=action.card_id,idempotency_key=action.idempotency_key,intent_sha256=action.intent_sha256(),
@@ -110,6 +143,21 @@ class OperatorActions:
             with connect_database(self.database) as db:
                 db.execute('BEGIN IMMEDIATE')
                 self._check_db(db,owner,project,action,binding)
+                if request_id:
+                    # Correlation only. Neither the card nor its fixed submission
+                    # identity is supplied by the caller. Serialize concurrent retries.
+                    old=db.execute("""SELECT card_json,action_json,binding_json FROM operator_action_card
+                        WHERE project_id=? AND session_id=? AND json_extract(binding_json,'$.issue_request')=?""",
+                        (project,owner,request_id)).fetchone()
+                    if old:
+                        saved=json.loads(old[2])
+                        if saved.get('proposal_hash')!=proposal_hash:
+                            image.reject('签卡请求与原意图不同','ACTION_IDEMPOTENCY_CONFLICT')
+                        if saved!=binding:
+                            image.reject('原输入或目标已变化','ACTION_STALE')
+                        issued=IssuedAction.model_validate(dict(card=json.loads(old[0]),action=json.loads(old[1])))
+                        self._time(issued.card)
+                        return issued.model_dump()
                 db.execute('INSERT INTO operator_action_card VALUES(?,?,?,?,?,?,?,?)',
                     (card.card_id,project,owner,submissions.encode(action.model_dump()),submissions.encode(card.model_dump()),
                      submissions.encode(binding),now,card.expires_at_ms))
@@ -133,7 +181,7 @@ class OperatorActions:
                 image.reject('插入后的草稿定义不合法')
             binding['add_pipeline']=combined
             binding['post_plan_sha256']=pipeline_identity(combined,self.runner.operators)[1]
-            pipelines=[pipeline]
+            pipelines=[combined]
         else:
             variants=[action.variant] if action.kind=='operator_execute_once' else action.variants
             pipelines=[]
@@ -170,7 +218,12 @@ class OperatorActions:
     def _check_db(self,db,owner,project,action,binding,prior=None):
         if self._scope(db,owner)!=project:
             image.reject('作用域变化','ACTION_SCOPE_MISMATCH')
+        self._verify_goal(db,binding)
+        if not db.execute('SELECT 1 FROM recipe_current_draft WHERE owner_session_id=? AND draft_id=?',
+                          (owner,action.plan_id)).fetchone():
+            image.reject('当前配方草稿已切换','ACTION_STALE')
         self._input_scope(db,owner,binding['inputs'])
+        self._protect(db,binding['inputs'])
         if prior is None:
             from spectrumagent.provenance import Sources, digest as source_digest
             book = Sources(db, project, owner=owner)
@@ -226,6 +279,9 @@ class OperatorActions:
                 image.reject('相同幂等键已经绑定不同意图','ACTION_IDEMPOTENCY_CONFLICT')
             if digest!=card.intent_sha256:
                 image.reject('动作参数、范围或分支与可信卡片不同','ACTION_STALE')
+            with connect_database(self.database) as db:
+                self._verify_goal(db,binding)
+                self._protect(db,binding['inputs'])
             self._check_inputs(binding)
             # Re-read actual facts. Never use submitted catalog facts as grants.
             for item,expected in zip(binding['inputs'],binding['input_checks']):
@@ -367,7 +423,21 @@ class OperatorActions:
             self._scope(db,record['session_id'])
             if not self._unclaimed(db,record):
                 return
-            self._input_scope(db,record['session_id'],json.loads(record['binding_json'])['inputs'])
+            binding=json.loads(record['binding_json'])
+            self._input_scope(db,record['session_id'],binding['inputs'])
+            try:
+                self._verify_goal(db,binding)
+                self._protect(db,binding['inputs'])
+            except DataError as error:
+                # No member has been claimed. Record a definitive refusal,
+                # so restart recovery cannot resurrect a superseded task.
+                for member in ledger.members(db,identifier):
+                    self._refuse_member(db,identifier,member,error.code)
+                db.execute("UPDATE operator_action SET status='failed',updated_at=? WHERE action_id=?",
+                           (submissions.now(),identifier))
+                submissions.finish(db,record['operation_id'],'failed',ledger.receipt(db,ledger.row(db,identifier)))
+                ledger.event(db,identifier,'completed',status='failed',error=error.code)
+                return
             if not submissions.claim_in_transaction(db,record['operation_id'],self.executor):
                 return
             db.execute("UPDATE operator_action SET status='running',executor=?,updated_at=? WHERE action_id=?",
@@ -390,6 +460,15 @@ class OperatorActions:
         self.fault('before_publish')
         evidence.publish(self.paths,identifier)
 
+    @staticmethod
+    def _refuse_member(db,identifier,member,code):
+        db.execute("""UPDATE operator_action_member SET status='failed',error_json=?
+            WHERE action_id=? AND member_id=? AND status='pending'""",
+            (submissions.encode(dict(error=code)),identifier,member['member_id']))
+        db.execute("UPDATE recipe_execution_confirmation SET status='invalid' WHERE confirmation_id=? AND status='valid'",
+                   (member['confirmation_id'],))
+        ledger.event(db,identifier,'member_failed',member_id=member['member_id'],error=code)
+
     def _execute_members(self,identifier):
         with connect_database(self.database) as db:
             record=ledger.row(db,identifier)
@@ -401,6 +480,11 @@ class OperatorActions:
             item=next(b for b in binding['inputs'] if b['cube_id']==member['resource_id'])
             with connect_database(self.database) as db:
                 db.execute('BEGIN IMMEDIATE')
+                try:
+                    self._verify_goal(db,binding)
+                except DataError as error:
+                    self._refuse_member(db,identifier,member,error.code)
+                    continue
                 db.execute("UPDATE operator_action_member SET status='calling' WHERE action_id=? AND member_id=? AND status='pending'",(identifier,member['member_id']))
                 ledger.event(db,identifier,'member_calling',member_id=member['member_id'])
             self.fault('before_business')
@@ -414,6 +498,8 @@ class OperatorActions:
                 self._registered([variant['pipeline']])
                 context=submissions.explicit_submission(identifier,action='0.member:'+member['member_id'],owner=record['session_id'],source='ui_operator_action')
                 with connect_database(self.database) as db:
+                    self._verify_goal(db,binding)
+                    self._protect(db,binding['inputs'])
                     confirmed=db.execute('SELECT inputs_json FROM recipe_execution_confirmation WHERE confirmation_id=? AND owner_session_id=?',
                                          (member['confirmation_id'],record['session_id'])).fetchone()
                 if confirmed is None:

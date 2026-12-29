@@ -3605,6 +3605,25 @@
         }
       }
     },
+    "/api/v1/preprocess/sidebar-catalog": {
+      "get": {
+        "tags": [
+          "preprocess"
+        ],
+        "summary": "Sidebar Catalog",
+        "operationId": "sidebar_catalog_api_v1_preprocess_sidebar_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preprocess/operator-catalog": {
       "get": {
         "tags": [

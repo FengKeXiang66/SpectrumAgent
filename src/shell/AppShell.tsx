@@ -1,4 +1,4 @@
-import { createContext, useId, useState, type ReactNode } from 'react';
+import { createContext, useId, useEffect, useState, type ReactNode } from 'react';
 import { NAV, SCREEN_TITLE, navHighlight, type Screen } from './screens';
 import './theme.css';
 import './studio.css';
@@ -14,15 +14,27 @@ export default function AppShell({ screen, bodyKey, onNavigate, topActions, chil
   children: ReactNode; assistant: ReactNode;
 }) {
   const menu=useId();
-  const [left,setLeft]=useState(()=>typeof window==='undefined' || window.innerWidth>780);
-  const [guide,setGuide]=useState(false);
-  const showLeft=(open:boolean)=>{
-    setLeft(open);
-    if(open && window.innerWidth<1060)setGuide(false);
-  };
+  const preference='spectrumagent.assistant.sidebar-open';
+  const [wide,setWide]=useState(()=>typeof window==='undefined'||window.innerWidth>=1060);
+  const [menuVisible,setMenuVisible]=useState(true);
+  const [preferred,setPreferred]=useState(()=>{
+    try{return localStorage.getItem(preference)!=='closed';}catch{return true;}
+  });
+  const [drawer,setDrawer]=useState<'left'|'right'|null>(null);
+  useEffect(()=>{
+    const media=window.matchMedia('(min-width: 1060px)');
+    const resize=()=>{setWide(media.matches);setDrawer(null);};
+    resize();
+    media.addEventListener('change',resize);
+    return ()=>media.removeEventListener('change',resize);
+  },[]);
+  const left=wide?menuVisible:drawer==='left';
+  const guide=wide?preferred:drawer==='right';
+  const showLeft=(open:boolean)=>wide?setMenuVisible(open):setDrawer(open?'left':null);
   const showGuide=(open:boolean)=>{
-    setGuide(open);
-    if(open && window.innerWidth<1060)setLeft(false);
+    if(!wide)return setDrawer(open?'right':null);
+    setPreferred(open);
+    try{localStorage.setItem(preference,open?'open':'closed');}catch{/* Window only. */}
   };
   const chat=screen==='s01';
   return <ShellPanels.Provider value={{left,guide,showLeft,showGuide}}>
@@ -48,8 +60,8 @@ export default function AppShell({ screen, bodyKey, onNavigate, topActions, chil
           </nav>
           <span className="p-breadcrumb" aria-label="当前位置">{!chat && SCREEN_TITLE[screen]}</span>
           {topActions}
-          {chat && <button className="studio-toggle" aria-label={guide?'收起操作指引':'展开操作指引'}
-            aria-expanded={guide} onClick={()=>showGuide(!guide)}><SideIcon right/> 操作指引</button>}
+          {chat && <button className="studio-toggle" aria-label={guide?'收起工作侧栏':'展开算子与工具和操作指引'}
+            aria-expanded={guide} onClick={()=>showGuide(!guide)}><SideIcon right/> 算子与工具</button>}
         </header>
         <div className="p-body" key={bodyKey??screen}>{children}</div>
         {assistant}

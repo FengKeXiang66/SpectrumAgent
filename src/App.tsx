@@ -413,7 +413,8 @@ export default function App() {
   };
   const renderScreen = (destination=screen) => {
     switch (destination) {
-      case 's01': return <S01 session={session} initialTab={assistantTab} onData={()=>openScreen('s03')} onResult={openProjectResult} onResults={run=>openScreen('s08',undefined,run)} />;
+      case 's01': return <S01 session={session} initialTab={assistantTab} onPage={next=>openScreen(next)}
+        onData={()=>openScreen('s03')} onResult={openProjectResult} onResults={run=>openScreen('s08',undefined,run)} />;
       case 's03': return <>
         {!session.projectId ? <section className="model-panel" aria-label="项目数据">
           <h2>项目数据</h2><p>创建或打开项目后即可导入图像和光谱表。</p>
