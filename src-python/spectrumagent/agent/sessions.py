@@ -365,6 +365,8 @@ class SessionService:
             if has_running_stage_work(db, session_id=sid):
                 raise _failure('SESSION_BUSY','本会话有任务正在执行，请停止后移除；无需完成分析流程',409)
             if (updated != original or
+                    db.execute("""SELECT 1 FROM agent_instruction WHERE session_id=?
+                        AND status IN ('accepted','pending')""", (sid,)).fetchone() or
                     db.execute("SELECT 1 FROM agent_session_request WHERE session_id=? AND status='running'", (sid,)).fetchone()):
                 raise _failure('SESSION_BUSY', '请先结束当前执行再移除会话', 409)
             db.execute('INSERT OR IGNORE INTO agent_session_archive(session_id,archived_at) VALUES(?,?)', (sid, _now()))

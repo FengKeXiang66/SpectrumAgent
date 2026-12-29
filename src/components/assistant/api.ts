@@ -190,7 +190,8 @@ export type DataProfileComparison = {available:false; pipeline_label:string; rea
   metrics:Record<DataProfileMetric,DataProfileComparisonMetric>;
   processed:Pick<DataProfile,'distances'|'distance_note'|'top_bands'|'high_score_ranges'|'band_note'|'quality'>;
 };
-export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
+import type { GoalState, Instruction } from './goal-state';
+export type AgentRequest = {op:'instructions';id:string} | ({op:'interrupt';id:string}&Instruction) | {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
@@ -485,6 +486,8 @@ export function agentClient(send: InvokeAgent = invoke) {
       if(streamFailure)throw streamFailure;
       return result;
     },
+    instructions:(id:string)=>forward<GoalState>({op:'instructions',id}),
+    interrupt:(id:string,body:Instruction)=>forward<GoalState>({op:'interrupt',id,...body}),
     cancelRequest: (id:string, requestId:string) => forward<RequestState>({op:'cancel_request',id,request_id:requestId}),
     getRequest: (id:string, requestId:string) => forward<RequestState>({op:'get_request',id,request_id:requestId}),
     getSteps: (id: string) => forward<Steps>(requests.getSteps(id)),

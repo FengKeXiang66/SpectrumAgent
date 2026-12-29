@@ -114,6 +114,7 @@ def metadata(db, tools, spec, check, *, admitted=False):
             require(len(matches) == 1, '要比较项目 CSV 清单中的哪张开发表？请给出唯一表名或编号。')
             index = matches[0]
         table_id = tables[index][0]
+        csv_usage.guard_parent(db, store, table_id)
         csv = csv_usage.metadata(store, table_id, pins=meta['pins'])
         rec, doc, _, plan = csv
         accessed = csv_usage.scope(csv)
@@ -174,6 +175,20 @@ def metadata(db, tools, spec, check, *, admitted=False):
                 meta.update(candidate=card, files=files, candidate_params=params)
                 key += [digest(card)]
                 meta['label'] = '工作台训练候选'
+        elif document['train'].get('kind') == 'managed_v1':
+            from spectrumagent.experiments.managed import registered, SnapshotStore
+            require(not spec.get('candidate'))
+            evidence, receipt, current = registered(db, document['train']['binding'], record['revision'])
+            require(current == document and evidence['owner'] == tools.session_id and evidence['scope'])
+            accessed = evidence['scope']
+            csv_usage.protect(db, store, accessed)
+            path = SnapshotStore(dialogue.service.paths)._folder(receipt.identity) / 'samples.npz'
+            expected = document['csv_selection']['split_counts']['train']
+            require(expected*len(axis) <= 2097152 and expected <= 50000 and path.stat().st_size <= 32*1024**2, LIMIT)
+            meta['pins'][path] = inputs.file_snapshot(path, check)
+            meta.update(access=accessed, rows=accessed['images'], path=path, sha=receipt.npz_sha256,
+                        managed=True, expected=expected, label='受管训练侧', unit=document['train']['spectrum']['quantity'])
+            key += [accessed, receipt.fingerprint]
         elif document.get('csv_selection'):
             require(not spec.get('candidate'), '工作台候选不能代替 CSV 草稿。')
             selection = document['csv_selection']
@@ -306,8 +321,9 @@ def load(tools, meta, entry, check):
     if 'access' in meta:
         path = meta['path']
         require(inputs.sha256(path, check) == meta['sha'])
-        csv_training.verified_output(path, meta['sha'], dialogue.database)
-        _bounded_archive(path, 32*1024**2)
+        if not meta.get('managed'):
+            csv_training.verified_output(path, meta['sha'], dialogue.database)
+            _bounded_archive(path, 32*1024**2)
     else:
         workspace_evidence.check_files(record, training_only=True, check=check)
         for row in meta['rows']:
@@ -318,7 +334,8 @@ def load(tools, meta, entry, check):
         ids = [m.sample_id for m in members]
         chosen, entry['stats'] = sample(labels, [ids[i] for i in owners], limit, check)
         return chosen
-    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select)
+    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select,
+                                local=dialogue.service.paths)
     if 'access' in meta:
         require(len(samples.X) == meta['expected'] and samples.sources[str(meta['path'])]['sha256'] == meta['sha'])
         kind = doc['csv_selection']['group_kind']

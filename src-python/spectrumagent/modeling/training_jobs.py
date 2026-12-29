@@ -143,6 +143,8 @@ class TrainingJobs:
                     db.execute('BEGIN IMMEDIATE')
                     from .sources import check_job_inputs
                     check_job_inputs(db, binding)
+                    from spectrumagent.agent.goals import enqueue
+                    enqueue(db, identifier, 'classification_training')
                     db.execute('INSERT INTO training_job VALUES (?,?,?,?,?,?,?,?)',
                                (identifier, self.boot_id, owner, key, encode(body), encode(binding), encode(receipt), stamp()))
                 job = {'key': key, 'owner': owner, 'body': deepcopy(body), 'binding': binding, 'receipt': receipt,
@@ -304,6 +306,13 @@ class TrainingJobs:
         return self.submit(identifier, saved['body'], owner=saved['owner'], parent=parent)
 
     def _work(self, identifier, body):
+        from backend.database import guarded_by, write_guard
+        binding = write_guard.get()
+        with guarded_by(None):
+            self._run_bound(identifier, body, binding)
+
+    def _run_bound(self, identifier, body, binding):
+        from spectrumagent.agent.goals import start_task
         with self.lock:
             job = self.jobs[identifier]
             job['started'] = monotonic()
@@ -313,10 +322,12 @@ class TrainingJobs:
         token = CURRENT.set(control)
         self.log.info('training_worker_enter', job_id=identifier, boot_id=self.boot_id)
         try:
+            start_task(binding, identifier, claim=True, cancelled=job['cancel'])
             control.emit('validation')
             _, actual = self.freeze(body, fixed=True)
             if actual != job['binding']:
                 raise ModelingError('TRAINING_REFERENCE_CHANGED', '受理后的训练引用发生变化，请重新发起训练')
+            start_task(binding, identifier, cancelled=job['cancel'])
             result = self.runs.classify(**body)
             if result['status'] not in ('succeeded', 'failed'):
                 raise ModelingError('TRAINING_INCOMPLETE', '训练返回了未完成状态')

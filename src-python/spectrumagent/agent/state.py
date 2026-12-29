@@ -388,7 +388,8 @@ class AgentStore:
             "rolled_back_from": action["seq_ref"] if action and action["action"] == "rollback" else None}
 
     def cancel_running(self, round_id):
-        with connect_database(self.database) as db, _write(db):
+        from backend.database import guarded_by
+        with guarded_by(None), connect_database(self.database) as db, _write(db):
             row = db.execute("UPDATE agent_round SET status='error' WHERE id=? AND status='running'", (round_id,))
             if row.rowcount:
                 db.execute("UPDATE agent_session SET updated_at=? WHERE id=(SELECT session_id FROM agent_round WHERE id=?)", (_now(), round_id))
@@ -949,28 +950,30 @@ class StateMachine:
     @staticmethod
     def _assistant_tool_message(calls, reasoning_content=None):
         from .conversation import model_arguments
+        from .model_views import canonical
         message = {"role": "assistant", "content": None, "tool_calls": [
-            {"id": call["id"], "type": "function", "function": {"name": call["name"],
+            {"id": call["id"], "type": "function", "function": {"name": canonical(call["name"]),
              "arguments": _json(model_arguments(call))}} for call in calls]}
         if reasoning_content is not None:
             message["reasoning_content"] = redact_reasoning(reasoning_content)
         return message
 
     def _round_messages(self, round_, *, reasoning_content=None, historical=False):
+        from . import model_views as views
         calls, plan_summary = self.store.effective_calls(round_["id"])
         remaining = [step for step in self.store.steps(self.session_id, round_["id"])
-                     if not private_history(step['tool'], json.loads(step['result_summary']))]
+                     if not private_history(step['tool'], views.record(step['result_summary']))]
         pairs = []
         for call in calls:
             if local_hint(call['name']):
                 continue
-            step = next((step for step in remaining if step.get("tool_call_id") == call["id"]), None)
+            step = next((step for step in remaining if step.get("tool_call_id") == call["id"] and step['tool'] == call['name']), None)
             if step is None:
                 # Legacy rows have no call id. Match name AND validated args;
                 # rejected raw-argument audit rows can never steal this slot.
                 step = next((step for step in remaining if step.get("tool_call_id") is None
                              and step["tool"] == call["name"]
-                             and json.loads(step["arguments_json"]) == call["arguments"]), None)
+                             and views.decode(step["arguments_json"]) == call["arguments"]), None)
             if step is not None and step["status"] != "human_check_pending":
                 pairs.append((call, step))
                 remaining.remove(step)
@@ -980,12 +983,17 @@ class StateMachine:
             # Only a published review for this exact revision proves readiness.
             reviews = {card.get('draft_revision', card.get('revision')): card['draft_ready'] for step in remaining
                        if step['tool'] in {'experiments.draft_presentation', 'experiments.csv_training_created'}
-                       and step['status'] == 'ok' and 'draft_ready' in (card := json.loads(step['result_summary']))}
+                       and step['status'] == 'ok' and type((card := views.record(step['result_summary'])).get('draft_ready')) is bool
+                       and views.count(card.get('draft_revision', card.get('revision'))) is not None}
             for call, step in pairs:
                 content = model_tool_content(call["name"], step["result_summary"])
+                if step['status'] in ('rejected', 'error'):
+                    failure = views.error_view(views.record(step['result_summary']))
+                    failure.setdefault('error', 'TOOL_FAILED')
+                    content = _json(failure)
                 if reviews and step['status'] == 'ok':
                     result = json.loads(content)
-                    if (result.get('operation') != 'read' and ('draft_changed' in result or call['name'] == 'experiments.inspect')) and result.get('revision') in reviews:
+                    if result.get('operation') in ('write', 'preflight') and result.get('revision') in reviews:
                         result.update(can_run=reviews[result['revision']], submitted=False)
                         if result.get('operation') == 'preflight':
                             result['preflight'] = 'rechecked'
@@ -994,22 +1002,28 @@ class StateMachine:
                     from .conversation import _historical_result
                     content = _json(_historical_result(call['name'], json.loads(content)))
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-        rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
+        rejected = [dict(tool=views.canonical(step['tool']), status=step['status'],
+                         **views.error_view(views.decode(step['result_summary']) or {}))
+                    for step in remaining if step['status'] in ('rejected', 'error')][:32]
         if rejected:
-            messages.append({"role": "system", "content": _json({"rejected": rejected})})
+            messages.append({"role": "system", "content": _json({"rejected": rejected, "historical": historical})})
         if plan_summary["skipped"] or plan_summary["rolled_back_from"] is not None:
-            messages.append({"role": "system", "content": _json(plan_summary)})
+            safe_plan = dict(skipped=views.many(views.obj(dict(seq=views.count, tool=views.canonical)), 32)(plan_summary['skipped']),
+                             rolled_back_from=views.count(plan_summary['rolled_back_from']), historical=historical)
+            messages.append({"role": "system", "content": _json(safe_plan)})
         return messages
 
     def _history_messages(self, version, *, exclude_round_id=None, exclude_turn_id=None, limit=10):
         """Replay actual answers and only complete call/result pairs."""
-        from .conversation import LOCAL_CARD_TEXT, journal_messages, reference_message
+        from .conversation import journal_messages, reference_message
         journal = journal_messages(self.store.database, self.session_id, getattr(self, 'request_id', None), machine=self)
         if journal is not None:
             return self._pairing_history(journal)
         prior = self.store.rounds(self.session_id, exclude_round_id=exclude_round_id, limit=limit, include_incomplete=True)
         messages = []
         seen_turns = set()
+        business_turns = {r.get('turn_id') or r['id'] for r in prior
+                          if self.store.steps(self.session_id, r['id'])}
         for prior_round in prior:
             turn_id = prior_round.get("turn_id") or prior_round["id"]
             if turn_id == exclude_turn_id:
@@ -1018,10 +1032,10 @@ class StateMachine:
                 messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round, historical=True))
-            if prior_round.get("assistant_content") and not any(
-                    step['tool'] in LOCAL_CARD_TEXT or 'task_window' in step['result_summary']
-                    for step in self.store.steps(self.session_id, prior_round['id'])):
-                messages.append({"role": "assistant", "content": prior_round["assistant_content"]})
+            if prior_round.get("assistant_content") and turn_id not in business_turns:
+                from .conversation import _message
+                if answer := _message('done', dict(content=prior_round['assistant_content'])):
+                    messages.append(answer)
             if prior_round['status'] == 'error':
                 messages.append({'role': 'system', 'content': '该轮失败或中断；已记录的工具结果保留，未记录的结果未知。重试前须核对真实状态，不得自动重复写操作。'})
         return self._pairing_history(messages)
@@ -1067,22 +1081,30 @@ class StateMachine:
                 message['content'] = safe
         return messages
 
-    def _chat(self, messages, tools, *, available_names=(), filenames=()):
+    def _chat(self, messages, tools, *, available_names=(), filenames=(), replay_scope=None, input_start=None):
         # Injected clients also see replayed history. The HTTP client applies
         # its own audited checks after the egress switch.
+        control = getattr(self, 'control', None)
+        if control and control.goal and control.goal.version:
+            # A resumed exchange may have no new user input. Never infer a
+            # boundary from the last user role in compressed history.
+            at = len(messages) if input_start is None else input_start
+            messages = [*messages[:at], *control.goal.context(), *messages[at:]]
         if not isinstance(self.llm, OpenAICompatibleClient):
             require_safe_record(messages)
-        options = {"available_names": available_names} if available_names and isinstance(self.llm, OpenAICompatibleClient) else {}
-        control = getattr(self, 'control', None)
+        options = (dict(available_names=available_names, replay_scope=replay_scope)
+                   if isinstance(self.llm, OpenAICompatibleClient) else {})
         if control is not None:
             control.begin('model')
             control.model_seq += 1
             if self.streaming:
-                return (yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
-                    messages, tools, control, on_delta=emit, filenames=filenames, **options)))
+                result = yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
+                    messages, tools, control, on_delta=emit, filenames=filenames, **options))
+                control.check_goal()
+                return result
             cancellable = getattr(self.llm, 'chat_cancellable', None)
             result = cancellable(messages, tools, control, **options) if callable(cancellable) else self.llm.chat(messages, tools, **options)
-            control.check()
+            control.check_goal()
             return result
         return self.llm.chat(messages, tools, **options)
 
@@ -1118,6 +1140,7 @@ class StateMachine:
                     summary.update(saved_configuration(record, previous))
                     changed = record['revision'] > before
                     summary.update(operation='write', previous_revision=before, committed=changed, draft_changed=changed,
+                                   submitted=False, run_status=record['run_status'],
                                    object_ref='training' if edit.owner == self.session_id else 'new_training')
                 elif ((call['name'] == 'experiments.draft_get' and not call['arguments'].get('query'))
                       or (call['name'] in ('experiments.inspect', 'experiments.request_run')

@@ -47,6 +47,8 @@ def summary(service, identifier):
             out[role+'_'+key] = (row['metrics'] or {}).get(key)
         for reason, count in row['exclusion_counts'].items(): out[role+'_'+reason] = count
     out['sources_truncated'] = len(view['sources']) > 20
+    if view.get('managed'):
+        return out
     for i, source in enumerate(view['sources'][:20], 1): out[f'image_{i}_source_ref'] = source['source_ref']
     return out
 
@@ -81,7 +83,7 @@ def register(registry, dialogue):
             raise DataError('SAMPLE_EVALUATION_INVALID', '实物定义或完整分组表不合法，请核对表单') from error
         return summary(service, args.experiment_id)
     registry.register('experiments.sample_evaluation_update', Definition,
-        '仅按用户明确声明派生实物报告，不训练或改变Study。IMAGE=一图一物；MAPPED须完整source_ref/sample_id表；MIXED=一图多物，不适用。默认有效观测阈值100，所有图像观测合并投票，真值冲突/平票/不足/跨训练测试排除。不把batch或NPZ groups推断为实物编号。', update)
+        '仅按用户明确声明派生实物报告，不训练或改变Study。IMAGE=一图一物；MAPPED须完整source_ref/sample_id表；MIXED=一图多物，不适用。默认有效观测阈值100，所有图像观测合并投票，真值冲突、观测不足或跨划分排除。固定队列平票计错，旧协议平票排除。受管实物仅复用已核验映射。不把batch或NPZ groups推断为实物编号。', update)
 
 
 def route(machine, content):

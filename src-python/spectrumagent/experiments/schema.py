@@ -193,7 +193,27 @@ class ImageInput(InputModel):
         return self
 
 
-DatasetInput = Annotated[Union[ArchiveInput, ImageInput], Field(discriminator="kind")]
+class ManagedRoster(InputModel):
+    mode: Literal['IMAGE', 'MAPPED']
+    identities: dict[str, str]
+
+
+class ManagedInput(InputModel):
+    """Internal reference only. The local session owns the receipt and source evidence."""
+    kind: Literal['managed_v1']
+    binding: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+    revision: Annotated[int, Field(ge=1)]
+    csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row', 'external']
+    spectrum: SpectrumValues
+    input_stage: Literal['spectra', 'pixel', 'region_center', 'neighborhood_mean', 'region_aggregate']
+    neighborhood: Annotated[int, Field(ge=1)]
+    evaluation_unit: Literal['spectrum']
+    target_unit: str | None
+    operations: list[dict] = Field(default_factory=list)
+    roster: ManagedRoster | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+DatasetInput = Annotated[Union[ArchiveInput, ImageInput, ManagedInput], Field(discriminator="kind")]
 
 
 class SG(InputModel):
@@ -598,6 +618,13 @@ class ExperimentConfig(InputModel):
         if self.test is None and self.split_manifest is not None:
             raise ValueError('已绑定双侧划分清单时须同时提供训练与测试数据')
         sides = (self.train, self.test) if self.test is not None else (self.train,)
+        if any(d.kind == 'managed_v1' for d in sides):
+            if (self.test is not None or self.workspace_evidence or self.training_sampling
+                    or self.target_unit != self.train.target_unit):
+                raise ValueError('受管样本仅支持训练侧，不能替换单位、混用外测或重复取谱')
+            if self.sample_evaluation and self.sample_evaluation.mode != 'MIXED':
+                from .evaluation_definition import definition_for
+                definition_for(self, training_only=True)
         if regression and any(d.kind=='roi_images' for d in sides):
             raise DataError('EXPERIMENT_CONFIG_INVALID','回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
         if regression != (self.model.kind in ('plsr','svr','rfr')):
@@ -626,7 +653,7 @@ class ExperimentConfig(InputModel):
         pca_components = None
         for step in self.preprocessing:
             if step.op == 'absorbance' and any(
-                    isinstance(side, ArchiveInput) and side.spectrum and already_absorbance(side.spectrum.model_dump())
+                    isinstance(side, (ArchiveInput, ManagedInput)) and side.spectrum and already_absorbance(side.spectrum.model_dump())
                     for side in sides):
                 raise ValueError('输入表已声明为吸光度，请移除吸光度变换或更换输入表。')
             if step.op == "savgol":

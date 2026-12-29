@@ -30,12 +30,14 @@ def readonly_pin(path):
 
 
 @contextmanager
-def frozen(sessions,selections,expected=None):
+def frozen(sessions,selections,expected=None,*,commit_checks=None):
     """Lock fixed versions, never current/latest. No spectral matrix materialization."""
     rasters=[];binding=[]
     with sessions._lock,snapshots.publication_lock(),ExitStack() as stack:
         for item in inputs(selections,'张'):
             cube=item['cube_id'];version=item['annotation_version_id']
+            from spectrumagent.experiments.managed import guard_images
+            guard_images(sessions.paths, cube=cube)
             stored,_=sessions.registry.get(cube);source_dtype(stored)
             paths={'source/header':str(stored.header_path),'source/data':str(stored.data_path)}
             for p in paths.values():
@@ -69,12 +71,19 @@ def frozen(sessions,selections,expected=None):
             binding.append(dict(cube_id=cube,annotation_version_id=version,snapshot_ref=snap.snapshot_ref,parts=parts))
             rasters.append(Raster(cube,dataset,snap,parts,paths))
         if expected is not None and binding!=expected:fail('指定源或保存标注实际内容已变化','EXTRACTION_SOURCE_CHANGED')
+        def verify():
+            for raster in rasters:
+                snapshots.check(sessions, raster.snapshot)
+            if any(digest(p) != s.parts[k] for s in rasters for k,p in s.paths.items()):
+                fail('读取到发布期间输入变化','EXTRACTION_SOURCE_CHANGED')
+
+        # A reservation publisher must validate inside its transaction, while
+        # pins are still held. Never rehash a reserved image after publication.
+        if commit_checks is not None:
+            commit_checks.append(verify)
         yield rasters,binding
-        # Held through computation/publication. Same-process ABA generation and
-        # DB version-reference checks complement mandatory file share locks.
-        for raster in rasters:snapshots.check(sessions,raster.snapshot)
-        if any(digest(p)!=s.parts[k] for s in rasters for k,p in s.paths.items()):
-            fail('读取到发布期间输入变化','EXTRACTION_SOURCE_CHANGED')
+        if commit_checks is None:
+            verify()
 
 
 @contextmanager

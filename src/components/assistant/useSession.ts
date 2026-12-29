@@ -1,3 +1,5 @@
+import { useGoals } from './useGoals';
+import { canInterrupt, type Mode } from './goal-state';
 import { displayName as recordName } from '../datasets/types';
 import { composeOutgoingMessage, type Attachment } from './chat-drop';
 import type { ChatScope } from './chat-annotation';
@@ -913,7 +915,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
         ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
-          if(['done','clarify','human_check','plan'].includes(event.event))accepted=true;
+          if(['done','clarify','human_check','plan'].includes(event.event) ||
+              event.event==='error' && event.data.code==='GOAL_CHANGED')accepted=true;
           if(!currentTicket(requestEpoch)||callbacks.current.generation!==requestGeneration||
              sessionId.current!==requestSessionId||submitted.current.get(requestSessionId)!==pending)return;
           if(isPreview(event)){
@@ -934,7 +937,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
       result.events=result.events.filter(event=>!isPreview(event));
-      accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event));
+      accepted ||= result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event) ||
+        event.event==='error' && event.data.code==='GOAL_CHANGED');
       if (callbacks.current.generation !== requestGeneration) return;
       if ('ui_action' in body && body.ui_action.kind === 'csv_import_confirm' && requestProject === projectRef.current) {
         for (const event of [...streamed,...result.events]) {
@@ -1181,9 +1185,24 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
     }
   };
+  const replying=state.busy || active?.request?.status==='running';
+  // The first streamed message has a server session before its detail page is loaded.
+  const goalOwner=sessionId.current??undefined;
+  const goals=useGoals(goalOwner,projectId,enabled&&!loading,replying,generation,active?.request?.request_id);
+  const interrupting=replying || !!goals.state?.paused || !!goals.state?.tasks.length
+    || !!active?.workflow_state?.stage.endsWith('_running');
+  const interruptReady=canInterrupt(!!goals.state && enabled && !loading && !archivingSessionId && !recoveryFailed,
+    !!annotationLocked,!!pendingAttachments.length,!!state.pending,goals.sending);
+  const sendInstruction=async(mode:Mode)=>{
+    if(!interruptReady || sessionOperation.current || sessionId.current!==goals.state?.session_id)return;
+    const text=draft.text;
+    const accepted=await goals.submit(mode,mode==='keep'?'保持原目标，解除暂停':text);
+    if(accepted && mode!=='keep' && composer.current.draft===draft && draft.text===text)setContent('');
+    if(accepted && !inFlight.current && !replying)void refreshSession();
+  };
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
-    state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
+    replying||goals.state?.paused?'当前仅可发送文字插话。请保留附件并先核对未确认操作。':null;
   const currentId=active?.request?.request_id;
   const recoveryInput=historyRows.current.find(row=>row.request_id===currentId && row.payload.recover_request_id)?.payload.recover_request_id;
   const recoveryId=typeof recoveryInput==='string'?recoveryInput:currentId;
@@ -1206,7 +1225,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     else delete next[editKey];
     return next;
   });
-  return { trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
+  return { goals, interrupting, interruptReady, sendInstruction, replying, trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
     prepareSelection, editComposer, submitComposer: (text: string) => request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,

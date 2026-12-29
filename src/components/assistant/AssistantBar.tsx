@@ -1,3 +1,4 @@
+import GoalPanel from './GoalPanel';
 import { manualRequest } from './chat-annotation';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -286,6 +287,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     samplingTarget.scrollIntoView({block:'start'});
   },[active,samplingTarget,sampling?.location]);
   async function submit(){
+    if(session.interrupting)return session.sendInstruction('message');
     if(!session.canSend||state.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
@@ -945,6 +947,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {!canvas && <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>}
     </>}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <GoalPanel session={session}/>
       <label htmlFor="assistant-message">对话</label>
       {session.unsent&&<button type="button" onClick={session.restoreUnsent}>切换未发送草稿（保留当前内容）</button>}
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
@@ -957,7 +960,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         <button type="button" className="welcome-add" disabled={welcome ? !session.canSend : !enabled} popoverTarget={pickerId}>
           <SidebarIcon name="plus"/>添加数据</button>
         <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
-      {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>
+      {session.goals.state&&<button type="button" disabled={!session.interruptReady||!content.trim()}
+        title="直接记录输入内容，旧计划失效，不授予计算权限" onClick={()=>void session.sendInstruction('revise')}>改目标</button>}
+      {session.replying&&<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>}
+      {session.interrupting?<button type="submit" disabled={!session.interruptReady||!content.trim()}>
+        {session.goals.sending?'提交中…':'发送插话'}</button>
         :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>

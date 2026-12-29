@@ -31,6 +31,7 @@ from spectrumagent.data.readers import open_envi
 from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
 from spectrumagent.storage import guard as storage
 from . import inference_report
+from spectrumagent.agent.goals import worker_context
 from .admission import InferenceClaim
 from .session_state import restore_tasks
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
@@ -45,6 +46,22 @@ BACKGROUND_COLORS = {'brightness': (0, 0, 0), 'other': (224, 224, 224)}
 
 
 def supports_envi_staining(metadata):
+    if metadata.get('task_type') == 'regression':
+        return False
+    kind = metadata.get('input_kind', metadata.get('kind'))
+    if kind in ('npz','csv'):
+        return False
+    if kind == 'managed_v1':
+        rule = metadata.get('spatial') or {}
+        k = metadata.get('neighborhood')
+        return (metadata.get('task_type') == 'classification' and metadata.get('evidence_status') == 'verified'
+                and rule.get('boundary') == 'full_window_only' and bool(rule.get('quality'))
+                and rule.get('quantity') in ('reflectance','dn') and rule.get('axis_nm') is not None
+                and rule.get('window') == k and type(k) is int and k > 0 and k % 2 == 1
+                and ((k == 1 and rule.get('prediction') == 'pixel'
+                      and metadata.get('input_stage') in ('pixel','region_center'))
+                     or (k > 1 and rule.get('prediction') == 'sliding_window'
+                         and metadata.get('input_stage') == 'neighborhood_mean')))
     return metadata['evaluation_unit'] == 'center_pixel' or (
         metadata.get('input_stage') == 'roi_images' and metadata.get('evaluation_unit') == 'region'
     )
@@ -409,7 +426,7 @@ def filtered_files(spec, check=None):
     return included,excluded
 
 
-def envi_mapping(path, spec, target, *, dataset=None):
+def envi_mapping(path, spec, target, *, dataset=None, spatial=None):
     if dataset is None:
         dataset = open_envi(path, raw=True)
     declared = str(dataset.metadata.get('wavelength units', '')).lower()
@@ -417,6 +434,19 @@ def envi_mapping(path, spec, target, *, dataset=None):
     if declared and declared not in units[spec.wavelength_unit]:
         raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致')
     source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == 'um' else 1)
+    if spatial:
+        from .saved_spectra import check_measurement
+        from .csv_training import _axis_replay
+        from decimal import Decimal
+        check_measurement(dataset, spatial['quantity'], spatial['divisor'], spec.wavelength_unit)
+        source = np.array([float(Decimal(str(w)) * (1000 if spec.wavelength_unit == 'um' else 1))
+                           for w in dataset.wavelengths])
+        if (not np.array_equal(source, spatial['axis_nm']) or spec.quality.model_dump() != spatial['quality']
+                or spec.foreground.mode != 'none'
+                or np.any(np.diff(source) <= spec.mapping_window_nm / 2)):
+            raise DataError('INFERENCE_STAGE_MISMATCH', '受管模型要求匹配原波段、质量规则和单通道映射。')
+        _axis_replay(source, np.asarray(target), spatial['operations'])
+        return dataset, None
     weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
     return dataset, weights
 
@@ -485,6 +515,10 @@ def quality_block(dataset, weights, q, low, high, width):
     if np.iscomplexobj(raw):
         raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
     raw = raw.astype(np.float64)
+    if weights is None:
+        from .inputs import quality_mask
+        physical = raw / float(dataset.metadata['scale_factor'])
+        return raw, quality_mask(physical, raw, q)
     mapped = (raw / float(dataset.metadata['scale_factor'])) @ weights
     used = raw[:, :, weights.sum(axis=1) > 0]
     from .inputs import quality_mask
@@ -553,6 +587,9 @@ class InferenceService:
         for index,path in enumerate(files,1):
             if check:
                 check()
+            if spec.kind == 'envi':
+                from .managed import guard_images
+                guard_images(self.experiments.paths, path)
             record_source(path, manifest, check)
             if spec.kind == 'npz':
                 npz_values(path, spec, metadata['wavelengths_nm'], check)
@@ -568,7 +605,8 @@ class InferenceService:
                 csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
             else:
-                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'])
+                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'], spatial=metadata.get('spatial'))
+                guard_images(self.experiments.paths, dataset.data_path)
                 binary = Path(dataset.data_path).resolve()
                 image = file_snapshot(binary, check)
                 if register and image['change_time'] is None:
@@ -678,6 +716,7 @@ class InferenceService:
                     receipt = claim.receipt(db)
                     if not receipt:
                         revision, review_turn = claim.consume(db, config, reviewed, state)
+                        submission.enqueue(db, run_id)
                         worker_claim = InferenceClaim(submission, run_id, revision, state['started_at'], config.model_id, review_turn)
                         from spectrumagent.provenance import Sources, ref
                         Sources(db, submission.project, owner=owner).record(ref('inference_task', run_id),
@@ -1024,6 +1063,7 @@ class InferenceService:
         rows = [self._public_state(state) for state in self.history_states(model_id)]
         return sorted(rows, key=lambda row: (row['started_at'],row['run_id']), reverse=True)[:20]
 
+    @worker_context()
     def _work(self, config, run_id, reviewed, state, claim, folder):
         evidence = None
         with self.lock:
@@ -1062,6 +1102,8 @@ class InferenceService:
                 raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 在审阅后或读取期间发生变化，请重新核对。')
 
         try:
+            claim.start(claim=True, cancelled=cancel)
+            claim.start(cancelled=cancel)
             progress(phase='checking')
             current = self._inspect_review(config, reviewed, check=check,
                                            on_file=lambda count:progress(checked_files=count))
@@ -1069,6 +1111,9 @@ class InferenceService:
             images = current['images']
             check()
             model = self.experiments.archive.load_model(config.model_id,check=check)
+            spatial = None
+            if config.input.kind == 'envi' and model.config.train.kind == 'managed_v1':
+                spatial = self.experiments.archive.managed_evidence(config.model_id, check=check)['spatial']
             model.config = model.config.model_copy(update={'class_colors': model_colors(self.experiments.paths.database, model.config)})
             check()
             rows, evaluated, predictions = [], [], []
@@ -1133,7 +1178,7 @@ class InferenceService:
                             raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 内容与审阅时的摘要不同。')
                         verify_image(info)
                         prediction, excluded, total, image_info = self._image(
-                            path, config.input, model, folder, index, progress, check, region_info=info.get('region'))
+                            path, config.input, model, folder, index, progress, check, region_info=info.get('region'), **({'spatial':spatial} if spatial else {}))
                         verify_image(info,sources[binary]['sha256'])
                         check_sources({value:sources[value]},check)
                     rows.append({'file_index': index, 'name': name, 'relative_path': name if config.input.kind=='csv' and config.input.table_ids else relative[index], 'classified': len(prediction), 'excluded': excluded, 'total': total,
@@ -1276,8 +1321,23 @@ class InferenceService:
         rgb=np.uint8(np.nan_to_num(np.clip((preview-low)/np.maximum(high-low,1),0,1))*255)
         return level,left,right,rgb,wave[preview_ids].tolist()
 
-    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None):
-        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm)
+    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None, spatial=None):
+        from .managed import guard_images, digest
+        from .csv_training import _axis_replay, _replay_spectra
+        train = model.config.train
+        if model.config.task_type == 'regression':
+            raise DataError('INFERENCE_INPUT_INVALID', '回归不支持整图染色。')
+        if train.kind == 'managed_v1':
+            if (not spatial or spatial['binding'] != train.binding or spatial['window'] != train.neighborhood
+                    or spatial['operations'] != train.operations or spatial['boundary'] != 'full_window_only'
+                    or spatial['preprocessing'] != digest(model.config.model_dump(mode='json')['preprocessing'])):
+                raise DataError('INFERENCE_STAGE_MISMATCH', '模型与已归档的空间依据不匹配。')
+            guard_images(self.experiments.paths, path)
+        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, spatial=spatial)
+        if spatial:
+            guard_images(self.experiments.paths, dataset.data_path)
+            operations = _axis_replay(np.asarray(spatial['axis_nm']), np.asarray(model.config.wavelengths_nm),
+                                      spatial['operations'])
         if region_info:
             dataset = EnviWindow(dataset, region_info)
         height, width = dataset.shape[:2]
@@ -1300,12 +1360,13 @@ class InferenceService:
                 progress(completed_rows=last, total_rows=height)
                 continue
             padded = np.pad(mapped, ((radius, radius), (radius, radius), (0, 0)))
-            total = np.zeros((last-first, width, len(model.config.wavelengths_nm)), np.float64)
+            total = np.zeros((last-first, width, mapped.shape[-1]), np.float64)
             for dr in range(-radius, radius+1):
                 for dc in range(-radius, radius+1):
                     r, c = first-low+radius+dr, radius+dc
                     total += padded[r:r+last-first, c:c+width]
-            X = (total[safe] / k**2).astype(np.float32)
+            X = total[safe] / k**2
+            X = _replay_spectra(X / spatial['divisor'], operations) if spatial else X.astype(np.float32)
             prediction = np.empty(len(X), np.int64)
             for start in range(0, len(X), 8192):
                 progress(completed_rows=first, total_rows=height)

@@ -28,6 +28,8 @@ def admit(db,sid,rid,body,service):
         if not prior:
             raise _failure('REQUEST_NOT_FOUND','请在原会话核对请求。',404)
         root = prior[0]
+    from .goals import admit as bind_goal
+    bind_goal(db, sid, rid, root)
     db.execute('INSERT INTO agent_request_progress(session_id,request_id,root,scope_hash) VALUES(?,?,?,?)',
                (sid,rid,root,scope_hash(db,sid,service)))
 

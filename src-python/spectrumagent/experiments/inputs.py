@@ -101,10 +101,45 @@ def record_source(path, manifest, check=None):
     return path
 
 
+def pin_reviewed_inputs(config, reviewed, *, exports=None, pinned=None, check=None, local=None):
+    """Verify membership and bytes before admission. Keep only file identities for the SQL recheck."""
+    from .workspace_evidence import pin
+    try:
+        fingerprints = {path: {'sha256': digest} for path, digest in reviewed.items()}
+        members, checks = split_preflight(config, fingerprints, check=check, local=local)
+        enforce_split(config.test_usage, checks)
+        if exports is not None and config.split_manifest:
+            # The caller binds the manifest path to the checked split ID.
+            from .group_split import manifest_path
+            path = str(manifest_path(exports, config.split_manifest.split_id).resolve())
+            members[path] = config.split_manifest.sha256
+        if members != reviewed:
+            raise ValueError
+        stamps = {}
+        for path, expected in members.items():
+            stamps[path], actual = (pinned or {}).get(path) or pin(path, check)
+            if actual != expected:
+                raise ValueError
+        return stamps
+    except (OSError, KeyError, ValueError) as exc:
+        raise DataError('EXPERIMENT_INPUT_CHANGED', '输入或划分已变化，请重新审阅。') from exc
+
+
+def verify_input_stamps(stamps):
+    try:
+        if all(file_snapshot(path) == stamp for path, stamp in stamps.items()):
+            return
+    except OSError:
+        pass
+    raise DataError('EXPERIMENT_INPUT_CHANGED', '输入或划分已变化，请重新审阅。')
+
+
 def check_sources(manifest, check=None):
     for item in manifest.values():
         path = Path(item["path"])
         if not path.is_file() or path.stat().st_size != item["size"] or sha256(path, check) != item["sha256"]:
+            if 'fingerprint' in item:
+                raise DataError("SOURCE_CHANGED", "受管训练来源发生变化。")
             raise DataError("SOURCE_CHANGED", "实验读取期间源文件变化", path=str(path))
 
 
@@ -119,6 +154,8 @@ class Samples:
     sampling: dict | None = None
     # Resolved ENVI binaries, including implicit header references. In-memory only.
     member_data: tuple = ()
+    training_facts: dict | None = None
+    target_unit: str | None = None
 
 
 def mapping_weights(source, target, window, nearest_tolerance):
@@ -506,9 +543,22 @@ def image_samples(spec, target, classes, progress=None, *, select=None):
     return output
 
 
-def load_input(spec, target, classes, progress=None, *, select=None):
+def load_input(spec, target, classes, progress=None, *, select=None, local=None, claim=None):
     try:
-        data = archives(spec, target, classes, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress, select=select)
+        if spec.kind == 'managed_v1':
+            from .managed import resolve
+            if progress:
+                progress()
+            data = resolve(local, spec, target, classes, claim=claim)
+        elif spec.kind == 'npz':
+            data = archives(spec, target, classes, progress)
+        elif spec.kind == 'roi_images':
+            if local is not None:
+                from .managed import guard_images
+                guard_images(local, *(p for m in spec.members for p in (m.header_path, m.data_path)))
+            data = image_samples(spec, target, classes, progress, select=select)
+        else:
+            raise ValueError
     except ValueError as error:
         detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
         raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error
@@ -518,12 +568,16 @@ def load_input(spec, target, classes, progress=None, *, select=None):
             or not len(data.y) or data.X.dtype.kind not in "iuf" or (classes and data.y.dtype.kind not in "iu")
             or not np.isfinite(data.X).all() or (classes and not np.isin(data.y, list(classes)).all())):
         raise DataError("EXPERIMENT_INPUT_INVALID", "需要有限二维光谱、同长整数标签和声明类别")
-    check_sources(data.sources, progress)
+    if spec.kind != 'managed_v1':
+        check_sources(data.sources, progress)
     return data
 
 
-def sample_ids(spec):
-    if spec.kind == 'npz':
+def sample_ids(spec, data=None):
+    if spec.kind == 'managed_v1' and data is not None:
+        values = [row['sample_id'] for row in data.origins]
+        return set(filter(None, values)), all(values)
+    if spec.kind != 'roi_images':
         return set(), False
     ids = [member.sample_id if member.sample_id != member.header_path else None for member in spec.members]
     return {item for item in ids if item}, all(ids)
@@ -534,18 +588,29 @@ def sample_label(value):
     return PureWindowsPath(value).name if '/' in value or '\\' in value else value
 
 
-def split_preflight(config, fingerprints=None, *, check=None):
+def split_preflight(config, fingerprints=None, *, check=None, local=None):
     """Read file identities and hash bytes without extracting ROI spectra."""
     paths, sides = {}, []
     specs = (config.train, config.test) if config.test is not None else (config.train,)
     for spec in specs:
         files, originals, content_files = set(), set(), set()
+        if spec.kind == 'managed_v1':
+            if config.test is not None:
+                raise DataError('INVALID_SPLIT', '受管版本不开放外测。')
+            if check:
+                check()
+            data = load_input(spec, config.wavelengths_nm, config.classes, local=local)
+            paths.update({p: entry['sha256'] for p, entry in data.sources.items()})
+            continue
         if spec.kind == 'npz':
             files.update(source_path(file) for value in spec.paths for file in archive_files(Path(value)))
             if not files:
                 raise DataError('EXPERIMENT_INPUT_INVALID', '没有找到 NPZ 或 MAT 输入')
             content_files.update(files)
-        else:
+        elif spec.kind == 'roi_images':
+            if local is not None:
+                from .managed import guard_images
+                guard_images(local, *(p for m in spec.members for p in (m.header_path, m.data_path)))
             for member in spec.members:
                 dataset = open_envi(member.header_path, member.data_path, raw=True)
                 originals.add(source_path(dataset.header_path))
@@ -554,6 +619,8 @@ def split_preflight(config, fingerprints=None, *, check=None):
                 files.update((source_path(dataset.header_path), binary, source_path(member.roi_path)))
                 if member.centers_path:
                     files.add(source_path(member.centers_path))
+        else:
+            raise DataError('EXPERIMENT_INPUT_INVALID', '不支持该输入类型。')
         for file in files:
             key = str(file)
             if key not in paths:

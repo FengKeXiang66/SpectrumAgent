@@ -17,6 +17,7 @@ from spectrumagent.agent.workflow_rules import review_issue, study_exploratory, 
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
+from spectrumagent.agent.goals import worker_context
 from .admission import Submission, TaskClaim
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .session_state import candidate_count, record_task, restore_tasks, update_task
@@ -25,6 +26,7 @@ from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
+from .study_confusion import observation_confusion
 from .schema import CNN1DConfig, ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
@@ -474,13 +476,21 @@ def group_kind(config, settings):
             return 'image'
         return 'sample'
     if settings.get('evaluation_target') == 'sample':
-        if spec.kind!='roi_images': raise ValueError('NPZ不能启用实物排序；groups字段语义不明')
+        if spec.kind == 'managed_v1':
+            from .evaluation_definition import definition_for
+            definition_for(config, training_only=True)
+        elif spec.kind!='roi_images':
+            raise ValueError('NPZ不能启用实物排序；groups字段语义不明')
         if not definition or definition.mode=='MIXED': raise ValueError('实物排序需要明确IMAGE（一图一物）或MAPPED（完整sample_id表）；MIXED不适用')
         kind='image' if definition.mode=='IMAGE' else 'sample'
         if settings['grouping'] not in ('auto',kind): raise ValueError('实物排序的划分须沿用已声明的实物定义，不能改用批次或另一套分组')
         return kind
     if definition and definition.mode!='MIXED' and settings['grouping']=='auto':
         return 'image' if definition.mode=='IMAGE' else 'sample'
+    if spec.kind == 'managed_v1':
+        if settings['grouping'] != 'auto':
+            raise ValueError('受管样本沿用已核验的训练分组，请使用自动分组。')
+        return 'exploratory' if spec.csv_group_kind == 'row' else 'npz_group'
     if spec.kind == 'npz':
         return 'npz_group' if spec.groups_key else 'exploratory'
     manifest = config.split_manifest
@@ -555,12 +565,24 @@ def roi_group_support(config, rows, kind):
 
 
 
-def study_group_support(config, rows, kind):
+def study_group_support(config, rows, kind, *, local=None, sample=False):
     if not config.classes:return None
-    if kind != 'npz_group':
+    if kind != 'npz_group' and config.train.kind != 'managed_v1':
         return roi_group_support(config,rows,kind)
     spec = config.train
     support = {label:set() for label in config.classes}
+    if spec.kind == 'managed_v1':
+        data = load_input(spec, config.wavelengths_nm, config.classes, local=local)
+        if sample:
+            from .study_metrics import SampleScorer
+            scorer = SampleScorer(config,data)
+            support = scorer.support(components=dict(zip(scorer.groups, (r['group_id'] for r in data.origins))))
+            return {config.classes[int(k)]:v for k,v in support.items()}
+        if kind == 'exploratory':
+            return None
+        for label, row in zip(data.y, data.origins):
+            support[label].add(row['group_id'])
+        return {config.classes[k]:len(v) for k,v in support.items()}
     # Use only label and group metadata. Spectral arrays remain unopened.
     for path in (file for source in spec.paths for file in archive_files(source)):
         archive = load_archive_arrays(path, [spec.labels_key, spec.groups_key])
@@ -577,6 +599,14 @@ def check_group_support(support, folds):
         raise ValueError(f'拟用 {folds} 折，训练标注可用分组不足（{limited}）。'+suggestion)
 
 
+def managed_components(data, physical):
+    groups = np.asarray([row['group_id'] for row in data.origins])
+    seen = {}
+    if any(not g or seen.setdefault(s, g) != g for s,g in zip(physical,groups)):
+        raise ValueError('受管不可拆分组与实物定义冲突')
+    return groups
+
+
 def make_folds(data, kind, opts, config):
     from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
@@ -588,12 +618,15 @@ def make_folds(data, kind, opts, config):
     elif physical:
         from .study_metrics import physical_ids
         groups=physical_ids(config,data.origins)
+        if config.train.kind == 'managed_v1':
+            groups = managed_components(data, groups)
     elif kind == 'region':
         sources = {m.header_path: i for i, m in enumerate(config.train.members)}
         groups = np.asarray([f"{sources[row['source']]}:{row['region']}" for row in data.origins])
     elif kind != 'exploratory':
-        key = ('group_id' if kind == 'npz_group' and getattr(config.train,'csv_group_kind',None) in ('source', 'batch')
-               else 'batch' if kind == 'batch' else 'sample_id')
+        use_group = config.train.kind == 'managed_v1' or (
+            kind == 'npz_group' and getattr(config.train,'csv_group_kind',None) in ('source', 'batch'))
+        key = 'group_id' if use_group else 'batch' if kind == 'batch' else 'sample_id'
         groups = ([image_group(row['source'], row.get('sample_id')) for row in data.origins]
                   if kind=='image' else [row.get(key) for row in data.origins])
         if any(not value for value in groups):
@@ -621,9 +654,11 @@ def make_folds(data, kind, opts, config):
                               else np.count_nonzero(data.y == label)) for label in labels}
     if workspace and min(support.values()) < n:
         raise ValueError('按不可拆分组计算，每个类别都须有足够的训练组，请补充数据或减少折数。')
+    structural = None
     if opts.get('evaluation_target')=='sample':
         from .study_metrics import SampleScorer
-        support=SampleScorer(config,data).support()
+        structural = SampleScorer(config,data)
+        support = structural.support(components=dict(zip(structural.groups, groups)))
     if min(support.values()) < n:
         if opts.get('evaluation_target')=='sample':
             raise ValueError(f'折数 {n} 过多：实物评分需每类至少 {n} 个可评价实物；排除真值冲突和观测不足后数量 {support}。请补数据或明确修改折数，不会自动降折。')
@@ -638,6 +673,8 @@ def make_folds(data, kind, opts, config):
             continue
         if groups is not None and any(set(groups[train]) & set(groups[validation]) for train,validation in folds):
             raise ValueError('发现同组跨折，已停止寻优')
+        if structural and any(min(structural.support(validation).values()) == 0 for _,validation in folds):
+            continue
         return groups, folds, support, seed
     raise ValueError('分组交叉验证未能使每折覆盖所有类别，请减少折数或修改随机种子')
 
@@ -657,7 +694,8 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         from .study_metrics import SampleScorer
         fixed_cohort = not config.study_selection or config.study_selection.scoring == FIXED_COHORT_SCORING
         scorer=SampleScorer(config,data,fixed_cohort=fixed_cohort)
-        if groups is None or (not config.workspace_evidence and not np.array_equal(groups, scorer.groups)):
+        expected = managed_components(data, scorer.groups) if config.train.kind == 'managed_v1' else scorer.groups
+        if groups is None or (not config.workspace_evidence and not np.array_equal(groups, expected)):
             raise ValueError('Study实物编号与评分定义不一致')
         if any(set(scorer.groups[t]) & set(scorer.groups[v]) or set(groups[t]) & set(groups[v]) for t, v in folds):
             raise ValueError('发现同实物或同一不可拆分组跨折，停止评分')
@@ -703,6 +741,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                         prep_error = fold_error
             if fold_error or (components is not None and any(components > fold[-1] for fold in transformed)):
                 row['error'] = fold_error or '潜变量超出至少一折的训练特征秩'
+                row['error_code'] = ('preprocessing_failed' if fold_error else 'rank_exceeded')
                 continue
             scores = []
             oof=np.empty(len(data.y),dtype=data.y.dtype)
@@ -738,7 +777,8 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                     if isinstance(error, DataError) and kind == 'cnn1d':
                         row.update(error=error.payload.detail, error_code=error.code)
                         break
-                    row['error'] = f'第 {index} 折的 {MODEL_NAMES[kind]} 拟合或预测无效'
+                    row.update(error_code='fit_or_predict_failed',
+                               error=f'第 {index} 折的 {MODEL_NAMES[kind]} 拟合或预测无效')
                     break
                 precision, recall, f1, _ = precision_recall_fscore_support(
                     v, estimations[1], labels=labels, average="macro", zero_division=0)
@@ -782,6 +822,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                            fold_f1_mean=float(np.mean(fs)),fold_f1_sd=float(np.std(fs,ddof=1)),
                            fold_accuracy_mean=float(np.mean(ac)),fold_accuracy_sd=float(np.std(ac,ddof=1)))
             else:
+                row['oof_confusion'] = observation_confusion(data.y, oof, labels)
                 row.update(cv_precision=row['pixel_fold_precision'],cv_precision_sd=row['pixel_fold_precision_sd'],
                            cv_recall=row['pixel_fold_recall'],cv_recall_sd=row['pixel_fold_recall_sd'],
                            cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
@@ -818,6 +859,8 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     upper = opts['components'][-1] if opts['components'] else None
     return dict(candidates=ranked+[row for row in rows if 'error' in row],best=best['id'] if best else None,
                 recommended=best['id'] if best else None,one_se_threshold=None,
+                scoring_unit='sample' if target=='sample' else 'observation',
+                aggregation='pooled_oof' if target=='sample' else 'fold_mean',
                 evaluation_target=target,scoring=(FIXED_COHORT_SCORING if fixed_cohort else 'pooled_oof_sample_macro_f1') if target=='sample' else 'fold_mean_macro_f1',
                 protocol=('study_sample_oof_v2' if fixed_cohort else 'study_sample_oof_v1') if target=='sample' else 'study_pixel_fold_v1',
                 recommendation_rule='best_pooled_oof' if target=='sample' else 'best_cv_f1',pixel_ranking=[row['id'] for row in pixel_ranked],
@@ -1062,6 +1105,8 @@ class StudyService:
         if mode := patch.get('sample_mode'):
             prior = SampleDefinition(mode=mode, minimum_valid=prior.minimum_valid if prior else 100,
                                      mapping=prior.mapping if prior and mode == prior.mode else [])
+        if not prior and config.train.kind == 'managed_v1' and config.train.roster and patch.get('evaluation_target') == 'sample':
+            prior = SampleDefinition(mode=config.train.roster.mode)
         if 'sample_minimum_valid' in patch:
             if prior is None:
                 raise ValueError('请先明确IMAGE或MAPPED实物定义')
@@ -1090,7 +1135,8 @@ class StudyService:
                 if settings != saved['options']:
                     raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
             grouping = group_kind(config, settings)
-            support = study_group_support(config, rows, grouping)
+            support = study_group_support(config, rows, grouping, local=self.dialogue.service.paths,
+                                          sample=settings['evaluation_target']=='sample')
             if settings['evaluation_target']=='pixel' and 'folds' not in patch and support and min(support.values()) == 2:
                 settings['folds'] = 2
                 limited = '、'.join(name for name,count in support.items() if count==2)
@@ -1142,6 +1188,7 @@ class StudyService:
             grouping_text = {'confirmed_sample': '按项目 CSV 样品编号列分组',
                              'source': '按项目 CSV 来源分组',
                              'batch': '按项目 CSV 采集批次分组',
+                             'external': '按已绑定的防重复组分折',
                              'row': '按项目 CSV 记录分组'}[csv_group]
         exploratory = (study_exploratory(grouping, config.sample_evaluation.mode if config.sample_evaluation else None)
                        or bool(config.workspace_evidence and config.workspace_evidence['audit']['counts']['train']['unknown']))
@@ -1281,6 +1328,7 @@ class StudyService:
                     write_json(folder/'plan.json',draft)
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
+                    submission.enqueue(db, identifier)
                     record_task(db, state)
                     from spectrumagent.execution_owner import EXECUTOR
                     db.execute('UPDATE study_task SET executor=? WHERE study_id=? AND session_id=? AND started_at=?',
@@ -1309,6 +1357,24 @@ class StudyService:
                 raise
         return dict(state)
 
+    def prepare_evaluation(self, draft, config, progress):
+        """Resolve and split before any candidate can fit a transform or a model."""
+        if config.train.kind == 'managed_v1':
+            from .managed import require
+            require(draft['revision'] == config.train.revision and draft['grouping'] == group_kind(config, draft['options']))
+            if draft['options'].get('evaluation_target') == 'sample':
+                from .evaluation_definition import training_digest
+                selection = config.study_selection
+                require(selection and selection.scoring == FIXED_COHORT_SCORING and selection.evaluation_target == 'sample'
+                        and selection.definition_digest == training_digest(config, config.sample_evaluation.model_dump()))
+        data = load_input(config.train, config.wavelengths_nm, config.classes, progress=progress,
+                          local=self.dialogue.service.paths)
+        for path, expected in draft.get('expected_hashes', {}).items():
+            if data.sources[path]['sha256'] != expected:
+                raise ValueError('训练来源内容与清单不一致，请重新核对配对或划分。')
+        return data, make_folds(data, draft['grouping'], draft['options'], config)
+
+    @worker_context()
     def run(self, draft, state, cancelled, claim, folder):
         identifier = state['study_id']
         members = None
@@ -1330,10 +1396,13 @@ class StudyService:
                     last_write = now
 
         try:
+            claim.start(claim=True, cancelled=cancelled)
+            claim.start(cancelled=cancelled)
             progress(phase='preparing')
             raw = deepcopy(draft['config'])
-            raw['test'] = deepcopy(raw['train'])
-            raw['test'].pop('max_per_class',None)
+            if raw['train']['kind'] != 'managed_v1':
+                raw['test'] = deepcopy(raw['train'])
+                raw['test'].pop('max_per_class',None)
             config = ExperimentConfig.model_validate(raw)
             opts = draft['options']
             with threadpool_limits(limits=2):
@@ -1342,11 +1411,7 @@ class StudyService:
                     check_stamps(draft['snapshot'])
                     validate_config(config, training_only=True)
                     access = record_access(self.dialogue.database, config.workspace_evidence, identifier, 'study')
-                data = load_input(config.train,config.wavelengths_nm,config.classes,progress=progress)
-                for path, expected in draft.get('expected_hashes',{}).items():
-                    if data.sources[path]['sha256'] != expected:
-                        raise ValueError('训练来源内容与清单不一致，请重新核对配对或划分。')
-                groups, folds, support, seed = make_folds(data,draft['grouping'],opts,config)
+                data, (groups, folds, support, seed) = self.prepare_evaluation(draft, config, progress)
                 save_arrays(folder/'training_cache.npz', X=data.X,y=data.y,
                             groups=groups if groups is not None else np.array([],dtype=str),
                             fold_assignment=np.sum([np.isin(np.arange(len(data.y)),v)*i
@@ -1374,7 +1439,7 @@ class StudyService:
         except (DataError,ValueError,OSError,KeyError) as error:
             code = error.code if isinstance(error,DataError) else 'STUDY_FAILED'
             state.update(status='cancelled' if code=='STUDY_CANCELLED' else 'failed',
-                         error=error.payload.detail if isinstance(error,DataError) else str(error))
+                         error_code=code, error=error.payload.detail if isinstance(error,DataError) else str(error))
         except Exception:
             state.update(status='failed',error='寻优计算失败，请核验训练输入')
         finally:
@@ -1483,10 +1548,17 @@ class StudyService:
         result=read_json(path)
         # Projection only. Never rewrite the checked legacy archive or convert
         # old scores into an object ranking.
-        result.setdefault('evaluation_target','pixel')
-        result.setdefault('scoring','fold_mean_macro_f1')
-        result.setdefault('recommendation_rule','one_se')
-        result.setdefault('protocol','study_pixel_fold_v1')
+        # Keep documented legacy pixel defaults for local consumers. The
+        # conversational receipt must distinguish defaults from recorded facts.
+        defaults = dict(evaluation_target='pixel')
+        if (result.get('evaluation_target', 'pixel') == 'pixel' and result.get('protocol') != 'regression_cv_v1'
+                and result.get('task_type') != 'regression' and result.get('scoring') != 'fold_mean_rmse'
+                and not any('cv_rmse' in row for row in result['candidates'])):
+            defaults.update(scoring='fold_mean_macro_f1', protocol='study_pixel_fold_v1')
+        missing = sorted(defaults.keys() - result.keys())
+        if missing:
+            result['legacy_defaults'] = missing
+            result.update({k: defaults[k] for k in missing})
         if result['evaluation_target'] == 'sample':
             for row in result['candidates']:
                 metrics = (row.get('sample_oof') or {}).get('metrics') or {}
@@ -1496,7 +1568,14 @@ class StudyService:
         return result
 
     def adopt(self, owner, identifier, choice, *, edit=None):
+        from .inputs import file_snapshot, pin_reviewed_inputs, verify_input_stamps
         previous = self.dialogue._training_state(owner)
+        folder = self.folder(identifier)
+        try:
+            stamps = {folder / name: file_snapshot(folder / name)
+                      for name in ('status.json', 'result.json', 'plan.json', 'sources.json')}
+        except OSError as exc:
+            raise DataError('STUDY_RESULT_CHANGED', '寻优归档不完整，请重新核对。') from exc
         result = self.result(owner,identifier)
         if choice is None:
             choice = result.get('best')
@@ -1508,8 +1587,8 @@ class StudyService:
             raise DataError('STUDY_CHOICE_INVALID','请选择有效的已评测候选')
         if self.dialogue.tasks.active(owner):
             raise DataError('EXPERIMENT_BUSY','当前训练尚未结束')
-        folder = self.folder(identifier)
-        check_sources(read_json(folder/'sources.json'))
+        pinned = None
+        sources = read_json(folder/'sources.json')
         state = self.status(owner,identifier)
         if state.get('plan_sha256') and sha256(folder/'plan.json') != state['plan_sha256']:
             raise DataError('STUDY_RESULT_CHANGED','归档的寻优方案校验失败')
@@ -1517,7 +1596,7 @@ class StudyService:
         snapshot = plan['snapshot']
         if snapshot['document'].get('workspace_selection'):
             from .workspace_evidence import check_files
-            check_files(snapshot, training_only=True)
+            pinned = check_files(snapshot, training_only=True)
             current = (previous[0] or {}).get('document', {})
             if current.get('workspace_selection') and any(current.get(k) != snapshot['document'].get(k)
                     for k in ('workspace_selection', 'mapping_version', 'isolation_goal', 'train', 'test')):
@@ -1534,6 +1613,16 @@ class StudyService:
             saved_train = {'non_overlapping': False, **saved_train}
         if current_train != saved_train:
             raise DataError('STUDY_SOURCE_CHANGED','训练目录成员已变化，请重新寻优')
+        # Archive labels are not identities. Bind each recorded path to the
+        # actual training members, including implicit ENVI binaries.
+        reviewed = {str(Path(item['path']).resolve()): item['sha256'] for item in sources.values()}
+        if not reviewed or len(reviewed) != len(sources):
+            raise DataError('STUDY_SOURCE_CHANGED', '训练来源记录不完整，请重新寻优。')
+        training = current_config.model_copy(update={'test': None})
+        inputs = pin_reviewed_inputs(training, reviewed, pinned=pinned, local=self.dialogue.service.paths)
+        if any(inputs[str(Path(item['path']).resolve())]['size'] != item['size'] for item in sources.values()):
+            raise DataError('STUDY_SOURCE_CHANGED', '训练来源大小已变化，请重新寻优。')
+        stamps.update(inputs)
         document = deepcopy(snapshot['document'])
         document.pop('resume_pending_revision', None)
         if document.get('workspace_selection'):
@@ -1570,9 +1659,26 @@ class StudyService:
             self.dialogue._check_training_change(db, owner)
             projects.require(db, 'study', identifier)
             if edit:
-                edit.verify_candidate(db, state, result)
+                edit.verify_candidate(db, state, result, plan)
+            # The archived revision identifies its own snapshot. The target
+            # may have advanced since then, but must still match admission.
+            revision = plan.get('revision')
+            if (type(revision) is not int or state.get('revision') != revision
+                    or plan['snapshot'].get('revision') != revision or plan.get('id') != identifier
+                    or state.get('study_id') != identifier or state.get('session_id') != owner
+                    or result.get('study_id', identifier) != identifier or result.get('session_id', owner) != owner
+                    or any(item.get('study_selection') and item['study_selection'].get('study_id') != identifier
+                           for item in (state, result, plan['config']))):
+                raise DataError('STUDY_RESULT_CHANGED', '归档的寻优任务、修订或候选来源不一致。')
+            verify_input_stamps(stamps)
             if self.dialogue._training_state(owner, db) != previous:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案已更新，请重新核对后采用候选。')
+            current, claimed, preview, _ = previous
+            if (current and current['active'] and current['run_status'] == 'idle' and not claimed and not preview
+                    and current['document'] == document and current['sources'] == snapshot['sources']
+                    and current['base_experiment_id'] == snapshot['base_experiment_id']):
+                return dict(adopted_study_id=identifier, adopted_candidate_id=choice,
+                            revision=current['revision'], draft_changed=False)
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)',(owner,))
             db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
                        "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',"

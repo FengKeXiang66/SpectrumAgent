@@ -103,7 +103,7 @@ def origin_rows(path):
         if buffer: raise ValueError('来源 JSON 包含额外内容')
 
 
-def aggregate(parts, classes, definition, declared_sources=None):
+def aggregate(parts, classes, definition, declared_sources=None, *, member_refs=False):
     """Pool all valid observations across views. Conflicts/ties never vote truth."""
     mode, minimum = definition['mode'], definition['minimum_valid']
     fixed = definition.get('tie') == 'count_as_error'
@@ -112,17 +112,19 @@ def aggregate(parts, classes, definition, declared_sources=None):
     if mode == 'MIXED':
         return dict(protocol=protocol, status='not_applicable', reason='一图多物，缺少可验证的逐实物对应关系，实物级评价不适用。',
                     definition=definition, total_objects=None, roles={})
+    reference = (lambda source:source) if member_refs else source_ref
+    image_id = reference if member_refs else source_key
     mappings = {row['source_ref']: row['sample_id'] for row in definition.get('mapping', [])}
     groups, image_truth, sample_truth, sides = {}, defaultdict(set), defaultdict(set), defaultdict(set)
     allowed, source_groups = defaultdict(set), {}
     def group(role, source):
         cached = source_groups.get((role, source))
         if cached is not None: return cached
-        ref = source_ref(source)
+        ref = reference(source)
         if mode == 'MAPPED' and ref not in mappings: raise ValueError('分组表未覆盖来源')
-        sample = source_key(source) if mode == 'IMAGE' else mappings[ref]
+        sample = image_id(source) if mode == 'IMAGE' else mappings[ref]
         sides[sample].add(role)
-        row = groups.setdefault((role, sample), dict(sample_id=sample, display_id=Path(source).name if mode == 'IMAGE' else sample,
+        row = groups.setdefault((role, sample), dict(sample_id=sample, display_id=Path(source).name if mode == 'IMAGE' and not member_refs else sample,
             truth=Counter(), votes=Counter(), sources=set(), observations=0, valid=0))
         row['sources'].add(ref)
         source_groups[role, source] = row
@@ -130,13 +132,13 @@ def aggregate(parts, classes, definition, declared_sources=None):
     # Include declared images even when all their observations were filtered out.
     for role, sources in (declared_sources or {}).items():
         for source in sources:
-            allowed[role].add(source_ref(source)); group(role, source)
+            allowed[role].add(reference(source)); group(role, source)
     for role, truth, prediction, origins in parts:
         count = 0
         for i, origin in enumerate(origins):
             if i >= len(truth) or not isinstance(origin.get('source'), str):
                 raise ValueError('来源与预测数量或字段不一致')
-            source = origin['source']; ref = source_ref(source)
+            source = origin['source']; ref = reference(source)
             if declared_sources is not None and ref not in allowed[role]: raise ValueError('预测来源不属于该数据划分')
             row = group(role, source)
             target, predicted = int(truth[i]), int(prediction[i])
@@ -185,7 +187,9 @@ def aggregate(parts, classes, definition, declared_sources=None):
         roles[role] = dict(total=len(rows), included=len(accepted_truth), excluded=len(rows)-len(accepted_truth),
                            exclusion_counts=dict(reasons), metrics=score, rows=rows)
         if fixed:
-            roles[role].update(tie_policy='count_as_error', failure_counts=dict(failures))
+            roles[role].update(tie_policy='count_as_error', failure_counts=dict(failures),
+                               minimum=minimum, unclassified=failures['tie'],
+                               correct=sum(row['correct'] is True for row in rows))
     return dict(protocol=protocol, status='ready', definition=definition, total_objects=len(sides), roles=roles,
         truth_basis='已保存预测对应观测的真值；未通过质量筛选或未被抽样的区域不参与本报告。',
         observation_note='阈值作用于保存的有效像元／中心像元观测，不等于原图全部前景像元。',
@@ -215,6 +219,10 @@ class SampleEvaluations:
 
     def sources(self, config):
         roles = tuple(role for role in ('train', 'test') if config.get(role))
+        if roles == ('train',) and config['train']['kind'] == 'managed_v1':
+            roster = config['train'].get('roster') or {}
+            return [dict(source_ref=ref, name=f'受管视角 {i}', roles=['train'])
+                    for i,ref in enumerate(roster.get('identities', {}), 1)]
         if not roles or any(config[role]['kind'] != 'roi_images' for role in roles): return []
         rows = {}
         for role in roles:
@@ -241,14 +249,17 @@ class SampleEvaluations:
             row = db.execute('SELECT revision,definition,report,source_digest,form_id FROM experiment_sample_evaluation WHERE experiment_id=?', (identifier,)).fetchone()
         roles = tuple(r for r in ('train', 'test') if config.get(r))
         image_input = bool(roles) and all(config[r]['kind'] == 'roi_images' for r in roles)
+        managed = config['train']['kind'] == 'managed_v1'
+        if managed and config['train'].get('roster'):
+            image_input = self.service.archive.managed_evidence(identifier)['status'] == 'verified'
         complete = all(name in record['artifacts'] for name in self._required_artifacts(record))
         reason = (None if image_input and complete else '历史记录缺少预测或来源，无法派生实物报告。' if image_input else
             '当前报告需要原图来源。NPZ 的 groups 可能表示批次，本阶段不能将其认定为实物编号。')
         inherited = config.get('sample_evaluation')
         if inherited:
-            inherited = voting_definition(inherited, config.get('study_selection'))
+            inherited = voting_definition(inherited, {'scoring':FIXED_COHORT_SCORING} if managed else config.get('study_selection'))
         base = dict(revision=0, definition=inherited, definition_origin='experiment_config' if inherited else 'unconfigured',
-                    report=None, sources=self.sources(config),
+                    report=None, sources=self.sources(config), managed=managed,
                     applicable=image_input and complete, unavailable_reason=reason, form_id=None)
         if row:
             if self._digest(record, verify=True) != row[3]: raise DataError('SAMPLE_EVALUATION_STALE', '来源记录变化，请重新核对')
@@ -282,6 +293,18 @@ class SampleEvaluations:
         sources = self.sources(config)
         if not sources and mode != 'MIXED': raise DataError('SAMPLE_EVALUATION_UNAVAILABLE', '当前实物报告需要原图来源；NPZ分组字段不能直接认定为实物编号')
         mapping = mapping or []
+        managed = config['train']['kind'] == 'managed_v1'
+        if managed:
+            checked = self.service.archive.managed_evidence(identifier)
+            declared = config.get('sample_evaluation') or self.view(identifier)['definition'] or {}
+            if (checked.get('mode') != mode or not checked.get('spatial')
+                    or (declared and (minimum != declared['minimum_valid'] or mode != declared['mode']))):
+                raise ValueError('受管归档不能更换已确认的实物定义或阈值。')
+            if mode == 'MAPPED':
+                known = config['train']['roster']['identities']
+                if mapping and ({row['source_ref']:row['sample_id'] for row in mapping} != known or len(mapping) != len(known)):
+                    raise ValueError('实物映射与受管版本冲突。')
+                mapping = [dict(source_ref=k, sample_id=v) for k,v in sorted(known.items())]
         if mode == 'MAPPED':
             if (len(mapping) != len(sources) or {r['source_ref'] for r in mapping} != {r['source_ref'] for r in sources}
                     or any(not isinstance(r['sample_id'], str) or not r['sample_id'].strip() or len(r['sample_id']) > 160 for r in mapping)):
@@ -305,7 +328,8 @@ class SampleEvaluations:
                             raise ValueError('定义与归档的工作台实物映射冲突，请在新草稿中明确修正。')
             if config['test_usage'] == 'independent_test' and minimum != declared.get('minimum_valid'):
                 raise ValueError('独立测试已评价，不能用其结果重新选择有效观测阈值。')
-        definition = voting_definition(dict(mode=mode, minimum_valid=minimum, mapping=mapping), config.get('study_selection'))
+        definition = voting_definition(dict(mode=mode, minimum_valid=minimum, mapping=mapping),
+                                        {'scoring':FIXED_COHORT_SCORING} if managed else config.get('study_selection'))
         digest = self._digest(record, verify=True)
         classes = {int(k): v for k, v in config['classes'].items()}
         parts = []
@@ -316,9 +340,11 @@ class SampleEvaluations:
                         truth, predicted = data['truth'].copy(), data['prediction'].copy()
                     if truth.ndim != 1 or truth.shape != predicted.shape or truth.dtype.kind not in 'iu' or predicted.dtype.kind not in 'iu': raise ValueError('预测与真值须为同长整数数组')
                     parts.append((role, truth, predicted, origin_rows(self.service.artifact(identifier, role+'_origins.json'))))
-            declared = {role: [member['header_path'] for member in config[role]['members']]
-                        for role in roles} if mode != 'MIXED' else None
-            report = aggregate(parts, classes, definition, declared)
+            declared = None
+            if mode != 'MIXED':
+                declared = ({'train':list(config['train']['roster']['identities'])} if managed else
+                            {role:[member['header_path'] for member in config[role]['members']] for role in roles})
+            report = aggregate(parts, classes, definition, declared, member_refs=managed)
             pixel = json.loads(self.service.artifact(identifier, 'metrics.json').read_text('utf-8'))
             report['pixel_metrics'] = {role: {key: pixel[role].get(key) for key in
                 ('n', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')} for role in roles if role in pixel}
@@ -353,6 +379,8 @@ def report_html(view, classes):
     body += [f'<p><strong>全实验实物数 n={report["total_objects"]}</strong>，不是像元数；训练与测试指标分别计数。</p>',
              '<p>'+escape(report['truth_basis']+' '+report['observation_note']+' '+report['macro_definition'])+'</p>']
     for role, title in (('train', '训练拟合'), ('test', '测试')):
+        if role not in report['pixel_metrics']:
+            continue
         result = report['roles'][role]; score = result['metrics']
         body.append(f'<h3>{title}：实物 {result["total"]}，纳入 {result["included"]}，排除 {result["excluded"]}</h3>')
         pixel = report['pixel_metrics'][role]
