@@ -320,7 +320,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             else:
                 try:
                     prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
-                                     test_table_id=ui_action.get('test_table_id'))
+                                     test_table_id=ui_action.get('test_table_id'), preset=ui_action.get('preset'))
                 except DataError as error:
                     if error.code != 'SAMPLE_STAGE_INVALID':
                         raise

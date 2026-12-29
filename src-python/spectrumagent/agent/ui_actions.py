@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, model_validator
 
 from spectrumagent.data import DataError
+from spectrumagent.experiments.sampling_preset import Preset, LABELS as PRESET_LABELS
 from . import annotation_actions
 from .annotation_actions import AnnotationCardAction, AnnotationCatalog, AnnotationRegions, AnnotationRound, AnnotationTask
 from .sample_evaluation import Form, MappingRow
@@ -44,6 +45,7 @@ class AttachAnnotations(ToolInput):
 
 class AnnotationComplete(ToolInput):
     kind: Literal['annotation_complete']
+    preset: Preset | None = None
     cube_ids: Annotated[list[Uuid], Field(min_length=1, max_length=1000)]
 
     @model_validator(mode='after')
@@ -325,12 +327,15 @@ class CsvImportConfirmAction(ToolInput):
 
 class CsvTrainingAction(ToolInput):
     kind: Literal['csv_start_training']
+    preset: Preset | None = None
     table_id: Uuid
     test_table_id: Uuid | None = None
     revision: Positive | None = None
 
     @model_validator(mode='after')
     def replace_test(self):
+        if self.preset and (self.revision is not None or self.test_table_id):
+            raise ValueError('预处理只适用于新建方案')
         if self.revision is not None and not self.test_table_id:
             raise ValueError('更换测试表需要指定测试表')
         return self
@@ -401,6 +406,9 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind in ('csv_start_training', 'annotation_complete') and action.get('preset'):
+        source = '采样表' if kind == 'csv_start_training' else '标注原图'
+        return f"用{source}建方案，{PRESET_LABELS[action['preset']]}"
     if kind == 'csv_start_training':
         if action.get('revision') is not None:
             return '更换测试表 · ' + action['test_table_id'][:8]
@@ -586,7 +594,7 @@ def dispatch(machine, action):
         intake = machine.tools.data_intake
         if not intake: raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
         return intake.generate(machine, content, '标注后配置', intake.read(machine.session_id),
-                               completed_cube_ids=action['cube_ids'])
+                               completed_cube_ids=action['cube_ids'], preset=action.get('preset'))
     if kind == 'csv_import_update':
         return update_csv_import(machine, content, CsvImportUpdateAction.model_validate(action))
     if kind == 'csv_import_confirm':

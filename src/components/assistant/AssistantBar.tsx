@@ -2,7 +2,7 @@ import GoalPanel from './GoalPanel';
 import { manualRequest } from './chat-annotation';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import SamplingCard,{SamplingGuide,type SamplingState} from './SamplingCard';
+import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
 import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
@@ -223,6 +223,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const pickerId = useId();
   const firstSend = useRef<{element: HTMLElement; before: DOMRect}[]>([]);
   const canvasCommand=useRef<((text:string)=>boolean)|null>(null);
+  const samplingCommand=useRef<((text:string)=>boolean)|null>(null);
+  const [savedView,setSavedView]=useState(false);
   const canvas=session.chatScope;
   const welcome = !canvas && !session.loading && !state.entries.length && session.historyBefore == null &&
     !state.pending && !state.busy && !state.error && !session.syncError && !session.stopError &&
@@ -302,6 +304,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
     }
+    if(!canvas&&!pendingAttachments.length&&!state.pending&&!session.annotationLocked&&samplingCommand.current?.(content)){
+      setContent('');return;
+    }
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
     if(!pendingAttachments.length && !state.pending && manualRequest.test(content.trim())){
       if(canvas){scrollRoot.current?.querySelector('.chat-canvas')?.scrollIntoView({block:'nearest'});setContent('');return;}
@@ -370,18 +375,27 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     };
   }, [active, enabled, session.projectId, attach]);
   const sendAction:SendAction=action=>{
-    if(action.kind.startsWith('inference_from_'))pinned.current=true;
+    if(action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training')pinned.current=true;
     return session.sendAction(action);
   };
   const view=session.active?.workflow_actions;
+  const intakeOrigin=sampling?.card?.intake_origin;
+  const imported=session.active?.current_intake;
+  const otherBatch=!!(sampling?.card?.status==='succeeded'&&intakeOrigin&&imported?.stage==='imported'&&
+    (intakeOrigin.id!==imported.id||intakeOrigin.count!==imported.imported_count));
+  const imageEntry=objectFor(view,'training','entry',undefined,'workspace');
+  const canPrepareTraining=sampling?.card?.measurement_pending&&imageEntry?
+    showInteraction(imageEntry,'prepare'):canPrepareCsv(view);
   const samplingCard=sampling?.card&&!sampling.hidden&&
-      <SamplingCard confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareCsv(view)} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+      <SamplingCard command={!sampling.restored&&!otherBatch&&!session.active?.annotation_card&&
+        (sampling.card.status==='review'||!session.active?.workflow_state?.training_draft?.active)?samplingCommand:undefined}
+        confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareTraining} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),sampling.card.missing?'edit':'confirm')} send={sendAction}/>;
   const samplingItem=samplingCard&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget} tabIndex={-1}>
-      {sampling?.restored?<details className="sampling-history">
-        <summary>光谱采样已完成 · 查看保存路径与文件</summary>
+      {sampling?.restored||otherBatch?<details className="sampling-history" key={otherBatch?'previous':'restored'}>
+        <summary>{otherBatch?'上次采样结果':'采样已完成 · 查看结果与预处理'}</summary>
         {samplingCard}
       </details>:samplingCard}
     </div>
@@ -512,12 +526,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
         intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
       const showGoals=sampling&&intakeComplete&&!review&&!canvas&&!state.pending&&!manualRequested&&
-        !sampling.status&&!sampling.error&&!owner?.workflow_state?.training_draft?.active&&
+        (!sampling.status||otherBatch||sampling.status==='failed')&&!sampling.error&&!owner?.workflow_state?.training_draft?.active&&
         !owner?.workflow_state?.inference?.active&&!['queued','running','canceling'].includes(facts?.task?.status??'')&&
         (!view||showInteraction(objectFor(view,'sampling','entry',undefined,'workspace'),'prepare'));
       const task=owner?.automatic_task;
       const finishedAuto=task?.status==='completed'&&intakeComplete;
-      const autoCard=owner&&task&&!canvas&&!(finishedAuto&&sampling?.card&&!sampling.hidden)&&
+      const autoCard=owner&&task&&!canvas&&!(finishedAuto&&sampling?.card&&!sampling.hidden&&!otherBatch)&&
         (review?.kind!=='automatic'||['queued','running','canceling'].includes(task.status))&&
         <AutomaticTaskCard key={[owner.id,owner.boot_id,task.job_ref,task.control_ref].join('-')}
           id={owner.id} initial={task} session={session}/>;
@@ -573,16 +587,13 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       });
       // A button opens a fresh card after the current request, independent of older chat previews.
       let samplingAnchor=-1;
-      const guideAnchors=new Set<number>();
       let awaitingReply=false;
       state.entries.forEach((row,i)=>{
         if(row.event==='step'&&row.data.status==='ok'&&row.data.tool==='experiments.sampling_presentation'){
           samplingAnchor=i;
           awaitingReply=true;
-          if(row.data.result_summary.missing==='method')guideAnchors.add(i);
         }else if(row.event==='user')awaitingReply=false;
         else if(awaitingReply&&(row.event==='clarify'||row.event==='done')){
-          if(guideAnchors.delete(samplingAnchor))guideAnchors.add(i);
           samplingAnchor=i;
           awaitingReply=false;
         }
@@ -590,8 +601,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       const after=sampling?.buttonAfter;
       if(after!==undefined){
         samplingAnchor=after==='latest'?state.entries.length-1:state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
-      }else if(samplingItem&&sampling?.card?.missing==='method'){
-        guideAnchors.delete(samplingAnchor);
       }
       let csv: {card: Scalars; index: number}|undefined;
       let draftCard: Scalars|undefined;
@@ -746,10 +755,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
-              {guideAnchors.has(index)&&<details className="sampling-guide-history">
-                <summary>查看取谱方式与回复示例</summary>
-                <SamplingGuide/>
-              </details>}
               {restorePrompt && index===state.entries.length-1 && <div className="work-actions">
                 <button type="button" disabled={nextDisabled} onClick={()=>editDraft(restorePrompt)}>重新填入建稿要求</button>
                 <span>核对后再发送，训练需另行确认。</span>
@@ -927,7 +932,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             {liveIntake}</div></li>}
           {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.saved?'saved:':'')+(canvas.batch??canvas.items[0].id)}>
             <Suspense fallback={<p>正在打开标注…</p>}>
-              <ChatCanvas session={session} scope={canvas} command={canvasCommand} sampling={sampling}/>
+              <ChatCanvas session={session} scope={canvas} onSavedView={setSavedView} command={canvasCommand} sampling={sampling}/>
             </Suspense>
           </li>}
           {autoCard&&<li className="agent-msg agent-msg-ai"><div className="agent-bubble">
@@ -938,9 +943,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           {showGoals&&intakeCard&&<li className="agent-msg agent-msg-ai" data-event="sampling-goals">
             <div className="agent-bubble">
               <SamplingGoals images={intakeCard.ready_count} disabled={nextDisabled||sampling.busy}
-                canClassify={facts?.label_count!==1}
-                choose={purpose=>void sampling.act({kind:'sampling_start',purpose,images:intakeCard.ready_count,intake_id:intakeCard.id})}
-                image={()=>void sendAction({kind:'intake_start_training',intake_id:intakeCard.id})}/>
+                command={samplingCommand}
+                choose={choice=>void sampling.act({kind:'sampling_start',purpose:'inspect',...choice,images:intakeCard.ready_count,intake_id:intakeCard.id})}/>
             </div>
           </li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
@@ -981,9 +985,13 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
       <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
-        placeholder={canvas?'试试“下一张”“手绘补标”“橡皮”或“保存本图”':sampling?.card?.status==='review'&&!sampling.hidden?
-          (sampling.card.patch_preview?'可以说“改成 11×11”“每个区域只取一块”或“恢复推荐”':
-            '可以说“智能分块预览”“每个区域取中位数”或“同时保存 NPZ”'):welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
+        placeholder={canvas?(savedView?'可以说“按区域采样”或“用 13×13 分块采样”':'可以说“下一张”“手绘补标”或“保存本图”'):sampling?.card?.status==='review'&&!sampling.hidden?
+          (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
+          sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&
+            !session.active?.workflow_state?.training_draft?.active?'可以说“保留原谱”或“试试 SNV”':
+          imported?.stage==='imported'&&imported.ready_count>0&&imported.ready_count===imported.imported_count&&
+            (!sampling?.status||otherBatch)&&!session.active?.workflow_state?.training_draft?.active?'可以说“按区域采样”或“分块采样”':
+          welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
       {welcome && pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
       <div className="assistant-compose-actions">

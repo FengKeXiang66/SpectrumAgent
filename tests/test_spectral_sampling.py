@@ -134,6 +134,12 @@ def test_current_preserves_exact_subset_until_explicit_new_sampling(saved, clien
     assert changed['spec']['cube_ids']==[cube] and changed['spec']['purpose']=='classify'
     assert changed['spec']['export_npz'] and changed['spec']['method']=='region_mean'
     act('sampling_cancel',review_token=changed['review_token'])
+    for params in ({}, {'patch_size':13}):
+        preview=act('sampling_start',purpose='inspect',images=1,cube_ids=[second],method='patch_mean',**params)
+        assert preview['status']=='review' and preview['spec']['cube_ids']==[second]
+        assert preview['patch_preview']['size']==params.get('patch_size',preview['patch_preview']['recommended'])
+        assert ('patch_size' in preview['supplied'])==bool(params)
+        act('sampling_cancel',review_token=preview['review_token'])
     exact=act('sampling_start',purpose='export',images=1,cube_ids=[second])
     assert exact['spec']['cube_ids']==[second]
     with connect_database(service.database) as db:
@@ -645,7 +651,7 @@ def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
     second=ScriptedModel(tool(name,dict(patch_size=3)))
     events=list(machine_for(app,sid,second).message(content='用三乘三'))
     review=sampling.read(caller)['card']
-    assert 'missing' not in review and '点击「确认执行采样」' in events[-1][1]['question']
+    assert 'missing' not in review and '「确认采样」' in events[-1][1]['question']
     assert review['spec']['max_per_class']==4 and review['spec']['cube_ids']==[cube]
     assert review['spec']['export_npz'] and review['spec']['patch_size']==3
     assert 'patch_size' in str(second.requests) and card['review_token'] not in str(second.requests)
@@ -928,3 +934,21 @@ def test_patch_catalog_preserves_legacy_grid_identity():
     legacy=describe('extraction.image','patch_mean',version=1)
     assert legacy['version']==1 and legacy['identity']['implementation_version']=='1'
     assert not describe('extraction.image','region_mean',version=2)['implemented']
+
+
+def test_sampling_preset_bounds_and_validation():
+    from spectrumagent.experiments.sampling_preset import compare
+    from spectrumagent.extraction.sampling import StartSampling
+    from spectrumagent.data import DataError
+    from pydantic import ValidationError
+    for method, n in [('patch_mean', 2), ('patch_mean', 12), ('region_mean', 5)]:
+        with pytest.raises(ValidationError):
+            StartSampling(kind='sampling_start', purpose='inspect', images=1, cube_ids=['a'], method=method, patch_size=n)
+    for preset in ['l2', 'snv']:
+        with pytest.raises(DataError):
+            compare(np.zeros(4), preset)
+        with pytest.raises(DataError):
+            compare([1., np.nan], preset)
+    assert compare([3.,4.],'l2')['processed']==[.6,.8]
+    preview=compare(np.arange(4096.),'snv')
+    assert len(preview['bands'])==1024 and preview['bands'][0]==1 and preview['bands'][-1]==4096

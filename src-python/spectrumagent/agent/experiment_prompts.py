@@ -44,7 +44,7 @@ def _inputs(request, context):
             '全部已保存图用 saved_images=true。已知整图用途时同次传 test_numbers、inference_numbers，按所选范围从1编号，剩余训练。'
             '不要把训练侧单独当作 cube_ids，也不能把图片编号当资源 ID。编号顺序不清时先建稿核对清单。'
             '用指定类别或文件夹选图和按文件夹确定类别是不同要求。指定部分图片先查 D 引用。未限定范围沿用本批，不擅自扩大范围。')
-        add('inputs.after_annotation', '标注保存后若只说下一步，先问想分品种、看光谱差异、导出还是给新图上色。按区域分类或看差异时用 sampling 组预览本批区域取谱，未启用时先启用。上色用原图像元方案。')
+        add('inputs.after_annotation', '标注保存后问下一步，简短说明每个区域取一条平均光谱，想看局部差异可分块。要求采样时用 sampling 组先预览本批，未启用时先启用。直接上色用原图像元方案。')
     if 'experiments.archive_split' in names and any(
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')
@@ -185,7 +185,7 @@ def rules(request, context, facts):
         _inputs(request, context)
         if facts.sampled_table:
             add('inputs.sampled', 'sampled_table 是本对话上次采样的项目表。用户明确接着用这张表时复用 table_id，无需再次采样或导入。'
-                '看光谱差异先体检。分类先建草稿并核对分组留出。仅导出则结束，不自动启动训练。')
+                '用户问下一步先引导选择保留原谱或 SNV。预览只试算，不代表已应用。物理量和缩放未核对的表不能直接训练，改用标注原图须用户明确选择。建稿后先核对分组留出。仅导出则结束，不自动训练。')
     if 'workspace' in groups and names & {IMAGE_PREVIEW, 'experiments.workspace_split'}:
         _workspace(request, context, facts)
     if 'draft' in groups:

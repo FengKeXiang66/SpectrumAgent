@@ -7897,6 +7897,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/PatchQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SpectrumPreviewQuery"
                   }
                 ],
                 "title": "Body"
@@ -18809,6 +18812,22 @@
             "const": "annotation_complete",
             "title": "Kind"
           },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "raw",
+                  "snv",
+                  "l2"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
+          },
           "cube_ids": {
             "items": {
               "type": "string",
@@ -23296,6 +23315,22 @@
             "type": "string",
             "const": "csv_start_training",
             "title": "Kind"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "raw",
+                  "snv",
+                  "l2"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           },
           "table_id": {
             "type": "string",
@@ -33090,6 +33125,45 @@
         ],
         "title": "SpectrumLine"
       },
+      "SpectrumPreviewQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "snv",
+              "l2"
+            ],
+            "title": "Preset"
+          },
+          "acknowledge_development": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledge Development"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "review_token",
+          "table_id",
+          "preset",
+          "acknowledge_development"
+        ],
+        "title": "SpectrumPreviewQuery"
+      },
       "SpectrumValues": {
         "properties": {
           "sampling": {
@@ -33369,6 +33443,27 @@
               "export"
             ],
             "title": "Purpose"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "region_mean",
+              "patch_mean"
+            ],
+            "title": "Method",
+            "default": "region_mean"
+          },
+          "patch_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 3.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Size"
           },
           "images": {
             "type": "integer",

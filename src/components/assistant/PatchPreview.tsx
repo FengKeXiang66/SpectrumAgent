@@ -46,7 +46,7 @@ function PatchImage({plan,sessionId,token}:{plan:PatchPlan;sessionId:string;toke
   return <div className="patch-photo">
     <div className="patch-tools">
       <select aria-label="查看采样图片" value={index} onChange={e=>select(Number(e.target.value))}>
-        {plan.images.map((image,i)=><option value={i} key={i}>{i+1} / {plan.images.length} · {image.name||'图片 '+(i+1)} · {image.rows} 块{image.total>image.covered?' · 漏 '+(image.total-image.covered):''}</option>)}
+        {plan.images.map((image,i)=><option value={i} key={i}>{i+1} / {plan.images.length} · {image.name||'图片 '+(i+1)} · {image.rows} 块{image.total>image.covered?' · 未覆盖 '+(image.total-image.covered):''}</option>)}
       </select>
       <button type="button" disabled={index===0} onClick={()=>select(index-1)}>上一张</button>
       <button type="button" disabled={index===plan.images.length-1} onClick={()=>select(index+1)}>下一张</button>
@@ -83,13 +83,13 @@ export default function PatchPreview({plan,total,token,sessionId,resize}:{
     <div className="patch-stats" aria-live="polite">
       <strong>预计 {count(rows)} 条光谱</strong>
       <span>覆盖 {count(covered)} / {count(total)} 个区域（{pct(covered,total)}）</span>
-      <span>未采样 {count(total-covered)} 个</span>
+      {covered<total&&<span>未采样 {count(total-covered)} 个</span>}
     </div>
     <div className="patch-tools">
       {choices.map(n=><button type="button" aria-pressed={n===size} key={n}
         onClick={()=>{if(n!==size)resize(n===recommended?undefined:n);}}>
         {n===recommended&&plan.meets_goal?'推荐 ':''}{square(n)}</button>)}
-      <small>每块取一条平均光谱，完整落在同一区域内。</small>
+      <small>每块取一条平均光谱，块之间不重叠。</small>
     </div>
     {!plan.meets_goal&&<small>最小的 3×3 也无法让每类都达到 {threshold}% 覆盖，可改用区域均值。</small>}
     {!rows?<p role="alert">没有符合条件的完整块。请减小边长、检查过滤条件或改用区域均值。</p>:
@@ -99,12 +99,11 @@ export default function PatchPreview({plan,total,token,sessionId,resize}:{
     {capacity!==undefined&&capacity>covered&&<small>有 {count(capacity-covered)} 个区域能放下完整块，但因上限或过滤未采样。</small>}
     {sessionId&&plan.images.length>0&&<PatchImage key={token} plan={plan} sessionId={sessionId} token={token}/>}
     <details className="sampling-options">
-      <summary>查看各类别与推荐依据</summary>
+      <summary>查看各类覆盖率与推荐依据</summary>
       <table><thead><tr><th>类别</th><th>覆盖区域</th><th>覆盖率</th><th>预计光谱</th></tr></thead>
         <tbody>{classes.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.covered}/{c.total}</td>
           <td>{pct(c.covered,c.total)}</td><td>{count(c.rows)}</td></tr>)}</tbody></table>
-      <small>每个区域单独调整网格起点，块之间不重叠。在 3–31 的奇数边长中，优先选每类至少 {threshold}% 的区域都能放下的最大值。预计条数已考虑上限和过滤条件。</small>
-      <small>每块得到一条光谱。同一原图的光谱应分在同一组，避免训练集和测试集重复。</small>
+      <small>在 3–31 的奇数边长中，推荐每类至少 {threshold}% 的区域都能放下的最大尺寸。预计条数已考虑上限和过滤。</small>
     </details>
   </section>;
 }

@@ -115,7 +115,7 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
       const next = await read();
       if (!next) return;
       const applied = next.last_form_id === formId && next.last_form_ok;
-      if (applied) { accept(next); setMessage(action === 'save' ? '已保存配方，未执行处理。' : '已更新草稿，未执行处理或训练。'); }
+      if (applied) { accept(next); setMessage(action === 'save' ? '已保存配方，未执行处理。' : '已更新方案，尚未开始处理或训练。'); }
       else { setStale(true); setError('未能应用这次提交，请核对对话中的结果。输入已保留，可刷新最新草稿。'); }
     } catch (failure) { if (live.current) setError(failure instanceof Error ? failure.message : '表单提交失败，请核对对话记录。'); }
     finally { localBusy.current = false; if (live.current) setBusy(false); }
@@ -127,11 +127,11 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
     finally { if (live.current) setBusy(false); }
   };
   return <section ref={panel} className="preprocessing-editor" aria-label={kind === 'classification' ? (regression ? '回归预处理参数表单' : '分类预处理参数表单') : '高级配方参数表单'}>
-    <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '工作台高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
+    <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '工作台高级配方'}</strong><button type="button" onClick={onClose}>收起</button></header>
     {busy && <p role="status">正在同步草稿…</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
-    {stale && <p role="status">草稿版本已变化或提交未能核实。已保留本地填写内容，请核对后再刷新，旧版本不能覆盖新修订。</p>}
-    <button type="button" disabled={busy} onClick={() => void reload(true)}>刷新最新草稿{dirty ? '（放弃当前填写）' : ''}</button>
+    {stale && <p role="status">方案有变化，或保存结果尚未确认。已保留你的输入，请核对后刷新。</p>}
+    {(kind==='recipe'||stale||dirty||error)&&<button type="button" disabled={busy} onClick={() => void reload(true)}>{dirty?'放弃修改并刷新':'刷新草稿'}</button>}
     {kind === 'recipe' && <fieldset disabled={disabled}><legend>配方与样品</legend>
       <label>已有配方<select value={recipeId} onChange={event => setRecipeId(event.target.value)}><option value="">选择配方</option>
         {data?.recipes.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
@@ -142,7 +142,7 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
       <p>参考样品用于波段校验；未选择时仅检查参数格式，裁剪和重采样必须选择参考。实际执行时仍逐个校验所选样品。</p>
     </fieldset>}
     {data?.draft_id ? <form onSubmit={event => { event.preventDefault(); void submit('update'); }}>
-      <p>{kind==='classification'?'训练方案':'配方草稿'} · 修订 {data.revision}</p>
+      {kind==='recipe'&&<p>配方草稿 · 修订 {data.revision}</p>}
       {kind === 'classification' ? <ClassificationFields steps={steps as ExperimentStep[]} disabled={disabled || !!data.busy} operators={data.operators && editorNames(data.operators)}
         onChange={next => { setSteps(next); setDirty(true); }} /> : <>
         <label>{data.recipe_id ? '当前配方名称' : '新配方名称'}<input value={name} disabled={disabled || !!data.recipe_id} maxLength={80} onChange={event => { setName(event.target.value); setDirty(true); }} /></label>

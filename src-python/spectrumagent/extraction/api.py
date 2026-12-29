@@ -5,7 +5,7 @@ from spectrumagent.tasks import Caller
 from spectrumagent.csv_store.models import Commit,TaskQuery
 from .models import Prepare,SessionQuery,AcceptAnswer
 from .kernel import METHODS,fail,versions
-from .sampling import SamplingAction,SamplingQuery,PatchQuery
+from .sampling import SamplingAction,SamplingQuery,PatchQuery,SpectrumPreviewQuery
 
 
 def router(service):
@@ -20,8 +20,9 @@ def router(service):
     @api.post('/inputs')
     def inputs(body:SessionQuery):return service.inputs(caller(body.session_id))
     @api.post('/current')
-    def current(body:SessionQuery|SamplingQuery|PatchQuery):
+    def current(body:SessionQuery|SamplingQuery|PatchQuery|SpectrumPreviewQuery):
         who=caller(body.session_id)
+        if isinstance(body,SpectrumPreviewQuery):return service.sampling.preview_spectrum(who,body)
         if isinstance(body,PatchQuery):return service.sampling.preview_image(who,body)
         if isinstance(body,SamplingQuery):return dict(card=service.sampling.current_card(who))
         return service.current(who)

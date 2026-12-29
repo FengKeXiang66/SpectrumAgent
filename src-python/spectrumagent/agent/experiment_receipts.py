@@ -262,18 +262,18 @@ class ExperimentReceipts:
                             'n_clusters':'请指定每区域簇数'}[summary['missing']]
                 return 'experiments.sampling_presentation', summary, question+'，可在对话中直接回复。', True
             if summary.get('target_kind')=='regression':
-                return 'experiments.sampling_presentation', summary, '已打开回归采样卡。请在本地逐区域核对实测值和单位，确认后执行采样。', True
+                return 'experiments.sampling_presentation', summary, '请填写各区域的实测值和单位。', True
             if summary.get('method')=='patch_mean' and 'estimated_rows' in summary:
                 size=summary['patch_size']
                 prefix='推荐用 ' if summary.get('auto_size') and summary.get('meets_goal') else '按 '
                 text=(f"{prefix}{size}×{size}，预计取 {summary['estimated_rows']} 条光谱，覆盖 "
                       f"{summary['covered']}/{summary['regions']} 个区域。")
                 if summary['estimated_rows']:
-                    text+='可直接说新尺寸，或点击「确认执行采样」。'
+                    text+='可直接说新尺寸，或点击「确认采样」。'
                 else:
                     text+='请减小边长或改用区域均值。'
                 return 'experiments.sampling_presentation', summary, text, True
-            return 'experiments.sampling_presentation', summary, '采样方案已准备好。可继续在对话中修改参数，点击「确认执行采样」才会开始计算。', True
+            return 'experiments.sampling_presentation', summary, '请核对预览，合适就点「确认采样」。', True
         if name == 'experiments.csv_import_draft':
             state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])
             if imported := (state.get('native') or {}).get('imported'):

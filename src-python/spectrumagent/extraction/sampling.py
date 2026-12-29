@@ -113,12 +113,16 @@ class StartSampling(Closed):
     # A goal chosen in chat is a request for a preview, never a confirmation.
     kind: Literal['sampling_start']
     purpose: Purpose
+    method: Literal['region_mean','patch_mean'] = 'region_mean'
+    patch_size: int | None = Field(default=None, ge=3)
     images: int = Field(ge=1)
     intake_id: str | None = None
     cube_ids: list[str] | None = None
 
     @model_validator(mode='after')
     def scoped(self):
+        if self.patch_size is not None and (self.method != 'patch_mean' or self.patch_size%2 == 0):
+            raise ValueError('分块采样的边长须为不小于 3 的奇数')
         if bool(self.intake_id) == (self.cube_ids is not None):
             raise ValueError('请指定本批或所选图片')
         if self.cube_ids is not None and len(set(self.cube_ids)) != len(self.cube_ids):
@@ -155,6 +159,14 @@ class SamplingAction(Closed):
 class SamplingQuery(Closed):
     session_id: str
     sampling: Literal[True]
+
+
+class SpectrumPreviewQuery(Closed):
+    session_id: str
+    review_token: str
+    table_id: str
+    preset: Literal['snv', 'l2']
+    acknowledge_development: Literal[True]
 
 
 class PatchQuery(Closed):
@@ -222,6 +234,29 @@ class Sampling:
                              LocalReview.model_validate(review), request_id=request_id,
                              verify=lambda db: self.service.protocol._scope(db, caller),
                              test_fraction=test_fraction, seed=seed)
+
+    def preview_spectrum(self, caller, query):
+        from spectrumagent.experiments import csv_usage, sampling_preset
+        store = self.service.store
+        with self.lock:
+            card = self.read(caller).get('card', {})
+            if (card.get('status') != 'succeeded' or card.get('review_token') != query.review_token
+                    or card.get('table_id') != query.table_id):
+                fail('采样结果已变化，请重新打开本次结果。', 'CSV_REVIEW_STALE')
+            with connect_database(self.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                self.service.protocol._scope(db, caller)
+                csv_usage.guard_parent(db, store, query.table_id)
+                meta = csv_usage.metadata(store, query.table_id)
+                csv_usage.require(meta[1].identity.project_id == caller.project_id and meta[0]['n_samples'] > 0)
+                # Check the whole carrier before reading it. Only the first
+                # observation (including its original source) informs the preview.
+                csv_usage.protect(db, store, csv_usage.scope(meta))
+                first = np.arange(meta[0]['n_samples']) == 0
+                csv_usage.record_development(db, csv_usage.scope(meta, first))
+        data = store.read(query.table_id, cache=False)
+        csv_usage.require(data.record['metadata_sha256'] == meta[0]['metadata_sha256'])
+        return sampling_preset.compare(data.X[0], query.preset)
 
     def current_card(self,caller):
         card=self.read(caller).get('card')
@@ -410,6 +445,12 @@ class Sampling:
             if len({row['key'] for row in targets}) != (preview['covered'] if preview else regions):
                 fail('区域标识重复，请先核对原图和标注配对。')
             card['target_rows']=targets
+        if not pairs:
+            from spectrumagent.experiments.session_state import _intake_document
+            with connect_database(self.database) as db:
+                intake = _intake_document(db, caller.session_id)
+            if intake and intake.get('stage') == 'imported':
+                card['intake_origin'] = dict(id=intake['id'], count=len(intake['imported_ids']))
         state=dict(card=card,selected=selected,external=pairs,fixed=fixed)
         if positions is not None:
             state['patch_positions']=positions
@@ -462,7 +503,8 @@ class Sampling:
                 ids=self.batch_ids(caller,action.intake_id) if action.intake_id else action.cube_ids
                 if not ids or len(ids)!=action.images:
                     fail('可采样的图片已变化，请重新核对保存状态。')
-                return self.prepare(caller,SamplingDraft(cube_ids=ids,purpose=action.purpose,method='region_mean'))
+                params = dict(patch_size=action.patch_size) if action.patch_size is not None else {}
+                return self.prepare(caller,SamplingDraft(cube_ids=ids,purpose=action.purpose,method=action.method,**params))
             if review_issue(action.review_token, card.get('review_token'), active=card.get('status')=='review'):
                 fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
             if isinstance(action,Cancel):

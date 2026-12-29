@@ -568,7 +568,7 @@ class DatasetIntake:
                      preview_only=False, issues=[], pairs=[], imported_ids=[], ready_ids=[])
         return self.generate(machine, content, 'collect', state)
 
-    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, expected_id=None, completed_cube_ids=None):
+    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, expected_id=None, completed_cube_ids=None, preset=None):
         from spectrumagent.projects import session_project
         sid, store = machine.session_id, machine.store
         if state:
@@ -665,7 +665,7 @@ class DatasetIntake:
                             or read_in(db,sid)!=plan or inspect(db,machine.tools,project,content,selected=selection).stamp!=checked.stamp):
                         raise DataError('EXPERIMENT_DRAFT_CONFLICT','标注、权限或草稿已变化，请重新核对。')
                 prepare(dialogue,self.registry,self.sessions,sid,checked.ids,check,no_defaults=no_defaults,
-                        authorize=authorize,request_id=machine.tools.request_id,refresh=refresh)
+                        authorize=authorize,request_id=machine.tools.request_id,refresh=refresh, preset=preset)
                 record = dialogue._read(sid)
                 view = dialogue.presented(sid, row['turn_id'], check=check)
                 yield step('experiments.draft_presentation',dialogue.draft_presentation(sid,view,check))

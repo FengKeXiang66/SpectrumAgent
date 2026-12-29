@@ -15,7 +15,8 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
-def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path):
+@pytest.mark.parametrize('preset', [None, 'snv'])
+def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path, preset):
     import time
     from test_experiment_conversation import ScriptedModel, tool
     from test_workspace_training import request
@@ -36,6 +37,7 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
     assert review and review['status']=='review', events
     assert review['images']==4 and review['spec']['method']=='region_mean'
     assert sorted(review['class_sources'].values())==[2,2]
+    assert review['intake_origin']['count']==4
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
     native.action(caller,Confirm(kind='sampling_confirm', review_token=review['review_token'],
                                  ordinary_without_complete_batches=True))
@@ -52,15 +54,44 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
     assert result['measurement_pending']
     data=application.state.extraction.store.read(result['table_id'])
     assert data.metadata.rows.grouping_basis=='source' and len(set(data.metadata.rows.group_ids))==4
-    events=action(client,sid,'csv_start_training',table_id=result['table_id'])
+    options = {'preset':preset} if preset else {}
+    if preset:
+        import numpy as np
+        from spectrumagent.extraction.sampling import SpectrumPreviewQuery
+        from spectrumagent.data import DataError
+        query = SpectrumPreviewQuery(session_id=sid, review_token=review['review_token'],
+            table_id=result['table_id'], preset=preset, acknowledge_development=True)
+        for change in [dict(review_token='obsolete'), dict(table_id=str(uuid4()))]:
+            with pytest.raises(DataError, match='采样结果已变化'):
+                native.preview_spectrum(caller, query.model_copy(update=change))
+        assert not (base._read(sid) or {}).get('document')
+        url='/api/v1/agent/extractions/current'
+        assert client.post(url, json=query.model_dump(exclude={'acknowledge_development'})).status_code in (400,422)
+        response=client.post(url, json=query.model_dump())
+        assert response.status_code==200, response.text
+        preview=response.json()
+        with connect_database(paths.database) as db:
+            uses=db.execute("SELECT scope_json FROM csv_preprocess_use WHERE operation LIKE 'development:%'").fetchall()
+        assert len(uses)==1
+        use=json.loads(uses[0][0])
+        assert use['table']==result['table_id'] and len(use['images'])==1
+        assert int(use['mask'],16).bit_count()==1
+        values = data.X[0].astype(float)
+        np.testing.assert_allclose(preview['original'], values)
+        np.testing.assert_allclose(preview['processed'], (values-values.mean())/values.std(ddof=1))
+        assert preview['bands']==[1,2,3,4,5,6]
+        assert native.current_card(caller)==result
+    events=action(client,sid,'csv_start_training',table_id=result['table_id'],**options)
     assert '物理量' in events[-1]['question'] and '缩放' in events[-1]['question']
     assert not (base._read(sid) or {}).get('document')
     assert base.tasks.latest(sid) is None
     # Only an explicit choice of the original images may open an image draft.
     cubes=result['spec']['cube_ids']
-    events=action(client,sid,'annotation_complete',cube_ids=cubes)
+    events=action(client,sid,'annotation_complete',cube_ids=cubes,**options)
     assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
-    assert [r['cube_id'] for r in base._read(sid)['document']['workspace_selection']]==cubes
+    doc=base._read(sid)['document']
+    assert [r['cube_id'] for r in doc['workspace_selection']]==cubes
+    assert doc['preprocessing']==([dict(op='snv',ddof=1)] if preset else [])
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
 
 

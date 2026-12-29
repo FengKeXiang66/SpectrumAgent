@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SamplingPreset {
+    Raw, Snv, L2,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiAction {
     AnnotationCatalog { operation: AnnotationCatalogOperation },
@@ -30,7 +36,11 @@ pub enum UiAction {
         purpose: Option<ReferencePurpose>,
     },
     AttachAnnotations { cube_id: String },
-    AnnotationComplete { cube_ids: Vec<String> },
+    AnnotationComplete {
+        cube_ids: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preset: Option<SamplingPreset>,
+    },
     IntakeCheckSameDir { intake_id: String },
     IntakePreviewChosen { intake_id: String },
     IntakePreviewAuto { intake_id: String },
@@ -206,6 +216,8 @@ pub enum UiAction {
     },
     CsvStartTraining {
         table_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preset: Option<SamplingPreset>,
         #[serde(skip_serializing_if = "Option::is_none")]
         test_table_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -575,7 +587,7 @@ impl UiAction {
                         && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"'))))
             }
             Self::AttachAnnotations { cube_id } => canonical_id(cube_id),
-            Self::AnnotationComplete { cube_ids } => {
+            Self::AnnotationComplete { cube_ids, .. } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;
                 for id in cube_ids { canonical_id(id)?; }
                 boundary(cube_ids.iter().collect::<std::collections::HashSet<_>>().len() == cube_ids.len())
@@ -683,7 +695,8 @@ impl UiAction {
                 optional_id(table_id.as_deref())?;
                 boundary(table_id.is_none() || matches!(source_kind, DataProfileSource::ProjectCsv))
             }
-            Self::CsvStartTraining { table_id, test_table_id, revision } => {
+            Self::CsvStartTraining { table_id, test_table_id, revision, preset } => {
+                boundary(preset.is_none() || (test_table_id.is_none() && revision.is_none()))?;
                 if let Some(value) = revision {
                     boundary(test_table_id.is_some() && *value > 0)?;
                     rev(*value)?;
@@ -897,6 +910,25 @@ mod csv_action_tests {
         ] {
             assert!(!serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok()));
         }
+    }
+
+    #[test]
+    fn preprocessing_presets_only_create_new_drafts() {
+        let id = "43103baa-1c5d-4bcd-8263-27120be03fd0";
+        for mut body in [json!({"kind":"csv_start_training","table_id":id}),
+                         json!({"kind":"annotation_complete","cube_ids":[id]})] {
+            for preset in ["raw", "snv", "l2"] {
+                body["preset"] = json!(preset);
+                let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+                assert!(action.validate().is_ok());
+                assert_eq!(serde_json::to_value(action).unwrap(),body);
+            }
+            body["preset"] = json!("bad");
+            assert!(serde_json::from_value::<UiAction>(body).is_err());
+        }
+        let update: UiAction = serde_json::from_value(json!({"kind":"csv_start_training",
+            "table_id":id,"test_table_id":id,"revision":2,"preset":"snv"})).unwrap();
+        assert!(update.validate().is_err());
     }
 
     #[test]

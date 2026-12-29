@@ -50,7 +50,7 @@ export type UiAction =
   | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
   | { kind: 'attach_annotations'; cube_id:string }
-  | { kind: 'annotation_complete'; cube_ids: string[] }
+  | { kind: 'annotation_complete'; cube_ids: string[]; preset?:Preset }
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
   | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
@@ -81,14 +81,19 @@ export type UiAction =
   | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'data_profile_run'; source_kind: 'project_csv'; table_id?: string }
   | { kind: 'data_profile_run'; source_kind: 'workspace_annotations'|'active_draft'; table_id?: never }
-  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: never }
-  | { kind: 'csv_start_training'; table_id: string; test_table_id: string; revision: number }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: never; preset?:Preset }
+  | { kind: 'csv_start_training'; table_id: string; test_table_id: string; revision: number; preset?:never }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
 
+export const presetLabels={raw:'保留原谱',snv:'SNV 标准化',l2:'L2 归一化'};
+export type Preset=keyof typeof presetLabels;
 export type SendAction = (action: UiAction) => void | Promise<void>;
 
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
+  if((action.kind==='annotation_complete'||action.kind==='csv_start_training'&&action.revision===undefined)&&action.preset){
+    return '用'+(action.kind==='annotation_complete'?'标注原图':'采样表')+'建方案，'+presetLabels[action.preset];
+  }
   switch (action.kind) {
     case 'csv_start_training': return action.revision===undefined
       ? '新建训练方案 · '+action.table_id.slice(0,8) : '更换测试表 · '+action.test_table_id.slice(0,8);

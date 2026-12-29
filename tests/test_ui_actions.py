@@ -354,7 +354,10 @@ def test_split_buttons_use_the_reviewed_manifest(application, client, tmp_path, 
 
 def test_foreground_and_inline_actions_use_current_revision(application, client, tmp_path, monkeypatch):
     no_llm(monkeypatch)
-    model, inference = train(application, tmp_path, image=True)
+    # Only an image model can probe ENVI foreground. A spectrum model with
+    # center-pixel labels is still an NPZ model.
+    model = application.state.experiments.run(roi_config(tmp_path))['experiment_id']
+    inference = application.state.agent_tools.experiment_dialogue.inference
     sid = session(client)
     path = tmp_path / 'raw.hdr'
     envi_scene(path, np.arange(1100, 1145, 5))

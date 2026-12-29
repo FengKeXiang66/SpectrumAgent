@@ -39,7 +39,7 @@ test('classification and recipe parameter contracts remain distinct', () => {
 test('conversation retains parameter forms without parallel workflow entries and serializes only a fixed read operation', async () => {
   const server = await createServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
   try {
-    const { default: Fields } = await server.ssrLoadModule('/src/components/assistant/ClassificationPreprocessingFields.tsx');
+    const { default: Fields, simplePreset } = await server.ssrLoadModule('/src/components/assistant/ClassificationPreprocessingFields.tsx');
     const { default: PipelineEditor } = await server.ssrLoadModule('/src/components/preprocess/PipelineEditor.tsx');
     const { agentClient } = await server.ssrLoadModule('/src/components/assistant/api.ts');
     const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
@@ -49,6 +49,16 @@ test('conversation retains parameter forms without parallel workflow entries and
     const client = agentClient(async (command, body) => { calls.push([command, body]); return { kind: 'recipe' }; });
     await client.preprocessingEditor('session', 'recipe', 'cube');
     assert.deepEqual(calls, [['agent_forward', { request: { op: 'preprocessing_editor', id: 'session', kind: 'recipe', cube_id: 'cube' } }]]);
+    assert.equal(simplePreset([]),'raw');
+    assert.equal(simplePreset([{op:'snv',ddof:1}]),'snv');
+    assert.equal(simplePreset([{op:'l2'}]),'l2');
+    for(const steps of [[{op:'l2',epsilon:0.02}],[{op:'snv',ddof:0}],[{op:'snv'},{op:'center'}]]){
+      assert.equal(simplePreset(steps),undefined);
+      assert.doesNotMatch(renderToStaticMarkup(createElement(Fields,{steps,onChange:assert.fail})),/保留原谱/);
+    }
+    const quick=renderToStaticMarkup(createElement(Fields,{steps:[],operators:['snv'],onChange:assert.fail}));
+    assert.match(quick,/保留原谱.*SNV 标准化.*自定义步骤与参数/s);
+    assert.doesNotMatch(quick,/L2 归一化/);
     const fields = renderToStaticMarkup(createElement(Fields, { disabled: false, steps: [
       { op: 'savgol', window: 9, polyorder: 3, derivative: 1, delta_nm: 5 }, { op: 'pca', n_components: 2 },
     ], onChange() {} }));

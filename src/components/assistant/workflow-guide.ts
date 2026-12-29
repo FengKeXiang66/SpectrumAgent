@@ -322,9 +322,9 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     && auth.revision===train.revision && !!auth.review_token && auth.review_token===train.review_token;
   switch (stage) {
     case 'sampling_review':
-      return guide('intake_active',2,'可在对话中补充或修改取谱参数，核对后在采样卡确认执行。');
+      return guide('intake_active',2,'核对采样预览。可以说“改成 13×13”，合适后点“确认采样”。');
     case 'sampling_running':
-      return guide('intake_active',2,'正在从标注区域采样，完成后自动导出，可直接建模。');
+      return guide('intake_active',2,'正在从标注区域提取光谱，完成后可以选择预处理方式。');
     case 'training_running':
     case 'study_running':
       return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');
