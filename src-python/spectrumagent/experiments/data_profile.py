@@ -426,7 +426,7 @@ def processed_profile(raw, document, config, samples, check):
         # the draft pipeline on its isolated, already resolved training configuration.
         validated = ExperimentConfig.model_validate({**config.model_dump(), 'preprocessing': document['preprocessing']})
         label = pipeline([step.model_dump() for step in validated.preprocessing])
-        pipe = SpectralPipeline(validated.preprocessing)
+        pipe = SpectralPipeline(validated.preprocessing, **validated.mask_options)
         X = pipe.fit_transform(samples.X, samples.y, wavelengths_nm=config.wavelengths_nm,
                                default_components=(document.get('model') or {}).get('n_components'))
         waves = pipe.output_wavelengths(config.wavelengths_nm)
@@ -529,8 +529,7 @@ class DataProfiles:
                 from .workspace_evidence import check_files
                 check_files(record, training_only=True, check=check)
         check()
-        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(),
-                             local=self.dialogue.service.paths)
+        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), **config.mask_options)
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
         if labels and config.train.kind == 'managed_v1':

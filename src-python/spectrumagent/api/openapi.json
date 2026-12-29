@@ -24405,6 +24405,25 @@
         ],
         "title": "EvaluationRequest"
       },
+      "ExcludedRange": {
+        "properties": {
+          "start_nm": {
+            "type": "number",
+            "title": "Start Nm"
+          },
+          "stop_nm": {
+            "type": "number",
+            "title": "Stop Nm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_nm",
+          "stop_nm"
+        ],
+        "title": "ExcludedRange"
+      },
       "ExecuteOnce": {
         "properties": {
           "card_id": {
@@ -24636,6 +24655,28 @@
             "type": "array",
             "minItems": 2,
             "title": "Wavelengths Nm"
+          },
+          "excluded_ranges_nm": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedRange"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Excluded Ranges Nm"
+          },
+          "unmasked_wavelengths_nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unmasked Wavelengths Nm"
           },
           "task_type": {
             "type": "string",

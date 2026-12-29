@@ -156,6 +156,9 @@ def display_groups(document, model, waiting=False):
     if waves:
         field('光谱处理','模型目标波长',model,'wavelengths_nm',
               lambda value:f'{number(value[0])}–{number(value[-1])} nm · {len(value)} 个波段')
+    if model.get('excluded_ranges_nm'):
+        from .schema import exclusion_summary
+        field('光谱处理','波段屏蔽',model,'excluded_ranges_nm',exclusion_summary)
     field('光谱处理','复用训练预处理',model,'preprocessing',pipeline)
 
     quality = spec.get('quality', {})

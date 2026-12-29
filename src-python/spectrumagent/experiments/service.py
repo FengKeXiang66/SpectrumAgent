@@ -68,7 +68,7 @@ class ExperimentModel:
     """Only self-produced trusted joblib artifacts should be loaded by callers."""
     def __init__(self, config):
         self.config = config
-        self.pipeline = SpectralPipeline(config.preprocessing)
+        self.pipeline = SpectralPipeline(config.preprocessing, **config.mask_options)
         self.classes_ = np.asarray(sorted(config.classes), dtype=np.int64)
         self.score_definition = SCORE_DEFINITIONS[config.model.kind]
         self.estimator = make_estimator(config.model.kind, config.model.model_dump())
@@ -279,8 +279,8 @@ class ExperimentService:
             if on_detail:
                 def input_progress(**details):
                     on_detail(**({'role':role, **details} if details else {}))
-                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress, local=self.paths)
-            return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths)
+                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress, **config.mask_options)
+            return load_input(spec, config.wavelengths_nm, config.classes, **config.mask_options)
 
         def fit_training(train):
             if config.classes and set(train.y.tolist()) != set(config.classes):

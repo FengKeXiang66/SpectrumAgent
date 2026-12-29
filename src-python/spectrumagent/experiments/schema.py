@@ -4,6 +4,7 @@ from math import ceil
 from typing import Annotated, Literal, Union
 
 import numpy as np
+from typing_extensions import TypedDict
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
@@ -230,9 +231,11 @@ class SG(InputModel):
             raise ValueError("SG要求奇数窗口，derivative <= polyorder < window")
         return self
 
-    def check_axis(self, axis):
-        if axis is None or not np.allclose(np.diff(axis), self.delta_nm, rtol=1e-8, atol=1e-10):
+    def check_axis(self, axis, excluded=()):
+        if axis is None or not np.allclose(segment_steps(axis, excluded), self.delta_nm, rtol=1e-8, atol=1e-10):
             raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
+        if excluded and self.window > min(np.diff(segment_edges(axis, excluded))):
+            raise ValueError("SG窗口不能超过屏蔽后最短连续区间的波段数，请缩小窗口或调整屏蔽区间。")
         if self.window > len(axis):
             raise ValueError("SG窗口不得大于输入波段数")
 
@@ -310,6 +313,51 @@ class BandSelect(InputModel):
 # JSON arrays represent interval pairs even when the surrounding Python model is strict.
 WavelengthInterval = Annotated[tuple[FiniteFloat, FiniteFloat],
                                BeforeValidator(lambda value: tuple(value) if isinstance(value, list) else value)]
+
+
+class ExcludedRange(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    start_nm: FiniteFloat
+    stop_nm: FiniteFloat
+
+
+def retained_bands(waves, excluded):
+    axis = np.asarray(waves)
+    keep = np.ones(len(axis), dtype=bool)
+    for interval in excluded:
+        keep &= (axis < interval['start_nm']) | (axis > interval['stop_nm'])
+    return keep
+
+
+def masked_axis(source, excluded):
+    if any(not 0 < r['start_nm'] <= r['stop_nm'] for r in excluded) or not np.all(np.diff(source) > 0):
+        raise ValueError("波段屏蔽区间须为正波长，起点不大于终点，原始波长轴须严格递增。")
+    keep = retained_bands(source, excluded)
+    if keep.all() or keep.sum() < 2:
+        raise ValueError("屏蔽区间须命中当前波长轴，并至少保留 2 个波段。")
+    return np.asarray(source)[keep]
+
+
+def segment_edges(waves, excluded):
+    """Split even when an exclusion lies between two sampled wavelengths."""
+    cuts = {int(i) for i in np.searchsorted(waves, [r['start_nm'] for r in excluded])} if excluded else set()
+    return sorted({0, len(waves)} | cuts)
+
+
+def segment_steps(waves, excluded):
+    steps = np.diff(waves)
+    if excluded:
+        steps = np.delete(steps, [i - 1 for i in segment_edges(waves, excluded)[1:-1]])
+    return steps
+
+
+def exclusion_summary(ranges, kept=None, total=None):
+    if not ranges:
+        return ''
+    text = '屏蔽波段（含端点）' + '、'.join(f"{r['start_nm']:g}–{r['stop_nm']:g} nm" for r in ranges)
+    if kept is not None and total is not None:
+        text += f' · 排除 {total-kept} 个 · 保留 {kept}/{total} 个波段'
+    return text
 
 
 class BandAggregate(InputModel):
@@ -392,8 +440,8 @@ class PLSDAConfig(InputModel):
 Metric = Literal["kappa", "weighted_f1", "balanced_accuracy"]
 
 
-def grid_hint(waves):
-    steps = np.diff(waves)
+def grid_hint(waves, excluded=()):
+    steps = segment_steps(waves, excluded)
     if len(steps) and not np.allclose(steps, steps[0], rtol=1e-8, atol=1e-10):
         return ('当前波长轴非严格等步长（步长范围 '
                 f'{steps.min():.5g}–{steps.max():.5g} nm，HDR 小数舍入也会造成这种情况）。'
@@ -575,6 +623,9 @@ class ExperimentConfig(InputModel):
     train: DatasetInput
     test: DatasetInput | None = None
     wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=2)]
+    excluded_ranges_nm: list[ExcludedRange] = Field(default_factory=list, max_length=64, exclude_if=lambda v: not v)
+    # Preserve the original target grid for editing and reproducible archive replay.
+    unmasked_wavelengths_nm: list[FiniteFloat] | None = Field(default=None, exclude_if=lambda v: v is None)
     task_type: Literal['classification','regression'] = 'classification'
     target_name: str | None = None
     target_unit: str | None = None
@@ -590,6 +641,11 @@ class ExperimentConfig(InputModel):
     sample_evaluation: SampleDefinition | None = None
     study_selection: StudySelection | None = None
     workspace_evidence: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def mask_options(self):
+        ranges = getattr(self, 'excluded_ranges_nm', None)
+        return {'excluded_ranges_nm': ranges} if ranges else {}
 
     @field_validator("classes", "class_colors", mode="before")
     @classmethod
@@ -635,6 +691,15 @@ class ExperimentConfig(InputModel):
             raise ValueError('颜色须对应已声明的类别编号')
         if self.test is not None and self.test.kind == 'roi_images' and self.test.max_per_class is not None:
             raise ValueError("类别抽样上限仅用于训练侧")
+        if self.excluded_ranges_nm:
+            source = self.unmasked_wavelengths_nm if self.unmasked_wavelengths_nm is not None else self.wavelengths_nm
+            selected = masked_axis(source, self.excluded_ranges_nm).tolist()
+            if self.unmasked_wavelengths_nm is not None and selected != self.wavelengths_nm:
+                raise ValueError("屏蔽后的目标波长与归档不一致。")
+            self.unmasked_wavelengths_nm = source
+            self.wavelengths_nm = selected
+        elif self.unmasked_wavelengths_nm is not None:
+            raise ValueError("未设置屏蔽区间，不能指定屏蔽前波长轴。")
         if not np.all(np.diff(self.wavelengths_nm) > 0):
             raise ValueError("目标波长须有限且严格递增，单位nm")
         if not regression and (len(self.classes) < 2 or len(set(self.classes.values())) != len(self.classes)
@@ -657,7 +722,7 @@ class ExperimentConfig(InputModel):
                     for side in sides):
                 raise ValueError('输入表已声明为吸光度，请移除吸光度变换或更换输入表。')
             if step.op == "savgol":
-                step.check_axis(axis)
+                step.check_axis(axis, self.excluded_ranges_nm)
             if step.op == "band_aggregate":
                 if axis is None:
                     raise ValueError("波段聚合需要物理波长轴，须在 PCA 和波段选择前执行")

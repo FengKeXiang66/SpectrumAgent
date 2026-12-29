@@ -119,7 +119,7 @@ def plan_summary(document, params=None):
 
 def _training_fields(document, requested=()):
     """Only draft parameters and safe references. Never serialize raw documents."""
-    result = _pick(document, 'name', 'target_name', 'target_unit', 'additional_metrics',
+    result = _pick(document, 'name', 'target_name', 'target_unit', 'additional_metrics', 'excluded_ranges_nm',
                    'split_id', 'split_seed', 'split_counts', 'split_test_uncovered', 'unapplied_requests')
     if axis := document.get('axis'):
         result['axis'] = _pick(axis, 'kind', 'role', 'start_nm', 'stop_nm', 'step_nm', 'method',
@@ -184,7 +184,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         # Class and grouping names may be literal CSV cells. Keep display values local.
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
-    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage'))
+    summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage', 'excluded_ranges_nm'))
     if not compact:
         summary['plan'] = dialogue.describe_plan(document)
     if summary['active'] and 'draft_edit' in facts.training_missing:
@@ -246,7 +246,10 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
         if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
+            excluded = document.get('excluded_ranges_nm', ())
             uniform = not grid_hint(waves)
+            if excluded:
+                summary['uniform_within_segments'] = not grid_hint(waves, excluded)
             summary['wavelength_uniform'] = uniform
             if uniform and csv:
                 last_grid = next((op for op in reversed(csv.get('axis_operations', []))

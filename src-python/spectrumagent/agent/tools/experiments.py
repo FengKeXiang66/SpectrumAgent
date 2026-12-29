@@ -8,7 +8,7 @@ from ..tool_context import owner_session, owner_turn, request_control, experimen
 from ..study_receipt import update_candidate, check_ranking, failure_code, metadata
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import MAX_CAP, SourceKind
-from spectrumagent.experiments.schema import Absorbance, Comparison, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
+from spectrumagent.experiments.schema import Absorbance, Comparison, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval, ExcludedRange
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
@@ -338,6 +338,8 @@ class DraftUpdate(ToolInput):
     preprocessing_edits: list[PreprocessingEdit] | None = Field(default=None, min_length=1,
         description='局部编辑，从 1 编号，同算子合并参数。与完整链互斥。')
     model: ModelDraft | None = None
+    excluded_ranges_nm: list[ExcludedRange] = Field(default_factory=list, max_length=64,
+        description='屏蔽的波长闭区间列表，单位 nm。可与 axis 同用，所有样本和寻优候选共用。省略沿用，传 [] 取消屏蔽。')
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
     advice: DraftAdvice | None = None

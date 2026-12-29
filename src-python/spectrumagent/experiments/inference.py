@@ -426,7 +426,7 @@ def filtered_files(spec, check=None):
     return included,excluded
 
 
-def envi_mapping(path, spec, target, *, dataset=None, spatial=None):
+def envi_mapping(path, spec, target, *, dataset=None, excluded_ranges_nm=()):
     if dataset is None:
         dataset = open_envi(path, raw=True)
     declared = str(dataset.metadata.get('wavelength units', '')).lower()
@@ -434,24 +434,11 @@ def envi_mapping(path, spec, target, *, dataset=None, spatial=None):
     if declared and declared not in units[spec.wavelength_unit]:
         raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致')
     source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == 'um' else 1)
-    if spatial:
-        from .saved_spectra import check_measurement
-        from .csv_training import _axis_replay
-        from decimal import Decimal
-        check_measurement(dataset, spatial['quantity'], spatial['divisor'], spec.wavelength_unit)
-        source = np.array([float(Decimal(str(w)) * (1000 if spec.wavelength_unit == 'um' else 1))
-                           for w in dataset.wavelengths])
-        if (not np.array_equal(source, spatial['axis_nm']) or spec.quality.model_dump() != spatial['quality']
-                or spec.foreground.mode != 'none'
-                or np.any(np.diff(source) <= spec.mapping_window_nm / 2)):
-            raise DataError('INFERENCE_STAGE_MISMATCH', '受管模型要求匹配原波段、质量规则和单通道映射。')
-        _axis_replay(source, np.asarray(target), spatial['operations'])
-        return dataset, None
-    weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
+    weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
     return dataset, weights
 
 
-def npz_values(path, spec, target, check=None):
+def npz_values(path, spec, target, check=None, *, excluded_ranges_nm=()):
     try:
         archive = load_archive_arrays(path, [spec.spectra_key, spec.wavelengths_key], check=check)
         X = spectra_matrix(archive[spec.spectra_key])
@@ -461,6 +448,8 @@ def npz_values(path, spec, target, check=None):
             raise
         detail = error.payload.detail if isinstance(error, DataError) else str(error)
         raise DataError('INFERENCE_INPUT_INVALID', detail) from None
+    from .inputs import masked_archive
+    X, waves = masked_archive(X, waves, target, excluded_ranges_nm)
     if (waves.shape != (len(target),) or not np.array_equal(waves, target)):
         raise DataError('INFERENCE_AXIS_INVALID', '推理光谱的波长必须与模型目标波长逐项一致，不能按列号猜测')
     if X.shape[1] != len(target):
@@ -510,16 +499,13 @@ def exclusion_map(height, width, radius, level, foreground, left, right):
     return reasons
 
 
-def quality_block(dataset, weights, q, low, high, width):
+def quality_block(dataset, weights, q, low, high, width, *, masked=False):
     raw = dataset.read_region(low, high, 0, width)
     if np.iscomplexobj(raw):
         raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
     raw = raw.astype(np.float64)
-    if weights is None:
-        from .inputs import quality_mask
-        physical = raw / float(dataset.metadata['scale_factor'])
-        return raw, quality_mask(physical, raw, q)
-    mapped = (raw / float(dataset.metadata['scale_factor'])) @ weights
+    from .inputs import map_spectra
+    mapped = map_spectra(raw, dataset.metadata['scale_factor'], weights, masked)
     used = raw[:, :, weights.sum(axis=1) > 0]
     from .inputs import quality_mask
     return mapped, quality_mask(mapped, used, q)
@@ -592,7 +578,7 @@ class InferenceService:
                 guard_images(self.experiments.paths, path)
             record_source(path, manifest, check)
             if spec.kind == 'npz':
-                npz_values(path, spec, metadata['wavelengths_nm'], check)
+                npz_values(path, spec, metadata['wavelengths_nm'], check, excluded_ranges_nm=metadata.get('excluded_ranges_nm', ()))
             elif spec.kind == 'csv':
                 sidecar = path.with_name('metadata.json')
                 if sidecar.is_file():
@@ -605,8 +591,7 @@ class InferenceService:
                 csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
             else:
-                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'], spatial=metadata.get('spatial'))
-                guard_images(self.experiments.paths, dataset.data_path)
+                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'], excluded_ranges_nm=metadata.get('excluded_ranges_nm', ()))
                 binary = Path(dataset.data_path).resolve()
                 image = file_snapshot(binary, check)
                 if register and image['change_time'] is None:
@@ -1118,7 +1103,7 @@ class InferenceService:
             check()
             rows, evaluated, predictions = [], [], []
             model_info = model.config.model_dump(mode='json', include={
-                'task_type','target_name','target_unit','classes','preprocessing','wavelengths_nm','resample_method'})
+                'task_type','target_name','target_unit','classes','preprocessing','wavelengths_nm','resample_method','excluded_ranges_nm'})
             task_type = model_info.setdefault('task_type', 'classification')
             regression = task_type == 'regression'
             relative = inference_report.relative_paths(current['files'],config.input.paths or current['files'])
@@ -1135,7 +1120,7 @@ class InferenceService:
                             X, records, identifiers, name, _, truth = csv_inference.values(
                                 self.experiments.paths, path, table_id, config.input, model_info, check)
                         else:
-                            X = npz_values(path, config.input, model.config.wavelengths_nm, check)
+                            X = npz_values(path, config.input, model.config.wavelengths_nm, check, **model.config.mask_options)
                         responses = []
                         for start in range(0, len(X), 8192):
                             progress(completed_rows=start, total_rows=len(X))
@@ -1321,23 +1306,8 @@ class InferenceService:
         rgb=np.uint8(np.nan_to_num(np.clip((preview-low)/np.maximum(high-low,1),0,1))*255)
         return level,left,right,rgb,wave[preview_ids].tolist()
 
-    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None, spatial=None):
-        from .managed import guard_images, digest
-        from .csv_training import _axis_replay, _replay_spectra
-        train = model.config.train
-        if model.config.task_type == 'regression':
-            raise DataError('INFERENCE_INPUT_INVALID', '回归不支持整图染色。')
-        if train.kind == 'managed_v1':
-            if (not spatial or spatial['binding'] != train.binding or spatial['window'] != train.neighborhood
-                    or spatial['operations'] != train.operations or spatial['boundary'] != 'full_window_only'
-                    or spatial['preprocessing'] != digest(model.config.model_dump(mode='json')['preprocessing'])):
-                raise DataError('INFERENCE_STAGE_MISMATCH', '模型与已归档的空间依据不匹配。')
-            guard_images(self.experiments.paths, path)
-        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, spatial=spatial)
-        if spatial:
-            guard_images(self.experiments.paths, dataset.data_path)
-            operations = _axis_replay(np.asarray(spatial['axis_nm']), np.asarray(model.config.wavelengths_nm),
-                                      spatial['operations'])
+    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None):
+        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, **model.config.mask_options)
         if region_info:
             dataset = EnviWindow(dataset, region_info)
         height, width = dataset.shape[:2]
@@ -1354,7 +1324,7 @@ class InferenceService:
         for first in range(0, height, 32):
             last = min(first+32, height)
             low, high = max(0, first-radius), min(height, last+radius)
-            mapped, valid = quality_block(dataset, weights, q, low, high, width)
+            mapped, valid = quality_block(dataset, weights, q, low, high, width, masked=bool(model.config.mask_options))
             safe = valid_centers(valid, k, low, first, last, level, spec.foreground, left, right)
             if not safe.any():
                 progress(completed_rows=last, total_rows=height)

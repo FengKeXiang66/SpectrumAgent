@@ -15,7 +15,7 @@ from .confirmation import command as confirmation_command
 from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
+from .schema import EVALUATION_UNITS, BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description, exclusion_summary, segment_steps
 from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
@@ -319,6 +319,8 @@ def draft_changes(previous, current):
     before, after = previous.get('preprocessing', []), current.get('preprocessing', [])
     key = lambda step: json.dumps(step, sort_keys=True, ensure_ascii=False)
     changes = []
+    if previous.get('excluded_ranges_nm', []) != current.get('excluded_ranges_nm', []):
+        changes.append(exclusion_summary(current.get('excluded_ranges_nm')) or '已取消波段屏蔽')
     for kind,a,b,c,d in SequenceMatcher(a=list(map(key,before)), b=list(map(key,after)), autojunk=False).get_opcodes():
         if kind == 'equal':
             continue
@@ -412,6 +414,14 @@ def grid_wavelengths(axis):
 
 
 def draft_wavelengths(document):
+    waves = _unmasked_wavelengths(document)
+    if waves is not None and document.get('excluded_ranges_nm'):
+        from .schema import retained_bands
+        return np.asarray(waves)[retained_bands(waves, document['excluded_ranges_nm'])]
+    return waves
+
+
+def _unmasked_wavelengths(document):
     axis = document.get('axis') or {}
     try:
         if axis.get('kind') == 'grid':
@@ -1037,6 +1047,10 @@ class ExperimentDialogue:
             step_axis = self._axis_wavelengths(axis_inputs, axis)
         except (OSError, KeyError, ValueError, TypeError, AttributeError, DataError):
             return None
+        excluded = document.get('excluded_ranges_nm', ())
+        if excluded:
+            from .schema import retained_bands
+            step_axis = np.asarray(step_axis)[retained_bands(step_axis, excluded)]
         filled = set()
         for step in document['preprocessing']:
             step_axis = step_output_axis(step_axis, step)
@@ -1044,7 +1058,7 @@ class ExperimentDialogue:
                 break
             if step['op'] != 'savgol' or step.get('delta_nm') is not None:
                 continue
-            delta = np.diff(step_axis)
+            delta = segment_steps(step_axis, excluded)
             if delta.size and np.isfinite(delta).all() and delta[0] > 0 and np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10):
                 step['delta_nm'] = float(delta[0])
                 filled.add(step['delta_nm'])
@@ -1261,7 +1275,8 @@ class ExperimentDialogue:
             # Check all candidates against the same resolved wavelength axis. No fitting.
             from .schema import Comparison
             waves = config.wavelengths_nm
-            delta = float(waves[1] - waves[0]) if len(waves) > 1 else None
+            steps = segment_steps(waves, config.excluded_ranges_nm)
+            delta = float(steps[0]) if len(steps) else None
             for candidate in Comparison.model_validate(comparison).combinations(delta):
                 ExperimentConfig.model_validate({**document, **candidate})
         return normalize_config(config, training_only=no_test) if normalize_evaluation else config
@@ -1488,6 +1503,7 @@ class ExperimentDialogue:
             document['sample_evaluation'] = declared
         stored_split = document.pop('split_manifest', None)
         waves = document.pop('wavelengths_nm')
+        waves = document.pop('unmasked_wavelengths_nm', None) or waves
         document.update(axis={'kind':'archived_axis', 'wavelengths_nm':waves},
                         classes=[{'label':int(key), 'name':name} for key,name in document['classes'].items()])
         if stored_split:
@@ -1679,6 +1695,11 @@ class ExperimentDialogue:
                     shown[role].update(mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm)
         display_config = config or train_config
         plan = describe(shown, wavelengths_nm=display_config.wavelengths_nm if display_config is not None else None)
+        if shown.get('excluded_ranges_nm'):
+            kept = total = None
+            if display_config and display_config.unmasked_wavelengths_nm:
+                kept, total = len(display_config.wavelengths_nm), len(display_config.unmasked_wavelengths_nm)
+            plan += '\n' + exclusion_summary(shown['excluded_ranges_nm'], kept, total)
         if record['base_experiment_id']:
             plan = '基于归档实验 ' + record['base_experiment_id'] + ' 修改。\n' + plan
         previous = record['previous_document_json']
@@ -1920,6 +1941,7 @@ class ExperimentDialogue:
         elif (waves := saved_native_wavelengths_nm(document)) is not None and len(waves):
             summary.append(f"波长范围：{float(waves[0]):g}–{float(waves[-1]):g} nm（{len(waves)} 波段）")
         plan_lines = view['plan'].splitlines()
+        summary.extend(line for line in plan_lines if line.startswith('屏蔽波段（'))
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
             details = [line.partition('：')[2] for line in preprocessing]
@@ -2017,7 +2039,7 @@ class ExperimentDialogue:
                 support = roi_group_support(config, rows, kind)
                 if support and (folds := min(3, min(support.values()))) >= 2:
                     grouping = {'region':'按训练区域分组（同图探索）', 'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
-                    sg = '' if grid_hint(config.wavelengths_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
+                    sg = '' if grid_hint(config.wavelengths_nm, config.excluded_ranges_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
                     todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
                             if view['can_run'] else '波长已对齐。可先在训练集内比较预处理和潜变量。正式训练测试前须明确测试集。')
@@ -2443,6 +2465,14 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
                                       reason=reason))
         axis = document.get('axis') or {}
+        if document.get('excluded_ranges_nm') and (crop or csv_grid or 'axis' in patch or 'excluded_ranges_nm' in patch):
+            from .schema import masked_axis
+            waves = _unmasked_wavelengths(document)
+            if waves is not None:
+                try:
+                    masked_axis(waves, document['excluded_ranges_nm'])
+                except ValueError as error:
+                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error)) from None
         if (edits or 'preprocessing' in patch) and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
             steps = document.get('preprocessing') or []
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
@@ -2454,7 +2484,7 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if (
-            edits or patch.keys() & {'preprocessing', 'comparison'} or csv_grid) else None
+            edits or patch.keys() & {'preprocessing', 'comparison', 'excluded_ranges_nm'} or csv_grid) else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))

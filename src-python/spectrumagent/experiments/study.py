@@ -26,7 +26,7 @@ from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
-from .study_confusion import observation_confusion
+from .schema import exclusion_summary, segment_edges, segment_steps
 from .schema import CNN1DConfig, ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
@@ -364,7 +364,7 @@ def options(text, waves, current, default_target='pixel'):
     return structured_options(legacy_spec(text), waves, current, default_target)
 
 
-def structured_options(spec, waves, current, default_target='pixel', *, current_model=None):
+def structured_options(spec, waves, current, default_target='pixel', *, current_model=None, excluded_ranges_nm=()):
     folds = spec.get('folds', 3)
     if not 2 <= folds <= 10:
         raise ValueError('折数须为 2 至 10')
@@ -374,16 +374,17 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
     high = spec.get('components_max', min(16, len(waves)))
     if (any(k in model_kinds for k in ('plsda','plsr')) and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
         raise ValueError('请指定合法的潜变量范围和 32 位非负随机种子')
-    delta = np.diff(waves)
-    uniform = np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
+    delta = segment_steps(waves, excluded_ranges_nm)
+    shortest = int(min(np.diff(segment_edges(waves, excluded_ranges_nm))))
+    uniform = len(delta) and np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
     if 'sg_windows' in spec:
         windows = list(dict.fromkeys(spec['sg_windows']))
-        if any(window < 3 or window > len(waves) or window % 2 == 0 for window in windows):
-            raise ValueError('SG 窗口必须是 3 至波段数之间的奇数')
+        if any(window < 3 or window > shortest or window % 2 == 0 for window in windows):
+            raise ValueError(f'SG 窗口必须为奇数，至少 3，不能超过最短连续区间的 {shortest} 个波段')
     else:
-        windows = [9,15] if len(waves)>=15 else [min(9,len(waves) if len(waves)%2 else len(waves)-1)]
+        windows = [9,15] if shortest >= 15 else [min(9, shortest if shortest % 2 else shortest-1)]
     variants = {'raw': []}
-    if len(waves) >= 3 and uniform:
+    if shortest >= 3 and uniform:
         for derivative in (1,2):
             variants[f'sg{derivative}'] = [dict(op='savgol', polyorder=2,
                                                derivative=derivative, delta_nm=float(delta[0]))]
@@ -392,6 +393,8 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
     norms = {'none': [], 'l2': [{'op':'l2'}], 'snv': [{'op':'snv'}], 'msc': [{'op':'msc'}],
              'standard_scale': [{'op':'standard_scale'}]}
     profiles = dict.fromkeys(spec.get('profiles', default_profiles))
+    if excluded_ranges_nm and shortest < 3 and profiles.keys() & {'sg1', 'sg2'}:
+        raise ValueError('屏蔽后最短连续区间不足 3 个波段，无法使用 SG 候选。')
     if profiles.keys() - variants.keys():
         raise ValueError('候选取值可用 ' + '、'.join(PROFILES[key] for key in variants))
     default_norms = ['none', 'l2', 'snv', 'standard_scale'] if any(k in model_kinds for k in ('svm', 'svr')) else ['none', 'l2', 'snv']
@@ -703,7 +706,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         transformed = []
         for fold, (train, validation) in enumerate(folds, 1):
             progress(fold_stage='preprocessing', candidate=candidate_id, total=total, component=components, model_label=model_label, fold=fold, folds=len(folds))
-            pipe = SpectralPipeline(steps)
+            pipe = SpectralPipeline(steps, **config.mask_options)
             X = pipe.fit_transform(data.X[train], data.y[train], default_components=components,
                                    wavelengths_nm=config.wavelengths_nm)
             V = pipe.transform(data.X[validation])
@@ -1114,19 +1117,23 @@ class StudyService:
         config = config.model_copy(update={'sample_evaluation': prior})
         sample_specification=config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None
         config=normalize_config(config,training_only=True)
-        hint = grid_hint(config.wavelengths_nm)
+        hint = grid_hint(config.wavelengths_nm, config.excluded_ranges_nm)
+        if config.excluded_ranges_nm:
+            mask = exclusion_summary(config.excluded_ranges_nm, len(config.wavelengths_nm), len(config.unmasked_wavelengths_nm))
+            hint = ' '.join(filter(None, [mask, hint]))
         grouping, fold_note = None, ''
         try:
             settings = structured_options(patch, config.wavelengths_nm, record['document'].get('preprocessing', []),
                                config.study_selection.evaluation_target if config.study_selection else 'pixel',
-                               current_model=model)
+                               current_model=model, **config.mask_options)
             if grid and not patch.keys() & {'profiles', 'normalizations', 'sg_windows', 'center', 'include_current_preprocessing'}:
                 # Parallel alternatives do not imply a Cartesian product of operators.
                 from .schema import Comparison
                 choice = Comparison.model_validate(grid)
                 waves = config.wavelengths_nm
                 preparations = []
-                delta = float(waves[1] - waves[0]) if len(waves)>1 else None
+                gaps = segment_steps(waves, config.excluded_ranges_nm)
+                delta = float(gaps[0]) if len(gaps) else None
                 for op, steps in choice.pipelines(delta):
                     ExperimentConfig.model_validate({**config.model_dump(), 'preprocessing': steps})
                     preparations.append(dict(name=op.upper(), steps=steps))
@@ -1411,7 +1418,11 @@ class StudyService:
                     check_stamps(draft['snapshot'])
                     validate_config(config, training_only=True)
                     access = record_access(self.dialogue.database, config.workspace_evidence, identifier, 'study')
-                data, (groups, folds, support, seed) = self.prepare_evaluation(draft, config, progress)
+                data = load_input(config.train,config.wavelengths_nm,config.classes,progress=progress, **config.mask_options)
+                for path, expected in draft.get('expected_hashes',{}).items():
+                    if data.sources[path]['sha256'] != expected:
+                        raise ValueError('训练来源内容与清单不一致，请重新核对配对或划分。')
+                groups, folds, support, seed = make_folds(data,draft['grouping'],opts,config)
                 save_arrays(folder/'training_cache.npz', X=data.X,y=data.y,
                             groups=groups if groups is not None else np.array([],dtype=str),
                             fold_assignment=np.sum([np.isin(np.arange(len(data.y)),v)*i
