@@ -253,21 +253,32 @@ def model_candidates(config, options):
     return models + options.get('other_models', [])
 
 
+def effective_grid(settings):
+    """Read the expanded grid, excluding an optional extra current pipeline."""
+    profiles, norms, windows = {}, {}, {}
+    for item in settings['preparations']:
+        if item['name'] == '当前预处理':
+            continue
+        steps = {step['op']: step for step in item['steps']}
+        if sg := steps.get('savgol'):
+            profiles[f"sg{sg['derivative']}"] = None
+            windows[sg['window']] = None
+        else:
+            profiles[next((op for op in ('absorbance', 'continuum') if op in steps), 'raw')] = None
+        norms[next((op for op in NORMALIZATIONS if op in steps), 'none')] = None
+    return dict(profiles=list(profiles), normalizations=list(norms), sg_windows=list(windows),
+                model_kinds=settings['model_kinds'])
+
+
 def preview_grid(settings, models):
     """Summarise the actual search grid, keeping any extra current pipeline separate."""
     preparations = settings['preparations']
     standard = [p for p in preparations if p['name'] != '当前预处理']
-    transforms, norms, windows, degrees = [], [], [], []
-    for item in standard:
-        steps = {s['op']:s for s in item['steps']}
-        transform = next((PROFILES[k] for k in ('absorbance','continuum') if k in steps), PROFILES['raw'])
-        sg = steps.get('savgol')
-        if sg:
-            transform = f'SG {sg["derivative"]} 阶导'
-            windows.append(str(sg['window']))
-            degrees.append(f'{sg["polyorder"]} 阶多项式')
-        transforms.append(transform)
-        norms.append(next((v for k,v in NORMALIZATIONS.items() if k in steps), NORMALIZATIONS['none']))
+    effective = effective_grid(settings)
+    transforms = [f'SG {k[-1]} 阶导' if k in ('sg1', 'sg2') else PROFILES[k] for k in effective['profiles']]
+    norms = [NORMALIZATIONS[k] for k in effective['normalizations']]
+    windows = list(map(str, effective['sg_windows']))
+    degrees = [f'{s["polyorder"]} 阶多项式' for p in standard for s in p['steps'] if s['op'] == 'savgol']
     rows = []
     if standard:
         rows.append(['光谱变换', list(dict.fromkeys(transforms))])
@@ -685,7 +696,15 @@ def make_folds(data, kind, opts, config):
     raise ValueError('分组交叉验证未能使每折覆盖所有类别，请减少折数或修改随机种子')
 
 
+def check_managed_preparations(config, options):
+    if config.train.kind == 'managed_v1':
+        for candidate in options['preparations']:
+            if any(step['op'] == 'absorbance' for step in candidate['steps']):
+                ExperimentConfig.model_validate(dict(config.model_dump(), preprocessing=candidate['steps']))
+
+
 def evaluate(config, data, folds, opts, progress, groups=None):
+    check_managed_preparations(config, opts)
     from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support
 
     labels = np.array(sorted(config.classes))
@@ -982,7 +1001,7 @@ class StudyService:
             return None
         opts = draft['options']
         return dict(study_preview_id=draft['id'], training_revision=draft['revision'],
-                    archive_id=draft.get('snapshot', {}).get('base_experiment_id'), spec=self._draft_spec(draft),
+                    archive_id=draft.get('snapshot', {}).get('base_experiment_id'), spec={**self._draft_spec(draft), **effective_grid(opts)},
                     folds=opts['folds'], grouping=draft['grouping'], evaluation_target=opts.get('evaluation_target', 'pixel'))
 
     def prepare(self, owner, turn, text, *, structured=False):
@@ -1015,6 +1034,7 @@ class StudyService:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿或寻优预览已变化，请核对原卡。')
         changing = spec.edit
         patch = spec.model_dump(mode='json', exclude={'edit', 'advice', 'reuse_study_id'}, exclude_none=True)
+        supplied = set(patch)
         if spec.reuse_study_id:
             if changing or spec.archive_id:
                 raise ValueError('复用历史寻优请单独指定任务，不同时编辑预览或切换归档。')
@@ -1056,8 +1076,8 @@ class StudyService:
         rows = []
         sampled = study_input(record, patch.get('sampling'))
         config = self.dialogue._config(sampled, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
-        explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
-                           'rf_n_estimators', 'rf_max_depths', 'cnn_epochs', 'cnn_learning_rates'}
+        from spectrumagent.data.validation import STUDY_FAMILIES, configuration_issue
+        explicit_models = {'model_kinds', *STUDY_FAMILIES}
         model = record['document'].get('model') or {}
         grid = record['document'].get('comparison') if not spec.reuse_study_id else None
         if grid and explicit_models.isdisjoint(patch):
@@ -1093,6 +1113,14 @@ class StudyService:
             patch.setdefault('model_kinds', ['cnn1d'])
             patch.setdefault('cnn_epochs', sorted({20, model.get('epochs') or 20}))
             patch.setdefault('cnn_learning_rates', sorted({1e-3, model.get('learning_rate') or 1e-3}))
+        kinds = set(patch.get('model_kinds', ['plsda']))
+        for key, family in STUDY_FAMILIES.items():
+            if key in supplied and kinds.isdisjoint(family):
+                context = dict(study_parameter=key, required_model=family[0] if config.classes else family[-1])
+                raise DataError('STUDY_PREPARE_INVALID', **configuration_issue('STUDY_PREPARE_INVALID', context))
+        if any(window % 2 == 0 for window in patch.get('sg_windows', [])):
+            raise DataError('STUDY_PREPARE_INVALID', **configuration_issue(
+                'STUDY_PREPARE_INVALID', dict(study_parameter='sg_windows')))
         from .evaluation_definition import normalize_config, training_digest
         from .schema import SampleDefinition, StudySelection
         inherited = self.service.sample_evaluations.declared(record['base_experiment_id']) if resumed and record['base_experiment_id'] else None
@@ -1144,6 +1172,7 @@ class StudyService:
             if spec.reuse_study_id and spec.model_fields_set <= {'reuse_study_id', 'edit', 'advice', 'sampling'}:
                 if settings != saved['options']:
                     raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
+            check_managed_preparations(config, settings)
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping, local=self.dialogue.service.paths,
                                           sample=settings['evaluation_target']=='sample')
@@ -1260,7 +1289,7 @@ class StudyService:
         if not structured:
             return reply
         grid = preview_grid(settings, models)
-        grid.update(grouping=grouping_text, scoring='RMSE' if not config.classes else
+        grid.update(**effective_grid(settings), grouping=grouping_text, scoring='RMSE' if not config.classes else
                     '实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值',
                     notice=notice, hint=hint, source=(record['base_experiment_id'] or '')[:8])
         if plan_hint:
@@ -1347,8 +1376,12 @@ class StudyService:
                     Sources(db, owner=owner).record(ref('study_task', identifier),
                         dict(revision=state['revision'], plan_sha256=state['plan_sha256']), private=True)
                     self.discard_preview(db, owner)
-                    db.execute('''UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,
-                                  review_turn=NULL,review_sources_json=NULL WHERE session_id=?''', (owner,))
+                    # A managed snapshot is readable only while its owner draft
+                    # is active. Revoke confirmation without revoking that input.
+                    managed_input = draft['config']['train']['kind'] == 'managed_v1'
+                    db.execute('''UPDATE experiment_dialogue SET active=?,reviewed_revision=NULL,
+                                  review_turn=NULL,review_sources_json=NULL WHERE session_id=?''',
+                               (int(managed_input), owner))
                     self.dialogue.clear_confirmation(db, owner, 'experiment')
                 event = Event()
                 self.active[identifier] = (owner,event)

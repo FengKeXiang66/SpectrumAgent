@@ -24,8 +24,8 @@ export type DataIntake = {
 };
 
 export default function DataIntakeCard({ card, guided, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract, onSelectTraining,
-  message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
-  guided?:boolean; mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
+  message,mappingRecorded,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
+  guided?:boolean; mappingRecorded?:boolean; mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
   children?:React.ReactNode;
   canPreview?:boolean;
   message?(text:string):void; mappingPaused?:boolean; hideMapping?:boolean;
@@ -127,14 +127,14 @@ export default function DataIntakeCard({ card, guided, active, enabled, send, ed
   const standard = !hasNextActions && !hideMapping && !mappingReview && !card.annotation_retry;
   const manualFirst = standard && manualRequested;
   const annotate = standard && remaining > 0 && !manualFirst;
-  const createFirst = annotate && !hasLabels && !card.ready_count;
+  const createFirst = annotate && (mapping ? !mappingRecorded : !hasLabels && !card.ready_count);
   const trainFirst = standard && !remaining && !manualFirst && !guided;
   const folderLabels = mapping && !mappingReview && !hideMapping && remaining>0 &&
     <button type="button" className={createFirst ? 'draft-primary' : undefined}
-      disabled={!canAct||mappingBusy} onClick={()=>act('intake_preview_folders')}>按文件夹创建标签</button>;
+      disabled={!canAct||mappingBusy} onClick={()=>act('intake_preview_folders')}>按文件夹绑定类别</button>;
   const labelsButton = <button type="button" className={createFirst && !folderLabels ? 'draft-primary' : undefined}
     disabled={!canAct||mappingBusy} aria-expanded={labelForm}
-    onClick={() => { setError(''); setLabelForm(true); }}>{hasLabels ? '管理标签' : folderLabels ? '手动创建' : '创建标签'}</button>;
+    onClick={() => { setError(''); setLabelForm(true); }}>{hasLabels ? '管理标签名' : '创建标签名'}</button>;
   const preview = canPreview && remaining>0 && !retryPaired && !hideMapping && !labelForm &&
     <button className={annotate && !createFirst ? 'draft-primary' : undefined} disabled={!canAct||mappingBusy}
       onClick={()=>act('intake_preview_auto')}>预览本批自动标注</button>;
@@ -217,7 +217,7 @@ export default function DataIntakeCard({ card, guided, active, enabled, send, ed
         {trainFirst && train}
         {remaining>0&&card.ready_count>0&&onSelectTraining&&<button type="button" disabled={!canAct}
           onClick={onSelectTraining}>从已保存图片中选择训练数据</button>}
-        {createFirst && folderLabels}
+        {folderLabels}
         {createFirst && labelsButton}
         {annotate && !createFirst && preview}
         {(annotate && (!createFirst || !folderLabels) || manualFirst) && manual}
@@ -227,7 +227,6 @@ export default function DataIntakeCard({ card, guided, active, enabled, send, ed
           {!mappingReview && <div className="work-actions">
             {mapping && mappingPaused && !hideMapping && <button disabled={!canAct} onClick={()=>message?.('选择整个导入批次')}>重新选择整批</button>}
             {!createFirst && labelsButton}
-            {!createFirst && folderLabels}
             {message && <>
               {hasLabels && <button disabled={!canAct || mappingBusy} onClick={()=>message('按标签查看')}>查看分类</button>}
               <button disabled={!canAct || mappingBusy} onClick={()=>void choose(true)}>继续导入</button>

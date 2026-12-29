@@ -110,8 +110,20 @@
 .draft-unapplied ul { margin: 4px 0 0; padding-inline-start: 20px; white-space: pre-line; }
 .draft-advice { background: #eef6fc; color: #234e69; border-radius: 6px; padding: 8px 10px; white-space: pre-line; }
 .inference-adjustment { margin: 12px 0; padding: 10px; border: 1px solid #d7e5ee; border-radius: 8px; background: #fbfdff; }
+.inference-adjustment .adjustment-intro { margin: 0 0 8px; color: #365063; font-size: 13px; }
 .inference-adjustment fieldset { min-width: 0; margin: 0 0 8px; padding: 6px 0 0; border: 0; }
 .inference-adjustment legend { padding: 0; font-weight: 650; color: #244a63; }
+.inference-adjustment .adjustment-section { margin: 8px 0; padding: 6px 8px; border: 1px solid #e2ecf3; border-radius: 6px; background: #f7fafc; }
+.inference-adjustment .adjustment-section > summary { cursor: pointer; font-weight: 600; color: #365063; font-size: 13px; }
+.brightness-preview { display: grid; justify-items: center; gap: 5px; margin-top: 8px; text-align: center; color: #0b6174; }
+.brightness-preview canvas { height: auto; border-radius: 5px; image-rendering: pixelated; }
+.brightness-preview small { color: #46617a; overflow-wrap: anywhere; }
+.threshold-slider-box { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #f2f8fc; border: 1px solid #d7e7f2; }
+.threshold-slider-box input[type="range"] { width: 100%; margin: 2px 0 4px; accent-color: #0b6f86; cursor: pointer; }
+.threshold-slider-scale { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: #476071; font-variant-numeric: tabular-nums; }
+.threshold-suggest-btn { padding: 2px 7px; border-radius: 4px; border: 1px solid #b8d8e6; background: #e8f5fa; color: #0a5670; font-size: 12px; cursor: pointer; }
+.threshold-suggest-btn:hover:not(:disabled) { background: #d6edf6; }
+.adjustment-hint { display: block; margin-top: 5px; font-size: 12px; color: #546c7d; }
 .adjustment-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 7px; }
 .adjustment-grid label { display: grid; gap: 3px; margin: 0; min-width: 0; }
 .adjustment-grid input, .adjustment-grid select { box-sizing: border-box; min-width: 0; width: 100%; padding: 6px 7px; border: 1px solid #d3dce5; border-radius: 6px; font: inherit; background: #fff; color: #16202a; }

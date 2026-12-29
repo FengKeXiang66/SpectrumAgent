@@ -149,9 +149,9 @@ def test_csv_mask_and_restore(csv_env, tmp_path):
     split_csv(dialogue, worker.paths, sid, test_numbers=[5, 6])
     dialogue.update(sid, DraftUpdate(expected_revision=dialogue._read(sid)['revision'],
                                      excluded_ranges_nm=mask(1115, 1125)))
-    # Managed reserved holdout permits training-side development only.
+    # Review the frozen split without opening its test rows.
     assert len(dialogue._config(dialogue._read(sid), training_only=True).wavelengths_nm) == 6
-    assert not dialogue.presented(sid, str(uuid4()))['can_run']
+    assert dialogue.presented(sid, str(uuid4()))['can_run']
     saved = dialogue._read(sid)
     dialogue.update(sid, DraftUpdate(expected_revision=saved['revision'], excluded_ranges_nm=[]))
     assert len(dialogue._config(dialogue._read(sid), training_only=True).wavelengths_nm) == 9

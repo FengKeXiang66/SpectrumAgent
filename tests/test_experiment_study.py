@@ -543,7 +543,7 @@ def test_probe_confirm_exclusions_and_verified_preset(application,tmp_path,via_m
     assert view['probe'] and not view['can_run']
     assert not view['presentation']['ready'] and '请选择' in view['presentation']['todo']
     probe = inference.probe_result(owner)
-    assert len(probe['suggestion'])==9 and probe['png_base64'] and probe['estimated_left']>=2
+    assert probe['suggestion']['top_min']==probe['suggestion']['bottom_min']==0 and probe['png_base64'] and probe['estimated_left']>=2
     assert probe['excluded_files'][0]['reason']=='前缀 omit_'
     denied = action(application,owner,'inference_probe', action='adopt')
     assert denied[-1][0] == 'clarify' and not inference.read(owner)['run_id']
@@ -562,7 +562,7 @@ def test_probe_confirm_exclusions_and_verified_preset(application,tmp_path,via_m
     card = json.loads(next(data['result_summary']['inference_card_json'] for kind,data in adopted
                            if kind=='step' and data['tool']=='experiments.inference_presentation'))
     assert card['ready'] and card['checked_files']==1 and card['excluded_files']==1
-    assert {'label':'前景规则','before':'待选择','after':'亮度与左右边缘'} in card['changes']
+    assert {'label':'前景规则','before':'待选择','after':'亮度与四边屏蔽'} in card['changes']
     assert str(folder) not in json.dumps(card,ensure_ascii=False)
     assert inference.read(owner)['run_id'] is None
     confirm_current(application, owner, 'inference')

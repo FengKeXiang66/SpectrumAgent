@@ -4,9 +4,11 @@ import {spectralTables,type PredictionOrder,type PredictionView} from './spectra
 import {requestError} from './sse';
 import {projectResults} from '../project-results/api';
 
+import RegionVote,{type VoteMode} from './RegionVote';
+
 type Row = InferenceResult['files'][number];
-export type OpenInferenceView = (result:InferenceResult,fileIndex?:number)=>void;
-const reasons:Record<string,string>={brightness:'亮度阈值排除',side_edges:'左右边缘屏蔽',
+export type OpenInferenceView = (result:InferenceResult,fileIndex?:number,voting?:VoteMode)=>void;
+const reasons:Record<string,string>={brightness:'亮度阈值排除',side_edges:'边缘屏蔽',
   quality_or_neighborhood:'质量或邻域无效',image_boundary:'图像外边界'};
 const labels = (result:InferenceResult) => Object.keys(result.classes).sort((a,b)=>Number(a)-Number(b));
 const path = (row:Row) => row.relative_path || row.name;
@@ -111,7 +113,8 @@ export function InferenceFileTable({result,rows,onSelect,selected}:{result:Infer
   </table></div>;
 }
 
-function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:InferenceResult;row:Row;projectId?:string}) {
+type ViewerProps={sessionId:string;result:InferenceResult;projectId?:string;voting?:VoteMode;onAnnotate?:()=>void};
+function FileImages({sessionId,result,row,projectId,voting,onAnnotate}:ViewerProps&{row:Row}) {
   const [images,setImages] = useState<{input?:string;prediction?:string}>({});
   const [failed,setFailed] = useState<string[]>([]);
   const {model_id,run_id} = result;
@@ -138,8 +141,12 @@ function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:In
       {labels(result).map(id=><span key={id} className="inference-legend"><span style={{backgroundColor:result.colors[id]}}/>{result.classes[id]}</span>)}
       <span className="inference-legend"><span style={{backgroundColor:result.background_colors?.other??'#e0e0e0'}}/>边缘或无效像元</span>
     </div>
-    <div className="inference-image-pair">{hasInput?image('input','输入伪彩'):<p>此归档没有输入伪彩。</p>}
-      {image('prediction','逐像元分类')}</div>
+    {result.task_type==='classification'&&sessionId?
+      <RegionVote sessionId={sessionId} result={result} row={row} initial={voting} onAnnotate={onAnnotate}
+        input={hasInput?image('input','输入伪彩'):<p>此归档没有输入伪彩。</p>} prediction={image('prediction','逐像元分类')}/>:
+      <><div className="inference-image-pair">{hasInput?image('input','输入伪彩'):<p>此归档没有输入伪彩。</p>}
+        {image('prediction','逐像元分类')}</div>
+        {!sessionId&&result.task_type==='classification'&&<p>请回到来源对话，再打开此记录按区域投票。</p>}</>}
     {row.preview_wavelengths_nm&&<p>伪彩通道 {row.preview_wavelengths_nm.map(value=>value.toFixed(2)).join('／')} nm</p>}
     {row.region&&<p>推理子区域：行 {row.region.row_start}–{row.region.row_end}，列 {row.region.col_start}–{row.region.col_end}（输出 {row.region.shape.join(' × ')} ／ 原图 {row.region.full_shape.join(' × ')}）
       {row.region.training_overlap_pixels===0?' · 与模型训练标注区无重叠':row.region.training_overlap_pixels!=null
@@ -151,7 +158,7 @@ function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:In
   </section>;
 }
 
-export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{sessionId:string;result:InferenceResult;fileIndex?:number;projectId?:string}) {
+export default function InferenceViewer({sessionId,result,fileIndex,projectId,voting,onAnnotate}:ViewerProps&{fileIndex?:number}) {
   const [search,setSearch] = useState('');
   const [vote,setVote] = useState('');
   const [page,setPage] = useState(()=>Math.max(0,Math.floor(result.files.findIndex(row=>row.file_index===fileIndex)/20)));
@@ -181,7 +188,7 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
       <button disabled={(page+1)*20>=rows.length} onClick={()=>{setPage(page+1);setSelected(undefined);}}>下一页</button>
     </div>
     {result.kind!=='envi'&&row&&<PredictionTable key={result.run_id+':'+row.file_index} result={result} row={row}/>}
-    {result.kind==='envi'&&row&&<FileImages key={row.file_index} sessionId={sessionId} result={result} row={row} projectId={projectId}/>}
+    {result.kind==='envi'&&row&&<FileImages key={[sessionId,result.run_id,row.file_index,voting].join(':')} voting={voting} onAnnotate={onAnnotate} sessionId={sessionId} result={result} row={row} projectId={projectId}/>}
   </section>;
 }
 

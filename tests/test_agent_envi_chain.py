@@ -15,7 +15,7 @@ from backend.database import connect_database
 from spectrumagent.agent.automatic_dialogue import progress
 from spectrumagent.annotation import confirmation as save
 from spectrumagent.extraction.sampling import Confirm
-from test_csv_unified_workflow import application, csv_env, workspace, publish, step, wait_task, wait, covered
+from test_csv_unified_workflow import application, csv_env, workspace, publish, step, wait_task, wait
 from test_model_planning import ScriptedModel, enable_kit, tool, stream, run
 
 
@@ -221,17 +221,18 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
     assert record['document']['csv_selection']['table_id']==table
     sampled = measured or not regression
     if sampled:
-        for role in ('train','test'):
-            spec = record['document'][role]
-            assert spec['spectrum']['sampling'] == dict(method='patch_mean', patch_size=5)
-            assert spec['neighborhood'] == 5 and spec['input_stage'] == 'neighborhood_mean'
+        spec = record['document']['train']
+        assert spec['spectrum']['sampling'] == dict(method='patch_mean', patch_size=5)
+        assert spec['input_stage'] == 'region_aggregate'
+        assert record['document']['test_usage'] == 'development_regression'
+        assert '不推定为反射率' in record['document']['notes']
     doc = record['document']
     assert doc.get('task_type','classification') == ('regression' if regression else 'classification')
     assert [p['op'] for p in doc['preprocessing']] == ['savgol','snv','band_select']
     assert tuple(doc['preprocessing'][0][k] for k in ('window','polyorder','derivative'))==(5,2,0)
     assert doc['preprocessing'][-1]['method']=='vip' and doc['preprocessing'][-1]['top_k']==10
-    assert covered(record,'train')[0] and covered(record,'test')[0]
-    assert covered(record,'train')[0].isdisjoint(covered(record,'test')[0])
+    assert doc['test'] == {'kind':'reserved'}
+    assert base._config(record, training_only=True).test is None
     assert not base.tasks.latest(sid)
     if planner is None:
         from test_experiment_study import until
@@ -285,15 +286,13 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fa
     assert receipt['archived_experiment_id'] == identifier
     assert 'VIP' in receipt['answer'] and identifier[:8] in receipt['answer']
     if sampled:
-        replay = list(stream(app,sid,{'ui_action':dict(kind='inference_from_csv',table_id=table,model_id=identifier)},
-                             ScriptedModel(),str(uuid4())))
-        view = json.loads(step(replay,'experiments.inference_presentation')['inference_card_json'])
-        assert view['ready'] and '5×5 无重叠块均值' in str(view) and '训练来源表' in str(view)
-        execution = confirm('inference_confirm',view['revision'],view['review_token'])
-        replay_id = step(execution,'experiments.inference_run')['inference_run_id']
-        service = base.inference.service
-        assert wait(service,identifier,replay_id)['status']=='succeeded'
-        assert '训练来源表' in service.result(identifier,replay_id)['note']
+        from spectrumagent.experiments.csv_inference import guard_tables
+        from spectrumagent.data import DataError
+        with pytest.raises(DataError, match='留出'):
+            guard_tables(base.service.paths, [table])
+    train, test = [json.loads(base.service.artifact(identifier, role+'_origins.json').read_text(encoding='utf-8'))
+                   for role in ('train','test')]
+    assert train and test and not {r['source'] for r in train} & {r['source'] for r in test}
     unseen = publish(csv_env,tmp_path,kind='none',seed=47,axis=np.arange(1200.,1360.,5.))
     review = list(stream(app,sid,{'ui_action':dict(kind='inference_from_csv',table_id=unseen,model_id=identifier)},
                          ScriptedModel(),str(uuid4())))

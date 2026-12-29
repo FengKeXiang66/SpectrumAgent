@@ -206,8 +206,9 @@ def register_tools(registry, dialogue):
         owner = owner_session.get()
         validate_result_topic(args.topic, args.experiment_id)
         if args.topic == 'inference':
-            answer = explain_result(dialogue, owner, '', inference_only=True)
-            return {'topic': 'inference', 'answer': dialogue.redact(owner, answer)}
+            public = {}
+            answer = explain_result(dialogue, owner, '', inference_only=True, public=public)
+            return {'topic': 'inference', 'answer': dialogue.redact(owner, answer), 'origin_json': _json(public)}
         focus = dialogue.focus(owner)
         if args.topic == 'coefficients':
             result = (dialogue.service.get(args.experiment_id) if args.experiment_id else

@@ -22,7 +22,9 @@ export type StudyResult = {goal?:string;task_type?:'classification'|'regression'
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
   component_upper?:number|null;component_upper_reached?:boolean};
-export type ForegroundProbe = {revision?:number;probe_id?:string;sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
+export type ForegroundProbe = {revision?:number;probe_id?:string;sample:string;rows:number;width?:number;suggestion:Record<string,unknown>;png_base64?:string;
+  brightness_preview?:{columns:number;height:number;f64le:string};
+  brightness_quantiles?:{p02:number;p05:number;p25:number;p50:number;p95:number;p995:number};
   note:string;estimated_left?:number;estimated_right?:number;sample_retained?:number;current:boolean};
 
 export type ExperimentTask = {task_type?:string;task_id:string;session_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
@@ -204,6 +206,8 @@ export type AgentRequest = {op:'instructions';id:string} | ({op:'interrupt';id:s
   | {op:'inference_task';id:string;model_id:string;run_id:string;action:'get'|'cancel'|'result'|'focus'}
   | {op:'inference_plot';id:string;model_id:string;run_id:string;file_index:number;kind?:'prediction'|'input'}
   | {op:'inference_export';id:string;model_id:string;run_id:string;destination:string}
+  | {op:'region_vote';id:string;model_id:string;run_id:string;file_index:number;expected?:string}
+  | {op:'region_vote_export';id:string;model_id:string;run_id:string;file_index:number;expected:string;destination:string}
   | {op:'prepare_inference_report';id:string;model_id:string;run_id:string}
   | {op:'experiment_history';id:string;offset?:number;limit?:number}
   | ({op:'pairing_view';id:string} & PairingQuery)
@@ -280,6 +284,7 @@ export type AutomaticProgress = {
   reused?:number; computed?:number;
 };
 export type AnnotationCard = {
+  mapping_intake_id?:string;
   guide?:'scope'|'method'; chat_method?:'screen'|'sam'|'interior';
   trim?:number; minimum?:number; single?:boolean;
   workbench?:{id:string;name:string}[];
@@ -381,6 +386,10 @@ export function agentClient(send: InvokeAgent = invoke) {
     inferencePlot:(id:string,model_id:string,run_id:string,file_index:number,kind:'prediction'|'input'='prediction')=>forward<{png_base64:string}>({op:'inference_plot',id,model_id,run_id,file_index,kind}),
     prepareInferenceReport:(id:string,model_id:string,run_id:string)=>forward<{ready:boolean}>({op:'prepare_inference_report',id,model_id,run_id}),
     inferenceExport:(id:string,model_id:string,run_id:string,destination:string)=>forward<{saved:boolean;bytes:number}>({op:'inference_export',id,model_id,run_id,destination}),
+    regionVote:(id:string,model_id:string,run_id:string,file_index:number,expected?:string)=>
+      forward<import('./RegionVote').Vote>({op:'region_vote',id,model_id,run_id,file_index,expected}),
+    exportVote:(id:string,model_id:string,run_id:string,file_index:number,expected:string,destination:string)=>
+      forward<{saved:boolean;bytes:number}>({op:'region_vote_export',id,model_id,run_id,file_index,expected,destination}),
     pairingView:(id:string,query:PairingQuery)=>forward<PairingPage>({op:'pairing_view',id,...query}),
     pairingFile:(id:string,preview_id:string,index:number,kind:'hdr'|'annotation')=>
       forward<{name:string;text:string}>({op:'pairing_file',id,preview_id,index,kind}),

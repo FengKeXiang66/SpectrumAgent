@@ -1,4 +1,5 @@
 """Shared workspace constraints. Inspect metadata only, never fit or sample."""
+import json
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -427,6 +428,8 @@ def describe(document, original, params, query):
     if query.field:
         result.update(fields[query.field].scalars())
     else:
+        result['current_values'] = json.dumps({key: item.current for key, item in fields.items()
+                                               if type(item.current) in (int, float, str, bool)}, allow_nan=False)
         for key, item in fields.items():
             result['param_' + key] = item.describe()[:500]
     relevant = [i for i in report.details() if i['field'] == prefix or i['field'].startswith(prefix + '.')]

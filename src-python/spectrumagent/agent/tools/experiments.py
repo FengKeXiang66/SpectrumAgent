@@ -144,6 +144,7 @@ class ImageReference(ToolInput):
 
 
 class QualityDraft(ToolInput):
+    """修改质量筛选时前三项传 null 沿用原值，saturation 传 null 关闭饱和筛选。"""
     min_mean: FiniteFloat | None = None
     min_std: Annotated[FiniteFloat, Field(ge=0)] | None = None
     max_zero_fraction: Annotated[FiniteFloat, Field(ge=0, le=1)] | None = None
@@ -516,7 +517,7 @@ class ParameterQuery(ToolInput):
             raise ValueError('仅查询候选时须传有效 plan_ref。')
         if (self.model and self.topic != 'model' or
                 (self.topic == 'preprocessing') != bool(self.step or self.op)):
-            raise ValueError('按主题传模型或预处理步骤。')
+            raise ValueError('请按主题传参。查询预处理链须指定已有步骤 step 或算子 op；查看完整训练方案卡请调用 experiments.inspect。')
         return self
 
 
@@ -741,6 +742,8 @@ def study_prepare(dialogue, args):
     except ValidationError:
         raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。') from None
     except DataError as error:
+        if error.code == 'STUDY_PREPARE_INVALID':
+            raise
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, error.payload.detail)) from None
     except ValueError as error:
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None
@@ -1016,7 +1019,7 @@ def register_experiments(registry, dialogue):
                 result['detail'] = dialogue.redact(owner, view['question'])[:500]
         return result
 
-    registry.register('experiments.inspect', NoArguments, '重新预检已保存的训练方案。无草稿不能检查，同版已有 can_run 无需重复。', review)
+    registry.register('experiments.inspect', NoArguments, '查看、重新展示当前训练方案表单卡或重新预检已保存方案。无参数，不修改或执行训练，需有活动草稿。', review)
     registry.register('experiments.request_run', RunRequest,
                       '申请正式训练或推理，执行前需用户在对应卡片确认。工具仅打开核对卡。', review)
     registry.register('experiments.draft_get', DraftGet,

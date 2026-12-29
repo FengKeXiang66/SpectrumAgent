@@ -162,6 +162,50 @@ def _draft_header(train):
 EMPTY_PLAN = '当前会话尚无已保存的训练草稿。如需建立方案，请调用建稿工具保存。'
 
 
+def _validation_issues(document):
+    """Validate configuration fields only. Never resolve sources or inspect members during a chat read."""
+    from pydantic import TypeAdapter, ValidationError
+    from spectrumagent.experiments import schema
+    from .model_views import location
+
+    issues = []
+
+    def check(prefix, validate, value):
+        try:
+            validate(value)
+        except ValidationError as exc:
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+                parts = error['loc']
+                if (error['type'] == 'missing' and (document.get('axis') or {}).get('kind') == 'saved_native'
+                        and parts in (('mapping_window_nm',), ('nearest_tolerance_nm',))):
+                    # _config derives both values from the native wavelength axis.
+                    continue
+                if parts and parts[0] in ('members', 'paths', 'source_refs'):
+                    continue
+                # Discriminated unions include the selected tag in Pydantic locations.
+                if parts and isinstance(value, dict) and parts[0] in (value.get('kind'), value.get('op')):
+                    parts = parts[1:]
+                path = '.'.join((prefix, *map(str, parts)))
+                if location(path) and path not in issues:
+                    issues.append(path)
+
+    for role in ('train', 'test'):
+        spec = document.get(role) or {}
+        if spec.get('kind') == 'roi_images':
+            check(role, schema.ImageInput.model_validate, {k: v for k, v in spec.items() if k != 'members'})
+        elif spec.get('kind') == 'npz' and not document.get('csv_selection'):
+            check(role, schema.ArchiveInput.model_validate,
+                  {k: v for k, v in spec.items() if k not in ('paths', 'source_refs')})
+    if document.get('preprocessing'):
+        step = TypeAdapter(schema.Step)
+        for index, value in enumerate(document['preprocessing'], 1):
+            check(f'preprocessing[{index}]', step.validate_python, value)
+    if document.get('model'):
+        check('model', TypeAdapter(schema.ClassifierConfig).validate_python,
+              schema.ExperimentConfig.legacy_classifier(document['model']))
+    return issues[:16]
+
+
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
     facts = facts or workflow_facts(dialogue, owner, include_document=True)
     train = project_workflow(facts).training_draft
@@ -185,7 +229,12 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
     summary.update(_pick(document, 'preprocessing', 'model', 'comparison', 'classes', 'test_usage', 'excluded_ranges_nm'))
+    if train.active and not train.ready and (issues := _validation_issues(document)):
+        summary['validation_issues'] = issues
     if not compact:
+        from . import model_views as views
+        summary['extraction'] = views.project(document.get('train'), views.extraction)
+        summary['axis'] = views.project(document.get('axis'), views.axis)
         summary['plan'] = dialogue.describe_plan(document)
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
@@ -247,6 +296,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         if len(waves) > 1:
             from spectrumagent.experiments.schema import grid_hint
             excluded = document.get('excluded_ranges_nm', ())
+            steps = [float(b) - float(a) for a, b in zip(waves, waves[1:])]
+            summary['wavelength_step_range_nm'] = [min(steps), max(steps)]
             uniform = not grid_hint(waves)
             if excluded:
                 summary['uniform_within_segments'] = not grid_hint(waves, excluded)
@@ -468,7 +519,8 @@ class ExperimentContext:
         if self.form or facts.focus or train and train.experiment_id and not train.active:
             self.kits.add('results')
             self.reasons.add('result')
-        if self.listed or self.lookup or self.infer and not self.closed_inference:
+        from spectrumagent.experiments.inference_dialogue import UUID
+        if self.listed or self.lookup or self.infer and (not self.closed_inference or UUID.search(self.raw)):
             self.kits.add('inference')
             self.reasons.add('inference')
         # The same local attachment can supply training or inference. Offer
@@ -585,7 +637,7 @@ class ExperimentContext:
                 if path not in self.paths:
                     return
                 if self.closed_inference:
-                    self.inference.request_restart(self.owner, self.raw, online=True)
+                    self.inference.request_restart(self.owner, self.raw, online=True, expected=self.infer)
                     return {'restart_requested': True}
             if self.projected:
                 if name == 'experiments.inference_update' and arguments['expected_revision'] != self.projected['revision']:
@@ -633,7 +685,7 @@ class ExperimentContext:
                                requested=self.requested, workspace=True)
         data.update(current=draft['image_split'], workspace_selection=draft['workspace_selection'],
                     parameters=plan_summary(document), test_usage=draft.get('test_usage'))
-        data.update(_pick(draft, 'axis', 'wavelength_range_nm'))
+        data.update(_pick(draft, 'axis', 'wavelength_range_nm', 'wavelength_step_range_nm', 'validation_issues'))
         from .workflow_rules import training_editable
         if facts.training and not training_editable(dict(
                 active=facts.training.active, run_status=facts.training.run_status,

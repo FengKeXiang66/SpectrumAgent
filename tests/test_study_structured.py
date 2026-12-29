@@ -32,6 +32,26 @@ def ready(application, tmp_path):
     return owner, dialogue, config
 
 
+def test_effective_grid_and_family_validation(ready):
+    from spectrumagent.agent.model_views import receipt
+    from spectrumagent.data import DataError
+    owner, dialogue, _ = ready
+    prepare = dialogue.study.prepare_structured
+    for key, value in [('svm_c', [1]), ('rf_n_estimators', [50]), ('cnn_epochs', [10])]:
+        with pytest.raises(DataError, match='model_kinds') as invalid:
+            prepare(owner, 'invalid', {key: value})
+        from spectrumagent.data.validation import safe_error
+        assert key in receipt('experiments.study_prepare', safe_error(invalid.value))['detail']
+    _, first = prepare(owner, 'first', dict(model_kinds=['svm'], svm_kernels=['linear']), structured=True)
+    grid = json.loads(receipt('experiments.study_prepare', first)['study_grid_json'])
+    assert grid['profiles'] == ['raw', 'sg1', 'sg2']
+    prepare(owner, 'edit', dict(edit=True, svm_c=[2], profiles=['sg1','sg2']))
+    actual = dialogue.study.draft_summary(owner)['spec']
+    assert actual['profiles'] == ['sg1','sg2'] and actual['svm_c'] == [2]
+    for key in ('normalizations', 'sg_windows', 'model_kinds'):
+        assert actual[key] == grid[key]
+
+
 def preview(events):
     cards = [p['result_summary'] for kind, p in events if kind == 'step' and p['tool'] == 'experiments.study_preview']
     assert len(cards) == 1 and events[-1][0] == 'clarify', events
@@ -71,7 +91,7 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
     assert 'edit_study' not in fields['experiments.draft_update']
     context = next(json.loads(m['content']) for m in model.requests[0][0]
                    if m['role'] == 'system' and m['content'].startswith('{"experiment_draft"'))
-    assert context['study_draft']['spec'] == MULTIMODEL and 'experiment_draft' in context
+    assert context['study_draft']['spec'] == {**MULTIMODEL, 'sg_windows': []} and 'experiment_draft' in context
     assert second['study_preview_id'] != first['study_preview_id']
     assert draft(dialogue.study, owner)['spec'] == {**MULTIMODEL, 'folds': 4}
 

@@ -48,6 +48,12 @@ def merge(old, patch):
             kind = value.get('kind')
             changes = {field: item for field, item in value.items() if field != 'kind' or item is not None}
             result[key] = merge(previous if kind in (None, previous.get('kind', 'plsda')) else {}, changes)
+        elif key == 'quality' and value is None:
+            continue
+        elif key == 'quality' and isinstance(value, dict):
+            # Only saturation has a meaningful explicit null (disable the filter).
+            result[key] = merge(result.get(key) or {}, {
+                k: v for k, v in value.items() if v is not None or k == 'saturation'})
         elif value is None and key == 'saturation':
             result[key] = None
         elif value is None:
@@ -463,7 +469,7 @@ def describe(document, *, wavelengths_nm=None):
             lines.append(title + '：已核验受管光谱，按观测记录计算')
             continue
         if spec.get('kind') == 'reserved':
-            lines.append(title + '：已声明留出，仅开放训练侧开发')
+            lines.append(title + '：已隔离，确认训练并完成拟合后才用于评价')
             continue
         if spec.get('kind') == 'npz':
             lines.append(title + '：光谱归档 ' + '、'.join(spec.get('source_refs', [])))
@@ -1085,6 +1091,10 @@ class ExperimentDialogue:
                     break
             try:
                 document['train'] = managed.configuration(self.service.paths, record, training_only)
+                if document.get('test') and not training_only:
+                    # Both roles refer to one immutable split binding. The test
+                    # receipt is private and is never a draft or model argument.
+                    document['test'] = dict(document['train'], holdout=True)
             except DataError as error:
                 raise DraftIssue(error.payload.detail) from None
             document.pop('csv_selection', None)

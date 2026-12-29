@@ -12,10 +12,11 @@ from . import inference as core
 from .foreground_sources import require
 
 FIELDS = dict(wavelengths_nm=('探测波长', 'nm'), threshold=('亮度阈值', '缩放亮度'),
+              top_min=('顶部屏蔽', '行'), bottom_min=('底部屏蔽', '行'),
               left_min=('左侧至少', '列'), right_min=('右侧至少', '列'),
               edge_search_columns=('每侧搜索', '列'), edge_bad_fraction=('异常比例', ''),
               edge_low=('异常下界', '缩放亮度'), edge_high=('异常上界', '缩放亮度'))
-CAUSES = ('亮度', '侧边', '质量或邻域', '图像边界')
+CAUSES = ('亮度', '边缘', '质量或邻域', '图像边界')
 CURRENT = 'current'
 MIB = 1024**2
 COLORS = np.array([[30, 200, 150], [250, 180, 30], [219, 67, 139],
@@ -46,12 +47,12 @@ def problem(key, values, reason, width=None, options=(), current=None):
     return Issue(key, 'foreground_parameter', reason, rec).details(field)
 
 
-def validate(values, current, width=None, wave=None, tolerance=None, *, partial=False):
+def validate(values, current, width=None, wave=None, tolerance=None, *, partial=False, height=None):
     if values.get('mode') == 'none':
         return None
-    for key in ('left_min','right_min','edge_search_columns'):
+    for key in ('left_min','right_min','top_min','bottom_min','edge_search_columns'):
         if values.get(key, 0) < 0:
-            return problem(key, values, '列数须为非负整数', width, [0], current)
+            return problem(key, values, '行列数须为非负整数', width, [0], current)
     if not 0 < values.get('edge_bad_fraction', 1) <= 1:
         return problem('edge_bad_fraction', values, '异常比例超出范围', width, [1], current)
     if values.get('edge_low', -np.inf) >= values.get('edge_high', np.inf):
@@ -59,6 +60,9 @@ def validate(values, current, width=None, wave=None, tolerance=None, *, partial=
     waves = values.get('wavelengths_nm', [])
     if len(waves) != len(set(waves)):
         return problem('wavelengths_nm', values, '请明确不同的探测波长', current=current)
+    if height and values.get('top_min', 0) + values.get('bottom_min', 0) >= height:
+        key = 'bottom_min' if values.get('top_min', 0) < height else 'top_min'
+        return problem(key, values, '上下屏蔽后没有剩余行', current=current)
     if width and values.get('left_min',0) + values.get('right_min',0) >= width:
         key = 'right_min' if values.get('left_min',0) < width else 'left_min'
         return problem(key, values, '屏蔽后没有剩余列', width,
@@ -81,7 +85,7 @@ def validate(values, current, width=None, wave=None, tolerance=None, *, partial=
 def memory(scene, frozen, count):
     ds, weights = scene[:2]
     h,w,b = ds.shape
-    k = frozen['meta']['neighborhood']
+    k = frozen['config'].input.neighborhood or frozen['meta']['neighborhood']
     t = weights.shape[1]
     block = min(h,32 + 2*(k//2))*w
     peak = 16*MIB + weights.nbytes + min(h,128)*w*300
@@ -97,13 +101,13 @@ def screen(scene, frozen, plans, check):
     ds, weights = scene[:2]
     h,w,_ = ds.shape
     meta, spec = frozen['meta'], frozen['config'].input
-    target, k = meta['wavelengths_nm'], meta['neighborhood']
+    target, k = meta['wavelengths_nm'], spec.neighborhood or meta['neighborhood']
     wave = np.asarray(ds.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
     rgb_ids = np.abs(wave[:,None]-np.asarray([target[-1],target[len(target)//2],target[0]])).argmin(axis=0)
     preview = np.empty((h,w,3), np.float32)
     levels, candidates, results = {}, {}, {}
     for letter, values in plans.items():
-        issue = validate(values, plans[CURRENT], w, wave, spec.nearest_tolerance_nm)
+        issue = validate(values, plans[CURRENT], w, wave, spec.nearest_tolerance_nm, height=h)
         if issue:
             results[letter] = dict(error=issue_text(issue), issue=issue)
             continue

@@ -18,9 +18,10 @@ def capture(paths, config):
     spec = config.train
     with connect_database(paths.database) as db:
         evidence, receipt, doc = managed.registered(db, spec.binding, spec.revision)
-        managed.require(config.test is None and config.test_usage == doc.get('test_usage') == 'none'
-                        and not doc.get('test') and spec == managed.spec_for(doc, spec.revision)
-                        and doc['wavelengths_nm'] == config.wavelengths_nm)
+        managed.require(config.test_usage == doc.get('test_usage')
+                        and bool(config.test) == bool(doc.get('test')) == bool(evidence.get('holdout') or evidence.get('external'))
+                        and spec == managed.spec_for(doc, spec.revision))
+        managed.reviewed_axis(doc, config.wavelengths_nm, config.excluded_ranges_nm)
     return dict(version=1, binding=spec.binding, config=managed.digest(config.model_dump(mode='json')),
                 receipt=receipt.model_dump(), evidence=evidence)
 
@@ -30,13 +31,14 @@ def inspect(paths, config, archive):
     from .csv_usage import guard_managed
     spec = config.train
     require = managed.require
-    require(spec.kind == 'managed_v1' and config.test is None and config.test_usage == 'none'
+    require(spec.kind == 'managed_v1'
             and archive['version'] == 1 and archive['binding'] == spec.binding
             and archive['config'] == managed.digest(config.model_dump(mode='json')))
     evidence = archive['evidence']
     receipt = Receipt.model_validate(archive['receipt'])
     require(managed.digest(evidence) == spec.binding and evidence['receipt'] == archive['receipt']
-            and evidence['purpose'] == 'development' and not evidence['reserved_digest']
+            and evidence['purpose'] == 'development'
+            and bool(config.test) == bool(evidence['reserved_digest']) == bool(evidence.get('holdout') or evidence.get('external'))
             and spec.model_dump(exclude={'binding','revision','operations'}) == evidence['spec']
             and spec.revision >= evidence['revision'] and receipt.identity.role == 'train')
     with connect_database(paths.database) as db:
@@ -48,7 +50,11 @@ def inspect(paths, config, archive):
         managed.verify_version(db, project, receipt, evidence['source'])
         if evidence['source']:
             guard_managed(db, receipt.identity.asset_id, accessed=evidence['scope'], binding=spec.binding)
+            if evidence.get('external'):
+                require(any(key == spec.binding and proof == evidence for key, proof, _ in managed.reservations(db)))
     store = SnapshotStore(paths)
+    if evidence.get('holdout'):
+        store.verify_bytes(managed.test_receipt(evidence, receipt))
     m = store.inspect(receipt)
     store.verify_bytes(receipt)
     # Compare the declaration as archived. Older bindings predate sampling metadata.
@@ -56,7 +62,7 @@ def inspect(paths, config, archive):
             and spectrum(m, include_sampling=spec.spectrum.sampling is not None) == spec.spectrum.model_dump()
             and spec.input_stage == m.input_stage)
     axis = wavelengths(m.axis)
-    _axis_replay(axis, np.asarray(config.wavelengths_nm), spec.operations)
+    _axis_replay(axis, np.asarray(config.unmasked_wavelengths_nm or config.wavelengths_nm), spec.operations)
     result = dict(status='verified', read_only=True, can_resume=False, rows=m.matrix.shape[0],
                   storage_dtype=m.matrix.storage_dtype, precision=m.matrix.precision,
                   upstream_lossy=m.upstream_lossy, spatial=None)

@@ -225,7 +225,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       }
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 0);
-      assert.equal((html.match(/<button class="draft-primary">预览本批自动标注<\/button>/g) ?? []).length, 1);
+      assert.equal((html.match(/>按文件夹绑定类别<\/button>/g) ?? []).length, 1);
+      assert.doesNotMatch(html, /class="draft-primary"[^>]*>预览本批自动标注/);
       assert.doesNotMatch(html, /<button[^>]*>(?:SAM 智能选物（推荐）|逐张生成超像素|提前生成全部)<\/button>/);
       assert.equal((html.match(/aria-label="数据接入"/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);
@@ -339,6 +340,12 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true, review_token:'inference-review'}),
       }), reply];
       assert.match(render(combined), />关闭训练方案<.*>关闭推理方案</s);
+      const failure={event:'error',data:{code:'AGENT_NO_PROGRESS', detail:'后续请求失败'}};
+      for(const [steps,kind] of [[prefix.slice(0,2),'training'],[combined.slice(0,-1),'inference']]){
+        const retained=render([...steps,failure]);
+        assert.match(retained,new RegExp('data-event="error"[^>]*data-current="'+kind+'"'));
+        assert.match(retained,/role="alert" class="agent-error">[^<]+/);
+      }
       const closed=render([...combined,receipt('experiments.draft_cancelled')]);
       assert.equal(closed.match(/>关闭推理方案</g)?.length,1);
       assert.doesNotMatch(closed,/>开始训练</);

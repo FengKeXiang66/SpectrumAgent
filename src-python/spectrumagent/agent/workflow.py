@@ -363,7 +363,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     retryable=False, next_action='read_revision', operation='write', committed=False, draft_changed=False,
                     detail='版本已变化，未写入。核对当前参数后可按最新修订重新提交。')
 
-    def refresh_training(call, result, note=''):
+    def refresh_training(call, result, note='', *, can_finish=True):
         """Publish the current card, then bind the next edit to the reviewed revision."""
         nonlocal prepared, training_saved, single
         if single.context.owner != getattr(machine.tools, 'training_target', single.context.owner):
@@ -372,8 +372,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             single = SingleLoop(machine, tools, '', target.workflow)
             training_saved = True
         single.context.edit = None
-        yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
-                                            note=note, check=check_request, display_only=True))
+        unchanged = (can_finish and call['name'] == edits.UPDATE and result.get('draft_changed') is False
+                     and not result.get('unapplied_notes'))
+        if (yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
+                                                note=note, check=check_request, display_only=not unchanged))):
+            return True
         pinned = edits.pin(single.context)
         edits.require(pinned['record'].get('revision') == result['revision'])
         before = (single.context.initial_training or {}).get('record') or {}
@@ -534,6 +537,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # the two can disagree after an upgrade, and only the live catalogue describes
         # what the model may actually call. Custom prompts and examples retain their original scope.
         tools = machine.tools.snapshot()
+        canvas = getattr(machine.tools, 'annotation_workspace', None) or {}
+        no_canvas = not canvas.get('cube_id') or canvas.get('canvas_detached')
+        canvas_hint = '单图波段试算需先打开标注画布。训练数据的波长请在方案卡查看波长详情。'
+        if no_canvas:
+            # Historical validation reports do not require the original canvas.
+            report = 'annotations.band_validation'
+            tools = [t for t in tools if t['function']['name'] not in BAND_READS
+                     or (requested_read == report and t['function']['name'] == report)]
+            if trial_only and (requested_read is None or requested_read in BAND_READS - {report}):
+                yield from finish_query(canvas_hint, 'needs_input', 'needs_input')
+                return
         available_names = {tool['function']['name'] for tool in tools}
         from .session_facts import machine_facts
         include_document = 'experiments.draft_get' in available_names
@@ -1068,6 +1082,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     native_calls += len(reply.tool_calls)
                     if native_calls > MAX_TOOL_CALLS:
                         raise DataError('AGENT_BUDGET_EXCEEDED', '本轮工具调用已达上限，已保留进度。')
+                if no_canvas and selected & BAND_READS - available_names:
+                    yield from finish_query(canvas_hint, 'needs_input', 'needs_input')
+                    return
+                if (single and not (observing or continuation or business_started or write_attempted or prepared)
+                        and selected & {'experiments.inference_update', 'experiments.inference_inspect'}
+                        and selected <= {'experiments.inference_update', 'experiments.inference_inspect',
+                                        'experiments.inference_get', 'experiments.session_summary', 'experiments.history_list'}
+                        and selected <= offer.names and single.stage_restart(reply.tool_calls)):
+                    yield from present()
+                    return
                 if (selected and not selected & available_names and not trial_only and not write_attempted
                         and not continuation and not correction_used and not unavailable_replanned):
                     # No arguments were admitted and no handler ran. Correcting a
@@ -1136,6 +1160,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         failed_tools = '、'.join(sorted(reads.argument_errors))
                         correction = (f'{failed_tools} 查询参数未通过校验。请根据工具定义只重试未成功的查询，'
                                       '省略无关的可选字段。成功的查询仍有效，核实前不执行写入。')
+                        if 'experiments.draft_get' in reads.argument_errors and 'experiments.inspect' in offer.names:
+                            correction += '查看完整训练方案卡用 experiments.inspect({})。查询预处理参数须指定步骤 step 或算子 op。'
+                    elif training_saved:
+                        correction = '本轮已保存最新训练修订。若目标已满足，请直接总结答复，不重复提交相同配置。'
                     elif can_plan and step_request.record and not reads.issues:
                         correction = '本轮已查询，计划未改。请依据实际回执继续。'
                     else:
@@ -1324,6 +1352,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             if arguments['adapter'] not in ('experiments.pipeline','csv.preprocess','preprocess.image_run'):
                                 raise DataError('TOOL_ARGS_INVALID','当前仅查询真实可试算的预处理适配器。')
                         elif trial_only:
+                            if no_canvas and call.name in BAND_READS and arguments.get('mode') != 'report':
+                                raise DataError('OPERATION_NOT_AUTHORIZED', canvas_hint)
                             from .band_trials import validate_input
                             validate_input(call, arguments, machine.tools)
                         if call.name == ENABLE_KIT:
@@ -1340,7 +1370,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             single.prepare(call.name, arguments, content, offer)
                             if (call.name == 'experiments.inference_inspect' and single.context.closed_inference
                                     and single.context.paths and len(names) != 1):
-                                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '新建推理请求须单独核对输入。')
+                                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '新建推理不能与其他业务操作混合执行，旧记录已保留。')
                         if not selected_plan and not trial_only:
                             arguments = memory.resolve_arguments(state, call.name, arguments)
                         calls.append({"id": call.id, "name": call.name, "arguments": arguments})
@@ -1416,7 +1446,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             continue
                         edit.readback(result)
                         write_attempted = True
-                        yield from refresh_training(item, result)
+                        if (yield from refresh_training(item, result, can_finish=index == len(calls) and not failures)):
+                            return
                     if failures:
                         correction = '\n'.join(failures + ['按逐项回执继续，只修正未成功项。'])
                     calls = None
@@ -1760,7 +1791,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if (not error and single and not requested_edit and not continuation and not result.get('spatial_id')
                         and call['name'] in edits.TRAINING_WRITES | {'experiments.inspect'}):
-                    yield from refresh_training(call, result, model_note)
+                    if (yield from refresh_training(call, result, model_note, can_finish=index + 1 == len(calls))):
+                        return
                     revision_retry = range_options = None
                     continue
                 if single and (yield from present(single.after_tool(

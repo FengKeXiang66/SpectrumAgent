@@ -304,6 +304,54 @@ def test_active_workspace_numbered_split(single_app, tmp_path):
     assert base.tasks.latest(sid) is None
 
 
+def test_training_receipt_and_repeat_then_inspect(single_app, tmp_path):
+    sid, base = workspace_draft(single_app, tmp_path)
+    revision = base._read(sid)['revision']
+    patch = dict(train=dict(kind='roi_images', region_method='region_mean'))
+    def finish(messages, tools):
+        receipt = json.loads(messages[-1]['content'])
+        assert json.loads(receipt['extraction'])['region_method'] == 'region_mean'
+        return say('已更新取谱。')
+    first = Model(tool('experiments.draft_update', dict(expected_revision=revision, **patch)), finish)
+    events = send(single_app, sid, '改成每区域取均值', first)
+    assert len(first.requests) == 2 and events[-1][0] == 'done'
+    assert card(events, 'experiments.draft_presentation')['draft_revision'] == revision + 1
+    repeated = Model(tool('experiments.draft_update', dict(expected_revision=revision+1, **patch)))
+    events = send(single_app, sid, '仍然按区域平均', repeated)
+    assert len(repeated.requests) == 1 and '无需重复保存' in str(events[-1])
+    shown = send(single_app, sid, '重新展示当前方案', Model(tool('experiments.inspect', {})))
+    assert card(shown, 'experiments.draft_presentation')['draft_revision'] == revision + 1
+    follow = Model(tool('experiments.draft_get', {'query':{'topic':'extraction'}}), tool('experiments.inspect', {}))
+    events = send(single_app, sid, '核对取谱参数并展示方案', follow)
+    values = json.loads(next(m['content'] for m in reversed(follow.requests[1][0]) if m['role']=='tool'))
+    assert values.get('region_method') == 'region_mean', values
+    assert json.loads(values['current_values'])['neighborhood'] == 1
+    assert card(events, 'experiments.draft_presentation'), events[-1]
+    assert base._read(sid)['revision'] == revision + 1
+
+
+def test_legacy_missing_quality_reaches_planner(single_app, tmp_path):
+    from backend.database import connect_database
+    sid, base = workspace_draft(single_app, tmp_path)
+    base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'], test_numbers=[2,5]))
+    doc = base._read(sid)['document']
+    del doc['train']['quality']['min_mean']
+    del doc['test']['quality']['min_std']
+    with connect_database(base.database) as db:
+        db.execute('UPDATE experiment_dialogue SET document_json=?, reviewed_revision=NULL WHERE session_id=?',
+                   (json.dumps(doc), sid))
+        db.commit()
+    question = base.view(sid)['question']
+    assert '最小均值' in question and '最小标准差' in question, question
+
+    model = Model(say('需要补充最小均值与最小标准差。'))
+    events = send(single_app, sid, '这些缺失项是什么意思？', model)
+    assert len(model.requests) == 1 and '需要补充最小均值' in str(events[-1])
+    drafts = [json.loads(m['content'])['experiment_draft'] for m in model.requests[0][0]
+              if m['role']=='system' and m['content'].startswith('{"experiment_draft":')]
+    assert [d.get('validation_issues') for d in drafts] == [['train.quality.min_mean','test.quality.min_std']]
+
+
 def test_path_redaction_preserves_prose_separators():
     prose = 'infer_PE / infer_PET；**分类训练 / Study**'
     assert not ABSOLUTE_FRAGMENT.search(prose)
@@ -422,6 +470,18 @@ def test_closed_draft_is_not_a_pending_task_even_after_followups(single_app, tmp
     assert session_summary(base, owner(single_app))['training_draft_state'] == 'absent'
 
 
+def test_training_axis_visible_without_band_canvas(single_app, tmp_path):
+    sid, base, _ = imported(single_app, tmp_path)
+    from spectrumagent.agent.experiment_context import draft_metadata
+    assert draft_metadata(base, sid)['wavelength_step_range_nm'] == [10.,10.]
+    model = Model(enable('experiment','draft'), say('间隔为 10 nm。'))
+    send_request(single_app, sid, '这份训练数据波长间隔是多少？', model)
+    assert any(json.loads(m['content']).get('experiment_draft', {}).get('wavelength_step_range_nm') == [10.,10.]
+               for messages,_ in model.requests for m in messages
+               if m['role'] == 'system' and m['content'].startswith('{"experiment_draft":'))
+    assert all(not any(n.startswith('annotations.band_') for n in names(tools)) for _,tools in model.requests)
+
+
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
     from builtins import open as file_open
     from io import open as io_open
@@ -450,8 +510,11 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
     def answer(messages, tools):
         context = next(json.loads(message['content']) for message in messages
                        if message['role'] == 'system' and message['content'].startswith('{"experiment_draft":'))
-        assert context['experiment_draft'] == draft_metadata(base, sid, compact=True)
-        assert all(context['experiment_draft'][key] == value for key, value in metadata.items() if key != 'plan')
+        from spectrumagent.agent.model_facts import fact
+        safe = fact('experiment.facts', {'experiment_draft': draft_metadata(base, sid, compact=True)})
+        assert context['experiment_draft'] == safe['experiment_draft']
+        assert context['experiment_draft']['revision'] == revision
+        assert 'classes' not in context['experiment_draft']
         assert 'plan' not in context['experiment_draft']
         assert not any(str(path) in str(messages) for path in sources)
         assert '以 experiment_draft 为准，已知修订与参数无需再查。' in system_messages(messages)
@@ -560,7 +623,9 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     preview = json.loads(receipt['inference_card_json'])
     assert preview['ready'] and preview['advice'] == '无真值推理无需标签。', events
     assert preview['notes'] == '本轮已按已选模型配置。'
-    assert all(preview[key] in events[-1][1]['question'] for key in ('advice', 'notes'))
+    # The progress note is already rendered by InferenceDraftCard and must not be duplicated.
+    assert preview['advice'] in events[-1][1]['question']
+    assert preview['notes'] not in events[-1][1]['question']
     assert 'advice' not in inference.read(sid)['document'] and len(model.requests) == 2
     assert all(str(path) not in json.dumps(messages, ensure_ascii=False) for messages, _ in model.requests)
     assert inference.read(sid)['run_id'] is None

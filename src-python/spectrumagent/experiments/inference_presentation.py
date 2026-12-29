@@ -135,10 +135,13 @@ def display_groups(document, model, waiting=False):
     else:
         field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
     common = {**model, **spec}
+    if spec.get('kind') == 'envi':
+        common['neighborhood'] = spec.get('neighborhood') or model.get('neighborhood', 1)
     if spec.get('kind') != 'csv':
         field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
     field('模型与输入','评价单位',common,'evaluation_unit',
-          lambda value: ('标注区域（训练）→ 单像元染色（推理）'
+          lambda value: (('标注区域（训练）→ 单像元染色（推理）' if common.get('neighborhood') == 1
+                          else '标注区域（训练）→ 滑动平均染色（推理）')
                          if spec.get('kind') == 'envi' and value == 'region' and model.get('input_stage') == 'roi_images'
                          else EVALUATION_UNITS.get(value, value)))
     field('模型与输入','光谱字段',spec,'spectra_key')
@@ -169,12 +172,13 @@ def display_groups(document, model, waiting=False):
               lambda value:'关闭' if value is None else number(value))
     if spec.get('kind') == 'envi':
         foreground = spec.get('foreground',{})
-        mode = {'pending':'待选择','none':'已关闭','brightness_edges':'亮度与左右边缘'}
+        mode = {'pending':'待选择','none':'已关闭','brightness_edges':'亮度与四边屏蔽'}
         field('前景筛选','前景规则',{'mode':'pending'} if waiting else foreground,'mode',lambda value:mode.get(value,value))
         field('前景筛选','亮度探测波段',foreground,'wavelengths_nm',
               lambda value:'、'.join(map(number,value))+' nm')
         for key, label in (('threshold','亮度阈值'),('edge_low','边缘亮度下限'),('edge_high','边缘亮度上限'),
                            ('edge_bad_fraction','边缘异常比例'),('edge_search_columns','每侧探查列数'),
+                           ('top_min','顶部屏蔽行数'),('bottom_min','底部屏蔽行数'),
                            ('left_min','至少屏蔽左侧列数'),('right_min','至少屏蔽右侧列数')):
             field('前景筛选',label,foreground,key,number)
     return groups

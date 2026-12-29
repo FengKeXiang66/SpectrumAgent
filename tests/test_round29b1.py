@@ -139,9 +139,9 @@ def test_reserved(csv_env, tmp_path, monkeypatch):
         monkeypatch.setattr(target,key,forbidden)
     with pytest.raises(DataError):
         load(base, stale)
-    with pytest.raises(DraftIssue, match='留出'):
-        base._config(record)
+    assert base._config(record).test.holdout
     cfg = base._config(record, training_only=True)
+    assert cfg.test is None
     base.review_sources(cfg)
     ctx = object.__new__(ExperimentContext)
     ctx.dialogue, ctx.owner = base, owner

@@ -119,7 +119,7 @@ def pin(path, check):
 def inference_window(path, dataset, frozen, check=None):
     region = resolve_envi_region(path, dataset, frozen['config'].input,
                                  frozen['model_record'], frozen['model_sources'],
-                                 neighborhood=frozen['meta']['neighborhood'], check=check)
+                                 neighborhood=frozen['config'].input.neighborhood or frozen['meta']['neighborhood'], check=check)
     return EnviWindow(dataset, region) if region else dataset
 
 
@@ -132,7 +132,7 @@ def open_scene(path, frozen, check, *, representative=True):
             '波长映射矩阵超过 64 MiB，无法在本次预算内核验。')
     dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header, excluded_ranges_nm=meta.get('excluded_ranges_nm', ()))
     h, w = dataset.shape[:2]
-    require(min(h, w) >= meta['neighborhood'], '原图尺寸小于模型邻域。')
+    require(min(h, w) >= (spec.neighborhood or meta['neighborhood']), '原图尺寸小于模型邻域。')
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')
     require(np.isfinite(dataset.wavelengths).all(), '原图波长轴包含非有限值。')
     binary = Path(dataset.data_path).resolve()

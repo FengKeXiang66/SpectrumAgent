@@ -186,14 +186,13 @@ def test_image_holdout(csv_env, tmp_path, monkeypatch):
 
 
 def check_holdout(base, sessions, owner, table, review, monkeypatch):
-    from spectrumagent.experiments.conversation import DraftIssue
     from spectrumagent.experiments.csv_inference import guard_tables
     paths = base.service.paths
     prepare_saved(base, sessions, owner, table, review.model_copy(update={'revision':3}), test_fraction=.33)
     active = base._read(owner)
-    with pytest.raises(DraftIssue, match='留出'):
-        base._config(active)
+    assert base._config(active).test.holdout
     cfg = base._config(active, training_only=True)
+    assert cfg.test is None
     with connect_database(paths.database) as db:
         proof, _, doc = managed.registered(db, cfg.train.binding)
         held = managed.reserved_scope(db, doc)

@@ -52,6 +52,10 @@ class AgentInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class RegionVoteRequest(AgentInput):
+    expected: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
 UUIDText = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
 
 
@@ -938,6 +942,31 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def inference_result(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
         return inference_service(session_id).result(model_id,run_id)
 
+    vote_path = '/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/region-votes/{file_index}'
+
+    def votes(session_id):
+        from spectrumagent.experiments.vote_archive import RegionVotes
+        return RegionVotes(inference_service(session_id))
+
+    @router.get(vote_path)
+    def read_vote(request: Request, session_id: UUIDText, model_id: UUIDText, run_id: UUIDText, file_index: int):
+        queries(request, set())
+        return votes(session_id).request(session_id, model_id, run_id, file_index)
+
+    @router.post(vote_path)
+    def generate_vote(request: Request, session_id: UUIDText, model_id: UUIDText, run_id: UUIDText,
+                      file_index: int, body: RegionVoteRequest):
+        queries(request, set())
+        return votes(session_id).request(session_id, model_id, run_id, file_index, expected=body.expected)
+
+    @router.get(vote_path+'/export', response_class=Response,
+                responses={200: {'content': {'application/octet-stream': {'schema': {'type':'string','format':'binary'}}}}})
+    def export_vote(request: Request, session_id: UUIDText, model_id: UUIDText, run_id: UUIDText, file_index: int,
+                    expected: str = Query(pattern=r'^[0-9a-f]{64}$')):
+        queries(request, {'expected'})
+        return ZipDownload(lambda output: votes(session_id).request(
+            session_id, model_id, run_id, file_index, expected=expected, output=output))
+
     @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/plots/{file_index}')
     def inference_plot(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText, file_index: int, kind: Literal['prediction','input']='prediction'):
         return inference_service(session_id).plot(model_id,run_id,file_index,kind)
@@ -948,16 +977,20 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
 
     @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/report-location')
     def inference_report_location(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
+        from spectrumagent.experiments.inference_report import comparison_name
         service = inference_service(session_id)
-        service.prepare_report(model_id, run_id)
-        return {'path': str(service.folder(model_id, run_id).resolve() / 'report.html'),
+        ready = service.prepare_report(model_id, run_id, owner=session_id)
+        digest = ready.get('report_sha256')
+        name = comparison_name('report',digest,'html') if digest else 'report.html'
+        return {'path': str(service.folder(model_id, run_id).resolve() / name),
+                **({'report_sha256':digest} if digest else {}),
                 'archive_root': str(service.experiments.root.parent.resolve())}
 
     @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/export', response_class=Response,
                 responses={200: {'content': {'application/octet-stream': {'schema': {'type':'string','format':'binary'}}}}})
     def export_inference(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
         service = inference_service(session_id)
-        return ZipDownload(lambda output: service.export(model_id, run_id, output=output))
+        return ZipDownload(lambda output: service.export(model_id, run_id, output=output, owner=session_id))
 
     @router.get('/sessions/{session_id}/experiment-history')
     def experiment_history(session_id: UUIDText, request: Request,

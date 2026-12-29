@@ -36,6 +36,10 @@ def test_probe_ignores_bright_spectral_endpoints_on_conveyor(tmp_path):
                            nearest_tolerance_nm=5.,quality=dict(min_mean=0.,min_std=0.,
                                                                max_zero_fraction=1.,saturation=None))
     result = suggest(config, waves)
+    grid = result['brightness_preview']
+    raw = np.frombuffer(base64.b64decode(grid['f64le']), dtype='<f8').reshape(result['rows'],grid['columns'])
+    assert raw.shape == (24,40) and np.all(raw[:,22:24] == .02) and np.all(raw[:,12] == .35)
+    assert 'brightness_preview' not in suggest(config, waves, render=False)
     bands = result['suggestion']['wavelengths_nm']
     assert len(bands)==6 and min(bands)>waves[0] and max(bands)<waves[-1]
     indices = [np.where(waves==wave)[0][0] for wave in bands]

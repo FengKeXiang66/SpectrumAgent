@@ -241,6 +241,8 @@ class ActionQuality(QualityDraft):
 class ActionBrightness(BrightnessDraft):
     wavelengths_nm: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=1, max_length=10000)] | None = None
     threshold: FiniteFloat | None = None
+    top_min: Revision | None = None
+    bottom_min: Revision | None = None
     left_min: Revision | None = None
     right_min: Revision | None = None
     edge_search_columns: Revision | None = None

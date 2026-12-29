@@ -34,11 +34,11 @@ def fmt(values):
 
 def quality(frozen):
     q = frozen['config'].input.quality
-    k = frozen['meta']['neighborhood']
+    k = frozen['config'].input.neighborhood or frozen['meta']['neighborhood']
     sat = f'，原始参与通道均 < {q.saturation}' if q.saturation is not None else ''
     return (f'全目标映射谱须有限，均值 > {q.min_mean}、标准差 > {q.min_std}，'
             f'参与映射的原始通道零占比 ≤ {q.max_zero_fraction}{sat}。'
-            f'侧边外 {k}×{k} 整窗须有效且不越界，亮度仅判断中心。')
+            f'{k}×{k} 整窗须有效且不越界，启用前景时整窗亮度均须高于阈值。')
 
 
 def extent(frozen):

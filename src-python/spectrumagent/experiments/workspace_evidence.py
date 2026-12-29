@@ -210,6 +210,19 @@ def restore(document, sources):
                     development_only=saved.get('development_only', False), workspace_audit=saved['audit'])
 
 
+def read_graph(db, rows):
+    """Include reserve aliases removed from workspace_selection when a split was saved."""
+    extra = list(rows)
+    for raw, in db.execute("""SELECT json_extract(d.document_json,'$.inference_reserve')
+            FROM experiment_dialogue d JOIN agent_session s ON s.id=d.session_id
+            WHERE s.project_id=? AND json_type(d.document_json,'$.inference_reserve')='array'
+            AND (d.active=1 OR d.run_status IN ('running','succeeded') OR EXISTS (
+                SELECT 1 FROM study_task t WHERE t.session_id=d.session_id AND t.revision=d.revision
+                AND t.status IN ('queued','running')))""", (projects.current(db),)):
+        extra.extend(json.loads(raw))
+    return source_use.Graph(db, extra)
+
+
 def check_profile_holdouts(db, cubes):
     """Whole-workspace diagnostics cannot exclude held regions within an image."""
     selected = set(cubes)

@@ -6,6 +6,7 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.experiments.confirmation import UNBOUND
 from spectrumagent.experiments.inference_dialogue import CONFIRM
+from spectrumagent.experiments.inference_errors import failure_text
 from .execution import RequestCancelled
 from .workflow_rules import task_phase
 
@@ -28,8 +29,9 @@ def task_answer(result):
             return prefix + '原任务已完成，结果文件需核对。请查看任务卡。', 'needs_input'
         return prefix + '推理已完成，请在任务卡查看结果。', 'succeeded'
     if status == 'cancelled':
-        return prefix + '后台推理已取消。', 'cancelled'
-    note = '推理中断，请核对原任务和已保存的产物。' if status == 'interrupted' else '推理失败，请查看任务卡。'
+        return prefix + failure_text('INFERENCE_CANCELLED'), 'cancelled'
+    note = (failure_text('INFERENCE_INTERRUPTED') if status == 'interrupted'
+            else '推理失败。' + failure_text(result.get('error')))
     return prefix + note + '重试需重新审阅方案并单独确认。', 'failed'
 
 

@@ -56,6 +56,54 @@ def test_registration_is_real(assemble):
 from test_a02_tool_policy import assemble  # fixture builds the real registry with mock services
 
 
+def test_draft_public_configuration_and_issues():
+    from spectrumagent.agent.experiment_context import _validation_issues
+    from spectrumagent.agent.experiment_receipts import saved_configuration
+    from spectrumagent.agent.query_plan import ReadPlan
+    from spectrumagent.experiments.conversation import merge
+    quality = dict(min_mean=0.1, min_std=0., max_zero_fraction=1., saturation=5)
+    after = merge(dict(quality=quality), dict(quality=dict.fromkeys(quality)))
+    assert after['quality'] == dict(quality, saturation=None)
+    train = dict(kind='roi_images', region_method='region_mean', evaluation_unit='region',
+                 neighborhood=1, wavelength_unit='nm', mapping_window_nm=2., nearest_tolerance_nm=2.,
+                 members=[polluted()], quality=quality)
+    doc = dict(train=train, axis=polluted(kind='grid', step_nm=2),
+               excluded_ranges_nm=[polluted(start_nm=1430., stop_nm=1475.)])
+    summary = saved_configuration(dict(document=doc), {})
+    for name in ('experiments.draft_update', 'experiments.draft_get'):
+        live = v.receipt(name, summary)
+        assert json.loads(live['extraction'])['region_method'] == 'region_mean'
+        assert json.loads(live['axis']) == dict(kind='grid', step_nm=2)
+        assert 'excluded_ranges_nm' in json.loads(live['changed_fields'])
+        assert json.loads(live['excluded_ranges_nm'])[0]['stop_nm'] == 1475
+        verify_clean(live)
+    args = v.arguments(dict(name='experiments.draft_update', arguments=dict(doc, test_numbers=[2],
+        inference_numbers=[4], preprocessing_edits=[dict(action='update',index=1,step=polluted(window=11))])))
+    assert args['test_numbers'] == [2] and args['inference_numbers'] == [4]
+    assert args['preprocessing_edits'][0]['step'] == dict(window=11)
+    verify_clean(args)
+    assert _validation_issues(doc) == []
+    doc['test'] = dict(train, quality={k:v for k,v in quality.items() if k!='min_std'})
+    del quality['min_mean']
+    assert _validation_issues(doc) == ['train.quality.min_mean','test.quality.min_std']
+    read = v.receipt('experiments.draft_get', dict(topic='extraction', **train))
+    assert read['neighborhood'] == 1 and read['region_method'] == 'region_mean'
+    verify_clean(read)
+    source = polluted(model_id='11111111-1111-1111-1111-111111111111',
+                      run_id='22222222-2222-2222-2222-222222222222',
+                      train=train, model=polluted(kind='plsda', n_components=2),
+                      preprocessing=[polluted(op='standard_scale')])
+    raw = dict(topic='inference', answer='synthetic_sample.csv', origin_json=json.dumps(source))
+    live = v.receipt('experiments.explain_result', raw)
+    assert '标准化' in live['answer'] and '潜变量 2' in live['answer']
+    assert 'answer' not in v.historical('experiments.explain_result', raw)
+    verify_clean(live)
+    plan = ReadPlan(None)
+    plan.answers['ok'] = ('已核实', 'observed')
+    plan.issues['bad'] = '未完成'
+    assert plan.final() == ('已核实\n未完成', 'needs_input', 'needs_input')
+
+
 def test_nested_contracts_and_errors():
     row = polluted(id=2, cv_f1=.75, rank=1, name='synthetic_sample.csv')
     result = v.receipt('experiments.study_result', polluted(status='succeeded', best=2, recommended=2,

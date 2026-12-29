@@ -95,7 +95,7 @@ def comparison_answer(summary):
     return '\n'.join(lines)
 
 
-def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False):
+def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False, public=None):
     focus = ('experiment', experiment_id, None) if experiment_id else dialogue.focus(session)
     if not focus or (inference_only and focus[0] != 'inference'):
         draft = dialogue.inference.read(session)
@@ -112,13 +112,19 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         source = ''
         if inference_only:
             from .study_lineage import inference_origin
-            source = '推理来源：' + _json(inference_origin(dialogue, session, model, run)) + '\n'
+            source = '推理来源：' + _json(inference_origin(dialogue, session, model, run, public=public)) + '\n'
         if result.get('task_type') == 'regression':
             from spectrumagent.experiments.report import regression_text
             evaluation = regression_text(result['metrics']) if result.get('metrics') else ''
             return source + prediction_goal(result) + '。' + result['note'] + '。预测分布：' + str(result['distribution']) + evaluation
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
+        if public is not None:
+            public.update(total=total, classified=classified, has_truth=bool(result.get('metrics')),
+                          distribution=[sum(row['counts'].get(label, 0) for row in files)
+                                        for label in result['classes']],
+                          exclusions={key:sum(row.get('exclusion_counts', {}).get(key, 0) for row in files)
+                                      for key in ('brightness','side_edges','quality_or_neighborhood','image_boundary')})
         evaluation = (score_summary(result) if result.get('metrics') else '当前关联的是无真值推理，判断错分需要真值。')
         lines = [source + evaluation + f' 已分类 {classified}/{total}。']
         if total:

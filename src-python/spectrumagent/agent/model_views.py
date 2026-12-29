@@ -7,6 +7,8 @@ import json
 import math
 import re
 
+from spectrumagent.data.validation import configuration_issue, STUDY_FAMILIES
+from spectrumagent.experiments.inference_errors import REASONS as INFERENCE_ERRORS
 from .egress import _DECODER
 from . import study_receipt
 from .tool_policy import KIT_NAMES, EXPERIMENT_GROUPS
@@ -191,14 +193,21 @@ csv = dict(source_ref=ref, table_id=uid, target_kind=target, stage=enum('probe r
            **fields(column, 'target_col_ref batch_col_ref sample_col_ref source_col_ref feature_col_start feature_col_end'),
            columns_json=encoded(many(obj(dict(ref=column, **fields(count, 'empty_count unique_count numeric_count'),
                                               numeric=boolean)), 64)))
-changed = enum('name csv_selection train test axis preprocessing model comparison additional_metrics test_usage '
+axis = dict(kind=enum('grid saved_native native train resample archive archived_axis crop'), method=enum('linear spline'),
+            role=enum('train test'), start_nm=number, stop_nm=number, step_nm=number,
+            declared_unit=enum('nm um'), train_only=boolean)
+extraction = dict(region_method=enum('region_mean region_median eroded_mean'), evaluation_unit=unit,
+                  non_overlapping=boolean, **fields(count, 'neighborhood erosion_radius sampling_stride max_per_class sampling_seed'))
+ranges = many(obj(dict(start_nm=number, stop_nm=number)), 64)
+configuration = dict(axis=encoded(obj(axis)), extraction=encoded(obj(extraction)), excluded_ranges_nm=encoded(ranges))
+changed = enum('name csv_selection train test axis excluded_ranges_nm preprocessing model comparison additional_metrics test_usage '
                'sample_evaluation inference_numbers classes task_type')
 header = dict(**fields(count, 'revision previous_revision latest_revision training_revision missing_count'),
               **fields(boolean, 'submitted ready active can_review can_run committed draft_changed turn_draft_changed fields_complete'),
               operation=operation, object_ref=enum('training new_training'), flow=enum('training inference study'),
               state=status, status=status, run_status=status, task_type=task, preflight=enum('existing requested rechecked'),
               test_usage=usage, experiment_id=uid, changed_fields=encoded(many(changed)))
-write = dict(**header, **partition, table_id=uid, test_table_id=uid, destination=enum('new replace'),
+write = dict(**header, **configuration, **partition, table_id=uid, test_table_id=uid, destination=enum('new replace'),
              split_counts=encoded(obj(split)), preprocessing=encoded(pipeline), model=encoded(obj(model)),
              comparison=encoded(obj(comparison)), adopted_study_id=uid, adopted_candidate_id=count)
 issue_code = enum('ambiguous_step unknown_parameter INVALID_BATCH AUTO_COMPLEX INVALID_SPLIT TOOL_ARGS_INVALID TOOL_FAILED TOOL_RESULT_INVALID '
@@ -209,7 +218,7 @@ issue_code = enum('ambiguous_step unknown_parameter INVALID_BATCH AUTO_COMPLEX I
                   'WORKSPACE_PLAN_EXPIRED WORKSPACE_PLAN_REFERENCE_REQUIRED AGENT_BUDGET_EXCEEDED '
                   'TOOL_NOT_IMPLEMENTED TOOL_NOT_FOUND EGRESS_BLOCKED EXPERIMENT_SAMPLING_INVALID '
                   'REGION_COUNT_INSUFFICIENT INVALID_ARGUMENTS VALIDATION_ERROR PREPROCESS_INVALID '
-                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE')
+                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE ' + ' '.join(INFERENCE_ERRORS))
 parameter = enum('arguments field params version pipeline steps step action query target source source_ref source_refs '
                  'operation expected_revision revision draft_id task_type table_id table_ids test_table_id test_numbers '
                  'inference_numbers model_id experiment_id archive_id study_id candidate_id split_method scope '
@@ -222,8 +231,10 @@ parameter = enum('arguments field params version pipeline steps step action quer
                  'additional_metrics parameters extraction input_stage neighborhood evaluation_unit sg_order delta_nm '
                  'spectra_key wavelengths_key labels_key groups_key class_code key max_per_class sampling_stride '
                  'feature_col_start feature_col_end target_col_ref sample_col_ref batch_col_ref source_col_ref '
-                 'training_draft draft_edit target_kind encoding values_stage values_quantity '
-                 + ' '.join(op_fields) + ' ' + ' '.join(model))
+                 'training_draft draft_edit target_kind encoding values_stage values_quantity excluded_ranges_nm '
+                 'min_mean min_std max_zero_fraction saturation region_method erosion_radius non_overlapping sampling_seed '
+                 'top_min bottom_min left_min right_min profiles normalizations model_kinds sg_windows '
+                 + ' '.join(STUDY_FAMILIES) + ' ' + ' '.join(op_fields) + ' ' + ' '.join(model))
 
 
 def location(value):
@@ -251,6 +262,7 @@ def error_view(data):
     if not isinstance(data, dict):
         return {'error': 'TOOL_FAILED'}
     out = project(data, error_fields)
+    out.update(configuration_issue(out.get('error'), data))
     out.update(numbered(data, 'field', dict(location=location, rule=rule,
                           expected=pattern(r'(?:>=?|<=?) -?[0-9]{1,10}(?:\.[0-9]{1,8})?')), 8))
     if data.get('error') == 'INFERENCE_INPUT_INVALID' or data.get('error') == 'EXPERIMENT_SOURCE_INVALID':
@@ -288,7 +300,7 @@ sample_status = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 topic = enum('task annotation training inference study sampling task_query results progress errors empty '
              'references rounds stop summary overview current latest result coefficients parameters field '
              'model preprocessing extraction split status plan draft adoption batch classification foreground prediction')
-observe = dict(topic=topic, detail=topic, query_domain=topic, status=status, conclusion=status, **page,
+observe = dict(error=issue_code, raw_status=status, topic=topic, detail=topic, query_domain=topic, status=status, conclusion=status, **page,
                **fields(count, 'ready failed completed running choices'))
 planning = dict(stage=status, kind=enum('automatic labels references permission mapping freeze reuse task guide'),
                 **fields(count, 'total affected target_count skipped failed empty'), ready=boolean,
@@ -429,6 +441,37 @@ inspect_inference = dict(source_ref=either(ref, uid), archive_format=input_kind,
                          csv_has_metadata=boolean, restart_requested=boolean)
 facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
              model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=obj(metric), test=obj(metric))))
+origin_config = dict(train=obj(dict(kind=enum('roi_images npz managed_v1'), **extraction)),
+                     model=obj(model), preprocessing=pipeline)
+origin = dict(**origin_config, model_id=uid, run_id=uid, study_id=uid, candidate_id=count,
+              study_origin=enum('无法确认 已找到来源'), model_and_preprocessing=enum('一致 有改动 无法核对'),
+              total=count, classified=count, has_truth=boolean, distribution=many(count, 64),
+              exclusions=obj(fields(count, 'brightness side_edges quality_or_neighborhood image_boundary')))
+
+
+def inference_answer(facts):
+    """Rebuild the explanation from typed fields. The local answer may contain user labels."""
+    from .study_lineage import training_method
+    if not facts.get('model_id') or not facts.get('run_id'):
+        return None
+    lines = [f"推理 {facts['run_id']} · 模型 {facts['model_id']}"]
+    try:
+        lines.append(training_method(facts))
+    except (KeyError, TypeError, ValueError):
+        # Some operators require local arrays for formatting, e.g. explicit bands.
+        pass
+    if facts.get('has_truth') is False:
+        lines.append('无真值推理，覆盖率不代表准确率。')
+    if facts.get('total') and 'classified' in facts:
+        lines.append(f"覆盖率 {facts['classified'] / facts['total']:.2%}。")
+    if facts.get('distribution'):
+        lines.append('按归档类别顺序的预测分布（条数）' + '、'.join(map(str, facts['distribution'])))
+    if excluded := facts.get('exclusions'):
+        labels = dict(brightness='亮度', side_edges='侧边', quality_or_neighborhood='质量或邻域', image_boundary='图像边界')
+        lines.append('未分类原因 ' + '、'.join(f'{labels[k]} {v}' for k,v in excluded.items()))
+    return '\n'.join(lines)
+
+
 evaluate = dict(status=status, revision=count, experiment_id=uid, mode=mode, minimum_valid=count,
                 **fields(count, 'group_count image_count sample_count valid_count'), ready=boolean)
 value_option = either(models, operator, mode, method, model['kernel'], model['solver'],
@@ -442,7 +485,8 @@ def options(value):
             return value
 
 
-query = dict(choices=options, retryable=boolean, issue_field=location, issue_count=count, can_apply=boolean,
+query = dict(**extraction, explicit_centers=boolean, step=count, op=operator, kernel=model['kernel'],
+             current_values=encoded(obj({**model, **op_fields, **extraction})), choices=options, retryable=boolean, issue_field=location, issue_count=count, can_apply=boolean,
              next_action=enum('choose_step choose_field fix_arguments_and_retry'),
              scope=enum('假设切换或末尾追加 当前配置'),
              target=enum('candidate draft current saved'), topic=topic, field=location, current_model=models, issue_code=issue_code, outcome=status,
@@ -450,7 +494,7 @@ query = dict(choices=options, retryable=boolean, issue_field=location, issue_cou
              required=boolean, clearable=boolean, current=either(number, boolean, value_option),
              default=either(number, boolean, value_option))
 band = dict(**trial, grouping=group, group_count=count, scheme=letter, objective=enum('object batch sample image'))
-launch = dict(**header, preprocessing=encoded(pipeline), model=encoded(obj(model)), comparison=encoded(obj(comparison)), input_kind=input_kind, partition=encoded(obj(partition)), evaluation_scope=scope_note)
+launch = dict(**header, **configuration, preprocessing=encoded(pipeline), model=encoded(obj(model)), comparison=encoded(obj(comparison)), input_kind=input_kind, partition=encoded(obj(partition)), evaluation_scope=scope_note)
 csv.update(feature_sections_json=encoded(many(obj(dict(col_start=column, col_end=column, count=count,
                wavelength_unit_candidate=enum('nm um'), **fields(boolean, 'strictly_increasing uniform_step wavelength_source_missing'),
                **fields(count, 'empty_count non_finite_count non_numeric_count'))))),
@@ -550,7 +594,7 @@ VIEWS = {
     'experiments.csv_training_prepare': write,
     'experiments.data_profile': {},  # Dedicated profile_view
     'experiments.draft_cancel': dict(cancelled_draft=boolean, revision=count),
-    'experiments.draft_get': {**launch, **query},
+    'experiments.draft_get': {**launch, **query, 'validation_issues':encoded(many(location))},
     'experiments.inspect': launch,
     'experiments.request_run': launch,
     'experiments.draft_resume': write,
@@ -565,6 +609,8 @@ VIEWS = {
     'experiments.study_adopt': write,
     'experiments.study_cancel': dict(cancelled_preview=boolean),
     'experiments.study_prepare': dict(study_grid_json=encoded(obj(dict(
+        profiles=many(enum('raw sg1 sg2 absorbance continuum')), normalizations=many(enum('none l2 snv msc standard_scale')),
+        sg_windows=many(count), model_kinds=many(models),
         **fields(count, 'folds seed prepCount modelCount'), scoring=enum(['RMSE', '实物 pooled OOF', '观测级折均值'])))),
                                       training_revision=count, task_type=task, candidate_count=count, folds=count),
     'experiments.study_result': study,
@@ -572,7 +618,8 @@ VIEWS = {
     'experiments.workspace_split_preview': split_preview,
     'experiments.workspace_split': write,
     'experiments.workspace_training_prepare': write,
-    'experiments.explain_result': dict(archived_experiment_id=uid, experiment_id=uid, topic=topic, facts_json=encoded(obj(facts))),
+    'experiments.explain_result': dict(archived_experiment_id=uid, experiment_id=uid, topic=topic,
+                                       facts_json=encoded(obj(facts)), origin_json=encoded(obj(origin))),
     'experiments.history_compare': dict(first=uid, second=uid, comparable=boolean,
                                         **{p + k: v for p in ('first_', 'second_') for k, v in metrics.items()}),
     'experiments.history_select': dict(**archive, archived_experiment_id=uid),
@@ -580,7 +627,7 @@ VIEWS = {
     'experiments.sample_evaluation_update': evaluate,
     'experiments.inference_foreground_preview': trial,
     'experiments.inference_cancel': dict(cancelled_draft=boolean),
-    'experiments.inference_get': dict(**launch, query=topic, topic=topic, result_verified=boolean,
+    'experiments.inference_get': dict(**launch, error=issue_code, query=topic, topic=topic, result_verified=boolean,
                                       model_id=uid, run_id=uid, target=either(status, topic)),
     'experiments.inference_inspect': inspect_inference,
     'experiments.inference_update': dict(**launch, model_id=uid, model_neighborhood=count, model_evaluation_unit=unit),
@@ -637,6 +684,11 @@ def receipt(name, raw):
     data = decode(raw)
     if name == 'unavailable' or not isinstance(data, dict):
         return {'status': 'unavailable'}
+    if (name in ('tasks.observe', 'experiments.inference_get')
+            and data.get('status', data.get('raw_status')) in ('failed', 'interrupted', 'cancelled')
+            and isinstance(data.get('error'), str) and data['error'] in INFERENCE_ERRORS
+            and data.get('write_status') != 'unknown'):
+        return {**project(data, VIEWS[name]), 'reason': INFERENCE_ERRORS[data['error']]}
     if data.get('error') or data.get('write_status') == 'unknown':
         return error_view(data)
     if name == 'experiments.study_result':
@@ -645,6 +697,9 @@ def receipt(name, raw):
         from .profile_view import profile_view
         return profile_view(data)
     out = project(data, VIEWS.get(name, EVENTS.get(name)))
+    if name == 'experiments.explain_result' and out.get('topic') == 'inference':
+        if answer := inference_answer(record(out.get('origin_json'))):
+            out['answer'] = answer
     if name in PAGES:
         start = 1 + out.get('offset', 0) if name == 'datasets.list' else 1
         out.update(numbered(data, *PAGES[name], limit=64, start=start))
@@ -728,6 +783,8 @@ def historical(name, raw):
         out['refresh'] = name
     if name == 'experiments.explain_result':
         out.pop('facts_json', None)
+        out.pop('origin_json', None)
+        out.pop('answer', None)
         out['refresh'] = name
     if name == 'annotations.observe':
         for key in ('saved', 'saved_basis', 'dirty', 'review', 'unverified'):
@@ -759,9 +816,15 @@ def arguments(call):
     if name == 'experiments.draft_get':
         return project(args, dict(query=obj(dict(topic=topic, field=location, step=count))))
     if schema is write or name in ('experiments.request_run', 'experiments.inspect', 'experiments.inference_update'):
-        return project(args, dict(expected_revision=count, flow=header['flow'], preprocessing=pipeline,
-                                  model=obj(model), comparison=obj(comparison), task_type=task, test_usage=usage,
-                                  seed=count, test_fraction=number, continue_planning=boolean))
+        allowed = dict(expected_revision=count, flow=header['flow'], preprocessing=pipeline,
+                       model=obj(model), comparison=obj(comparison), task_type=task, test_usage=usage,
+                       seed=count, test_fraction=number, continue_planning=boolean)
+        if name == 'experiments.draft_update':
+            edit = dict(action=enum('update insert remove append move'), index=count, to_index=count, step=obj(op_fields))
+            allowed.update(train=obj(dict(kind=enum('roi_images npz'), **extraction)),
+                           axis=obj(axis), excluded_ranges_nm=ranges, preprocessing_edits=many(obj(edit), 24),
+                           test_numbers=many(count, 1000), inference_numbers=many(count, 1000))
+        return project(args, allowed)
     if name == 'preprocess.operators':
         return project(args, dict(adapter=adapter, op=operator, version=count, params=obj(op_fields)))
     if schema in (trial, band, planning):

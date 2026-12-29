@@ -7,6 +7,19 @@ import { createServer } from 'vite';
 test('submitted and legacy inference cards cannot expose editable controls', async () => {
   const server = await createServer({ server: { middlewareMode:true,watch:null,hmr:false }, appType: 'custom' });
   try {
+    const {decodeBrightness,paintBrightness}=await server.ssrLoadModule('/src/components/assistant/brightness-preview.ts');
+    const values=new Float64Array([0.1,0.2,0.3,NaN,Infinity,0.5]);
+    const grid=decodeBrightness({rows:2,width:3,brightness_quantiles:{p02:0.1,p995:0.5},
+      brightness_preview:{columns:3,height:2,f64le:Buffer.from(values.buffer).toString('base64')}});
+    const rgba=new Uint8ClampedArray(24);
+    assert.equal(paintBrightness(grid,0.2,rgba),2/6);
+    assert.equal(rgba[4],0);
+    assert.ok(rgba[8]>0);
+    assert.equal(paintBrightness(grid,0.3,rgba),1/6);
+    assert.equal(rgba[8],0);
+    assert.equal(paintBrightness(grid,0,rgba,{top_min:1,right_min:1}),0);
+    assert.equal(paintBrightness(grid,0,rgba,{bottom_min:1,left_min:1}),2/6);
+    assert.equal(decodeBrightness({rows:1}),null);
     const { default: Card, inferenceDraft } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
     const { ForegroundSuggestion } = await server.ssrLoadModule('/src/components/assistant/ForegroundProbeCard.tsx');
     const { deriveActiveDock, draftAccess } = await server.ssrLoadModule('/src/components/assistant/ActiveActionDock.tsx');
@@ -58,6 +71,67 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
     }
     const changes=Array.from({length:9},(_,i)=>({label:'变更'+i,before:'无',after:'有'}));
     assert.match(render({...base,editable:true,changes}),/<details><summary>本轮变更 · 9 项，展开对比.*变更8/s);
+  } finally { await server.close(); }
+});
+
+test('ENVI foreground card summarizes core settings and adjustment form folds advanced controls', async () => {
+  const server = await createServer({ server: { middlewareMode:true,watch:null,hmr:false }, appType: 'custom' });
+  try {
+    const { default: Card } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
+    const { default: Form } = await server.ssrLoadModule('/src/components/assistant/InferenceAdjustmentForm.tsx');
+    const card = {
+      revision: 7, ready: true, envi: true, editable: true, state: 'draft',
+      foreground_enabled: true, review_token: 'tok', todo: '请确认',
+      groups: [
+        { title: '模型与输入', fields: [{ label: '归档模型', value: 'SVM · 9b188334' }] },
+        { title: '前景筛选', fields: [
+          { label: '前景规则', value: '亮度与左右边缘' },
+          { label: '亮度探测波段', value: '1102.03、1198.11 nm' },
+          { label: '亮度阈值', value: '0.300674' },
+          { label: '边缘亮度下限', value: '0.1' },
+          { label: '边缘亮度上限', value: '0.613725' },
+          { label: '边缘异常比例', value: '0.5' },
+          { label: '每侧探查列数', value: '128' },
+          { label: '至少屏蔽左侧列数', value: '0' },
+          { label: '至少屏蔽右侧列数', value: '0' },
+        ]},
+        { title: '质量筛选', fields: [
+          { label: '最低均值', value: '0' },
+          { label: '最低标准差', value: '0' },
+          { label: '零值比例上限', value: '1' },
+          { label: '饱和上限', value: '关闭' },
+        ]},
+      ],
+      changes: [{ label: '复用训练预处理', before: 'SG → SNV → 中心化', after: 'SG → SNV' }],
+      raw: '{}', science: '',
+    };
+    const html = renderToStaticMarkup(createElement(Card, {
+      card, active: true, canAct: true, canConfirm: true, editing: false, onEdit() {}, send() {},
+    }));
+    assert.match(html, /已启用去暗背景 · 自动检测左右边缘/);
+    assert.match(html, /亮度阈值.*0\.300674/s);
+    assert.match(html, /查看高级筛选与质量参数（共 11 项）/);
+    assert.match(html, /SG → SNV → 中心化.* 改为 .*SG → SNV/s);
+    const beforeDetails = html.split('查看高级筛选与质量参数')[0];
+    assert.doesNotMatch(beforeDetails, /边缘异常比例|每侧探查列数|亮度探测波段/);
+
+    const formHtml = renderToStaticMarkup(createElement(Form, {
+      edit: { revision: 7, values: {} }, card, conflict: false, canAct: true,
+      save() {}, send() {}, onCancel() {},
+    }));
+    assert.match(formHtml, /常用调整 · 前景去背景/);
+    assert.match(formHtml, /aria-label="亮度阈值滑条"[^>]*min="0\.1"[^>]*max="0\.613725"/);
+    assert.match(formHtml, /四边固定裁切/);
+    for (const side of ['top','bottom','left','right']) assert.ok(formHtml.includes('name="'+side+'_min"'));
+    const windowHtml = adjustable => renderToStaticMarkup(createElement(Form, {
+      edit:{revision:7,values:{}},card:{...card,window_adjustable:adjustable,neighborhood:3},
+      conflict:false,canAct:true,save(){},send(){},onCancel(){},
+    }));
+    assert.match(windowHtml(true),/空间平滑窗口.*5×5/s);
+    assert.match(windowHtml(false),/3×3（固定与模型训练邻域一致/);
+    assert.doesNotMatch(windowHtml(false),/name="neighborhood"/);
+    assert.match(formHtml, /高级参数（边缘自动探测、探测波段与质量筛选，一般无需修改）/);
+    assert.doesNotMatch(formHtml, /<details class="draft-details adjustment-section" open=""/);
   } finally { await server.close(); }
 });
 

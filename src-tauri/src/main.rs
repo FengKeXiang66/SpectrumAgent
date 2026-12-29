@@ -314,10 +314,11 @@ async fn open_inference_report(
         .filter(|path| path.is_absolute()).ok_or_else(|| "项目归档目录无效。".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
         let canonical_root = root.canonicalize().map_err(|_| "实验归档目录不可用。".to_owned())?;
-        let report = spectrum_agent::agent::inference_report_path(&canonical_root,&model_id,&run_id)
-            .map_err(|_| "模型和推理任务必须使用规范 UUID。".to_owned())?;
-        let requested = spectrum_agent::agent::inference_report_path(&root,&model_id,&run_id)
-            .map_err(|_| "模型和推理任务必须使用规范 UUID。".to_owned())?;
+        let digest = response.get("report_sha256").map(|v| v.as_str().ok_or("对比报告摘要无效。")).transpose()?;
+        let report = spectrum_agent::agent::comparison_report_path(&canonical_root,&model_id,&run_id,digest)
+            .map_err(|_| "模型、推理任务或报告摘要无效。".to_owned())?;
+        let requested = spectrum_agent::agent::comparison_report_path(&root,&model_id,&run_id,digest)
+            .map_err(|_| "模型、推理任务或报告摘要无效。".to_owned())?;
         let actual = requested.canonicalize().map_err(|_| "请先生成并核验对比报告。".to_owned())?;
         if actual != report || !actual.is_file() {
             return Err("报告路径越出归档或已变化。".to_owned());

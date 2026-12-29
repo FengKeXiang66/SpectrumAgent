@@ -55,11 +55,17 @@ def _sample(dataset, path, excluded, spec, wavelengths, check, render):
     q = np.quantile(values,[.02,.05,.25,.5,.95,.995])
     facts = dict(rows=len(rows), width=width, probe_nm=probe_waves.tolist(),
                  brightness_quantiles=dict(zip(('p02','p05','p25','p50','p95','p995'),map(float,q))))
+    if render:
+        # Local UI only. Keep the original values for strict threshold comparisons.
+        cols = np.linspace(0, width - 1, min(512, width)).round().astype(int)
+        preview = dict(columns=len(cols), height=height,
+                       f64le=base64.b64encode(levels[:, cols].astype('<f8').tobytes()).decode('ascii'))
     low, high = float(q[0]),float(q[-1])
     if math.isclose(low,high,abs_tol=1e-12,rel_tol=1e-8):
         if not render:
             return dict(facts, suggestion={'mode':'none'}, note='采样亮度近乎均匀，建议关闭亮度和边缘筛选。')
         return {'sample':path.name,'rows':len(rows),'width':width,'suggestion':{'mode':'none'},
+                'brightness_preview':preview,'brightness_quantiles':facts['brightness_quantiles'],
                 'note':'采样亮度近乎均匀，建议先关闭亮度／边缘筛选。','excluded_files':excluded}
     hist, bins = np.histogram(np.clip(values,low,high),bins=64,range=(low,high))
     centers = (bins[:-1]+bins[1:])/2
@@ -96,7 +102,7 @@ def _sample(dataset, path, excluded, spec, wavelengths, check, render):
     buffer = BytesIO()
     image.save(buffer,format='PNG')
     return {'sample':path.name,'rows':len(rows),'width':width,'suggestion':suggestion.model_dump(mode='json'),
-            'brightness_quantiles':dict(zip(('p02','p05','p25','p50','p95','p995'),map(float,q))),
+            'brightness_preview':preview,'brightness_quantiles':facts['brightness_quantiles'],
             'estimated_left':left,'estimated_right':right,'sample_retained':float(allowed.mean()),
             'png_base64':base64.b64encode(buffer.getvalue()).decode('ascii'),'excluded_files':excluded,
             'note':'按均匀抽取的图像行和内部波段估计亮度分位数与边缘异常列。黑色为低亮度筛除，浅灰为侧边；这是采样预览。'}

@@ -578,12 +578,10 @@ def load_input(spec, target, classes, progress=None, *, select=None, local=None,
                excluded_ranges_nm=()):
     try:
         if spec.kind == 'managed_v1':
-            if excluded_ranges_nm:
-                raise DataError('EXPERIMENT_INPUT_INVALID', '受管样本集的波长轴已冻结，不支持波段排除；请关闭波段排除或重新生成样本集。')
             from .managed import resolve
             if progress:
                 progress()
-            data = resolve(local, spec, target, classes, claim=claim)
+            data = resolve(local, spec, target, classes, claim=claim, excluded_ranges_nm=excluded_ranges_nm)
         elif spec.kind == 'npz':
             data = archives(spec, target, classes, progress, excluded_ranges_nm=excluded_ranges_nm)
         elif spec.kind == 'roi_images':
@@ -629,12 +627,14 @@ def split_preflight(config, fingerprints=None, *, check=None, local=None):
     for spec in specs:
         files, originals, content_files = set(), set(), set()
         if spec.kind == 'managed_v1':
-            if config.test is not None:
-                raise DataError('INVALID_SPLIT', '受管版本不开放外测。')
             if check:
                 check()
             data = load_input(spec, config.wavelengths_nm, config.classes, local=local, **config.mask_options)
             paths.update({p: entry['sha256'] for p, entry in data.sources.items()})
+            if config.test is not None:
+                # The reviewed binding commits both receipts. Preflight opens only training bytes.
+                return paths, dict(status='preflight', managed_holdout=True, conflicts=[],
+                                   duplicate_test_spectra=None, physical_sample_independence='unknown')
             continue
         if spec.kind == 'npz':
             files.update(source_path(file) for value in spec.paths for file in archive_files(Path(value)))
@@ -717,6 +717,10 @@ def split_check_text(checks, *, show_conflicts=True):
     independence = {'unknown':'实物独立性未知', 'known_ids_disjoint':'已提供的实物编号无交叉',
                     'declared_one_image_one_sample':'按用户声明每图独立实物无交叉',
                     'overlap':'发现相同原图或实物编号'}[checks['physical_sample_independence']]
+    if checks.get('managed_holdout'):
+        if checks['status'] == 'preflight':
+            return '划分核验：测试数据已隔离，确认训练且拟合完成后才读取留出光谱并核验。'
+        return f'划分核验：已按绑定快照评价。{spectra}。{independence}。'
     if checks.get('region_holdout'):
         return f'划分核验：{phase}。{spectra}。训练与测试共用原图，按标注区域留出，仅作同图探索性验证。'
     conflicts = checks['conflicts']
