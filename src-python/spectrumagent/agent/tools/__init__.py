@@ -13,7 +13,7 @@ from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, validation_error, PARAMETER_ERRORS
 from spectrumagent.preprocess.submissions import RESERVED_INPUT_FIELDS
 from ..local_admin import require_agent_access
-from ..tool_policy import ENABLE_KIT, HIDDEN_NAMES, V2_POLICIES, ExperimentGroup, Kit, ToolPolicy, is_retired
+from ..tool_policy import Access, Caller, ENABLE_KIT, HIDDEN_NAMES, V2_POLICIES, ExperimentGroup, Kit, ToolPolicy, is_retired
 from .annotations import draft_get, add_region, select_candidates
 
 
@@ -229,6 +229,7 @@ class ToolRegistry:
         self._tools = {}
         self._schemas = {}
         self._assembling = False
+        self._bindings = {}
         # Hidden v2 handlers remain addressable only through their scoped callers.
         self.hidden_names = set()
 
@@ -249,6 +250,8 @@ class ToolRegistry:
         adapter = TypeAdapter(arguments)
         validate_schema(adapter.json_schema())
         self._tools[name] = RegisteredTool(name, description, adapter, handler, human_check, gpu, estimate_ms)
+        if self._assembling:
+            self._bindings[name] = (adapter, handler)
 
     def _bind_v2(self, *, complete, require_ready):
         """Bind only the final registrations. Partial builds may omit whole services."""
@@ -256,16 +259,25 @@ class ToolRegistry:
         orphaned = V2_POLICIES.keys() - self._tools.keys() if complete else set()
         if missing or orphaned:
             raise ValueError(f"v2 missing policies: {sorted(missing)}, orphan policies: {sorted(orphaned)}")
+        from .. import tool_policy
+        from ..experiment_authorization import LABELS
         bound = {}
         for name, tool in self._tools.items():
             policy = V2_POLICIES[name]
             if name != tool.name or name != policy.name:
                 raise ValueError(f"v2 tool identity mismatch: {name}")
-            if require_ready and not callable(tool.handler):
+            if (require_ready or tool.ready) and not callable(tool.handler):
                 raise ValueError(f"v2 handler unavailable: {name}")
+            if (policy is not tool_policy.V2_POLICIES.get(name)
+                    or tool.policy is not None or name not in self._bindings
+                    or self._bindings[name][0] is not tool.adapter or self._bindings[name][1] is not tool.handler
+                    or (name in LABELS) != (policy.access in {Access.EDIT, Access.SPLIT})
+                    or (name in tool_policy.TRIAL_READS) != (policy.access is Access.TRIAL)):
+                raise ValueError(f"v2 conflicting binding: {name}")
             if tool.human_check and not policy.human_check:
                 raise ValueError(f"undeclared human check: {name}")
             bound[name] = replace(tool, policy=policy, human_check=policy.human_check)
+        self._bindings.clear()
         self._tools = MappingProxyType(bound)
         self.hidden_names = HIDDEN_NAMES
 
@@ -353,7 +365,14 @@ class ToolRegistry:
             raise failure from None
 
     def invoke(self, name, arguments):
+        """Standalone local helpers and legacy registries have no workflow credentials."""
         tool = self.resolve(name)
+        if tool.policy and Caller.LOCAL not in tool.policy.callers(tool.policy.access):
+            raise DataError('OPERATION_NOT_AUTHORIZED', '此工具需要专用入口或会话校验。')
+        return self._invoke(tool, arguments)
+
+    def _invoke(self, tool, arguments):
+        name = tool.name
         validated = self.validate(name, arguments)
         if not tool.ready:
             raise DataError("TOOL_NOT_IMPLEMENTED", "工具底层尚未就绪")
@@ -431,6 +450,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
     if require_complete_v2 and catalogue_version != 2:
         raise ValueError("application requires the v2 tool catalogue")
     registry.catalogue_version = catalogue_version
+    registry.database = database
     registry._assembling = True
 
     def list_datasets(arguments):
@@ -494,6 +514,9 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                       (lambda arguments: export(sessions, arguments)) if sessions is not None else None, estimate_ms=650)
     registry.register("settings.llm_get", NoArguments, "LLM 设置（无 key）", settings if database is not None else None)
     if catalogue_version == 2:
+        from ..goals import Intent, TOOL, propose
+        registry.register(TOOL, Intent, "仅当本条用户消息明确设立或修订跨回合科研目标时用 revise，"
+                          "沿用用户原文，不能授权或执行。科普直接答或用 question，歧义用 clarify 并提问。", propose)
         registry.register(ENABLE_KIT, EnableKitArguments, "按当前目录展开 kit，experiment 可选 group。下一次请求再调用新工具，不执行或授权业务。",
                           lambda arguments: {"kit": arguments.kit, "enabled": True,
                                              **({"group": arguments.group} if arguments.group else {})})
@@ -559,5 +582,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         complete = all(service is not None for service in
                        (experiments, sessions, runner, datasets, paths, training))
         registry._bind_v2(complete=require_complete_v2 or complete, require_ready=require_complete_v2)
+    else:
+        registry._bindings.clear()
     registry._assembling = False
     return registry

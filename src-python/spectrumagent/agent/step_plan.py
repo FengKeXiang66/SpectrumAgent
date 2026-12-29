@@ -34,6 +34,10 @@ class StepRequest:
     draft_revision: int | None = None
     draft_target: str | None = None
 
+    @property
+    def goal(self):
+        return getattr(self.control, 'goal', None)
+
     @contextmanager
     def bind(self):
         # Bind only while advancing the generator, never across a yield.
@@ -107,6 +111,12 @@ def editable(record):
 
 
 def definition(record, *, expanded=False, edit_target=None):
+    if record and (type(record['revision']) is not int or type(record['step']) is not int
+                   or not 0 <= record['step'] < len(record['document']['steps'])
+                   or (record['document'].get('kinds') and (
+                       len(record['document']['kinds']) != len(record['document']['steps'])
+                       or any(k not in KINDS for k in record['document']['kinds'])))):
+        raise DataError('PLAN_STEP_BOUNDARY', '计划版本或步骤类型无效，请核对。')
     actions = []
     props = dict(action=dict(type='string', enum=actions))
     required = ['action']
@@ -296,7 +306,9 @@ def commit(machine, content, call, *, edit_target=None):
     args = _arguments(call)
     if args is None:
         raise DataError('INVALID_STEP_PLAN', '请核对分步操作参数。')
-    if not request or not request.control or request.released_input:
+    if (call.name != TOOL or tools.session_id != sid or not request or not request.online
+            or not request.control or request.control is not getattr(tools, 'control', None)
+            or request.released_input):
         raise DataError('INVALID_REQUEST', '分步操作需要独立的会话请求。')
     action = args.get('action')
     if edit_target and (action != 'edit' or args.get('step') != edit_target):

@@ -60,7 +60,6 @@ def review_calls(tools, row):
     from .llm import require_safe_record
     from .open_access import MAX_TOOL_CALLS
     from .tool_policy import is_retired
-    from .execution import numerical_confirmation
     calls = json.loads(row['calls_json'])
     if not isinstance(calls, list) or not calls or any(
             not isinstance(c, dict) or not isinstance(c.get('name'), str)
@@ -82,14 +81,10 @@ def review_calls(tools, row):
             raise DataError('TOOL_NOT_FOUND', '原计划包含已停用的工具，请拒绝旧卡后重新审阅。')
         policy = tools.resolve(name).policy
         args = validated_arguments(tools, name, call['arguments'])
+        if policy.execution(args).replay in {"live_only", "dedicated"}:
+            raise DataError('OPERATION_NOT_AUTHORIZED', '该操作需要当前请求，请拒绝旧卡后重新核对。')
         if policy.count_as == 'draft' and not args.get('draft_id') and str(index) not in bindings:
             raise stale()
-        # Compatibility reads and independently confirmed numerical operations
-        # retain their contracts. A historical plan cannot enable hidden mutations.
-        effect = policy.effect(args)
-        cancellation = effect is Effect.CONTROL and args.get('action') == 'cancel'
-        if policy.hidden and effect.writes and not cancellation and numerical_confirmation(call) is None:
-            raise DataError('OPERATION_NOT_AUTHORIZED', '该历史操作只能在专用入口处理，请拒绝旧卡。')
     return calls
 
 

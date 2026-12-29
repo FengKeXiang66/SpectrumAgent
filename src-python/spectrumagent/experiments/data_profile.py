@@ -443,6 +443,8 @@ def processed_profile(raw, document, config, samples, check):
             reason = public_name(error.payload.detail, reason)
         return dict(available=False, pipeline_label=label, reason=reason), None
 
+    if config.train.kind == 'managed_v1':
+        config = config.model_copy(update={'classes':{k:f'类别{k}' for k in config.classes}})
     source = ProfileInput(raw['source_name'], X.shape[1], np.asarray(waves) if waves is not None else None,
                           blocks(X, [config.classes[int(i)] for i in samples.y] if config.classes else None),
                           raw['source_note'], None if config.classes else samples.y)
@@ -506,6 +508,13 @@ class DataProfiles:
         return [dict(table_id=row[0], name=public_name(row[1], '项目 CSV')) for row in rows]
 
     def _csv(self, table_id):
+        from . import csv_usage
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            csv_usage.guard_parent(db, self.csv_store, table_id)
+            accessed = csv_usage.scope(csv_usage.metadata(self.csv_store, table_id))
+            csv_usage.protect(db, self.csv_store, accessed)
+            csv_usage.record_development(db, accessed)
         dataset = self.csv_store.read(table_id, cache=False)
         axis, features = dataset.metadata.axis, dataset.X.shape[1]
         waves = wavelength_axis(axis.wavelengths, axis.wavelength_unit, features) if axis.axis_kind == 'wavelength' else None
@@ -527,13 +536,17 @@ class DataProfiles:
                 from .workspace_evidence import check_files
                 check_files(record, training_only=True, check=check)
         check()
-        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), **config.mask_options)
+        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(),
+                             local=self.dialogue.service.paths, **config.mask_options)
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
+        if labels and config.train.kind == 'managed_v1':
+            labels = [f'类别{int(value)}' for value in samples.y]
         note = '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。'
         if config.target_unit:
             note += '连续目标单位 ' + public_name(config.target_unit, '未显示')
-        data = ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
+        name = '受管训练侧' if config.train.kind == 'managed_v1' else public_name(config.name, '当前训练草稿')
+        data = ProfileInput(name, len(waves), waves, blocks(samples.X, labels),
                             note, None if config.classes else samples.y)
         return data, config, samples
 
@@ -758,7 +771,7 @@ class DataProfiles:
         try:
             check()
             config = self.dialogue._config(record, training_only=True)
-            if doc.get('csv_snapshot'):
+            if doc.get('csv_snapshot') and config.train.kind != 'managed_v1':
                 from .csv_training import _read_manifest
                 _read_manifest(doc, record['sources'], training_only=True, verify_contents=True)
             if workspace:
@@ -768,7 +781,9 @@ class DataProfiles:
                     return missing
                 check_files(record, training_only=True, check=check)
             hashes = []
-            if config.train.kind == 'npz':
+            if config.train.kind == 'managed_v1':
+                hashes.append(config.train.binding)
+            elif config.train.kind == 'npz':
                 for path in config.train.paths:
                     check()
                     hashes.append(sha256(Path(path)))
@@ -863,7 +878,7 @@ class DataProfiles:
                 annotation_items, annotation_omitted, annotation_note = ws_previews, ws_omitted[0], None
             folder = self.folder(project, identifier)
             comparison = processed_plots = None
-            if kind == 'active_draft' and record['document'].get('preprocessing'):
+            if kind == 'active_draft' and record['document'].get('preprocessing') and config.train.kind != 'managed_v1':
                 comparison, processed_plots = processed_profile(summary, record['document'], config, samples, check)
             summary.update(
                 profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison,

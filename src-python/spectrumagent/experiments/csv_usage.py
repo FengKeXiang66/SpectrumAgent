@@ -12,7 +12,7 @@ from . import source_use
 
 CHANGED = '项目表发布依据、父表或冻结划分无法核实，请核对原项目表和快照。'
 HELD = '该范围包含已留出的观测、重复数据或关联来源。请改用无交叉的冻结训练快照。'
-USED = '留出范围与预处理或推理前景试算使用的数据交叉或无法证明隔离，请另选未使用的数据。'
+USED = '留出范围与开发读取、预处理或推理前景试算使用的数据交叉或无法证明隔离，请另选未使用的数据。'
 LIMIT = '表格或来源证据超过有界试算预算，请使用较小的独立开发表。'
 
 
@@ -123,7 +123,7 @@ def scope(meta, mask=None, *, side='all', split=None):
 
 
 def overlaps(used, test):
-    if set(used['roots']).intersection(test['roots']):
+    if used['table'] == test['table'] or set(used['roots']).intersection(test['roots']):
         if used['size'] != test['size']:
             return True
         if used['mask'] and test['mask']:
@@ -160,7 +160,59 @@ def test_scope(store, document, test_id=None):
                  split=None if test_id else selection.get('test_partition_sha256'))
 
 
+def guard_managed(db, table, *, accessed=None, binding=None, store=None):
+    """A full parent may be selected only before a hold. Only its exact train binding survives."""
+    from .managed import reservations
+    facts = list(reservations(db))
+    own = None
+    for key, evidence, held in facts:
+        if held['table'] == table:
+            if evidence and binding == key and accessed == evidence['scope']:
+                own = held
+                continue
+            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。')
+    for _, _, held in facts:
+        if held is own:
+            continue
+        if accessed is None and store is not None:
+            accessed = scope(metadata(store, table))
+        if accessed is None:
+            # Old large unpartitioned bindings may have only a registered root hash.
+            row = db.execute('''SELECT json_extract(document,'$.sha256') FROM spectral_table
+                                WHERE project_id=? AND id=?''', (projects.current(db), table)).fetchone()
+            require(row and row[0] not in held['roots'], HELD)
+        else:
+            require(not overlaps(accessed, held), HELD)
+            if accessed['images'] and held['images']:
+                graph = source_use.Graph(db, accessed['images'] + held['images'])
+                protected = set().union(*(graph.group(r) for r in held['images']))
+                require(not any(graph.group(r) & protected for r in accessed['images']), HELD)
+    return own
+
+
+def guard_parent(db, store, table):
+    # Keep the old same-table and external CSV snapshot protections.
+    if db.execute("""SELECT 1 FROM experiment_dialogue d JOIN agent_session s ON s.id=d.session_id
+            WHERE s.project_id=? AND json_type(d.document_json,'$.test')='object'
+            AND json_extract(d.document_json,'$.test_usage')='independent_test' AND
+            (json_extract(d.document_json,'$.csv_selection.test_table_id')=? OR
+             (json_extract(d.document_json,'$.csv_selection.table_id')=? AND
+              json_extract(d.document_json,'$.csv_selection.test_partition_sha256') IS NOT NULL)) LIMIT 1""",
+            (projects.current(db), table, table)).fetchone():
+        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。')
+    guard_managed(db, table, store=store)
+
+
+def record_development(db, accessed):
+    # Commit before a consumer receives data, including interrupted or failed attempts.
+    operation = 'development:' + source_use.digest(accessed)
+    register(db, projects.current(db), operation, accessed, False)
+
+
 def holds(db, store):
+    from .managed import reservations
+    for _, _, held in reservations(db):
+        yield held
     project = projects.current(db)
     rows = db.execute("""SELECT d.document_json,d.sources_json FROM experiment_dialogue d JOIN agent_session s
         ON d.session_id=s.id WHERE s.project_id=? AND json_type(d.document_json,'$.csv_selection')='object'
@@ -169,6 +221,9 @@ def holds(db, store):
     for raw, refs in rows:
         doc = json.loads(raw)
         sel = doc['csv_selection']
+        if 'binding' in doc.get('csv_snapshot', {}):
+            # Managed facts are enumerated once, including overwritten or disabled drafts.
+            continue
         test = sel.get('test_table_id')
         if not test and not sel.get('test_partition_sha256'):
             value, _ = manifest(dict(document=doc, sources=json.loads(refs)), store.paths)
@@ -241,7 +296,14 @@ def check_native(store, plan):
 
 def check_experiment(db, dialogue, record, *, independent=False):
     doc = record['document']
-    if doc.get('csv_selection') and doc.get('test') and (independent or doc.get('test_usage') == 'independent_test'):
+    if not doc.get('csv_selection') or not doc.get('test'):
+        return
+    if 'binding' in doc.get('csv_snapshot', {}):
+        from .managed import reserved_scope
+        held = reserved_scope(db, doc)
+        if independent or doc.get('test_usage') == 'independent_test':
+            require(not exposed(db, lambda: held), USED)
+    elif independent or doc.get('test_usage') == 'independent_test':
         def build():
             value, _ = manifest(record, dialogue.service.paths)
             return test_scope(dialogue.data_profiles.csv_store, doc, value.get('test_table_id'))

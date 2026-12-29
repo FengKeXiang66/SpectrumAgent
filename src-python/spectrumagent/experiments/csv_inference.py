@@ -17,14 +17,31 @@ from .csv_training import spectrum, spectrum_conflict, spectrum_label, wavelengt
 ID_COLUMNS = ('row_id', 'sample_id', 'source_id')
 
 
+def guard_tables(paths, identifiers=(), files=()):
+    from backend.database import connect_database
+    from .csv_usage import guard_parent
+    tables = set(identifiers)
+    for file in files:
+        resolved = Path(file).resolve()
+        if resolved.parent.parent.name.casefold() == 'spectra' and resolved.name.casefold() in ('data.csv', 'original.csv'):
+            tables.add(resolved.parent.name.lower())
+    if tables:
+        store = CsvStore(paths)
+        with connect_database(paths.database) as db:
+            for table in tables:
+                guard_parent(db, store, table)
+
+
 def inputs(paths, spec, check=None):
     from .inference import filtered_files
 
     if spec.table_ids:
+        guard_tables(paths, spec.table_ids)
         store = CsvStore(paths)
         entries = [(safe_path(store.root(), store.record(identifier)['data_relative']), identifier) for identifier in spec.table_ids]
     else:
         entries = [(path, None) for path in filtered_files(spec, check)[0]]
+        guard_tables(paths, files=[path for path, _ in entries])
     if len({path for path, _ in entries}) != len(entries):
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 输入包含重复表。')
     return entries
@@ -200,6 +217,7 @@ def counts_text(counts):
 def values(paths, path, table_id, spec, model, check=None, *, applied=None, counts=None):
     target, method = model['wavelengths_nm'], model.get('resample_method')
     truth = None
+    guard_tables(paths, [table_id] if table_id else (), [path] if path else ())
     if table_id:
         data = CsvStore(paths).read(table_id, cache=False)
         doc, table, X = data.metadata, data.table, data.X

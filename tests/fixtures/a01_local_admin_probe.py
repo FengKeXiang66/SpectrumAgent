@@ -13,7 +13,8 @@ from fastapi.testclient import TestClient
 from a01_egress_probe import assert_private, configure, isolated, marker
 from backend.database import connect_database
 from spectrumagent import projects
-from spectrumagent.agent import credential_store, llm, settings_store, skill, workflow
+from spectrumagent.agent import credential_store, llm, settings_store, skill, step_plan, workflow
+from spectrumagent.agent.tool_policy import Access, Caller, Effect, HIDDEN_NAMES, V2_POLICIES, is_retired
 from spectrumagent.agent.scope import POLICIES
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.agent.state import StateMachine
@@ -30,6 +31,19 @@ WRITES = ('settings.llm_set', 'projects.paths_set', 'datasets.delete')
 READS = {'settings.llm_get', 'projects.paths_get', 'datasets.delete_preview'}
 LOCAL = 'LOCAL_ADMIN_REQUIRED'
 QUESTION = '请介绍工作台。'
+
+# Fresh global conversation, no active canvas, saved annotations, attachments,
+# draft or prior discovery. Pin this view independently of ToolOffer and the wire.
+COLD = frozenset({
+    'datasets.describe', 'datasets.list', 'datasets.resolve', 'tools.enable_kit',
+    'tasks.observe', 'workspace.current', 'annotations.observe', 'preprocess.operators',
+    'experiments.session_summary', 'experiments.tables_list', 'experiments.csv_split',
+    'experiments.csv_training_prepare', 'experiments.draft_get', 'experiments.draft_update',
+    'experiments.data_profile', 'experiments.study_prepare', 'experiments.study_result',
+    'experiments.history_list', 'experiments.explain_result', 'experiments.inference_get',
+    'experiments.inference_inspect', 'experiments.inspect', 'experiments.request_run',
+})
+ADMIN = READS | {'datasets.import', 'sources.list', 'sources.scan'}
 
 
 def wire(name):
@@ -57,7 +71,7 @@ def guard_writes(app, monkeypatch):
 
 
 def untouched(spies, db):
-    assert not any(spy.called for spy in spies)
+    assert not any(spy.called for spy in spies), 'unexpected write handler'
     with connect_database(db) as conn:
         for table in ('agent_round', 'agent_session_request'):
             assert not conn.execute(f"SELECT 1 FROM {table} WHERE status='running'").fetchone()
@@ -67,11 +81,21 @@ def model(app, batches):
     sent = []
     replies = iter(batches)
 
-    def respond(request):
+    def respond(sid, request):
         sent.append(request)
+        # Record binding while the request context is still live. Do not infer
+        # permission from the presence of a schema in the outgoing request.
+        current = step_plan.current_request(sid)
+        if (current and current.online and current.control and not current.released_input
+                and current.record is None):
+            request.extensions['step_binding'] = (current.session_id, current.control.request_id)
         batch = next(replies, None)
         if batch is None:
             message, finish = dict(content='已收到。'), 'stop'
+            if json.loads(request.content).get('stream'):
+                chunk = dict(index=0, delta=message, finish_reason=finish)
+                return httpx.Response(200, content='data: ' + json.dumps({'choices': [chunk]}) +
+                                      '\n\ndata: [DONE]\n\n')
         else:
             calls = [dict(id=str(uuid4()), type='function',
                           function=dict(name=wire(name), arguments=json.dumps(args))) for name, args in batch]
@@ -79,18 +103,106 @@ def model(app, batches):
         return httpx.Response(200, json={'choices': [dict(message=message, finish_reason=finish)]})
 
     app.state.agent_llm_factory = lambda sid: llm.OpenAICompatibleClient(
-        app.state.experiments.paths.database, transport=httpx.MockTransport(respond), session_id=sid)
+        app.state.experiments.paths.database,
+        transport=httpx.MockTransport(lambda req: respond(sid, req)), session_id=sid)
     return sent
 
 
-def check_offer(sent):
-    cold, expanded = [json.loads(request.content) for request in sent[:2]]
-    names = {entry['function']['name'] for entry in expanded['tools']}
-    assert not names.intersection(map(wire, WRITES))
-    assert {wire(n) for n in READS | {'datasets.import'}} <= names
-    assert {entry['function']['name'] for entry in cold['tools']} == set(map(wire, workflow.CORE_TOOLS))
+def check_catalog(request, sid, rid, *, expanded, goal, preview=False, interrupt=False):
+    names = [entry['function']['name'] for entry in json.loads(request.content)['tools']]
+    assert len(names) == len(set(names)), 'duplicate tool mapping'
+    if interrupt:
+        assert goal and not expanded and not preview and rid is None
+        assert 'step_binding' not in request.extensions
+        expected = set()
+    else:
+        assert request.extensions.get('step_binding') == (sid, rid), 'unbound step control'
+        expected = COLD | {'steps.change'} | (ADMIN if expanded else set())
+        if preview:
+            expected = expected | {'preprocess.preview'}
+    if goal:
+        expected = expected | {'goals.intent'}
+        policy = V2_POLICIES['goals.intent']
+        assert policy.access is Access.GOAL and policy.effect({}) is Effect.GUIDE
+        assert policy.callers(policy.access) == (Caller.MODEL,)
+        assert policy.access.replay == 'live_only'
+    assert set(names) == set(map(wire, expected)), 'unexpected tool catalogue'
+    assert len(names) == len(expected)
+    assert 'steps.change' not in POLICIES
+    assert expected - {'steps.change'} <= POLICIES.keys()
+    assert expected.isdisjoint(HIDDEN_NAMES) and expected.isdisjoint(WRITES)
+    assert not any(map(is_retired, names))
+
+
+def check_offer(sent, sid, rid):
+    for index, request in enumerate(sent):
+        # Enabling the kit creates a round. Neither its feedback nor a
+        # subsequent import/read is a fresh opportunity to revise the goal.
+        check_catalog(request, sid, rid, expanded=index > 0, goal=index == 0)
+    expanded = json.loads(sent[1].content)
     assert any(m.get('role') == 'tool' and json.loads(m['content']).get('kit') == 'admin'
                for m in expanded['messages'])
+
+
+def events(response):
+    assert response.status_code == 200
+    result = []
+    for frame in response.text.strip().split('\n\n'):
+        event, data = frame.splitlines()
+        assert event.startswith('event: ') and data.startswith('data: ')
+        result.append((event[7:], json.loads(data[6:])))
+    return result
+
+
+def audit(db, sid, rid):
+    with connect_database(db) as conn:
+        requests = [tuple(r) for r in conn.execute(
+            'SELECT status,events_complete FROM agent_session_request WHERE session_id=? AND request_id=?',
+            (sid, rid))]
+        journal = [(k, json.loads(p)) for k, p in conn.execute(
+            "SELECT kind,payload_json FROM agent_session_event WHERE session_id=? AND request_id=? "
+            "AND kind NOT IN ('user','decision') ORDER BY seq", (sid, rid))]
+        calls = [tuple(r) for r in conn.execute('SELECT status,error,http_status FROM llm_call ORDER BY rowid')]
+    return requests, journal, calls
+
+
+def checked_message(client, store, sid, sent, body, *, sends, error=None, stream=False):
+    url = f'/api/v1/agent/sessions/{sid}/messages'
+    rid = body['request_id']
+    before = len(sent)
+    options = dict(params={'progress': True}, headers={'X-SpectrumAgent-Reply': 'delta-v1'}) if stream else {}
+    response = client.post(url, json=body, **options)
+    live = events(response)
+    assert len(sent) == before + sends
+    persistent = [(k, p) for k, p in live if k not in ('progress', 'reply_delta', 'round_state')]
+    assert [k for k, _ in persistent if k in ('error', 'done')] == ['error' if error else 'done']
+    if error:
+        assert persistent[-1][1]['code'] == error
+    if stream:
+        assert any(k == 'progress' and p.get('phase') == 'model' for k, p in live)
+        assert [p['state'] for k, p in live if k == 'round_state'] == ['answer']
+        assert ''.join(p['text'] for k, p in live if k == 'reply_delta') == persistent[-1][1]['content']
+    else:
+        assert live == persistent
+    assert any(p.get('model_activity') is True for _, p in persistent) == bool(sends)
+    record = audit(store.database, sid, rid)
+    requests, journal, calls = record
+    assert requests == [('failed' if error else 'completed', 1)]
+    assert journal == persistent
+    assert len(calls) == len(sent)
+    expected = [('ok', None, 200)] * sends
+    if error == 'EGRESS_BLOCKED':
+        expected[-1] = ('blocked', error, 200)
+    assert calls[before:] == expected
+    steps = store.steps(sid)
+    replay = client.post(url, json=body, **options)
+    assert events(replay) == journal, 'replay differs from persisted events'
+    if not stream:
+        assert response.text == replay.text
+    assert len(sent) == before + sends, 'replay dispatched a model request'
+    assert audit(store.database, sid, rid) == record
+    assert store.steps(sid) == steps
+    return response, replay
 
 
 def path_api(project):
@@ -136,16 +248,13 @@ def test_native_admin(application, workspace, tmp_path, monkeypatch, caplog, cas
         spies = guard_writes(app, monkeypatch)
         sent = model(app, [[('tools.enable_kit', {'kit':'admin'})], batch])
         body = dict(content=QUESTION, request_id=str(uuid4()))
-        result = client.post(url + '/messages', json=body)
-        assert result.status_code == 200 and len(sent) == 2
-        check_offer(sent)
-        assert 'event: error' in result.text and 'event: done' not in result.text
-        assert ('EGRESS_BLOCKED' if case == 'key' else LOCAL) in result.text
+        result, replay = checked_message(client, svc, sid, sent, body, sends=2,
+                                         error='EGRESS_BLOCKED' if case == 'key' else LOCAL)
+        check_offer(sent, sid, body['request_id'])
+        assert [(k, p.get('model_activity')) for k, p in events(result)] == [('step', True), ('error', True)]
         assert [(s['tool'],s['status']) for s in svc.steps(sid)] == [('tools.enable_kit','ok')]
         assert not svc.pending(sid)
-        replay = client.post(url + '/messages', json=body)
-        assert result.text == replay.text and len(sent) == 2
-        following = client.post(url + '/messages', json=dict(body, request_id=str(uuid4())))
+        following, _ = checked_message(client, svc, sid, sent, dict(body, request_id=str(uuid4())), sends=1)
         assert len(sent) == 3 and 'event: done' in following.text
         for req in sent:
             assert str(req.url) == config.base_url + '/chat/completions'
@@ -191,10 +300,9 @@ def test_read_summaries(application, workspace, tmp_path, monkeypatch):
                        [('settings.llm_get', {}), ('projects.paths_get', {}),
                         ('datasets.delete_preview', {'cube_ids':[cube]})]])
     with http(app) as client:
-        res = client.post(f'/api/v1/agent/sessions/{sid}/messages',
-                          json=dict(content=QUESTION,request_id=str(uuid4())))
-        assert 'event: done' in res.text and len(sent) == 3
-    check_offer(sent)
+        body = dict(content=QUESTION, request_id=str(uuid4()))
+        res, _ = checked_message(client, app.state.agent_sessions.store, sid, sent, body, sends=3)
+    check_offer(sent, sid, body['request_id'])
     assert len(previews) == 1 and previews[0]['cube_ids'] == [cube]
     results = {s['tool']:json.loads(s['result_summary']) for s in app.state.agent_sessions.store.steps(sid)
                if s['status']=='ok'}
@@ -203,7 +311,10 @@ def test_read_summaries(application, workspace, tmp_path, monkeypatch):
     summary = results['datasets.delete_preview']
     assert summary['cube_count'] == 1 and '数据集界面' in summary['hint']
     assert set(summary) == {'status','cube_count','directory_count','training_runs','total_bytes','hint'}
-    assert any(m['role']=='tool' and json.loads(m['content'])==summary
+    from spectrumagent.agent.model_views import receipt as model_receipt
+    model_view = model_receipt('datasets.delete_preview', summary)
+    assert 'hint' not in model_view
+    assert any(m['role']=='tool' and json.loads(m['content'])==model_view
                for m in json.loads(sent[-1].content)['messages'])
     assert_private([results,res.text,*(r.content for r in sent)],auth,private,previews[0]['preview_token'],
                    'deletion_ref','per_cube','shared_directories',tmp_path.name)
@@ -226,10 +337,10 @@ def test_native_import_control(application, workspace, tmp_path, monkeypatch):
     sent = model(application, [[('tools.enable_kit', {'kit':'admin'})],
                                [('datasets.import', {'source_ref':ref})]])
     with http(application) as client:
-        res = client.post(f'/api/v1/agent/sessions/{sid}/messages',
-                          json=dict(content=QUESTION, request_id=str(uuid4())))
-        assert 'event: done' in res.text and len(sent) == 3
-        check_offer(sent)
+        body = dict(content=QUESTION, request_id=str(uuid4()))
+        checked_message(client, state.agent_sessions.store, sid, sent, body, sends=3)
+        check_offer(sent, sid, body['request_id'])
+    assert importer.call_count == 1, 'legal import must dispatch once'
     importer.assert_called_once_with(str(images), raw=False, confirm_new=False)
     assert any(s['tool']=='datasets.import' and s['status']=='ok' for s in state.agent_sessions.store.steps(sid))
     untouched([spy for spy in spies if spy is not importer], workspace.database)
@@ -274,16 +385,40 @@ def test_direct_scoped_and_project_binding(divided, monkeypatch):
     untouched(spies, scoped.service.database)
 
 
+def assert_pending(store, sid, continuation, steps):
+    row, check = continuation
+    assert store.pending(sid) == (row, check['id'] if check else None), 'pending identity changed'
+    assert store.steps(sid) == steps
+    with connect_database(store.database) as db:
+        assert not db.execute('SELECT 1 FROM agent_plan_action WHERE round_id=?', (row['id'],)).fetchone()
+
+
+def assert_closed(store, sid, continuation):
+    row, check = continuation
+    assert not store.pending(sid)
+    with connect_database(store.database) as db:
+        assert db.execute('SELECT status FROM agent_round WHERE id=? AND session_id=?',
+                          (row['id'], sid)).fetchone()[0] == 'done'
+        actions = db.execute('SELECT action FROM agent_plan_action WHERE round_id=?', (row['id'],))
+        assert [a[0] for a in actions] == ([] if check else ['reject'])
+    steps = store.steps(sid, row['id'])
+    assert [(s['id'], s['status']) for s in steps] == ([(check['id'], 'rejected')] if check else [])
+
+
 @pytest.mark.parametrize('kind', ['plan','check'])
 def test_old_card_replay_and_rejection(divided, monkeypatch, kind):
     app, management, a, b, rows = divided
     service = app.state.agent_sessions
     store, sid = service.store, rows[a]['sid']
     configure(store.database)
+    other = service.create(project_id=a)['id']
+    scoped = machine_for(app, sid, None).tools
     spies = guard_writes(app, monkeypatch)
+    dispatch = Mock(wraps=app.state.agent_tools._invoke)
+    monkeypatch.setattr(app.state.agent_tools, '_invoke', dispatch)
     management.select(b)
     sent = model(app, [])
-    url = f'/api/v1/agent/sessions/{sid}/messages'
+    url = f'/api/v1/agent/sessions/{sid}'
     with http(app) as client:
         for name in WRITES:
             args = {'deletion_ref':'DEL-1','confirm':True} if name==WRITES[2] else {}
@@ -295,30 +430,60 @@ def test_old_card_replay_and_rejection(divided, monkeypatch, kind):
                 rejection = dict(plan_id=row['id'], action='reject', reason='拒绝旧计划')
                 changes = [dict(plan_id=row['id'], action=action, step_ref=2, reason='历史步骤')
                            for action in ('skip','rollback')]
-                denied(lambda: store.claim_plan(row['id']))
+                reference, plan = dict(plan_id=row['id']), ('approve', None, None)
             else:
                 row = store.new_round(sid, '历史操作', calls)
                 step = store.add_step(row, name, args, 'human_check_pending', {}, 0, tool_call_id='legacy')
                 approval = dict(check_id=step['id'],decision='approve')
                 rejection = dict(check_id=step['id'],decision='reject')
                 changes = []
-                denied(lambda: store.claim(row['id']))
-            assert client.get(url.removesuffix('/messages')).json()['pending']['blocked']
-            wrong = client.post(url.replace(sid,rows[b]['sid']),json=dict(approval,request_id=str(uuid4())))
-            assert wrong.status_code >= 400 and store.pending(sid)
+                reference, plan = dict(check_id=step['id']), None
+            with projects.bind(a):
+                continuation = store.preflight(sid, **reference)
+            prefix = store.steps(sid, row['id'])
+            steps = store.steps(sid)
+            before = len(sent)
+
+            def claim():
+                store.claim_confirmation(sid, continuation, plan=plan, group=None, prefix=prefix,
+                                         guard=None, tools=scoped)
+
+            # Ownership precedes review. Prove both gates on the very same card.
+            with projects.bind(b), pytest.raises(DataError) as foreign:
+                claim()
+            assert foreign.value.code == 'RESOURCE_NOT_FOUND'
+            assert_pending(store, sid, continuation, steps)
+            with projects.bind(a):
+                denied(claim)
+            assert_pending(store, sid, continuation, steps)
+            assert client.get(url).json()['pending']['blocked']
+            for wrong_sid in (other, rows[b]['sid']):
+                wrong = client.post(f'/api/v1/agent/sessions/{wrong_sid}/messages',
+                                    json=dict(approval, request_id=str(uuid4())))
+                assert wrong.status_code == 400 and wrong.json()['error'] == 'INVALID_REQUEST'
+                assert not store.steps(wrong_sid) and not store.pending(wrong_sid)
+                assert_pending(store, sid, continuation, steps)
+            assert len(sent) == before
             for attempt in [approval, dict(content='确认'), *changes]:
                 body = dict(attempt, request_id=str(uuid4()))
-                res = client.post(url, json=body)
-                assert res.status_code == 200 and LOCAL in res.text and 'event: done' not in res.text
-                assert client.post(url, json=body).text == res.text
-                assert store.pending(sid)[0]['id'] == row['id']
-                assert not any(s['status']=='ok' for s in store.steps(sid,row['id']))
-            closed = client.post(url, json=dict(rejection,request_id=str(uuid4())))
-            assert 'event: done' in closed.text and '拒绝' in closed.text
-            assert not store.pending(sid) and not sent
-        assert 'event: done' in client.post(url, json=dict(content=QUESTION,request_id=str(uuid4()))).text
-        assert len(sent) == 1
-        assert_private(sent[0].content,'DEL-1')
+                chat = 'content' in attempt
+                res, _ = checked_message(client, store, sid, sent, body, sends=int(chat),
+                                         error=None if chat else LOCAL, stream=chat)
+                assert 'event: step' not in res.text
+                assert_pending(store, sid, continuation, steps)
+                dispatch.assert_not_called()
+                untouched(spies, store.database)
+            closed, _ = checked_message(client, store, sid, sent, dict(rejection, request_id=str(uuid4())), sends=0)
+            assert '拒绝' in closed.text
+            assert_closed(store, sid, continuation)
+            assert len(sent) == before + 1
+        checked_message(client, store, sid, sent, dict(content=QUESTION, request_id=str(uuid4())), sends=1)
+        assert len(sent) == len(WRITES) + 1
+        assert not store.pending(sid)
+        assert all(s['status'] == 'rejected' for s in store.steps(sid))
+        assert_private([req.content for req in sent], 'DEL-1')
+        assert management.list()['current_project_id'] == b
+        dispatch.assert_not_called()
     untouched(spies,store.database)
 
 
@@ -331,17 +496,30 @@ def test_legacy_registry_and_mixed_calls(application, monkeypatch):
     registry.register('test.write',NoArguments,'test',legal)
     batch = tool('test.write',{})
     batch.tool_calls.extend(tool('settings.llm_set', {'model':'mock'}).tool_calls)
-    machine = StateMachine(service.store,sid,ScriptedModel(batch),registry)
-    assert not machine._workflow_enabled()
-    assert list(machine.message(content=QUESTION))[-1][1]['code'] == LOCAL
+    scripted = ScriptedModel(batch)
+    legacy = StateMachine(service.store, sid, scripted, registry)
+    store = service.store
+
+    def refused(machine, code, **kwargs):
+        result = list(machine.message(**kwargs))
+        assert [event for event, _ in result] == ['error']
+        assert result[0][1]['code'] == code
+        assert not scripted.requests and not store.steps(sid)
+        legal.assert_not_called()
+        untouched(spies, store.database)
+
+    refused(legacy, 'TOOL_NOT_IMPLEMENTED', content=QUESTION)
+    assert not store.rounds(sid) and not store.pending(sid)
     calls = [dict(id=c.id,name=c.name,arguments=json.loads(c.arguments_json)) for c in batch.tool_calls]
     row = service.store.new_round(sid, '历史计划',calls,'plan_check')
-    continuation = service.store.preflight(sid,plan_id=row['id'])
-    for generate in (machine._generate, lambda **kw: workflow.generate(machine, **kw)):
-        result = list(generate(continuation=continuation,plan=('approve',None,None)))
-        assert result[-1][1]['code'] == LOCAL
+    continuation = store.preflight(sid, plan_id=row['id'])
+    machine = machine_for(application, sid, scripted)
+    for entry, code in ((legacy, 'TOOL_NOT_IMPLEMENTED'), (machine, LOCAL)):
+        refused(entry, code, plan_id=row['id'], action='approve')
+        assert_pending(store, sid, continuation, [])
     assert list(machine.message(plan_id=row['id'],action='reject',reason='取消'))[-1][0]=='done'
-    assert not legal.called
+    assert_closed(store, sid, continuation)
+    assert not legal.called and not scripted.requests
     assert registry.invoke('test.write',{}) == {'ok':True} and legal.call_count==1
     untouched(spies,service.database)
 
@@ -383,10 +561,10 @@ def test_legacy_skill_history_and_local_exchange(application, workspace, monkeyp
         for _ in range(2):
             assert client.post(base+'/local-exchanges',json=body).status_code==200
         assert not sent
-        denied_request = client.post(base+'/messages',json=dict(content=QUESTION,request_id=str(uuid4())))
-        assert LOCAL in denied_request.text and len(sent)==2
-        check_offer(sent)
-        assert 'event: done' in client.post(base+'/messages',json=dict(content=QUESTION,request_id=str(uuid4()))).text
+        body = dict(content=QUESTION, request_id=str(uuid4()))
+        checked_message(client, store, sid, sent, body, sends=2, error=LOCAL)
+        check_offer(sent, sid, body['request_id'])
+        checked_message(client, store, sid, sent, dict(body, request_id=str(uuid4())), sends=1)
         assert len(sent)==3
         assert_private([req.content for req in sent],private,'关闭外发')
         assert store.rounds(sid)[0] == original[0] and store.steps(sid)[:2] == old_steps

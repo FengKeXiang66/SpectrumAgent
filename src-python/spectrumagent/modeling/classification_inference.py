@@ -80,6 +80,12 @@ class ClassificationInference:
                    "evaluation_id": model["evaluation_id"], "kind": "inference",
                    "items": [{"cube_id": t["cube_id"], "status": "pending"} for t in targets],
                    "targets": targets, "cancel": Event(), "created_at": stamp()}
+            from backend.database import write_guard
+            if write_guard.get():
+                from spectrumagent.agent.goals import enqueue
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    enqueue(db, identifier, 'classification_inference')
             self.jobs[identifier] = job
             try:
                 self.executor.submit(projects.worker(self._work), identifier, model, complete_step)
@@ -92,8 +98,18 @@ class ClassificationInference:
             return self.snapshot(identifier)
 
     def _work(self, identifier, model, complete_step):
+        from backend.database import guarded_by, write_guard
+        binding = write_guard.get()
+        with guarded_by(None):
+            self._run_bound(identifier, model, complete_step, binding)
+
+    def _run_bound(self, identifier, model, complete_step, binding):
+        from spectrumagent.agent.goals import start_task
         try:
+            cancel = self.jobs[identifier]['cancel']
+            start_task(binding, identifier, claim=True, cancelled=cancel)
             with self.registry.recycle.coordinator.job():
+                start_task(binding, identifier, cancelled=cancel)
                 self._work_guarded(identifier, model, complete_step)
         except Exception as error:
             with self.lock:

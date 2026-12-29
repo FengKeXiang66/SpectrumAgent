@@ -15,6 +15,17 @@ def definition_for(config, *, training_only=False):
     definition = config.sample_evaluation.model_dump(mode='json')
     if definition['mode'] == 'MIXED': return definition
     roles = ('train',) if training_only or config.test is None else ('train','test')
+    if config.train.kind == 'managed_v1':
+        roster = config.train.roster
+        if (not roster or not roster.identities or roster.mode != definition['mode']
+                or config.test is not None):
+            raise ValueError('受管实物评价需要完整且相符的本机逐来源确认。')
+        if roster.mode == 'MAPPED':
+            expected = [dict(source_ref=k, sample_id=v) for k,v in sorted(roster.identities.items())]
+            if definition['mapping'] and sorted(definition['mapping'], key=lambda r:r['source_ref']) != expected:
+                raise ValueError('不能替换已确认的受管实物映射。')
+            definition['mapping'] = expected
+        return definition
     if any(getattr(config,role).kind != 'roi_images' for role in roles):
         raise ValueError('实物评价只支持有原图来源的ENVI；NPZ groups不能认定为实物编号')
     members = [member for role in roles for member in getattr(config,role).members]
@@ -38,7 +49,7 @@ def normalize_config(config, *, training_only=False):
     value = definition_for(config, training_only=training_only)
     if not value: return config
     changes={'sample_evaluation':SampleDefinition.model_validate(value)}
-    if value['mode']!='MIXED':
+    if value['mode']!='MIXED' and config.train.kind != 'managed_v1':
         from .sample_evaluation import source_key, source_ref
         mapping={row['source_ref']:row['sample_id'] for row in value['mapping']}
         for role in (('train',) if training_only or config.test is None else ('train','test')):
@@ -54,5 +65,8 @@ def training_digest(config, definition):
     if definition is None: return None
     value = specification(definition)
     refs = {source_ref(m.header_path) for m in config.train.members} if config.train.kind == 'roi_images' else set()
+    if config.train.kind == 'managed_v1':
+        value['binding'] = config.train.binding
+        refs = set(config.train.roster.identities) if config.train.roster else set()
     value['mapping'] = sorted((row for row in value['mapping'] if row['source_ref'] in refs),key=lambda row:row['source_ref'])
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

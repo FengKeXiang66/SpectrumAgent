@@ -285,6 +285,8 @@ class InferenceDialogue:
         sources = (row or {}).get('sources', {})
         if UUID.fullmatch(ref):
             from spectrumagent.csv_store.store import CsvStore
+            from .csv_inference import guard_tables
+            guard_tables(self.base.service.paths, [ref])
             data = CsvStore(self.base.service.paths).read(ref, cache=False)
             result = dict(source_ref=ref, csv_files=1, csv_rows=len(data.X), csv_has_metadata=True,
                           csv_columns_json=json.dumps([self.redact(owner,column) for column in data.metadata.csv.feature_columns], ensure_ascii=False))
@@ -321,7 +323,8 @@ class InferenceDialogue:
                   'mat_files':sum(file.suffix.lower()=='.mat' for file in archives),'envi_files':len(headers)}
         csvs = sorted(path.rglob('*.csv')) if path.is_dir() else ([path] if path.suffix.lower()=='.csv' else [])
         if csvs:
-            from .csv_inference import describe
+            from .csv_inference import describe, guard_tables
+            guard_tables(self.base.service.paths, files=csvs)
             info = describe(csvs[0])
             columns = info.pop('csv_columns')
             result.update(csv_files=len(csvs), csv_columns_json=json.dumps(
@@ -340,6 +343,8 @@ class InferenceDialogue:
             from .inputs import WAVELENGTH_UNITS
 
             result['envi_metadata_available'] = False
+            from .managed import guard_images
+            guard_images(self.base.service.paths, *headers, path)
             for header in headers:
                 try:
                     dataset = open_envi(header)
@@ -406,6 +411,11 @@ class InferenceDialogue:
                 _, previous = preset if preset is not None else self.preset(doc['model_id'])
                 defaults = ({key:train[key] for key in ('wavelength_unit','mapping_window_nm','nearest_tolerance_nm','quality')}
                             if train['kind']=='roi_images' else {})
+                if spatial := model.get('spatial'):
+                    axis = spatial['axis_nm']
+                    defaults = dict(quality=spatial['quality'], wavelength_unit=train['spectrum']['wavelength_unit'],
+                                    mapping_window_nm=min(b-a for a,b in zip(axis,axis[1:])),
+                                    nearest_tolerance_nm=0., foreground={'mode':'none'})
                 defaults.update(previous)
                 spec = merge(defaults,spec)
                 if spec.get('foreground',{}).get('mode')=='none':
@@ -581,6 +591,8 @@ class InferenceDialogue:
         before = self.read(owner)
         if self.service.has_active(owner):
             raise DataError('EXPERIMENT_BUSY','本会话的推理仍在运行，请等待完成或取消。')
+        from .csv_inference import guard_tables
+        guard_tables(self.base.service.paths, [table_id])
         data = CsvStore(self.base.service.paths).read(table_id, cache=False)
         axis = wavelengths(data.metadata.axis, 'INFERENCE_AXIS_MISMATCH')
         archive = self.base.service.archive
@@ -631,6 +643,8 @@ class InferenceDialogue:
         if kind == 'npz':
             # Conventional fields are verified by inspect before a review token is issued.
             spec.update(spectra_key='X', wavelengths_key='wavelengths_nm', input_stage='spectra')
+        if kind == 'envi' and model.get('spatial'):
+            spec['foreground'] = {'mode':'none'}
         if kind == 'envi' and (model['task_type']=='regression' or not supports_envi_staining(model)):
             raise DataError('INFERENCE_INPUT_INVALID', '该模型不支持整图预测，请先采样为 CSV 或选择光谱矩阵。')
         with self.lock, connect_database(self.database) as db:
@@ -641,7 +655,7 @@ class InferenceDialogue:
         document = provided(row['document'])
         shown = self._shown_config(config, document) if config else document
         waiting = (config is not None and config.input.kind=='envi' and not document['input'].get('foreground')
-                   and not preset and bool(model) and supports_envi_staining(model))
+                   and not preset and bool(model) and not model.get('spatial') and supports_envi_staining(model))
         groups = display_groups(shown,model,waiting)
         previous = previous_document
         if previous is None and row['previous_document_json']:
@@ -655,7 +669,7 @@ class InferenceDialogue:
                     prior_model = self.base.service.archive.model_metadata(previous['model_id'])
                 prior = self.config(owner,document=previous,row=row,model=prior_model)
                 prior_shown = self._shown_config(prior,previous)
-                was_waiting = (prior.input.kind=='envi' and not previous['input'].get('foreground')
+                was_waiting = (prior.input.kind=='envi' and not prior_model.get('spatial') and not previous['input'].get('foreground')
                                and not (preset if prior.model_id==document.get('model_id') else self.preset(prior.model_id)[0]))
             except (DataError,OSError,ValueError,KeyError):
                 prior_shown,was_waiting = previous,False
@@ -1018,9 +1032,10 @@ class InferenceDialogue:
             card.update(ready=True, checked_files=count, review_token=turn, excluded_files=len(excluded),
                         todo='请核对方案，确认后开始推理。')
 
-    def presented(self, owner, turn, *, check=None, previous_document=None, expected_revision=None):
+    def presented(self, owner, turn, *, check=None, previous_document=None, expected_revision=None, expected_record=None):
         row = self.read(owner)
-        if expected_revision is not None and (not row or row['revision'] != expected_revision):
+        if ((expected_revision is not None and (not row or row['revision'] != expected_revision))
+                or (expected_record is not None and row != expected_record)):
             raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请重新审阅。')
         view, config, seed, meta = self._view(owner, row, structured=True, previous_document=previous_document, preparing=True)
         if not view.get('editable'):
@@ -1030,7 +1045,7 @@ class InferenceDialogue:
             return view
         try:
             if (config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
-                    and supports_envi_staining(meta)):
+                    and not meta.get('spatial') and supports_envi_staining(meta)):
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
                 view['presentation']['probe_id'] = probe['probe_id']
                 view.update(probe=True, question=self.probe_text(probe),

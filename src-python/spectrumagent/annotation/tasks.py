@@ -73,6 +73,13 @@ class AnnotationTasks:
                                'error_code': None, 'detail': None} for c in ids],
                     'retry_of': retry_of, 'started': monotonic(), 'error': None,
                     'accepted_at': time(), 'source_request': request_id}
+            from backend.database import write_guard, connect_database
+            from spectrumagent.agent.goals import enqueue
+            if binding := write_guard.get():
+                with connect_database(binding.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    enqueue(db, task_id, 'annotation')
+                task['_goal'] = binding
             self.receipts[task_id] = task
             self.requests[key] = fingerprint, task_id
             self.queue.append(task_id)
@@ -159,10 +166,18 @@ class AnnotationTasks:
                     entry['done'].set()
                 continue
             try:
+                from spectrumagent.agent.goals import start_task
+                def cancelled():
+                    return task['cancel_requested']
+                start_task(task.get('_goal'), task['task_id'], claim=True, cancelled=cancelled)
+                start_task(task.get('_goal'), task['task_id'], cancelled=cancelled)
                 self._execute(task)
             except BaseException as error:
                 with self.lock:
-                    self._finish(task, 'failed', getattr(error, 'code', 'PREPARE_FAILED'))
+                    if task['cancel_requested']:
+                        self._finish(task, 'canceled')
+                    else:
+                        self._finish(task, 'failed', getattr(error, 'code', 'PREPARE_FAILED'))
 
     def _execute(self, task):
         from spectrumagent.projects import bind, session_project

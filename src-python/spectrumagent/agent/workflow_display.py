@@ -196,7 +196,7 @@ def guidance(facts, content, *, local=False, projected=()):
         if not local and r['kind'] == 'step' and any(a['reason'] == 'NEXT_STEP_CONFIRMATION' for a in r['actions']):
             continue  # The model already has the structured step position.
         label = r['label'] if local or r['kind']=='entry' else subject_label(r['domain'], r['kind'])
-        if not local and r['domain'] not in covered and r['revision'] is not None and r['kind']=='draft':
+        if not local and r['domain'] not in covered and type(r['revision']) is int and r['kind']=='draft':
             label += f" · 修订 {r['revision']}"
         lines.append(label + ' · ' + r['note'])
     if local:

@@ -11,7 +11,7 @@ from spectrumagent.experiments.language import PATHS
 from . import route_trace, step_plan
 from .experiment_arguments import IMAGE_PREVIEW
 from .observations import digest
-from .tool_policy import V2_POLICIES
+from .tool_policy import Access, V2_POLICIES
 from .workflow_display import _UUID as UUID
 
 RESUME = 'experiments.draft_resume'
@@ -47,7 +47,8 @@ LEGACY_INVITATIONS = tuple(verb + label for label in LABELS.values() for verb in
 
 
 def protected(name, args):
-    return name in LABELS and V2_POLICIES[name].effect(args).writes
+    policy = V2_POLICIES.get(name)
+    return policy is not None and policy.execution(args) is Access.EDIT
 
 
 def is_high_impact(name, args, context=None):
@@ -117,6 +118,10 @@ def reviewed_edit(machine, action):
             ORDER BY s.seq DESC LIMIT 1""",
             (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id,
              action['offer_id'])).fetchone()
+        if row and (goal := getattr(getattr(machine, 'control', None), 'goal', None)):
+            previous = db.execute('SELECT goal_version FROM agent_goal_binding WHERE session_id=? AND request_id=?',
+                                  (machine.session_id, row[3])).fetchone()
+            require((previous or (0,))[0] == goal.version)
     require(row)
     data = json.loads(row[0])
     require(data.get('offer_id') == action['offer_id'] and data.get('revision') == action['revision'])
@@ -265,7 +270,11 @@ def candidate(dialogue, owner, args, *, ui=False):
     manager = dialogue.study
     status = manager.status(owner, identifier)
     result = manager.result(owner, identifier)
-    require(status.get('study_id') == identifier and status.get('status') == 'succeeded')
+    require(status.get('study_id') == identifier and status.get('status') == 'succeeded'
+            and result.get('study_id', identifier) == identifier)
+    for payload in (status, result):
+        require(payload.get('session_id', owner) == owner)
+        require((payload.get('study_selection') or {}).get('study_id', identifier) == identifier)
     require(not best or result.get('best') is not None and choice in (None, result['best']),
             '请核对归档最佳方案和指定候选。')
     choice = _study_choice(result, args, best)
@@ -314,6 +323,27 @@ def verify_csv_target(db, tools, target, revision):
           AND NOT EXISTS (SELECT 1 FROM agent_session_request WHERE session_id=s.id)""",
         (tools.session_id, tools.request_id, target, projects.current(db), revision)).fetchone(),
         '新会话不可用或已被占用，请核对会话列表。')
+
+
+def verify_review(tools, owner, context, args):
+    """Inspect or request a review only for the draft bound to this live turn."""
+    from .experiment_context import ExperimentContext
+    from .task_control_service import check_input
+    request = step_plan.current_request(tools.session_id)
+    require(isinstance(context, ExperimentContext) and context.owner == owner
+            and context.dialogue is tools.experiment_dialogue and not context.observation
+            and request and request.control and request.control is getattr(tools, 'control', None), DENIED)
+    with connect_database(tools.service.database) as db:
+        db.execute('BEGIN')
+        try:
+            check_input(db, tools, tools.annotation_original)
+        except ValueError:
+            require(False, DENIED)
+        require(request.record == step_plan.read_in(db, tools.session_id))
+        if args.get('flow') == 'inference':
+            require(owner == tools.session_id and context.infer == context.inference.read(owner))
+        else:
+            context.verify_sources(db)
 
 
 class Edit:
@@ -496,6 +526,8 @@ class Edit:
                            ('训练方案 · ' + self.target[:8], self.target))
 
     def verify(self, db):
+        if binding := getattr(getattr(self.tools, 'control', None), 'goal', None):
+            binding.verify(db)
         from .task_control_service import check_input
         require(self.expires > time() and self.tools.request_id and getattr(self.tools, 'control', None), DENIED)
         if self.ui:
@@ -556,7 +588,7 @@ class Edit:
             # The write and its release survive a disconnect together. An
             # intermediate save cannot complete a multi-call configuration.
             require(step_plan.wait_in(db, self.owner, self.plan), DENIED)
-        if self.followup or self.name in DRAFT_STEPS or self.name == PAIRED:
+        if self.followup or self.name in DRAFT_STEPS or self.name in (PAIRED, ADOPT):
             require(db.execute("""UPDATE agent_request_progress SET phase='draft',revision=?
                        WHERE session_id=? AND request_id=? AND stopped=0""",
                        (revision, self.owner, self.tools.request_id)).rowcount == 1)
@@ -565,9 +597,10 @@ class Edit:
         self.verify(db)
         require(self.resume == digest(target))
 
-    def verify_candidate(self, db, status, result):
+    def verify_candidate(self, db, status, result, plan):
         self.verify(db)
         require(digest([status, result]) == self.selection)
+        require(plan.get('id') == status.get('study_id'))
 
     def consume(self, tools, name, args):
         require(self.authorized and not self.used and self.tools is tools and name == self.name

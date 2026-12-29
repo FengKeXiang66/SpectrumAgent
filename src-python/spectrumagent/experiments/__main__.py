@@ -23,6 +23,8 @@ def main():
         specifications = (config.train, config.test) if config.test is not None else (config.train,)
         sources = []
         for spec in specifications:
+            if spec.kind == 'managed_v1':
+                raise DataError('EXPERIMENT_INPUT_INVALID', '受管样本须经当前项目草稿核验和确认。')
             sources.extend(spec.paths if spec.kind == "npz" else
                            [m.header_path for m in spec.members] + [m.roi_path for m in spec.members])
         for value in sources:

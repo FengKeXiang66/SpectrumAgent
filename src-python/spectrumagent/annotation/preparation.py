@@ -129,6 +129,8 @@ class Preparation:
 
     def _insert(self, db, job, owner, source_request):
         from spectrumagent.execution_owner import EXECUTOR
+        from spectrumagent.agent.goals import enqueue
+        enqueue(db, job['job_ref'], 'preparation')
         job['_executor'] = EXECUTOR
         db.execute('''INSERT INTO annotation_preparation
             (ref,project_id,request_id,status,payload,owner_session,source_request,progress) VALUES (?,?,?,?,?,?,?,?)''',
@@ -381,13 +383,25 @@ class Preparation:
         return self._public(job)
 
     def _submit(self, project, ref):
+        from backend.database import write_guard, guarded_by
+        from spectrumagent.agent.goals import start_task
+        binding = write_guard.get()
+
+        def cancelled():
+            return self._load(project,ref)['status']=='canceling'
+
+        def operation():
+            start_task(binding, ref, cancelled=cancelled)
+            return self._execute(project, ref)
+
         def execute():
-            try:
-                tasks = getattr(self.batch.engine, 'preparation_tasks', None)
-                operation = lambda: self._execute(project, ref)
-                return tasks.run_sync(operation) if tasks else operation()
-            except Exception as error:
-                self._fail(project, ref, error)
+            with guarded_by(None):
+                try:
+                    start_task(binding, ref, claim=True, cancelled=cancelled)
+                    tasks = getattr(self.batch.engine, 'preparation_tasks', None)
+                    return tasks.run_sync(operation) if tasks else operation()
+                except Exception as error:
+                    self._fail(project, ref, error)
         try:
             self.executor.submit(projects.worker(execute))
         except Exception as error:

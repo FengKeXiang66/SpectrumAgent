@@ -2,6 +2,9 @@
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+# Set and reset around one synchronous dispatch. Never persist a caller on a session.
+dispatch = ContextVar('tool_dispatch', default=None)
+
 @dataclass(frozen=True)
 class DraftBinding:
     # None means creation was admitted. Absence of the binding is a direct call.

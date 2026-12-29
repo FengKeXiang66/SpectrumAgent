@@ -11,6 +11,7 @@ from spectrumagent import projects
 from spectrumagent.execution_owner import EXECUTOR, may_be_active
 from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.data import DataError
+from spectrumagent.agent.goals import worker_context
 from .admission import Submission, TaskClaim
 from .conversation import CONFIRM, RESUME_TRAINING
 from .confirmation import TextConfirmation, UNBOUND, matches
@@ -201,14 +202,19 @@ class ExperimentTasks:
                 record, target, receipt = review(db, submission)
                 if receipt:
                     return {**self.view(owner, receipt), 'existing_task': True}
-            if record['document'].get('workspace_selection'):
-                from .workspace_evidence import check_files, recheck
-                from copy import deepcopy
-                check_files(record)
-                with connect_database(self.dialogue.database) as db:
-                    report = recheck(db, deepcopy(record['document']))
-                if report != json.loads(record['review_sources_json']).get('workspace_review'):
-                    raise DataError('EXPERIMENT_INPUT_CHANGED', '审计依据变化，请重新审阅。')
+            from .inputs import pin_reviewed_inputs, verify_input_stamps
+            from .workspace_evidence import recheck, check_files
+            reviewed = json.loads(record['review_sources_json'])
+            report = reviewed.pop('workspace_review', None)
+            try:
+                config = self.dialogue._config(record)
+            except (OSError, ValueError, KeyError) as exc:
+                raise DataError('EXPERIMENT_INPUT_CHANGED', '输入或划分已变化，请重新审阅。') from exc
+            control = submission.request.control if submission.request else None
+            check = control.check if control else None
+            pinned = check_files(record, check=check) if config.workspace_evidence else None
+            stamps = pin_reviewed_inputs(config, reviewed, exports=self.dialogue.service.paths.exports,
+                                        pinned=pinned, check=check, local=self.dialogue.service.paths)
             task_id = str(uuid4())
             task_type = record['document'].get('task_type') or ('classification' if record['document'].get('classes') else None)
             row = dict(task_id=task_id, session_id=owner, revision=record['revision'], task_type=task_type,
@@ -229,10 +235,12 @@ class ExperimentTasks:
                     raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
                 if db.execute("SELECT 1 FROM experiment_task WHERE status IN ('queued','running')").fetchone():
                     raise DataError('EXPERIMENT_BUSY', '已有数值实验正在运行，请先完成或取消该任务')
+                verify_input_stamps(stamps)
                 self.dialogue.service.acquire_compute()
                 reservation.callback(self.dialogue.service.lock.release)
                 self.dialogue.study.discard_preview(db, owner)
                 self.dialogue.clear_confirmation(db, owner, 'experiment')
+                submission.enqueue(db, task_id)
                 self._save(db, row)
                 from spectrumagent.provenance import Sources, ref
                 Sources(db, submission.project, owner=owner).record(
@@ -244,6 +252,7 @@ class ExperimentTasks:
             reservation.pop_all()  # Worker owns the reservation after commit.
             return self.view(owner, task_id)
 
+    @worker_context()
     def _work(self, claim, content, turn, accepted_plan):
         with self.lock:
             row = self.rows.get(claim.task_id)
@@ -275,6 +284,8 @@ class ExperimentTasks:
                 if row['status'] != 'running':
                     raise DataError('EXPERIMENT_INTERRUPTED', '原实验任务已结束')
         try:
+            claim.start(claim=True, cancelled=row['cancel'])
+            claim.start(cancelled=row['cancel'])
             result = self.dialogue.run_confirmed(row['session_id'], content, turn,
                          progress=progress, on_detail=on_detail, expected_revision=row['revision'], accepted_plan=accepted_plan)
             test_metrics = result['metrics'].get('test') or {}

@@ -9,6 +9,16 @@ from spectrumagent.exports import metadata
 from .kernel import compute,fail
 
 
+def source_axis(dataset, bands):
+    from spectrumagent.experiments.inputs import WAVELENGTH_UNITS
+    axis = metadata.axis(bands, dataset.wavelengths or None)
+    unit = str(getattr(dataset, 'metadata', {}).get('wavelength units', '')).strip().lower()
+    if axis['wavelengths'] and unit in WAVELENGTH_UNITS['um']:
+        axis.update(wavelength_unit='um', axis_sha256=None)
+        axis['axis_sha256'] = v2.axis_fingerprint(v2.Axis.model_validate(axis))
+    return axis
+
+
 def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,temporary_root=None):
     expanded=[]
     X,participating=compute(groups,extraction,expanded=expanded,temporary_root=temporary_root,**({'block_bytes':block_bytes} if block_bytes else {}))
@@ -67,7 +77,7 @@ def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,
     process=metadata.processing_none()
     body=dict(kind='data_model_v3',schema_version=3,identity=dict(project_id=project,artifact_id=artifact,snapshot_id='extraction:'+artifact,data_fingerprint='0'*64,origin='native_v3'),
         creation='extraction',parents=[],protocol_ref=None,shape_kind='spectral_table',matrix=matrix.model_dump(),targets=targets.model_dump(),rows=alignment.model_dump(),spatial=spatial.model_dump(),
-        axis=metadata.axis(b,rasters[0].dataset.wavelengths or None),values=value,processing=process,
+        axis=source_axis(rasters[0].dataset,b),values=value,processing=process,
         fitting=dict(scope='none',split_id=None,fold_id=None,training_fingerprint=None,state_refs=[]),missing=missing_statistics(X,y,targets).model_dump(),
         csv=dict(profile='SA-CSV-3',feature_columns=v3.feature_columns(b),sha256=sha(raw)),
         batch_declaration={k:batch[k] for k in ('kind','declaration_source','declaration_id','revision','ordinary_without_complete_batches_confirmed') }|dict(evidence_sha256=v2.fingerprint(batch)),
@@ -77,5 +87,9 @@ def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,
     document=v3.DataModelV3.model_validate(body)
     ev=dict(batch=batch,support=support_rows,protocol=None,sources=evidence,provenance=dict(raw_read=True,
         implicit_preprocessing=False,input_versions=[dict(source_id=r.source_id,annotation_version_id=r.snapshot.version_id) for r in rasters],
+        # Separate from the V3 row-aligned sources. An erased or unselected view is still a member.
+        members=[dict(cube_id=r.source_id, annotation_version_id=r.snapshot.version_id,
+                      shape=list(r.dataset.shape), parts=r.parts, batch=params['batches'][r.source_id])
+                 for r in rasters],
         sample_identity_inferred=False,global_grid_is_registration=False,erosion_is_purity_certificate=False))
     return Bundle(raw,json_bytes(document.model_dump(mode='json')),json_bytes(ev))

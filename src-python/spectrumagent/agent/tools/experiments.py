@@ -5,6 +5,7 @@ from pydantic import AliasChoices, Field, FiniteFloat, ValidationError, field_va
 
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
+from ..study_receipt import update_candidate, check_ranking, failure_code, metadata
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import MAX_CAP, SourceKind
 from spectrumagent.experiments.schema import Absorbance, Comparison, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval, ExcludedRange
@@ -750,19 +751,10 @@ def study_prepare(dialogue, args):
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 
-def study_candidate_summary(row, target):
-    summary = {key: row[key] for key in ('id', 'rank', 'sample_rank', 'name', 'model_label', 'n_components',
-               'cv_f1', 'cv_precision', 'cv_recall', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error')
+def study_candidate_summary(row, target, *, meta=None):
+    summary = {key: row[key] for key in ('id', 'rank', 'sample_rank', 'name', 'model_kind', 'model_label', 'n_components')
                if key in row}
-    if 'error' not in row and row.get('cv_rmse') is not None:
-        summary['metrics'] = f"交叉验证 RMSE {row['cv_rmse']:.4g}"
-        if row.get('cv_r2') is not None:
-            summary['metrics'] += f"，R² {row['cv_r2']:.4g}"
-    elif 'error' not in row and 'cv_f1' in row:
-        unit = '实物 pooled OOF' if target == 'sample' else '观测级 CV 折均值'
-        summary['metrics'] = f"{unit} Macro-F1 {row['cv_f1']:.2%}"
-        if row.get('cv_accuracy') is not None:
-            summary['metrics'] += f"，准确率 {row['cv_accuracy']:.2%}"
+    update_candidate(summary, row, meta or metadata(dict(evaluation_target=target)), archive=True)
     return summary
 
 
@@ -898,6 +890,8 @@ def register_experiments(registry, dialogue):
             return {'status': 'unavailable', 'answer': '当前会话尚无寻优任务。'}
         summary = {key: state[key] for key in ('study_id', 'status')}
         summary['show_card'] = args.show_card
+        if state['status'] in ('failed', 'interrupted', 'cancelled'):
+            summary['error_code'] = failure_code(state)
         record = dialogue._read(owner)
         if (record and not record['active'] and record['run_status'] == 'idle'
                 and state.get('revision') == record['revision'] and state['status'] not in ('queued', 'running')):
@@ -907,16 +901,25 @@ def register_experiments(registry, dialogue):
             from ..experiment_context import redact_values
             from ..study_lineage import study_lineage
             result = manager.result(owner, state['study_id'])
+            if 'status' in result and result['status'] != 'succeeded':
+                return dict(summary, status='unavailable')
             summary.update(study_lineage(dialogue, owner, state['study_id'], result))
-            summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
+            meta = metadata(result)
+            summary.update(meta)
+            summary.update({key: result.get(key) for key in ('best', 'recommended')})
             if result.get('goal'):
                 summary['goal'] = dialogue.redact(owner, result['goal'])
             if result.get('component_upper_reached'):
                 from spectrumagent.experiments.study import UPPER_BOUND_HINT
                 summary['component_hint'] = UPPER_BOUND_HINT
-            rows = [study_candidate_summary(row, result.get('evaluation_target')) for row in result['candidates'][:args.limit]]
+            candidates = result['candidates']
+            check_ranking(summary, candidates, meta)
+            rows = [study_candidate_summary(row, result.get('evaluation_target'), meta=meta)
+                    for row in candidates[:args.limit]]
             sources = (record or {}).get('sources', {})
-            summary['candidates_json'] = _json(redact_values(rows, lambda v: dialogue.redact(owner, v, sources=sources)))
+            rows = redact_values(rows, lambda v: dialogue.redact(owner, v, sources=sources))
+            summary.update(candidate_count=len(candidates), candidates_shown=len(rows),
+                           candidates_truncated=len(rows) < len(candidates), candidates_json=_json(rows))
         return summary
 
     def study_adopt(args):
@@ -999,13 +1002,15 @@ def register_experiments(registry, dialogue):
                       if flow == 'training' else '当前没有活动推理方案。请用 inference_update 配置模型和输入。')
             raise DataError('EXPERIMENT_CONFIG_INVALID', detail)
         revision = row['revision']
-        if getattr(args, 'expected_revision', revision) != revision:
+        context = experiment_inputs.get()
+        bound = context.infer if flow == 'inference' else context.initial_training['record']
+        if row != bound or getattr(args, 'expected_revision', revision) != revision:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision)
         result = dict(revision=revision, flow=flow, submitted=False)
         if flow == 'training':
-            view = dialogue.view(owner, include_changes=False)
-            if view['revision'] != revision:
-                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新。', latest_revision=view['revision'])
+            from spectrumagent.experiments.conversation import TrainingPreflight
+            context.preflight = TrainingPreflight(dialogue, owner)
+            view = context.preflight.inspect(include_changes=False, expected_revision=revision, expected_record=row)
             result.update(can_review=view['can_review'], missing_count=view['missing_count'])
             if not view['can_review']:
                 result['detail'] = dialogue.redact(owner, view['question'])[:500]
@@ -1041,7 +1046,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.csv_import_draft', CsvImportDraft, '增量更新 CSV 导入审阅卡，只填用户明确的声明，不发布',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args, draft=True))
     registry.register('experiments.input_inspect', InspectInput,
-                      '检查用户提供的输入源引用；只返回文件类型、NPZ 或 MAT 字段及维度，不返回谱值、路径或材质猜测',
+                      '检查用户提供的输入源引用。@F 为本轮同一来源的字段别名，按核实用途填入相应 key。只返回文件类型、NPZ 或 MAT 字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))
     def update_draft(args):
         owner = owner_session.get()
@@ -1049,8 +1054,13 @@ def register_experiments(registry, dialogue):
         if not dialogue._read(owner) and args.expected_revision == 0:
             dialogue.capture(owner, '', pairing=True, edit=_edit())
         edit = _edit()
-        return dialogue.update(owner, args, resume_focused=True, verify=edit.verify_update,
-                               checkpoint=edit.checkpoint_draft)
+        from spectrumagent.experiments.conversation import TrainingPreflight
+        control = request_control.get()
+        context = experiment_inputs.get()
+        context.preflight = TrainingPreflight(dialogue, owner)
+        return dialogue.update(owner, args, check=control.check, resume_focused=True,
+                               verify=edit.verify_update, checkpoint=edit.checkpoint_draft,
+                               preflight=context.preflight)
 
     registry.register('experiments.draft_update', DraftUpdate,
                       '一次保存训练改动并预检，省略未改字段和当前修订号。候选用 comparison，单配置用 preprocessing 和 model。',

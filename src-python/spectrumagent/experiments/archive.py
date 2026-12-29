@@ -141,6 +141,10 @@ class ExperimentArchive:
         rows.sort(key=lambda row: (row['created_at'], row['experiment_id']), reverse=True)
         return {'items': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit}
 
+    def managed_evidence(self, identifier, *, check=None):
+        from .managed_archive import restore
+        return restore(self.service, identifier, check=check)
+
     def model_metadata(self, identifier, *, check=None):
         record = self.service.get(identifier)
         if record['status'] != 'succeeded':
@@ -152,7 +156,11 @@ class ExperimentArchive:
         from .schema import region_description
         train = config['train']
         from .csv_training import spectrum_label
-        return {'spectrum': train.get('spectrum'), 'spectrum_label': spectrum_label(train.get('spectrum')),
+        extra = {'input_kind':train['kind']} if record.get('spatial_policy_version') else {}
+        if train['kind'] == 'managed_v1':
+            checked = self.managed_evidence(identifier, check=check)
+            extra.update(input_kind='managed_v1', spatial=checked['spatial'], evidence_status=checked['status'])
+        return {**extra, 'spectrum': train.get('spectrum'), 'spectrum_label': spectrum_label(train.get('spectrum')),
                 'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
                 'goal': prediction_goal(config), 'score_summary': score_summary(record),
                 'csv_partition': record.get('csv_partition', {}),

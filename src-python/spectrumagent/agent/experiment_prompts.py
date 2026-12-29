@@ -23,7 +23,7 @@ DRAFT_ROI = """原图用 roi_images，逐项核对 header_ref、roi_ref、sample
 INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或已选模型，不按准确率猜。沿用 model_neighborhood 和 model_evaluation_unit。入口波长须逐项匹配，完整复用模型内部预处理，不重复处理、拟合或调参。无真值不报准确率或回归误差，PLS 响应不是概率。回归仅 CSV、MAT、NPZ 推理，项目表有匹配真值时按实际回执展示评价，不做整图染色。ENVI 整图仅支持评价单位为 center_pixel 或按区域（roi_images）训练的模型；光谱样本模型（spectrum，如 CSV/NPZ 光谱训练）不能用 ENVI 目录做整图推理，应说明限制，建议改为采样成光谱表（CSV/NPZ）或用像元/区域模型。"""
 
 INFERENCE_EDIT = """建立或修改预测方案用 inference_update，无需先确认；正式执行须另行确认。前景试算、比较、选字母不应用旧建议。省略修订号自动绑定当前版本。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。复制已结束方案用 clone_closed=true 和原修订。新数据重置用 reset=true，默认保留模型，换模型传真实 model_id。
-NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
+本轮探查的 @F 字段编号与 @C 列编号仅用于对应输入源，需先核对含义，不能凭序号猜用途。NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
 使用指定模型建稿时预留的仅推理整图（model_inference_sources.reserved_images_available）传 model_id、reset=true、input={"kind":"reserved_images"}，不要求路径；使用模型图内空间分界线留出区（model_inference_sources.model_holdout_available）直接传 model_id 和 input={"kind":"envi","region":{"mode":"model_holdout"}}（可省略 source_refs，服务端自动绑定模型归档的训练原图；勿误用 reserved_images）。ENVI 用 HDR 或目录，无需 ROI；ROI 区域取谱（region_mean、region_median、eroded_mean）模型同样支持 ENVI 整图及子区域逐像元（1×1）染色推理。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立；ENVI 的 wavelength_unit、mapping_window_nm、nearest_tolerance_nm、quality、foreground 全部放在 input 对象内，采纳当前已展示的探查建议只传 probe_id 和 expected_revision，普通编辑用 expected_revision、model_id、input、reset、advice，不要把映射、质量或前景字段放到顶层。例如补全映射与质量：{"expected_revision":2,"model_id":"<模型编号>","input":{"kind":"envi","source_refs":["I1"],"wavelength_unit":"nm","mapping_window_nm":5,"nearest_tolerance_nm":2,"quality":{"min_mean":0,"min_std":0,"max_zero_fraction":1,"saturation":null}}}。明确关闭或不启用前景筛选须传 input.foreground={"mode":"none"}。未提及才省略，可能沿用已有配置或进入探查，不能称为默认关闭。启用时在 input.foreground 传 mode=brightness_edges 及完整参数，不加 enabled 等未声明字段。子区域推理传 region：继承模型空间分界线留出侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
 RESULTS_PROMPT = """用 experiments.explain_result 核对事实。topic=result 解释成绩、过拟合或训练测试差异，不必先打开报告。可省略当前 experiment_id，不能用 experiment_task_id 替代。按指标原名和数值回答，Macro-F1 不等于准确率，分类混淆行是真值，counts 按 labels 顺序。回归比较 R²、RMSE、MAE、Bias、RPD，残差为预测减实测，正 Bias 表示平均高估。分数不能单独证明原因。
@@ -69,7 +69,8 @@ def _workspace(request, context, facts):
 def _draft(request, facts):
     names, add = request.names, request.add
     add('draft', '当前状态以 experiment_draft 为准，已知修订与参数无需再查。历史正文和历史回执不代表本轮操作或授权。只读不算保存，按对象核对本轮 committed 与 turn_draft_changed，同值未改。'
-        '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。')
+        '查询不会保存。用户明确要求改动且参数充分时直接提交改动，按本轮写回执说明结果。'
+        'committed 只说明草稿已保存，can_run 只说明可确认。申请执行不提交任务。训练完成须有对应正式任务的成功终态和归档依据。')
     if (facts.training_document or {}).get('comparison') and 'experiments.draft_update' in names:
         add('draft.grid', '当前为并列候选。单独用 draft_update 的 comparison 修改候选维度，'
             'preprocessing 和 models 各自传该维度保留的完整列表。省略另一维度即沿用，不改来源或划分。')
