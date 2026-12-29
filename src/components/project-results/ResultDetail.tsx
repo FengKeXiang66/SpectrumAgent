@@ -24,10 +24,10 @@ export function SavedStudy({data}:{data:StudyResult}){
     <CandidateTable sortKey={sortKey} rows={shown} result={data} title="已保存的寻优候选"/>
     <div className="project-results-pages"><button disabled={!page} onClick={()=>setPage(page-1)}>上一页</button><span>{page+1} / {Math.max(1,Math.ceil(rows.length/candidatePageSize))}</span><button disabled={(page+1)*candidatePageSize>=rows.length} onClick={()=>setPage(page+1)}>下一页</button></div></>;
 }
-function SavedInference({data,projectId,session}:{data:InferenceResult;projectId:string;session:AssistantSession}){
+function SavedInference({data,projectId,session,owner}:{owner:string|null;data:InferenceResult;projectId:string;session:AssistantSession}){
   return <><InferenceSummary result={data}/>
     <InferenceExports result={data} enabled={session.enabled} ensureSession={session.ensureSession}/>
-    <InferenceViewer sessionId="" projectId={projectId} result={data}/></>;
+    <InferenceViewer sessionId={owner&&owner===session.activeSessionId?owner:''} onAnnotate={()=>session.openAnnotationOverview?.()} projectId={projectId} result={data}/></>;
 }
 
 export default function ResultDetail({projectId,reference,onSource,onClose,session,onEdit,onAssistant}:{projectId:string;reference:ResultRef;onSource(sessionId:string):void;onClose():void;
@@ -64,7 +64,7 @@ export default function ResultDetail({projectId,reference,onSource,onClose,sessi
           enabled={session.enabled} ensureSession={session.ensureSession} bandsDisabled={!session.canSend||!!session.state.pending}
           onPredict={action=>{onAssistant();return session.sendAction(action);}}/>:
         item!.kind==='study'?<SavedStudy data={data as StudyResult}/>:
-        item!.kind==='inference'?<SavedInference session={session} projectId={projectId} data={data as InferenceResult}/>:
+        item!.kind==='inference'?<SavedInference owner={item!.session_id} session={session} projectId={projectId} data={data as InferenceResult}/>:
         item!.kind==='legacy_model'?<LegacyModelResult runId={item!.id} onOpen={()=>{}} onBackToList={onClose} onClose={onClose} backLabel="收起运行详情"/>:
         <><p>该处理已完成，产物与原任务一同保存在本项目中。</p><details><summary>查看处理参数与保存回执</summary><pre>{JSON.stringify(data,null,2)}</pre></details></>}
     </>}

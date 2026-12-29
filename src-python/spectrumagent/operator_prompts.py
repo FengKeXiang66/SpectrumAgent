@@ -147,8 +147,8 @@ class OperatorPrompts:
             with connect_database(self.database) as db:
                 from spectrumagent import projects
                 projects.require(db, 'cube', cube)
-                self.actions._input_scope(db, owner, [dict(cube_id=cube, annotation_version_id=self._version(db, cube))])
                 source = dict(cube_id=cube, annotation_version_id=self._version(db, cube))
+                self.actions.preflight(db, owner, [source])
         return dict(template_version=VERSION, purposes=PURPOSES, operators=rows, source=source)
 
     @staticmethod
@@ -158,7 +158,12 @@ class OperatorPrompts:
             fail('请先明确保存并确认此影像的标注', 'PROMPT_INPUT_REQUIRED')
         return row[0]
 
-    def _compile(self, adapter, op, version, params, purpose, binding):
+    def _check(self, owner, binding):
+        with connect_database(self.database) as db:
+            self.actions.preflight(db, owner, [binding])
+
+    def _compile(self, owner, adapter, op, version, params, purpose, binding):
+        self._check(owner, binding)
         row = describe(adapter, op, params, version=version)
         if not row['implemented'] or adapter != 'preprocess.image_run' or not all(row['publication'][p] for p in ('recipe_editor', 'agent')):
             fail('当前 UI/AI 发布范围或 T04 动作适配未开放此算子实现', 'PROMPT_UNAVAILABLE')
@@ -185,10 +190,10 @@ class OperatorPrompts:
         with self.actions._locks():
             project, focus = self._scope(owner)
             reference = dict(cube_id=value.cube_id, annotation_version_id=value.annotation_version_id)
-            with connect_database(self.database) as db:
-                self.actions._input_scope(db, owner, [reference])
+            self._check(owner, reference)
             binding = image.input_binding(self.actions.runner, self.actions.sessions, reference)
-            params, operation, row, conditions = self._compile(value.adapter, value.op, value.version, value.params, value.purpose, binding)
+            params, operation, row, conditions = self._compile(owner, value.adapter, value.op, value.version, value.params, value.purpose, binding)
+            self._check(owner, binding)
             definition = dict(template_version=VERSION, project_id=project, session_id=owner,
                 input=reference | {k: binding[k] for k in ('snapshot_id', 'data_fingerprint')},
                 purpose=value.purpose, operation=operation, params=params,
@@ -221,7 +226,7 @@ class OperatorPrompts:
                 for key in ('template_version', 'project_id', 'session_id', 'input', 'execution_scope', 'schema_sha256'):
                     if definition[key] != original[key]:
                         fail('固定输入、项目、会话或执行范围已改变；请重新预览', 'PROMPT_STALE')
-                params, operation, row, conditions = self._compile(record['adapter'], record['op'], record['version'],
+                params, operation, row, conditions = self._compile(owner, record['adapter'], record['op'], record['version'],
                     definition['params'], definition['purpose'], record['binding'])
                 if definition['operation'] != operation:
                     fail('文本三层身份与参数/原实现冲突；请重新选择实现', 'PROMPT_CONFLICT')
@@ -248,8 +253,10 @@ class OperatorPrompts:
         original_row = describe(record['adapter'], record['op'], record['original']['params'], version=record['version'])
         if fingerprint(row['params_schema']) != record['schema_sha256'] or original_row['semantics'] != record['semantics']:
             fail('算子实现/schema 已变化；请重新预览', 'PROMPT_STALE')
+        self._check(owner, record['binding'])
         if image.input_binding(self.actions.runner, self.actions.sessions, record['binding']) != record['binding']:
             fail('源或同 ID 标注的实际内容已变化；请重新预览', 'PROMPT_STALE')
+        self._check(owner, record['binding'])
 
     def prepare_send(self, owner, identifier, verification_id, content):
         with self.actions._locks():
@@ -258,7 +265,7 @@ class OperatorPrompts:
                 fail('文本已编辑或核验引用无效；须重新核验', 'PROMPT_UNVERIFIED')
             try:
                 definition = parse_text(content)
-                _, operation, row, conditions = self._compile(record['adapter'], record['op'], record['version'], definition['params'], definition['purpose'], record['binding'])
+                _, operation, row, conditions = self._compile(owner, record['adapter'], record['op'], record['version'], definition['params'], definition['purpose'], record['binding'])
                 if operation != definition['operation'] or conditions != definition['input_conditions']:
                     fail('发送时实际身份或条件已变化；请重新预览', 'PROMPT_STALE')
                 self._current(owner, record, row)

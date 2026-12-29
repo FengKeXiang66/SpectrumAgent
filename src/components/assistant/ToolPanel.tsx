@@ -21,9 +21,9 @@ function useSavedIds(name:string){
   }
   return [ids,save] as const;
 }
-type Props={session:AssistantSession;active:boolean;lookup?:{query:string};
+type Props={onVote?:import('./InferenceResultsView').OpenInferenceView;session:AssistantSession;active:boolean;lookup?:{query:string};
   onOpen(target:Destination):void;onFill(prompt:string):void};
-export default function ToolPanel({session,active,lookup,onOpen,onFill}:Props){
+export default function ToolPanel({session,onVote,active,lookup,onOpen,onFill}:Props){
   const [catalog,setCatalog]=useState<Catalog>();
   const [failed,fail]=useState(false);
   const [attempt,retry]=useState(0);
@@ -43,7 +43,7 @@ export default function ToolPanel({session,active,lookup,onOpen,onFill}:Props){
     <p role="status">{failed?'本机目录暂不可用，请检查引擎后重试。':catalog?'本机目录暂无公开条目。':'正在读取本机目录…'}</p>
     {(failed||catalog)&&<button type="button" onClick={()=>{setCatalog(undefined);retry(n=>n+1);}}>重新读取</button>}
   </div>;
-  return <ToolBrowser {...{session,active,lookup,onOpen,onFill,catalog}}/>;
+  return <ToolBrowser {...{session,onVote,active,lookup,onOpen,onFill,catalog}}/>;
 }
 
 const hints:Record<Filter,string>={
@@ -53,7 +53,7 @@ const hints:Record<Filter,string>={
   'AI 可用':'按工具策略筛选，不代表本轮已开放。',
   '本机直达':'可直达关联页面，不启动计算。',
 };
-export function ToolBrowser({catalog,session,active,lookup,onOpen,onFill}:Props&{catalog:Catalog}){
+export function ToolBrowser({catalog,onVote,session,active,lookup,onOpen,onFill}:Props&{catalog:Catalog}){
   const [stars,saveStars]=useSavedIds('favorites');
   const [recent,saveRecent]=useSavedIds('recent');
   const [query,search]=useState('');
@@ -144,7 +144,7 @@ export function ToolBrowser({catalog,session,active,lookup,onOpen,onFill}:Props&
     </div>
     {pick&&<>
       <div className="tool-return"><button type="button" ref={back} onClick={goBack}>‹ 返回目录</button>{star(pick)}</div>
-      <div className="tool-scroll"><ToolDetail configure={configure} catalog={catalog} item={pick} ctx={ctx} session={session} onFill={fill}
+      <div className="tool-scroll"><ToolDetail onVote={onVote} configure={configure} catalog={catalog} item={pick} ctx={ctx} session={session} onFill={fill}
         onOpen={dest=>{remember(pick.id);onOpen(dest);}}/></div>
     </>}
   </section>;

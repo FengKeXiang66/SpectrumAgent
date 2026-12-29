@@ -11,6 +11,7 @@ export function editable(v:Variant){
     v.path==='experiments.pipeline' && ['snv','savgol'].some(op=>v.adapter===v.path+'.'+op));
 }
 export function configurable(item:Entry){
+  if(item.id==='page.results')return true;
   return 'variants' in item?item.variants.some(editable):!!item.task&&item.version===1&&!!item.schema;
 }
 function valid(field:Field,value:unknown):boolean{

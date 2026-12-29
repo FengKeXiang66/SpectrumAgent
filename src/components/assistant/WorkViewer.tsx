@@ -13,7 +13,7 @@ export type ViewerTarget = {kind:'wavelength';details:WavelengthDetails}
   | {kind:'local_file';path?:string}
   | {kind:'pairing';previewId?:string;section:PairingSection}
   | {kind:'study';result:StudyResult}
-  | {kind:'inference';result:InferenceResult;fileIndex?:number};
+  | {kind:'inference';result:InferenceResult;fileIndex?:number;voting?:import('./RegionVote').VoteMode};
 
 const sections = {pairs:'配对明细',unused:'未配对原图',issues:'配对异常'} as const;
 const pageSize = 20;
@@ -144,7 +144,7 @@ function PairingView({sessionId,target,onLatest}:{sessionId:string;target:Extrac
   </section>;
 }
 
-export default function WorkViewer({target,sessionId,onOpen,enabled,send}:{target:ViewerTarget|null;sessionId?:string;
+export default function WorkViewer({target,sessionId,onOpen,enabled,send,onAnnotate}:{target:ViewerTarget|null;onAnnotate?:()=>void;sessionId?:string;
   onOpen:(target:ViewerTarget)=>void;enabled:boolean;send:SendAction}) {
   if(target?.kind==='study')return <StudyLeaderboard key={target.result.study_id} result={target.result} enabled={enabled} send={send}/>;
   if(target?.kind==='wavelength')return <WavelengthView data={target.details}/>;
@@ -154,6 +154,6 @@ export default function WorkViewer({target,sessionId,onOpen,enabled,send}:{targe
     {sessionId&&<button onClick={()=>onOpen({kind:'pairing',section:'pairs'})}>查看最近配对预览</button>}</div>;
   if(!sessionId)return <p>打开会话后可查看其中的结果。</p>;
   if(target?.kind==='inference')return <InferenceViewer key={target.result.run_id+':'+target.fileIndex}
-    result={target.result} sessionId={sessionId} fileIndex={target.fileIndex}/>;
+    result={target.result} sessionId={sessionId} fileIndex={target.fileIndex} voting={target.voting} onAnnotate={onAnnotate}/>;
   return <PairingView key={[sessionId,target.previewId,target.section].join(':')} target={target} sessionId={sessionId} onLatest={onOpen}/>;
 }

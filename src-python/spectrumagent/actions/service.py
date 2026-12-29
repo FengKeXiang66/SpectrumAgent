@@ -55,7 +55,7 @@ class OperatorActions:
     @staticmethod
     def _input_scope(db,owner,inputs):
         scope=db.execute('SELECT scope_kind FROM agent_session_scope WHERE session_id=?',(owner,)).fetchone()
-        if scope is None:
+        if scope is None or scope[0] not in ('global','dataset_version'):
             image.reject('会话范围未初始化','ACTION_SCOPE_MISMATCH')
         for item in inputs:
             projects.require(db,'cube',item['cube_id'])
@@ -64,18 +64,44 @@ class OperatorActions:
                                                     (owner,item['cube_id'])).fetchone():
                 image.reject('成员不在卡片会话的固定范围内','ACTION_SCOPE_MISMATCH')
 
-    @staticmethod
-    def _protect(db,inputs):
+    @classmethod
+    def preflight(cls, db, owner, inputs):
+        """Whole-image development reads. Only DB references or server bindings enter here."""
         from spectrumagent.annotation.references import skipped_members
         from spectrumagent.experiments import source_use, workspace_evidence
-        cubes=[item['cube_id'] for item in inputs]
-        if skipped_members(db,projects.current(db),cubes):
-            image.reject('已排除的影像不能用于本次操作')
+        project=cls._scope(db,owner)
+        cls._input_scope(db,owner,inputs)
+        for item in inputs:
+            row=db.execute("""SELECT c.annotation_version_id,c.document_sha256,c.draft_revision,
+                v.snapshot_ref,r.payload FROM annotation_confirmation_state c
+                JOIN annotation_version v ON v.id=c.annotation_version_id AND v.cube_id=c.cube_id
+                JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
+                JOIN dataset_registry r ON r.id=c.cube_id
+                WHERE c.cube_id=? AND c.annotation_version_id=?
+                AND NOT EXISTS (SELECT 1 FROM annotation_review_open WHERE cube_id=c.cube_id)""",
+                (item['cube_id'],item['annotation_version_id'])).fetchone()
+            if not row:
+                image.reject('请先保存当前影像的标注')
+            if 'confirmation' in item and (list(row[:3])!=item['confirmation'] or
+                    row[3]!=item['snapshot_ref'] or json.loads(row[4])!=item['registration']):
+                image.reject('标注或来源登记已变化','ACTION_STALE')
+        rows=[source_use.image(item['cube_id'],item.get('binary_sha256')) for item in inputs]
+        graph=workspace_evidence.read_graph(db,rows)
+        cubes={key[5:] for row in rows for key in graph.group(row) if key.startswith('cube:')}
         workspace_evidence.check_profile_holdouts(db,cubes)
-        rows=[source_use.image(item['cube_id'],item['binary_sha256']) for item in inputs]
-        graph=source_use.Graph(db,rows)
+        if skipped_members(db,project,cubes) or any(
+                r['cube_id'] in cubes and not r.get('retired') and r['purpose']=='exclude'
+                for r in graph.reference_rows.values()):
+            image.reject('已排除的影像不能用于本次操作')
         for row in rows:
             graph.protect(row)
+        return project
+
+    @classmethod
+    def _guard(cls,db,binding):
+        cls._verify_goal(db,binding)
+        if cls.preflight(db,binding['session_id'],binding['inputs'])!=binding['project_id']:
+            image.reject('作用域变化','ACTION_SCOPE_MISMATCH')
 
     @contextmanager
     def _locks(self):
@@ -112,14 +138,17 @@ class OperatorActions:
             image.reject('输入资源重复','ACTION_INVALID')
         with self._locks():
             with connect_database(self.database) as db:
-                project=self._scope(db,owner)
-                self._input_scope(db,owner,body['inputs'])
+                project=self.preflight(db,owner,body['inputs'])
                 goal=self._goal(db,owner)
             root=evidence.output_root(self.paths,project)
             evidence.probe(root)
-            bindings=[image.input_binding(self.runner,self.sessions,r) for r in body['inputs']]
+            bindings=[]
+            for reference in body['inputs']:
+                with connect_database(self.database) as db:
+                    self.preflight(db,owner,body['inputs'])
+                bindings.append(image.input_binding(self.runner,self.sessions,reference))
             with connect_database(self.database) as db:
-                self._protect(db,bindings)
+                self.preflight(db,owner,bindings)
             body['inputs']=[dict(resource_id=b['cube_id'],snapshot_id=b['snapshot_id'],data_fingerprint=b['data_fingerprint']) for b in bindings]
             body.update(card_id=str(uuid4()),idempotency_key=uuid4().hex)
             if proposal.kind=='operator_add_to_plan':
@@ -199,6 +228,8 @@ class OperatorActions:
                     pipelines.append(pipeline)
         binding['input_checks']=[]
         for item in inputs:
+            with connect_database(self.database) as db:
+                self.preflight(db,owner,inputs)
             facts,numeric=image.facts_for(self.runner,self.sessions,item)
             checks=[image.check_pipeline(p,facts,numeric,executing=action.kind!='operator_add_to_plan') for p in pipelines]
             binding['input_checks'].append(dict(cube_id=item['cube_id'],facts=facts,numeric=numeric,checks=checks))
@@ -222,8 +253,7 @@ class OperatorActions:
         if not db.execute('SELECT 1 FROM recipe_current_draft WHERE owner_session_id=? AND draft_id=?',
                           (owner,action.plan_id)).fetchone():
             image.reject('当前配方草稿已切换','ACTION_STALE')
-        self._input_scope(db,owner,binding['inputs'])
-        self._protect(db,binding['inputs'])
+        self.preflight(db,owner,binding['inputs'])
         if prior is None:
             from spectrumagent.provenance import Sources, digest as source_digest
             book = Sources(db, project, owner=owner)
@@ -246,14 +276,33 @@ class OperatorActions:
                 if pipeline_identity(row[0],self.runner.operators)[1]!=variant['pipeline_sha256']:
                     image.reject('配方版本 ID 对应的实际内容已变化','ACTION_STALE')
 
+    def _stamps(self,binding):
+        from spectrumagent.experiments.inputs import file_snapshot
+        from spectrumagent.exports.common import safe_path
+        stamps=[]
+        for item in binding['inputs']:
+            directory=safe_path(self.sessions.paths.snapshots,item['snapshot_ref'])
+            paths=[*item['source_hashes'],*(directory/name for name in snapshots.PARTS)]
+            try:
+                stamps.extend(file_snapshot(path) for path in paths)
+            except OSError:
+                image.reject('输入文件不可用','ACTION_STALE')
+        return stamps
+
     def _check_inputs(self,binding):
+        with connect_database(self.database) as db:
+            self._guard(db,binding)
         root=evidence.output_root(self.paths,binding['project_id'])
         if str(root)!=binding['output_root']:
             image.reject('卡片签发后的项目保存位置已变化','ACTION_STALE')
         evidence.probe(root)
+        stamps=self._stamps(binding)
         for item in binding['inputs']:
+            with connect_database(self.database) as db:
+                self._guard(db,binding)
             if image.input_binding(self.runner,self.sessions,item)!=item:
                 image.reject('卡片绑定的源或显式标注内容已变化','ACTION_STALE')
+        return stamps
 
     def submit(self,owner,value):
         action=parse(ACTION,value)
@@ -279,12 +328,11 @@ class OperatorActions:
                 image.reject('相同幂等键已经绑定不同意图','ACTION_IDEMPOTENCY_CONFLICT')
             if digest!=card.intent_sha256:
                 image.reject('动作参数、范围或分支与可信卡片不同','ACTION_STALE')
-            with connect_database(self.database) as db:
-                self._verify_goal(db,binding)
-                self._protect(db,binding['inputs'])
             self._check_inputs(binding)
             # Re-read actual facts. Never use submitted catalog facts as grants.
             for item,expected in zip(binding['inputs'],binding['input_checks']):
+                with connect_database(self.database) as db:
+                    self._guard(db,binding)
                 facts,numeric=image.facts_for(self.runner,self.sessions,item)
                 if facts!=expected['facts'] or numeric!=expected['numeric']:
                     image.reject('实际输入条件已变化','ACTION_STALE')
@@ -293,6 +341,8 @@ class OperatorActions:
                     image.check_pipeline(pipeline,facts,numeric,executing=action.kind!='operator_add_to_plan')
             self._registered(pipelines)
             self.fault('before_accept')
+            self._time(card)
+            stamps=self._check_inputs(binding)
             with connect_database(self.database,timeout=30) as db:
                 db.execute('BEGIN IMMEDIATE')
                 self._time(card)
@@ -301,7 +351,8 @@ class OperatorActions:
                 if prior and prior[1]!=digest:
                     image.reject('相同幂等键已经绑定不同意图','ACTION_IDEMPOTENCY_CONFLICT')
                 self._check_db(db,owner,project,action,binding,prior)
-                self._check_inputs(binding)
+                if stamps!=self._stamps(binding):
+                    image.reject('受理时输入已变化','ACTION_STALE')
                 self._time(card)
                 if prior:
                     identifier=prior[0]
@@ -420,14 +471,11 @@ class OperatorActions:
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
             record=ledger.row(db,identifier)
-            self._scope(db,record['session_id'])
             if not self._unclaimed(db,record):
                 return
             binding=json.loads(record['binding_json'])
-            self._input_scope(db,record['session_id'],binding['inputs'])
             try:
-                self._verify_goal(db,binding)
-                self._protect(db,binding['inputs'])
+                self._guard(db,binding)
             except DataError as error:
                 # No member has been claimed. Record a definitive refusal,
                 # so restart recovery cannot resurrect a superseded task.
@@ -481,7 +529,7 @@ class OperatorActions:
             with connect_database(self.database) as db:
                 db.execute('BEGIN IMMEDIATE')
                 try:
-                    self._verify_goal(db,binding)
+                    self._guard(db,binding)
                 except DataError as error:
                     self._refuse_member(db,identifier,member,error.code)
                     continue
@@ -498,8 +546,7 @@ class OperatorActions:
                 self._registered([variant['pipeline']])
                 context=submissions.explicit_submission(identifier,action='0.member:'+member['member_id'],owner=record['session_id'],source='ui_operator_action')
                 with connect_database(self.database) as db:
-                    self._verify_goal(db,binding)
-                    self._protect(db,binding['inputs'])
+                    self._guard(db,binding)
                     confirmed=db.execute('SELECT inputs_json FROM recipe_execution_confirmation WHERE confirmation_id=? AND owner_session_id=?',
                                          (member['confirmation_id'],record['session_id'])).fetchone()
                 if confirmed is None:
@@ -513,7 +560,12 @@ class OperatorActions:
                 self.fault('after_business')
                 # Read the original ledger and artifacts, never derive success
                 # from the returned dict alone. Late input changes retain a run.
-                self._check_inputs(binding)
+                try:
+                    self._check_inputs(binding)
+                except DataError:
+                    # A late restriction cannot erase a committed child receipt.
+                    self._reconcile_member(identifier,member,record)
+                    continue
                 self._reconcile_member(identifier,member,record)
             except DataError as error:
                 with connect_database(self.database) as db:

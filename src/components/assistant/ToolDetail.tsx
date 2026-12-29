@@ -1,6 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {choices,editable,parameters,type Field} from './tool-parameters';
 import ImageAction from './ImageAction';
+import {agent} from './api';
+import VoteSetup from './VoteSetup';
 import TrainingChange from './TrainingChange';
 import {schemaValues, type PromptSchema} from './operator-prompt-types';
 import {readImageSummaries, savedAnnotation} from './TrainingSelection';
@@ -79,8 +81,12 @@ function InputCheck({session,variant}:{session:AssistantSession;variant:Variant}
         const {tables}=await spectralTables.call<{tables:SpectralTable[]}>('list');
         const count=tables.filter(t=>t.storage_kind==='csv_v3').length;
         message=count?'项目有 '+count+' 张 V3 表，需在表中核对波长和物理量。':'需先导入项目 CSV。';
+      }else if(single){
+        const sid=session.activeSessionId;
+        const source=sid&&cube?(await agent.operatorPromptOptions(sid,cube)).source:null;
+        message=source?'当前影像已保存标注，签卡时将核对实际输入。':'请先打开会话并选择已保存标注的影像。';
       }else{
-        const records=single?session.records.filter(r=>r.id===cube):session.records;
+        const records=session.records;
         const rows=await readImageSummaries(records,signal);
         const count=rows.filter(r=>r.available&&savedAnnotation(r)).length;
         message=count?'有 '+count+' 张可读影像已保存标注，参数和实际适用性仍待核对。':'需可读影像与已保存标注。';
@@ -94,7 +100,8 @@ function InputCheck({session,variant}:{session:AssistantSession;variant:Variant}
     <p role="status">{result}</p></div>;
 }
 
-export function ToolDetail({item,session,ctx,onFill,onOpen,catalog,configure}:{
+export function ToolDetail({item,session,ctx,onFill,onOpen,catalog,configure,onVote}:{
+  onVote?:import('./InferenceResultsView').OpenInferenceView;
   catalog?:Catalog;configure?:boolean;
   item:Entry;session:AssistantSession;ctx:Context;onFill(line:string):void;onOpen(target:Destination):void;
 }){
@@ -135,6 +142,7 @@ export function ToolDetail({item,session,ctx,onFill,onOpen,catalog,configure}:{
       {!fixed&&<small>{initial?'默认 '+initial+' · ':''}{limits(field)}{field.type==='array'?' · JSON 数组':''}</small>}
     </label>;
   };
+  if(item.id==='page.results')return <VoteSetup item={item} session={session} ctx={ctx} onOpen={onOpen} onVote={onVote}/>;
   return <article className="tool-detail">
     <small>{item.group}</small><h3>{item.title}</h3><p>{item.summary}</p>
     {variants.length>1&&<label>应用场景

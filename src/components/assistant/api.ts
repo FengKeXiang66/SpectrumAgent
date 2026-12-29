@@ -206,6 +206,8 @@ export type AgentRequest = {op:'instructions';id:string} | ({op:'interrupt';id:s
   | {op:'inference_task';id:string;model_id:string;run_id:string;action:'get'|'cancel'|'result'|'focus'}
   | {op:'inference_plot';id:string;model_id:string;run_id:string;file_index:number;kind?:'prediction'|'input'}
   | {op:'inference_export';id:string;model_id:string;run_id:string;destination:string}
+  | {op:'region_vote';id:string;model_id:string;run_id:string;file_index:number;expected?:string}
+  | {op:'region_vote_export';id:string;model_id:string;run_id:string;file_index:number;expected:string;destination:string}
   | {op:'prepare_inference_report';id:string;model_id:string;run_id:string}
   | {op:'experiment_history';id:string;offset?:number;limit?:number}
   | ({op:'pairing_view';id:string} & PairingQuery)
@@ -384,6 +386,10 @@ export function agentClient(send: InvokeAgent = invoke) {
     inferencePlot:(id:string,model_id:string,run_id:string,file_index:number,kind:'prediction'|'input'='prediction')=>forward<{png_base64:string}>({op:'inference_plot',id,model_id,run_id,file_index,kind}),
     prepareInferenceReport:(id:string,model_id:string,run_id:string)=>forward<{ready:boolean}>({op:'prepare_inference_report',id,model_id,run_id}),
     inferenceExport:(id:string,model_id:string,run_id:string,destination:string)=>forward<{saved:boolean;bytes:number}>({op:'inference_export',id,model_id,run_id,destination}),
+    regionVote:(id:string,model_id:string,run_id:string,file_index:number,expected?:string)=>
+      forward<import('./RegionVote').Vote>({op:'region_vote',id,model_id,run_id,file_index,expected}),
+    exportVote:(id:string,model_id:string,run_id:string,file_index:number,expected:string,destination:string)=>
+      forward<{saved:boolean;bytes:number}>({op:'region_vote_export',id,model_id,run_id,file_index,expected,destination}),
     pairingView:(id:string,query:PairingQuery)=>forward<PairingPage>({op:'pairing_view',id,...query}),
     pairingFile:(id:string,preview_id:string,index:number,kind:'hdr'|'annotation')=>
       forward<{name:string;text:string}>({op:'pairing_file',id,preview_id,index,kind}),
