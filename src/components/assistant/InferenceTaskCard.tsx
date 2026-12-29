@@ -78,7 +78,7 @@ export function InferenceExports({result,enabled,ensureSession}:{
   const {model_id:modelId,run_id:runId}=result;
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
   async function openReport(){
-    setSaving(true);setMessage('正在核验报告。');
+    setSaving(true);setMessage(result.kind==='envi'?'正在核验报告并准备区域投票图…':'正在核验报告。');
     try{
       const sessionId=await ensureSession();
       const prepared=await agent.prepareInferenceReport(sessionId,modelId,runId);
@@ -105,7 +105,7 @@ export function InferenceExports({result,enabled,ensureSession}:{
         {result.kind==='envi'?'打开对比报告（HTML）':'打开预测报告（HTML）'}</button>}
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
       {!!result.artifacts?.['report.html']&&<p>结果包包含光谱预测报告 report.html。</p>}
-      <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
+      <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'在原推理会话中，报告会自动对比输入伪彩、逐像元分类和可核验的区域投票图。结果包保留原始 NPZ 和 PNG，解压后双击 report.html 查看。'}</p>
       {message&&<p role="status">{message}</p>}
   </div>;
 }

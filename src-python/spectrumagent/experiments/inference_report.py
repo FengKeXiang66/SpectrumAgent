@@ -216,7 +216,7 @@ def resampling_label(methods):
     return '、'.join(labels[m] for m in dict.fromkeys(methods))
 
 
-def render_report(result, config, companions):
+def render_report(result, config, companions, *, regions=None):
     classes = result['classes']
     counts, reasons = Counter(), Counter()
     directories = defaultdict(list)
@@ -242,8 +242,8 @@ def render_report(result, config, companions):
     columns = sorted(classes,key=int)
     votes = Counter(winner for rows in directories.values() for _,_,winner in rows)
     config_view = {**config, 'input':{key:value for key,value in config.get('input',{}).items() if key!='paths'}}
-    content = [f'<h1>ENVI 分类对比报告</h1><p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>',
-               f'<p>模型 SHA-256 <code>{escape(result["model_sha256"])}</code></p>',
+    content = [f'<h1>ENVI 分类对比报告</h1><p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>']
+    statistics = [f'<p>模型 SHA-256 <code>{escape(result["model_sha256"])}</code></p>',
                '<p>预测图和多数票用于查看结果。无真值标签。像元百分比的分母为全部已分类像元。</p>',
                *([f'<p>{escape(result["training_unit_note"])}</p>'] if result.get('training_unit_note') else []),
                f'<details><summary>运行配置</summary><pre>{escape(json.dumps(config_view,ensure_ascii=False,indent=2))}</pre></details>',
@@ -257,11 +257,30 @@ def render_report(result, config, companions):
                '<h2>按目录统计的多数票</h2>',
                table(['目录','文件数',*[classes[label] for label in columns],'无已分类像元'],
                      [[directory,len(rows),*[sum(winner==label for _,_,winner in rows) for label in columns],
-                       sum(winner is None for _,_,winner in rows)] for directory,rows in directories.items()]),
-               '<h2>本模型图例</h2>']
+                       sum(winner is None for _,_,winner in rows)] for directory,rows in directories.items()])]
+    if regions is None:
+        content.extend(statistics)
+    elif not regions:
+        content.append('<aside><strong>区域投票暂不可用</strong><p>未能核实可用轮廓或投票权限，仅展示原有预测。</p></aside>')
+    else:
+        totals = Counter()
+        for item in regions.values():
+            totals.update(item['counts'])
+        summary = ' · '.join(f'{escape(classes[k])} {totals[k]}' for k in columns)
+        content.append('<aside><strong>区域投票 · 整区染色</strong>'
+                       f'<p>{len(regions)} / {len(result["files"])} 幅可用 · '
+                       f'共 {sum(v["total"] for v in regions.values())} 个区域 · '
+                       f'唯一胜出 {sum(totals.values())} · 平票 {sum(v["tie"] for v in regions.values())} · '
+                       f'无有效票 {sum(v["empty"] for v in regions.values())}</p>'
+                       f'<p>胜出区域数　{summary}</p>'
+                       '每个有效像元投一票，得票最多且唯一的类别为整区着色。补色不增加有效预测。'
+                       '区域数不等于独立样本数，得票率不代表准确率。</aside>')
+    content.append('<h2>本模型图例</h2>')
     legend = dict(result.get('background_colors') or {})
     labels = [(classes[label],result.get('colors',{}).get(label,'')) for label in columns]
     labels += [('低亮度筛除',legend.get('brightness','#000000')),('边缘或无效像元',legend.get('other','#e0e0e0'))]
+    if regions:
+        labels += [('平票','#ffce42'),('无有效票','#97a3b8'),('区域外','#0a1119')]
     for label, color in labels:
         color = color if len(color)==7 and color[0]=='#' and all(c in '0123456789abcdefABCDEF' for c in color[1:]) else '#999999'
         content.append(f'<span class="legend"><i style="background:{color}"></i>{escape(label)}</span>')
@@ -273,7 +292,8 @@ def render_report(result, config, companions):
                    '<button id="expand">展开全部</button><button id="collapse">收起全部</button>'
                    '<button id="tiles" aria-pressed="false">平铺</button><output id="shown"></output></div><main>')
     for directory, rows in directories.items():
-        content.append(f'<details class="group"><summary>{escape(directory)} · {len(rows)} 幅</summary><div class="cards">')
+        expanded = ' open' if regions is not None else ''
+        content.append(f'<details class="group"{expanded}><summary>{escape(directory)} · {len(rows)} 幅</summary><div class="cards">')
         for row,path,winner in rows:
             index = row['file_index']
             images = companions.get(index,[])
@@ -287,27 +307,47 @@ def render_report(result, config, companions):
                               ' · 与训练标注区的重叠情况未核验')
                            if region else '')
             content.append(f'<article data-path="{escape(path)}" data-vote="{winner or "none"}" data-class="{escape(vote_name)}">'
-                           f'<h3>{escape(row["name"])}</h3><p>{escape(path)}{escape(region_text)} · 多数票 {escape(vote_name)} · '
+                           f'<h3>{escape(row["name"])}</h3><p>{escape(path)}{escape(region_text)} · 已分类像元多数票 {escape(vote_name)} · '
                            f'已分类 {row["classified"]} · 未分类 {row["excluded"]}</p><div class="images"><section><h4>输入图</h4>')
             if f'{index}_input.png' in result['artifacts']:
                 content.append(preview(f'{index}_input.png','输入伪彩'))
             else:
                 content.append('<p>此归档没有输入伪彩。</p>')
-            content.extend(preview(name,'原目录同名照片 · '+caption) for suffix,name,caption in images if suffix!='.png')
-            content.append('</section><section><h4>原目录配套染色图</h4>')
+            photos = [preview(name,'原目录同名照片 · '+caption) for suffix,name,caption in images if suffix!='.png']
             drawings = [preview(name,caption) for suffix,name,caption in images if suffix=='.png']
-            content.extend(drawings or ['<p>原目录未找到配套染色图。</p>'])
             if drawings:
-                content.append('<p>保留原图配色，类别颜色含义以原流程为准。</p>')
+                drawings.append('<p>保留原图配色，类别颜色含义以原流程为准。</p>')
+            if regions is None:
+                content.extend(photos)
+                content.append('</section><section><h4>原目录配套染色图</h4>')
+                content.extend(drawings or ['<p>原目录未找到配套染色图。</p>'])
             content.append('</section><section><h4>本模型推理</h4>')
             if f'{index}.png' in result['artifacts']:
                 content.append(preview(f'{index}.png','逐像元分类'))
             else:
                 content.append('<p>此归档没有分类预览。</p>')
+            item = regions.get(index) if regions is not None else None
+            if regions is not None:
+                content.append('</section><section><h4>区域投票</h4>')
+                if item:
+                    content.append(preview(item['name'],'整区染色 · 仅有效像元投票'))
+                else:
+                    content.append('<p>未能核实此图的投票权限、轮廓或预测归档，已保留逐像元结果。</p>')
+            content.append('</section></div>')
+            if item:
+                counts_text = ' · '.join(f'{escape(classes[k])} {item["counts"].get(k,0)}' for k in columns)
+                content.append(f'<div class="tally" data-vote-key="{escape(item["key"])}">'
+                               f'<strong>{item["total"]} 个区域</strong> · 唯一胜出 {item["winners"]} · '
+                               f'平票 {item["tie"]} · 无有效票 {item["empty"]}<br>{counts_text}</div>')
+            if regions is not None and images:
+                content.extend(['<details><summary>原目录同名照片与配套染色图</summary>',*photos,*drawings,'</details>'])
             excluded_note = ' · '.join(f'{REASONS.get(key,key)} {value}' for key,value in row.get('exclusion_counts',{}).items())
-            content.append(f'</section></div><p>{escape(excluded_note)}</p></article>')
+            content.append(f'<p>{escape(excluded_note)}</p></article>')
         content.append('</div></details>')
-    return PAGE_HEAD + '\n'.join(content) + '</main>' + PAGE_SCRIPT + '</body></html>'
+    content.append('</main>')
+    if regions is not None:
+        content.extend(statistics)
+    return PAGE_HEAD + '\n'.join(content) + PAGE_SCRIPT + '</body></html>'
 
 
 PAGE_HEAD = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -321,6 +361,7 @@ PAGE_HEAD = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 input,select,button{font:inherit;padding:5px 8px}button,summary{cursor:pointer}.legend{display:inline-flex;align-items:center;gap:4px;margin-right:12px}
 .legend i{width:14px;height:14px;border:1px solid #566d76}.group{padding:10px 0;border-bottom:1px solid #bdcbd2}.group summary{font-weight:650}
 article{background:#fff;border:1px solid #d6e1e6;border-radius:7px;padding:12px;margin:10px 0;min-width:0}.images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+aside,.tally{background:#e8f5f2;border-left:4px solid #197369;padding:12px 16px;margin:12px 0}aside p,article p{margin:5px 0}aside strong{font-size:18px}
 figure{margin:0 0 8px}img{display:block;max-width:100%;max-height:66vh;object-fit:contain;object-position:left;background:#ecf1f4}figcaption{color:#405966}
 .tiles .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,490px),1fr));gap:10px}.tiles img{max-height:290px}
 @media(max-width:650px){.images{grid-template-columns:1fr}}
@@ -356,14 +397,70 @@ filter();
 </script>"""
 
 
+def _with_paths(result, config, files):
+    rows = [dict(row) for row in result['files']]
+    if any('relative_path' not in row for row in rows):
+        for row, path in zip(rows,relative_paths(files,config['input'].get('paths',[]))):
+            row.setdefault('relative_path',path)
+    return {**result,'files':rows}
+
+
+def comparison_name(prefix, digest, suffix):
+    # Keep Windows browser paths short. Integrity checks always use all 256 bits.
+    return f'{prefix}-{digest[:24]}.{suffix}'
+
+
+def _publish(folder, prefix, suffix, data):
+    """Use immutable siblings. The original report and its manifest remain valid."""
+    digest = sha256(data).hexdigest()
+    name = comparison_name(prefix,digest,suffix)
+    path = archive_path(folder, name)
+    item = dict(sha256=digest, bytes=len(data))
+    if not storage.io_path(path).exists():
+        try:
+            with storage.atomic_output(path, kind='INFERENCE_REPORT', exclusive=True) as stream:
+                stream.write(data)
+            return name, item
+        except FileExistsError:
+            pass  # A concurrent request published first. Verify its full digest below.
+    with storage.io_path(path).open('rb') as stream:
+        signature = sha256()
+        while block := stream.read(1024*1024):
+            signature.update(block)
+        verify_digest(signature.hexdigest(),stream.tell(),item)
+    return name, item
+
+
+def comparison(folder, result, cached, figure):
+    """Only link verified files from this request. Never discover votes by scanning disk."""
+    config, files = archived_inputs(folder, result)
+    companions = defaultdict(list)
+    for name in cached:
+        if name != REPORT:
+            _, index, caption = archive_parts(name, companions=True)
+            companions[int(index)].append((Path(caption).suffix.lower(), name, caption))
+    regions, artifacts = {}, {}
+    for row in result['files']:
+        index = row['file_index']
+        try:
+            item = figure(index)
+        except DataError:
+            # A missing or ineligible mask must not hide the other predictions.
+            continue
+        name, info = _publish(folder, 'regions', 'png', item.pop('png'))
+        artifacts[name] = info
+        regions[index] = dict(item, name=name)
+    html = render_report(_with_paths(result, config, files), config, companions, regions=regions)
+    name, info = _publish(folder, 'report', 'html', html.encode('utf-8'))
+    artifacts[name] = info
+    return name, artifacts
+
+
 def build_report(folder, result, config, files, check=None):
     artifacts, companions = companion_artifacts(folder,files,result['files'],check)
     if check:
         check()
-    rows = [dict(row) for row in result['files']]
-    for row, path in zip(rows,relative_paths(files,config['input']['paths'])):
-        row.setdefault('relative_path',path)
-    data = render_report({**result,'files':rows},config,companions).encode('utf-8')
+    data = render_report(_with_paths(result,config,files),config,companions).encode('utf-8')
     report = archive_path(folder,REPORT)
     with storage.atomic_output(report,kind='INFERENCE_REPORT') as stream:
         stream.write(data)

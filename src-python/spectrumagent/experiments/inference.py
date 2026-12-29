@@ -1475,11 +1475,9 @@ class InferenceService:
             config, files = inference_report.archived_inputs(folder,result)
             return inference_report.build_report(folder,result,config,files)
 
-    def prepare_report(self, model_id, run_id):
-        folder = storage.resolved_path(self.folder(model_id,run_id))
-        result = self._saved_result(folder,model_id,run_id)
+    @staticmethod
+    def _verify_report(folder, items):
         name = inference_report.REPORT
-        items = self._ensure_report(folder,result) if result['kind']=='envi' else result['artifacts']
         if name not in items:
             raise DataError('INFERENCE_REPORT_UNAVAILABLE', '此历史预测没有保存 HTML 报告。')
         try:
@@ -1487,18 +1485,42 @@ class InferenceService:
             inference_report.verify_digest(sha256(path),path.stat().st_size,items[name])
         except (OSError,KeyError,TypeError) as error:
             raise DataError('INFERENCE_ARTIFACT_CHANGED', '对比报告缺失或校验失败') from error
+
+    def _comparison(self, owner, folder, result, items):
+        if owner and result.get('kind') == 'envi' and result.get('task_type') == 'classification':
+            from .vote_archive import RegionVotes
+            return RegionVotes(self).comparison(owner, folder, result, items)
+        return inference_report.REPORT, {}
+
+    def prepare_report(self, model_id, run_id, *, owner=None):
+        folder = storage.resolved_path(self.folder(model_id,run_id))
+        result = self._saved_result(folder,model_id,run_id)
+        items = self._ensure_report(folder,result) if result['kind']=='envi' else result['artifacts']
+        self._verify_report(folder,items)
+        name, derived = self._comparison(owner, folder, result, items)
+        if derived:
+            return {'ready':True, 'report_sha256':derived[name]['sha256']}
         return {'ready':True}
 
-    def export(self, model_id, run_id, *, output=None):
+    def export(self, model_id, run_id, *, output=None, owner=None):
         folder = storage.resolved_path(self.folder(model_id,run_id))
         verified = {}
         result = self._saved_result(folder,model_id,run_id,verified)
         artifacts = result['artifacts']
+        report_name = inference_report.REPORT
         if result.get('kind')=='envi':
             with self.report_lock:
                 report_items = inference_report.report_cache(folder,result) or {}
             if artifacts.keys() & report_items.keys():
                 raise DataError('INFERENCE_ARTIFACT_CHANGED', '对比报告和原推理产物重名')
+            if owner and report_items:
+                self._verify_report(folder,report_items)
+            report_name, derived = self._comparison(owner, folder, result, report_items)
+            if derived:
+                if artifacts.keys() & (derived.keys() | {inference_report.REPORT}):
+                    raise DataError('INFERENCE_ARTIFACT_CHANGED', '对比报告和原推理产物重名')
+                report_items = {**report_items, **derived}
+                report_items.pop(inference_report.REPORT,None)
             artifacts = {**artifacts, **report_items}
         target = output if output is not None else BytesIO()
         paths = inference_report.export_paths(folder,artifacts)
@@ -1516,7 +1538,7 @@ class InferenceService:
                     if name not in verified and isinstance(size,int) and 0<=size<=_EXPORT_BLOCK:
                         pending[name] = readers.submit(_read_small_export_file,path,item)
                 for name, path in batch:
-                    member = ZipInfo(name)
+                    member = ZipInfo(inference_report.REPORT if name == report_name else name)
                     member.compress_type = ZIP_DEFLATED if path.suffix.lower() in ('.json','.csv','.html') else ZIP_STORED
                     if name in verified:
                         archive.writestr(member,verified.pop(name))

@@ -66,10 +66,12 @@ export default function ImageAction({session,catalog,variant,params,invalid}:{
     issuance.current=null;setTarget(undefined);setPending(undefined);
     void run(async ticket=>{
       if(dirty())return note('配方有未保存编辑，请先提交或放弃。');
+      const {source}=await agent.operatorPromptOptions(sid,cube);
+      if(!current(ticket)||source?.cube_id!==cube)return;
       const [summary]=await readImageSummaries([{id:cube}],new AbortController().signal);
       if(!current(ticket))return;
       if(!summary?.available||summary.cube_id!==cube||!savedAnnotation(summary))return note('请先完成标注核查并正式保存。');
-      const [{source},draft]=await Promise.all([agent.operatorPromptOptions(sid,cube),agent.preprocessingEditor(sid,'recipe',cube)]);
+      const draft=await agent.preprocessingEditor(sid,'recipe',cube);
       if(!current(ticket))return;
       if(!source||source.cube_id!==cube||draft.axis_cube_id!==cube||!draft.bands)return note('无法核对影像与标注。');
       if(!draft.draft_id||draft.revision==null)return note('请点击“打开配方”，新建或载入草稿后重新读取。');

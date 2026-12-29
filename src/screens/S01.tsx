@@ -195,12 +195,12 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
         {tab==='history'&&(historySession?<ExperimentHistory key={historySession} sessionId={historySession} enabled={enabled}
           bandsDisabled={!session.canSend||!!state.pending}
           onAction={sendFromTab}
-          onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
+          onInferenceView={(result,fileIndex,voting)=>openViewer({kind:'inference',result,fileIndex,voting})}/>
           :historyError?<p role="alert">无法打开历史实验。<button onClick={()=>openTab('history')}>重试</button></p>
           :<p role="status">{session.projectId?'正在打开历史实验…':'请先创建或选择项目。'}</p>)}
         {tab==='viewer'&&<WorkViewer key={projectView?session.projectId:sessionId}
           target={viewer?.project===session.projectId&&(projectView||viewer?.owner===sessionId)?viewer?.target??null:null}
-          sessionId={sessionId} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
+          sessionId={sessionId} onAnnotate={()=>session.openAnnotationOverview?.()} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
           send={sendFromTab}/>}
         {tab==='context'&&<>
       <SessionScope session={session} compact />
@@ -232,6 +232,11 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
         <button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button>
       </header>
       <ToolPanel key={JSON.stringify([session.generation,session.projectId,sessionId,session.selectionEpoch])}
+        onVote={(result,fileIndex,voting)=>{
+          if(!session.isCurrentEpoch(session.selectionEpoch))return;
+          if(window.innerWidth<1060)panels.showGuide(false);
+          openViewer({kind:'inference',result,fileIndex,voting});
+        }}
         session={session} active={tools&&!collapsed} lookup={lookup} onFill={fillComposer} onOpen={openToolPage}/>
       <div className="work-panel" hidden={tools}>
         <section aria-label="从项目结果继续">

@@ -190,7 +190,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const speakers = useSpeakers();
   const traces = useMemo(()=>workByReply(session.state.entries),[session.state.entries]);
   const { enabled, state, content, setContent, request, choices, records } = session;
-  const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
+  const showInference:OpenInferenceView=(result,fileIndex,voting)=>onViewer({kind:'inference',result,fileIndex,voting});
   const [pickerError,setPickerError] = useState('');
   useEffect(()=>{
     setPickerError(message=>message==='请先确认或取消当前标注操作。'||message==='请先完成或取消当前方案，再开始手动标注。'?'':message);

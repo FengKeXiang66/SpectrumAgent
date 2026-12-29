@@ -69,6 +69,19 @@ pub fn inference_report_path(root: &std::path::Path, model_id: &str, run_id: &st
         .join("inferences").join(run_id.to_ascii_lowercase()).join("report.html"))
 }
 
+/// The backend may select an immutable comparison by digest, never by path.
+pub fn comparison_report_path(root: &std::path::Path, model_id: &str, run_id: &str, digest: Option<&str>)
+    -> Result<std::path::PathBuf, ForwardError>
+{
+    let base = inference_report_path(root, model_id, run_id)?;
+    match digest {
+        None => Ok(base),
+        Some(hash) if hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            Ok(base.with_file_name(format!("report-{}.html", &hash[..24]))),
+        _ => Err(invalid_request()),
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -343,6 +356,8 @@ pub enum AgentRequest {
     InferenceTask { id: String, model_id: String, run_id: String, action: String },
     InferencePlot { id: String, model_id: String, run_id: String, file_index: u32, kind: Option<String> },
     InferenceExport { id: String, model_id: String, run_id: String, destination: String },
+    RegionVote { id: String, model_id: String, run_id: String, file_index: u32, expected: Option<String> },
+    RegionVoteExport { id: String, model_id: String, run_id: String, file_index: u32, expected: String, destination: String },
     PrepareInferenceReport { id: String, model_id: String, run_id: String },
     InferenceReportLocation { id: String, model_id: String, run_id: String },
     ExperimentHistory { id: String, offset: Option<u32>, limit: Option<u32> },
@@ -552,6 +567,22 @@ impl AgentRequest {
                 Ok(())
             }
             Self::InferenceHistory { id, model_id } => { uuid(id)?; uuid(model_id) }
+            Self::RegionVote { id, model_id, run_id, expected, .. } => {
+                uuid(id)?; uuid(model_id)?; uuid(run_id)?;
+                if expected.as_ref().is_some_and(|v| v.len()!=64 || !v.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
+            Self::RegionVoteExport { id, model_id, run_id, expected, destination, .. } => {
+                uuid(id)?; uuid(model_id)?; uuid(run_id)?;
+                let path=std::path::Path::new(destination);
+                if expected.len()!=64 || !expected.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || !path.is_absolute() || path.extension().and_then(|v|v.to_str())!=Some("zip") {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
             Self::InferenceTask { id, model_id, run_id, action } => {
                 uuid(id)?;uuid(model_id)?;uuid(run_id)?;
                 if !["get","cancel","result","focus"].contains(&action.as_str()) { return Err(invalid_request()); }
@@ -922,6 +953,12 @@ impl AgentRequest {
             Self::PreprocessingEditor { id, .. } => (
                 format!("/api/v1/agent/sessions/{id}/preprocessing-editor"), Method::GET, None),
             Self::InferenceHistory { id, model_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences"),Method::GET,None),
+            Self::RegionVote { id, model_id, run_id, file_index, expected } => (
+                format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}/region-votes/{file_index}"),
+                if expected.is_some() { Method::POST } else { Method::GET },
+                expected.as_ref().map(|key| json!({"expected":key}))),
+            Self::RegionVoteExport { id, model_id, run_id, file_index, .. } => (
+                format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}/region-votes/{file_index}/export"),Method::GET,None),
             Self::InferenceTask { id, model_id, run_id, action } => {
                 let base=format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}");
                 let (suffix, method) = match action.as_str() {
@@ -1106,6 +1143,7 @@ impl AgentRequest {
                 Self::InferencePlot { kind, .. } => {
                     if let Some(value)=kind { q.append_pair("kind",value); }
                 }
+                Self::RegionVoteExport { expected, .. } => { q.append_pair("expected",expected); }
                 Self::PairingView { preview_id, section, offset, limit, search, role, label, .. } => {
                     q.append_pair("section", section);
                     q.append_pair("offset", &offset.to_string());
@@ -1516,7 +1554,7 @@ pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, Fo
         let limit = (kind == "report").then_some(16 * 1024 * 1024);
         return save_experiment_export(identity, url, destination, limit);
     }
-    if let AgentRequest::InferenceExport { destination, .. } = request {
+    if let AgentRequest::InferenceExport { destination, .. } | AgentRequest::RegionVoteExport { destination, .. } = request {
         return save_experiment_export(identity, url, destination, None);
     }
     let mut result = forward_http(
@@ -1914,6 +1952,13 @@ mod streaming_tests {
         let expected = root.join("experiments").join(model.to_ascii_lowercase())
             .join("inferences").join(run).join("report.html");
         assert_eq!(super::inference_report_path(root,model,run)?,expected);
+        let hash = "a1".repeat(32);
+        assert_eq!(super::comparison_report_path(root,model,run,None)?,expected);
+        assert_eq!(super::comparison_report_path(root,model,run,Some(&hash))?,
+            expected.with_file_name(format!("report-{}.html", &hash[..24])));
+        for bad in ["", "../report.html", &"a".repeat(63), &"A".repeat(64), &"/".repeat(64)] {
+            assert!(super::comparison_report_path(root,model,run,Some(bad)).is_err());
+        }
         for invalid in ["../other","C:/another","bad",""] {
             assert!(super::inference_report_path(root,invalid,run).is_err());
             assert!(super::inference_report_path(root,model,invalid).is_err());
@@ -2231,6 +2276,31 @@ mod streaming_tests {
         assert!(body.is_none());
         assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":"relative.html"})).is_err());
         assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":std::env::temp_dir().join("report.zip")})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn region_vote_routes_bind_file_and_revision() -> Result<(), ForwardError> {
+        let id="00000000-0000-0000-0000-000000000001";
+        let mut req=json!({"op":"region_vote","id":id,"model_id":id,"run_id":id,"file_index":3});
+        assert_eq!(parse_request(req.clone())?.destination(1234)?.1,Method::GET);
+        req["expected"]=json!("a".repeat(64));
+        let (url,verb,body)=parse_request(req.clone())?.destination(1234)?;
+        assert!(url.path().ends_with("/region-votes/3"));
+        assert_eq!(verb, Method::POST);
+        assert_eq!(body,Some(json!({"expected":"a".repeat(64)})));
+        req["path"]=json!("bad");
+        assert!(parse_request(req.clone()).is_err());
+        req.as_object_mut().unwrap().remove("path");
+        req["op"]=json!("region_vote_export");
+        req["destination"]=json!(std::env::temp_dir().join("result.zip"));
+        let (url,verb,body)=parse_request(req.clone())?.destination(1234)?;
+        assert!(url.path().ends_with("/region-votes/3/export"));
+        assert_eq!(url.query(),Some(format!("expected={}","a".repeat(64)).as_str()));
+        assert_eq!(verb, Method::GET);
+        assert!(body.is_none());
+        req["expected"]=json!("../../");
+        assert!(parse_request(req).is_err());
         Ok(())
     }
 
