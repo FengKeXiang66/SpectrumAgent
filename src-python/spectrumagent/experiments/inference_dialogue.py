@@ -382,6 +382,11 @@ class InferenceDialogue:
         if refs or spec.get('kind')!='csv':
             spec['paths'] = [row['sources'][ref] for ref in refs]
         doc['input'] = spec
+        if doc.get('model_id') and spec.get('kind') == 'csv' and spec.get('table_ids'):
+            model = model or self.base.service.archive.model_metadata(doc['model_id'])
+            if model['input_stage'] == 'neighborhood_mean':
+                spec.setdefault('input_stage', 'neighborhood_mean')
+                spec.setdefault('neighborhood', model['neighborhood'])
         if doc.get('model_id') and spec.get('kind') in ('npz', 'envi'):
             model = model or self.base.service.archive.model_metadata(doc['model_id'])
             if spec.get('kind') == 'npz':
@@ -738,7 +743,8 @@ class InferenceDialogue:
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
                    '输入格式：'+{'npz':'NPZ / MAT 光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
                    '输入源：'+'、'.join(shown['input']['paths']),
-                   '空间邻域：'+str(neighborhood)+'×'+str(neighborhood)+'（模型要求'+str(model['neighborhood'])+'×'+str(model['neighborhood'])+'）',
+                   ('按已有光谱逐条预测，不重复进行空间平均。' if config.input.kind == 'csv' else
+                    f"空间邻域：{neighborhood}×{neighborhood}（模型要求{model['neighborhood']}×{model['neighborhood']}）"),
                    '评价单位：'+EVALUATION_UNITS[unit]+unit_note]
             if config.input.kind=='npz':
                 lines += ['光谱字段：'+config.input.spectra_key+'；波长字段：'+config.input.wavelengths_key+'；波长单位：'+config.input.wavelength_unit,
@@ -993,6 +999,8 @@ class InferenceDialogue:
                 if info.get('row_counts'):
                     value += ' · ' + counts_text(info['row_counts'])
                 value += ' · 有匹配真值' if info['has_truth'] else ' · 无匹配真值，仅预测'
+                if info.get('input_note'):
+                    value += '。' + info['input_note']
                 if info['conflict']:
                     value += '。⚠ 与模型的' + info['conflict'] + '不一致，未自动转换，请更换输入。'
                 fields.append(dict(label=f'输入表 {i}', value=value))

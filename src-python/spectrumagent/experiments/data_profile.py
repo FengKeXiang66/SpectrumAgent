@@ -22,7 +22,7 @@ from spectrumagent.data import DataError
 from spectrumagent.exports.common import safe_path
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
-from .schema import grid_hint
+from .schema import grid_hint, segment_edges
 from .service import encode, sha256, write_json
 
 
@@ -327,7 +327,7 @@ def band_scores(groups, positions):
     return scores, top, ranges
 
 
-def analyze(source, *, cap_per_class=None, check=lambda: None):
+def analyze(source, *, cap_per_class=None, check=lambda: None, excluded=()):
     sample = ObservationSample(cap_per_class)
     for batch in source.batches:
         check()
@@ -369,6 +369,13 @@ def analyze(source, *, cap_per_class=None, check=lambda: None):
                    distances=distances, distance_note=None if distances else SKIPPED,
                    top_bands=top, high_score_ranges=ranges,
                    band_note=None if scores is not None else '逐波段 F 值需要至少两个有效类别，且有效观测数大于类别数。')
+    if excluded and source.waves is not None:
+        edges = segment_edges(source.waves, excluded)
+        if len(edges) > 2 and not grid_hint(source.waves, excluded):
+            shortest = int(min(np.diff(edges)))
+            summary['sg_ready'] = shortest >= 3
+            summary['sg_note'] = (f'屏蔽后按 {len(edges)-1} 段分别计算 SG，段内等距，窗口最多 {shortest if shortest%2 else shortest-1} 个波段。'
+                                  if shortest >= 3 else '屏蔽后最短区间不足 3 个波段，暂不支持 SG。')
     if source.targets is not None:
         y = np.asarray(source.targets, dtype=float)
         finite = y[np.isfinite(y)]
@@ -843,7 +850,8 @@ class DataProfiles:
                     record_access(self.database, config.workspace_evidence, identifier, 'profile')
             else:
                 data, ws_previews, ws_omitted = self._workspace(project, check, identifier)
-            summary, axis, curves, scores = analyze(data, cap_per_class=cap_per_class, check=check)
+            summary, axis, curves, scores = analyze(data, cap_per_class=cap_per_class, check=check,
+                                                   excluded=config.excluded_ranges_nm if kind == 'active_draft' else ())
             if kind == 'project_csv':
                 annotation_items, annotation_omitted, annotation_note = [], 0, '当前来源为项目 CSV 光谱表，无对应的原图标注截图。'
             elif training is not None:
@@ -963,6 +971,8 @@ def tool_summary(summary):
         'top_bands', 'high_score_ranges', 'distance_note', 'band_note')}
     if 'target_distribution' in summary:
         details['target_distribution'] = summary['target_distribution']
+    if 'sg_note' in summary:
+        details['sg_note'] = summary['sg_note']
     details['class_count'] = len(summary['classes'])
     details['classes'] = summary['classes'][:20]
     details['distances'] = {key: {**{field: metric[field] for field in ('explanation', 'closest', 'note')},

@@ -73,7 +73,19 @@ def already_absorbance(values):
     return values is not None and 'absorbance' in (values.get('quantity'), values.get('stage'))
 
 
+class TableSampling(InputModel):
+    """Upstream extraction only. The matrix reader never resamples spatially."""
+    method: Literal['patch_mean','stride','specified_pixels','region_center','region_mean',
+                    'region_median','eroded_mean','region_cluster']
+    patch_size: int | None = Field(default=None, ge=3, exclude_if=lambda v: v is None)
+    radius: int | None = Field(default=None, ge=1, exclude_if=lambda v: v is None)
+    step: int | None = Field(default=None, ge=1, exclude_if=lambda v: v is None)
+    n_clusters: int | None = Field(default=None, ge=2, exclude_if=lambda v: v is None)
+    representative: Literal['mean','median'] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class SpectrumValues(InputModel):
+    sampling: TableSampling | None = Field(default=None, exclude_if=lambda v: v is None)
     quantity: str
     stage: str
     unit: str | None

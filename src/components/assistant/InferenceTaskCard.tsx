@@ -104,7 +104,7 @@ export function InferenceExports({result,enabled,ensureSession}:{
       {(result.kind==='envi'||!!result.artifacts?.['report.html'])&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>
         {result.kind==='envi'?'打开对比报告（HTML）':'打开预测报告（HTML）'}</button>}
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
-      {!!result.artifacts?.['report.html']&&<p>结果包包含新数据预测报告 report.html。</p>}
+      {!!result.artifacts?.['report.html']&&<p>结果包包含光谱预测报告 report.html。</p>}
       <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
       {message&&<p role="status">{message}</p>}
   </div>;

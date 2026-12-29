@@ -570,6 +570,8 @@ class InferenceService:
                 del matrix
                 csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
+                if note := csv_inference.input_note(metadata, csv_entries[path], values):
+                    csv_inputs[-1]['input_note'] = note
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'], excluded_ranges_nm=metadata.get('excluded_ranges_nm', ()))
                 binary = Path(dataset.data_path).resolve()
@@ -1173,6 +1175,8 @@ class InferenceService:
                       'task_type': task_type, 'note': SCORE_NOTES[score_definition]}
             if config.input.kind == 'envi':
                 result['note'] += '未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
+            result['note'] += ''.join(dict.fromkeys(info['input_note'] for info in current.get('csv_inputs', [])
+                                                    if info.get('input_note')))
             if evaluated:
                 from .report import metrics
                 actual, estimates = (np.concatenate(parts) for parts in zip(*evaluated))

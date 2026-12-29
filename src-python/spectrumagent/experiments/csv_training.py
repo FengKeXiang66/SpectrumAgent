@@ -38,9 +38,29 @@ def spectrum(doc):
     """Original numeric declarations, separate from the frozen nm axis and fitted pipeline."""
     processing = doc.processing
     steps = ([processing.b01] if processing.b01 else []) + processing.steps
-    return dict(doc.values.model_dump(include={'stage', 'quantity', 'unit', 'scale', 'offset'}),
+    origin = {}
+    if doc.extraction:
+        params = doc.extraction.params.model_dump(include={'patch_size','radius','step','n_clusters','representative'})
+        origin['sampling'] = dict(method=doc.extraction.method, **params)
+    return dict(doc.values.model_dump(include={'stage', 'quantity', 'unit', 'scale', 'offset'}), **origin,
                 wavelength_unit=doc.axis.wavelength_unit, processing=[s.operation.canonical_id for s in steps],
                 transform_fingerprint=processing.transform_fingerprint)
+
+
+def sampling_label(values):
+    spec = (values or {}).get('sampling') or {}
+    method = spec.get('method')
+    if method == 'patch_mean':
+        return f"{spec['patch_size']}×{spec['patch_size']} 无重叠块均值"
+    if method == 'stride':
+        return f"单像元，步长 {spec['step']}"
+    if method == 'eroded_mean':
+        return f"腐蚀后区域均值，半径 {spec['radius']}"
+    if method == 'region_cluster':
+        reducer = '均值' if spec['representative']=='mean' else '中位数'
+        return f"区域聚类，K={spec['n_clusters']}，{reducer}"
+    return {'region_mean':'区域均值','region_median':'区域中位数','region_center':'区域中心像元',
+            'specified_pixels':'指定像元'}.get(method, '取谱方式未记录')
 
 
 def spectrum_label(values):
@@ -54,6 +74,8 @@ def spectrum_label(values):
         parts.append(f"缩放 {values['scale']:g}，偏移 {values['offset']:g}")
     if values['processing']:
         parts.append('已有处理 ' + ' → '.join(values['processing']))
+    if values.get('sampling'):
+        parts.append('来源取谱 ' + sampling_label(values))
     return ' · '.join(parts)
 
 
@@ -159,9 +181,11 @@ def _selection(dialogue, data, kind, labels, groups):
 
 
 def _archive_spec(ref, kind, spectrum=None):
+    size = ((spectrum or {}).get('sampling') or {}).get('patch_size', 1)
     return dict(kind='npz', source_refs=[ref], spectra_key='X', labels_key='y', wavelengths_key='wavelengths_nm',
-                groups_key='groups' if kind != 'row' else None, csv_group_kind=kind, input_stage='spectra',
-                neighborhood=1, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
+                groups_key='groups' if kind != 'row' else None, csv_group_kind=kind,
+                input_stage='neighborhood_mean' if size > 1 else 'spectra',
+                neighborhood=size, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
 
 
 def _freeze(dialogue, document, axis, splits, manifest):

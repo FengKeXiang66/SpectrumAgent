@@ -24,6 +24,8 @@ RESULT_TOPIC_HINT = ('训练归档的成绩、过拟合或可靠性请用 topic=
                      '查询会话推理请用 topic="inference" 并省略 experiment_id。')
 MODEL_HINT = 'model_id 需要本项目已成功归档的完整模型编号。请核对 model_references 或 experiments.history_list，勿使用表或任务编号。'
 TABLE_HINT = 'input.table_ids 需要本项目已有光谱表的完整编号。请用 experiments.tables_list 核对，勿使用模型编号。'
+IMAGE_HINT = ('图片引用无效，指定图片请使用当前 datasets.list 清单中的 D 引用。'
+              '测试和仅推理编号分别放入 test_numbers 和 inference_numbers。')
 
 
 def validate_result_topic(topic, experiment_id):

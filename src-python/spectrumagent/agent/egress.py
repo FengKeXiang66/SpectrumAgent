@@ -93,9 +93,29 @@ _DECODER = json.JSONDecoder(object_pairs_hook=_distinct)
 
 
 # Strip TeX tokens only, never their arguments or path components.
-# A control word can end immediately before a closing math delimiter.
 _LATEX_COMMAND = re.compile(
     r"(?<![\\\w])\\[A-Za-z]{2,}(?![\w/]|\\(?![)\]]))|(?<!\\)\\[()[\]{}%,;! ]")
+_MATH_DELIMITER = re.compile(r'(?<!\\)(?:\$\$? | \\[()[\]])', re.X)
+_INDEXED_COMMAND = re.compile(r'(?<![\\\w])\\[A-Za-z]{2,}(?=_(?:\{|[a-zA-Z0-9](?!\w)))')
+
+
+def _tex_literal(text, replacement):
+    # A subscript can also look like a folder name. Only recognize indexed
+    # commands inside paired math delimiters. Inspect the entire index as data.
+    if '_' in text and '\\' in text:
+        pieces, offset, closing = [], 0, None
+        for delimiter in _MATH_DELIMITER.finditer(text):
+            token = delimiter.group()
+            if closing is None:
+                closing = {'$':'$', '$$':'$$', r'\(':r'\)', r'\[':r'\]'}.get(token)
+                start = delimiter.end()
+            elif token == closing:
+                pieces.append(text[offset:start])
+                pieces.append(_INDEXED_COMMAND.sub(replacement, text[start:delimiter.start()]))
+                offset, closing = delimiter.start(), None
+        if pieces:
+            text = ''.join(pieces) + text[offset:]
+    return _LATEX_COMMAND.sub(replacement, text)
 
 
 class _Inspection:
@@ -144,7 +164,7 @@ class _Inspection:
         if reasoning:
             # Ignore TeX control sequences only in the path check. Raw separators,
             # network paths, absolute paths and file names still require protection.
-            literal = _LATEX_COMMAND.sub(" ", text)
+            literal = _tex_literal(text, " ")
             return self.paths and bool(DENY_TEXT.search(literal))
         if self.paths:
             # A schema regex can use e.g. \d or \. but is still checked for
@@ -265,7 +285,7 @@ class ReplyPreview:
             # A command and a path have indistinguishable prefixes. Only
             # release complete, short mathematical text after all checks.
             sample = self.context + self.pending
-            literal = _LATEX_COMMAND.sub('x', sample)
+            literal = _tex_literal(sample, 'x')
             if (literal == sample or not re.fullmatch(r'[a-zA-Z0-9_{}^+*=().,，。、“”‘’$\s\-]+', literal)
                     or _SECRET_FIELD.search(sample) or _DEFER.search(literal.replace('{', ''))
                     or any(s in sample.casefold() for s in self.private)

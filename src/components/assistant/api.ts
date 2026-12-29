@@ -163,7 +163,7 @@ export type DataProfile = {
   source_kind:'project_csv'|'workspace_annotations'|'active_draft';
   source_name:string; source_note:string; notice:string;
   total_count:number; valid_count:number; feature_count:number;
-  wavelength_range_nm:[number,number]|null; equidistant:boolean|null; sg_ready:boolean;
+  wavelength_range_nm:[number,number]|null; equidistant:boolean|null; sg_ready:boolean; sg_note?:string;
   sampled:boolean; cap_per_class:number; seed:number; imbalanced:boolean; imbalance_ratio:number|null;
   classes:{name:string;count:number;fraction:number;valid_count:number;selected_count:number}[];
   quality:{nan_rows:number;inf_rows:number;zero_variance_rows:number;all_zero_rows:number;small_norm_rows:number};

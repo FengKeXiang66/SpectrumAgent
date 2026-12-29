@@ -331,7 +331,7 @@ def confusion_table(score, classes, role):
     order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
     matrix = score['confusion']
     peak = max(1, max((value for row in matrix for value in row), default=1))
-    title = {'train':'训练集拟合', 'prediction':'新数据预测'}.get(role, '测试集')
+    title = {'train':'训练集拟合', 'prediction':'光谱预测'}.get(role, '测试集')
     body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
             f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
             *(f'<th scope="col">{escape(names[i])}</th>' for i in order)]
@@ -419,6 +419,9 @@ def html_report(result, figures=()):
                     '。保存副本为 split_plan.json。</p>')
     for role, title in (('train', '训练'), ('test', '测试')):
         spec = config.get(role)
+        if spec and spec.get('csv_group_kind'):
+            from .csv_training import sampling_label
+            body.append(f'<p>{title}表来源取谱：{escape(sampling_label(spec.get("spectrum")))}。按光谱记录评价，本步不做空间平均。</p>')
         if not spec or spec.get('kind') != 'roi_images':
             continue
         neighborhood, stride = spec['neighborhood'], spec['sampling_stride']

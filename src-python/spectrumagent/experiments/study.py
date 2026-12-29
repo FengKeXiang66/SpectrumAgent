@@ -84,7 +84,9 @@ def study_input(record, sampling):
 
 def sampling_text(spec):
     if getattr(spec, 'csv_group_kind', None):
-        return '沿用项目 CSV 光谱（已冻结快照）'
+        from .csv_training import sampling_label
+        source = sampling_label(spec.spectrum.model_dump()) if spec.spectrum and spec.spectrum.sampling else ''
+        return '沿用项目 CSV 光谱（已冻结快照）' + (' · ' + source if source else '')
     if spec.kind == 'npz':
         return '采样步长沿用已取谱 NPZ · 每类上限不限（沿用输入）'
     if spec.region_method:

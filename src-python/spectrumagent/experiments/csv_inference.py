@@ -97,13 +97,30 @@ def model_conflict(model, current):
     return ''
 
 
+def input_note(model, table_id, values):
+    notes = []
+    trained = (model.get('spectrum') or {}).get('sampling')
+    actual = (values or {}).get('sampling')
+    if trained and not actual:
+        notes.append('输入表未记录取谱方式，无法核实与训练时一致。')
+    elif trained and actual != trained:
+        notes.append('输入表取谱方式或参数与训练时不同，请核对。')
+    partition = model.get('csv_partition') or {}
+    if table_id and partition.get('train_source_table_id') == table_id:
+        notes.append('本次输入包含训练来源表，结果含拟合样本回放，不能作为独立测试成绩。')
+    elif table_id and any(key.endswith('_source_table_id') and value == table_id for key, value in partition.items()):
+        notes.append('本次输入包含该模型此前的测试来源表，属于重复评价。')
+    return ''.join(notes)
+
+
 def metadata_match(model, metadata, axis):
     """Screen declarations only. Full matrix and truth checks stay in values()."""
     if metadata.fitting.scope != 'none' or metadata.processing.state != 'known':
         return None, '该表已拟合或处理历史未知'
-    if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images', 'spectra'):
-        return None, '输入组织方式或邻域不符'
     current = spectrum(metadata)
+    size = (current.get('sampling') or {}).get('patch_size', 1)
+    if model['neighborhood'] != size or model['input_stage'] not in ('roi_images', 'spectra', 'neighborhood_mean'):
+        return None, '输入组织方式或邻域不符'
     if duplicate := model_conflict(model, current):
         return None, duplicate
     if mismatch := spectrum_conflict(model['spectrum'], current):
@@ -201,6 +218,10 @@ def values(paths, path, table_id, spec, model, check=None, *, applied=None, coun
         from .csv_training import row_counts
         counts.update(row_counts(doc.rows))
     current = spectrum(doc)
+    if sampling := current.get('sampling'):
+        trained = (model.get('spectrum') or {}).get('sampling')
+        if sampling.get('patch_size', 1) != spec.neighborhood and (trained or spec.neighborhood > 1):
+            raise DataError('INFERENCE_STAGE_MISMATCH', '光谱表已记录的取谱邻域与模型要求不同，请核对原表。')
     if duplicate := model_conflict(model, current):
         raise DataError('INFERENCE_STAGE_MISMATCH', duplicate)
     axis = wavelengths(doc.axis, 'INFERENCE_AXIS_MISMATCH')

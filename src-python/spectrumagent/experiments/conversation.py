@@ -467,7 +467,8 @@ def describe(document, *, wavelengths_nm=None):
             if spec.get('groups_key'):
                 lines.append('  分组字段 ' + spec['groups_key'])
             stages = {'spectra': '未做空间平均的光谱矩阵', 'neighborhood_mean': '已完成邻域均值的光谱矩阵'}
-            lines.append('  输入阶段：' + stages.get(spec.get('input_stage'), '待补充'))
+            lines.append('  输入阶段：' + ('项目光谱表，直接使用已有光谱' if spec.get('csv_group_kind')
+                                       else stages.get(spec.get('input_stage'), '待补充')))
         else:
             members = spec.get('members', [])
             count = document.get('split_counts', {}).get('训练' if role == 'train' else '测试', len(members))
@@ -486,6 +487,9 @@ def describe(document, *, wavelengths_nm=None):
                 lines.append(f"  每类最多抽样 {spec['max_per_class']} 个合格中心，种子 {spec.get('sampling_seed',42)}。实际数量取谱后统计。")
         neighborhood = spec.get('neighborhood')
         spatial = '空间邻域：' + str(neighborhood if neighborhood is not None else '待补充')
+        if spec.get('csv_group_kind'):
+            from .csv_training import sampling_label
+            spatial = '来源取谱：' + sampling_label(spec.get('spectrum')) + '，本步不做空间平均'
         if spec.get('kind') == 'roi_images':
             if spec.get('region_method'):
                 spatial = region_description(spec['region_method'], spec.get('erosion_radius', 1))

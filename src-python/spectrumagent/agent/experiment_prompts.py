@@ -41,6 +41,8 @@ def _inputs(request, context):
         add('inputs.split', 'csv_split 按原组号、比例、测试表或每类末尾行数划分。其他规则请说明限制。')
     if 'experiments.workspace_training_prepare' in names:
         add('inputs.workspace', '要用已保存标注的原图建方案时，直接调用 experiments.workspace_training_prepare，一次提交全部已知设置。'
+            '全部已保存图用 saved_images=true。已知整图用途时同次传 test_numbers、inference_numbers，按所选范围从1编号，剩余训练。'
+            '不要把训练侧单独当作 cube_ids，也不能把图片编号当资源 ID。编号顺序不清时先建稿核对清单。'
             '用指定类别或文件夹选图和按文件夹确定类别是不同要求。指定部分图片先查 D 引用。未限定范围沿用本批，不擅自扩大范围。')
     if 'experiments.archive_split' in names and any(
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):

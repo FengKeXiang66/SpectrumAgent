@@ -32702,6 +32702,16 @@
       },
       "SpectrumValues": {
         "properties": {
+          "sampling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableSampling"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quantity": {
             "type": "string",
             "title": "Quantity"
@@ -33618,6 +33628,94 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SuperpixelRequest"
+      },
+      "TableSampling": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "patch_mean",
+              "stride",
+              "specified_pixels",
+              "region_center",
+              "region_mean",
+              "region_median",
+              "eroded_mean",
+              "region_cluster"
+            ],
+            "title": "Method"
+          },
+          "patch_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 3.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Size"
+          },
+          "radius": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "n_clusters": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Clusters"
+          },
+          "representative": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "mean",
+                  "median"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Representative"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "method"
+        ],
+        "title": "TableSampling",
+        "description": "Upstream extraction only. The matrix reader never resamples spatially."
       },
       "TableViewerRequest": {
         "properties": {

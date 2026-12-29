@@ -74,10 +74,14 @@ def test_masked_sg_model_replay(application, tmp_path):
         np.testing.assert_array_equal(pred["prediction"], model.predict(kept, config.wavelengths_nm))
 
 
-def test_study_exclusion_and_clear(application, tmp_path):
-    dialogue, sid, *_ = grouped_draft(application, tmp_path)
+def test_study_exclusion_and_clear(csv_env, tmp_path):
+    dialogue, sid, *_ = grouped_draft(csv_env[0], tmp_path)
     view = dialogue.update(sid, DraftUpdate(expected_revision=1, excluded_ranges_nm=mask(1115, 1125)))
     assert '保留 6/9' in view['plan']
+    receipt = dialogue.data_profiles.run(sid, 'active_draft')
+    profile = dialogue.data_profiles.summary(sid, receipt['profile_id'])
+    assert not profile['equidistant'] and profile['sg_ready']
+    assert '按 2 段' in profile['sg_note'] and '最多 3' in profile['sg_note']
     reply, card = dialogue.study.prepare_structured(sid, str(uuid4()), dict(
         folds=3, profiles=['raw', 'sg1'], normalizations=['none'], components_min=1, components_max=1), structured=True)
     assert '保留 6/9' in reply

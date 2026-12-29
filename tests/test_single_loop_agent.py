@@ -253,6 +253,44 @@ def workspace_draft(app, tmp_path, count=6):
     return sid, base
 
 
+def test_prepare_with_discovered_image_refs(single_app, tmp_path):
+    _, base, _ = imported(single_app, tmp_path, count=10, prepare_training=False)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    model = Model(tool('datasets.list', {}), tool('workspace.current', {}),
+                  enable('experiment', 'inputs'), tool('experiments.workspace_training_prepare',
+                  {'cube_ids': [f'D{i}' for i in range(1, 11)], 'expected_count':10,
+                   'test_numbers':[7,8], 'inference_numbers':[9,10], 'test_usage':'development_regression'}))
+    events = send(single_app, sid, '建分类方案，前六幅训练，第三对之后的两幅开发验证，最后两幅留作推理', model)
+    assert card(events, 'experiments.draft_presentation'), events[-3:]
+    record = base._read(sid)
+    doc = record['document']
+    assert record['revision'] == 1 and doc['test_usage'] == 'development_regression'
+    numbers = {r['roi_ref']: r['number'] for r in doc['workspace_selection']}
+    assert [numbers[m['roi_ref']] for m in doc['train']['members']] == list(range(1,7))
+    assert [numbers[m['roi_ref']] for m in doc['test']['members']] == [7,8]
+    assert [r['number'] for r in doc['inference_reserve']] == [9,10]
+    assert base.tasks.latest(sid) is None
+
+    other = owner(single_app)
+    single_app.state.agent_sessions.activate(other)
+    failed = send(single_app, other, '新建分类方案，第 11 张测试，其余训练', Model(
+        enable('experiment', 'inputs'), tool('experiments.workspace_training_prepare',
+        {'saved_images':True, 'test_numbers':[11]})))
+    assert not card(failed, 'experiments.draft_presentation')
+    assert not (base._read(other) or {}).get('document')
+    assert base._read(sid)['revision'] == 1
+
+
+def test_unbound_image_numbers_rejected_before_project_lookup():
+    from spectrumagent.agent.context import resolve_arguments
+    from spectrumagent.data import DataError
+    for ref in ('1','D42'):
+        with pytest.raises(DataError) as exc:
+            resolve_arguments({},'experiments.workspace_training_prepare',{'cube_ids':[ref]})
+        assert exc.value.code == 'TOOL_ARGS_INVALID'
+
+
 def test_active_workspace_numbered_split(single_app, tmp_path):
     sid, base = workspace_draft(single_app, tmp_path, count=12)
     model = Model(tool('experiments.workspace_split', {'test_numbers': [4, 8, 12]}))

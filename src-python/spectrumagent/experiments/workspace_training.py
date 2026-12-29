@@ -99,7 +99,7 @@ def _label_map(snapshot):
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
             fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation",
-            checkpoint=None):
+            checkpoint=None, test_numbers=None, inference_numbers=None, test_usage=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -264,6 +264,21 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         document['axis'] = dict(kind='saved_native', wavelengths=axes[0].tolist(), declared_unit=settings.get('wavelength_unit'))
     if initial:
         document = dialogue.configure_workspace(owner, document, sources, initial, check)
+    # Partition the verified selection before publishing the first revision.
+    # The transaction below rechecks versions, isolation and exposure history.
+    if inference_numbers:
+        reserve_images(document, inference_numbers, test_numbers)
+    if test_numbers:
+        if fit_only:
+            raise DataError('INVALID_SPLIT', '仅训练定型不能同时指定测试图片。')
+        if test_usage == 'development_regression':
+            document['development_only'] = True
+        used = workspace_evidence.history_for_goal(dialogue.database, document, None)
+        document, details, reason = image_plan(document, test_numbers, exposed=used)
+        if reason:
+            raise image_split_error(reason, details)
+        if test_usage == 'independent_test' and not details['audit']['eligible']:
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '未满足独立测试条件，未建稿。')
     if refresh:
         # Rebuild the saved pixel masks, never the user's model or preprocessing.
         old = refresh['document'].copy()
