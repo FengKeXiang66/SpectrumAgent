@@ -32,7 +32,10 @@ function toolItem({tool,status,result_summary:s}:Extract<ChatEntry,{event:'step'
     const count = quantity(s,'sample_count','张');
     if (count) item.note = count+(s.truncated?'（分页）':'');
   } else if (tool==='datasets.import') item.note = quantity(s,'dataset_count','张');
-  else if (tool==='annotations.prepare_batch') {
+  else if (tool==='experiments.sampling_presentation') {
+    item.note=[quantity(s,'images','张'),quantity(s,'regions','个区域')].filter(Boolean).join(' · ');
+    item.status=s.missing?'待补充':'待确认';
+  } else if (tool==='annotations.prepare_batch') {
     const batch = parseBatchSummary(s);
     item.status = s.status==='accepted'?'已受理':batchBusinessLabel(batch);
     item.attention = batch?.status!=='ready' && s.status!=='accepted';

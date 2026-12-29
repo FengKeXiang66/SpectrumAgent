@@ -7,9 +7,14 @@ import type {SendAction} from './ui-actions';
 import {extractions} from './extraction-api';
 import {spectralTables} from './spectral-table-api';
 import {requestError} from './sse';
+import {samplingChoice,useChatCommand,type ChatCommand,type SamplingChoice,type SamplingPurpose} from './SamplingGoals';
+import SamplingPreprocess from './SamplingPreprocess';
+
+import PatchPreview,{type PatchPlan} from './PatchPreview';
 
 const methods={stride:'单像元',patch_mean:'完整块均值',region_mean:'区域均值',region_median:'区域中位数',eroded_mean:'腐蚀后均值',region_cluster:'区域聚类'};
 type Spec={
+  purpose?:SamplingPurpose|null;
   export_npz?:boolean;
   target_kind?:'classification'|'regression';
   method:keyof typeof methods;name:string;step:number;patch_size:number;seed:number;
@@ -21,11 +26,14 @@ type Spec={
 const stages={verify:'核验输入',extract:'提取光谱',publish:'保存与复核',export:'导出文件'};
 type Progress={stage:keyof typeof stages;label:string;completed?:number;total?:number;unit?:string};
 type Card={progress?:Progress;status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
+  intake_origin?:{id:string;count:number};measurement_pending?:boolean;patch_preview?:PatchPlan;estimated_rows?:number;class_sources?:Record<string,number>;supplied?:string[];
   missing?:string;question?:string;exports?:{csv?:string;npz?:string};export_failed?:string[];
   target_rows?:{key:string;source_id:string;name:string;region:string;measurement_ref?:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
   shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number};
-type SamplingAction={kind:'sampling_open'}|{kind:'sampling_cancel';review_token:string}|
+type SamplingAction={kind:'sampling_open'}
+  |({kind:'sampling_start';purpose:SamplingPurpose;images:number}&SamplingChoice&({intake_id:string}|{cube_ids:string[]}))
+  |{kind:'sampling_update';review_token:string;spec:Partial<Spec>}|{kind:'sampling_cancel';review_token:string}|
   {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true;
     regression_targets?:Record<string,number>;target_unit?:string|null};
 
@@ -66,7 +74,7 @@ export function reviewMeasurements(card:Card, edit?:Measurements, owner=''):Meas
 
 export function measuredTargets(card:Card, values:Record<string,string>){
   const rows=card.target_rows??[];
-  if(!rows.length||rows.length!==card.regions||new Set(rows.map(r=>r.key)).size!==rows.length)return null;
+  if(!rows.length||rows.length!==(card.patch_preview?.covered??card.regions)||new Set(rows.map(r=>r.key)).size!==rows.length)return null;
   const result:Record<string,number>={};
   for(const row of rows){
     const raw=values[row.key]?.trim();
@@ -145,7 +153,7 @@ export function useSampling(session:AssistantSession){
     const after=saved?.startsWith(prefix)?saved.slice(prefix.length):undefined;
     return after&&!session.state.entries.some(row=>row.requestId===after)?'latest':after;
   }
-  const hasAnchor=session.state.entries.some(row=>row.event==='step'&&row.data.status==='ok'&&
+  const hasAnchor=(!!id&&samplingStorage(id,'anchor')!==null)||session.state.entries.some(row=>row.event==='step'&&row.data.status==='ok'&&
     row.data.tool==='experiments.sampling_presentation'&&!!row.data.result_summary.method);
   useEffect(()=>{
     if(!id||!session.enabled||(!confirming&&(busy||acting.current||!shouldReadSampling(status,card?.status,hasAnchor))))return;
@@ -227,14 +235,19 @@ export function useSampling(session:AssistantSession){
         await session.refreshSession();
         return;
       }
-      const buttonAfter=action.kind==='sampling_open'
+      const buttonAfter=(action.kind==='sampling_open'||action.kind==='sampling_start')
         ? session.state.entries.at(-1)?.requestId??(session.state.entries.length?'latest':'') : current?.buttonAfter;
       samplingStorage(sid,'hidden',null);
       samplingStorage(sid,'anchor',buttonAfter===undefined?null:next.review_token+':'+buttonAfter);
       setCurrent({id:sid,card:next,hidden:false,buttonAfter});
       setLocation(n=>n+1);
       await session.refreshSession();
-    }catch(e){if(valid())setActError(requestError(e));}
+    }catch(e){
+      if(valid()){
+        setActError(requestError(e));
+        if((e as {error?:string})?.error==='CSV_REVIEW_STALE')void session.refreshSession().catch(()=>{});
+      }
+    }
     finally{if(valid()){acting.current=false;setConfirming(false);setBusy(false);}}
   }
   function hide(){
@@ -257,43 +270,86 @@ function title(s:Spec){
   return methods[s.method]+' · 每区域 1 条';
 }
 
-const samplingOptions=[
-  ['单像元','按步长取谱，默认步长为 1','单像元采样，步长 2'],
-  ['无重叠块均值','边长为奇数（≥ 3），可设每类或每区域上限','5×5 块均值，每类最多 4000 条'],
-  ['每区域一条','可选均值、中位数或腐蚀后均值','每个区域取一条平均光谱'],
-  ['区域聚类','指定每个区域的簇数 K，至少 2 簇','每个区域聚成 5 簇'],
-];
+export function changeSampling(card:Card, patch:Partial<Spec>):SamplingAction {
+  const spec={...card.spec,...patch};
+  // Limits apply to complete blocks only. Never send an inactive cap.
+  if(spec.method!=='patch_mean'){
+    spec.max_per_class=null;
+    spec.max_per_region=null;
+  }
+  // The service returns schema defaults too. Sending them back would silently
+  // answer a future question about block size or cluster count.
+  const chosen=new Set([...(card.supplied??Object.keys(spec)),...Object.keys(patch),
+    'method','cube_ids','image_refs','annotation_refs','target_kind','purpose','name','export_npz']);
+  return {kind:'sampling_update',review_token:card.review_token,
+    spec:Object.fromEntries(Object.entries(spec).filter(([key])=>chosen.has(key)))};
+}
 
-export function SamplingGuide({exportNpz}:{exportNpz?:boolean}){
-  return <div className="sampling-guide">
-    <table aria-label="请选择取谱方式">
-      <thead><tr><th scope="col">取谱方式</th><th scope="col">参数说明</th><th scope="col">回复示例</th></tr></thead>
-      <tbody>{samplingOptions.map(([method,options,example])=><tr key={method}>
-        <th scope="row">{method}</th><td>{options}</td><td>{example}</td>
-      </tr>)}</tbody>
-    </table>
-    <small>{exportNpz?'将保存 CSV 和 NPZ 至项目导出目录。':'默认保存 CSV 到项目导出目录。如需 NPZ，可在回复中加上“同时保存 NPZ”。'}</small>
-  </div>;
+function SamplingChoices({card,change}:{card:Card;change:(patch:Partial<Spec>)=>void}){
+  const s=card.spec;
+  if(card.missing==='patch_size'||card.missing==='n_clusters'){
+    const patch=card.missing==='patch_size';
+    return <><p role="status">{card.question}</p>
+      <div className="work-actions">{(patch?[3,5,7]:[2,3,5]).map(n=>
+        <button type="button" key={n} onClick={()=>change(patch?{patch_size:n}:{n_clusters:n})}>
+          {patch?n+' × '+n:n+' 簇'}</button>)}</div></>;
+  }
+  const capped=!!(s.max_per_class||s.max_per_region);
+  const waiting=card.missing==='method';
+  const alternative=(method:Spec['method'],label:string,options:Partial<Spec>={})=>
+    <button type="button" onClick={()=>change({method,...options})}>{label}</button>;
+  return <>
+    {waiting&&<>
+      <p>{capped?'已设置分块上限，先看看能取多少条光谱。':'每个区域取一条平均光谱，还是分成小块分别取平均？'}</p>
+      <div className="work-actions">
+        {!capped&&alternative('region_mean','按区域采样')}
+        {alternative('patch_mean','分块采样',{patch_size:card.supplied?.includes('patch_size')?s.patch_size:undefined})}
+      </div>
+    </>}
+    <details className="sampling-options">
+      <summary>其他采样方式与导出</summary>
+      <div className="work-actions">
+        {alternative('region_median','区域中位数')}
+        {alternative('eroded_mean','去边后取平均')}
+        {alternative('stride','单像元')}
+        {alternative('region_cluster','区域聚类',{n_clusters:s.n_clusters})}
+        {s.method!=='region_mean'&&s.method!=='patch_mean'&&!waiting&&alternative('region_mean','按区域采样')}
+        {!waiting&&<button type="button" onClick={()=>change({export_npz:!s.export_npz})}>{s.export_npz?'取消加存 NPZ':'同时保存 NPZ'}</button>}
+      </div>
+      {waiting&&<small>{s.export_npz?'将保存 CSV 和 NPZ。':'选择采样方式后可加存 NPZ。'}</small>}
+      {!waiting&&<small>{title(s)}
+        {['patch_mean','region_cluster'].includes(s.method)&&' · 随机种子 '+s.seed}
+        {s.finite_spectrum&&' · 过滤异常值'} · {s.name} · {s.target_kind==='regression'?'回归':'分类'}</small>}
+      <small>{card.classes.map(name=>card.class_sources?.[name]?name+' '+card.class_sources[name]+' 张':name).join(' · ')}</small>
+      {capped&&<small>切换采样方式会取消分块上限。</small>}
+      {!waiting&&s.target_kind!=='regression'&&card.classes.length>1&&card.class_sources&&
+        Object.values(card.class_sources).some(n=>n<2)&&<small>有的类别只来自一张图，建议补充独立原图再评价分类效果。</small>}
+      <small>划分训练集和测试集时，同一实物的光谱请放在同一组。</small>
+    </details>
+  </>;
+}
+
+function SamplingAdvice({card}:{card:Card}){
+  const {spec:s,estimated_rows}=card;
+  return <p className="sampling-advice">
+    {s.method==='region_mean'?'每个标注区域取一条平均光谱。':title(s)+'。'}
+    {estimated_rows!==undefined&&<strong>预计 {estimated_rows.toLocaleString('zh-CN')} 条光谱。</strong>}
+    {s.method==='stride'&&estimated_rows===0&&'请减小步长。'}
+  </p>;
 }
 
 function SamplingProgress({progress}:{progress?:Progress}){
-  const phase=progress?.stage??'verify';
-  const step=Object.keys(stages).indexOf(phase);
   const {label='正在核对采样请求',completed,total,unit}=progress??{};
   const measured=completed!==undefined&&total!==undefined&&total>0;
   return <div className="sampling-progress">
-    <ol aria-label="采样阶段">{Object.entries(stages).map(([key,name],i)=>
-      <li key={key} aria-current={key===phase?'step':undefined} className={i<step?'complete':''}>
-        {i<step?'✓':i+1} {name}
-      </li>)}</ol>
     <div role="status">{label}
       {measured&&<strong>{completed} / {total} {unit}</strong>}</div>
     <progress aria-label={label} max={measured?total:undefined} value={measured?completed:undefined}/>
   </div>;
 }
 
-export default function SamplingCard({card,confirming,sessionId,canTrain=true,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
-  confirming?:boolean;sessionId?:string;canTrain?:boolean;newChat?:boolean;
+export default function SamplingCard({card,command,confirming,sessionId,canTrain=true,canUseImages=canTrain,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
+  command?:ChatCommand;confirming?:boolean;sessionId?:string;canTrain?:boolean;canUseImages?:boolean;newChat?:boolean;
   owner?:string;onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const {review_token,spec:s,table_id}=card;
   const running=card.status==='running'||(card.status==='review'&&(confirming||!!card.progress));
@@ -313,8 +369,32 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ne
     }else changeMeasurements({values,unit:next,check});
   }
   const regression=s.target_kind==='regression';
+  const change=(patch:Partial<Spec>)=>void act(changeSampling(card,patch));
+  const [confirmHint,setConfirmHint]=useState(false);
+  const confirmButton=useRef<HTMLButtonElement>(null);
+  useChatCommand(card.status==='review'&&!running?command:undefined,text=>{
+    if(disabled)return false;
+    const choice=samplingChoice(text);
+    if(!card.missing&&(/^确认(?:执行)?采样[！。!]?$/.test(text.trim())||
+        choice?.method==='region_mean'&&!text.includes('区域')&&!text.includes('整体'))){
+      setConfirmHint(true);
+      confirmButton.current?.scrollIntoView({block:'nearest'});
+      return true;
+    }
+    if(!choice)return false;
+    setConfirmHint(false);
+    change({patch_size:undefined,...choice});
+    return true;
+  });
+  const canModel=regression||Object.keys(card.counts??{}).length>=2||(!card.counts&&card.classes.length>=2);
+  const purpose=regression&&s.purpose==='classify'?'inspect':s.purpose??'inspect';
   const targets=regression&&!check?.length?measuredTargets(card,values):null;
   const unitChecks=check?.filter(key=>values[key]?.trim())??[];
+  const cubes=s.cube_ids;
+  const imageDraft=canUseImages&&card.measurement_pending&&!regression&&!newChat&&!card.external&&canModel&&
+    cubes&&cubes.length===card.images&&cubes.length<=1000;
+  const folderAction=sessionId&&(card.exports?.csv||card.exports?.npz)&&<button
+    className={purpose==='export'?'draft-primary':undefined} onClick={()=>void showFolder()}>打开所在文件夹</button>;
   async function saveCopy(){
     if(!table_id||saving)return;
     setSaving(true);setError('');setSaved('');
@@ -341,23 +421,23 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ne
       setError('无法打开导出目录，请核对文件位置或重启更新后的桌面端。');
     }
   }
-  return <section className="draft-review sampling-card" aria-label="光谱采样方案">
-    <header><strong>光谱采样 · {running?'执行中':{review:card.missing?'待补充':'待确认',running:'执行中',succeeded:'已完成',failed:'失败'}[card.status]}</strong>
-      <span>{card.external?'外部 ENVI + JSON':card.spec.cube_ids?'指定图片的已保存标注':'项目全部已保存标注'} · {card.images} {card.external?'对':'张'}</span>
-      {!running&&<button type="button" onClick={onHide}
-        title={card.status==='succeeded'&&table_id?'可在项目光谱表中查看和下载':'可从项目光谱表重新打开采样卡'}>隐藏</button>}</header>
-    <p>{card.regions} 个有效区域 · {card.classes.join('、')}</p>
-    {card.status==='review'&&!running?<fieldset disabled={disabled}>
-      {card.missing==='method'?<SamplingGuide exportNpz={s.export_npz}/>:card.missing?<p role="status">{card.question}</p>:<>
-        <dl className="sampling-facts">
-          <dt>取谱</dt><dd>{title(s)}
-            {['patch_mean','region_cluster'].includes(s.method)&&' · 种子 '+s.seed}
-            {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&s.finite_spectrum&&' · 跳过含异常值的光谱或块'}</dd>
-          <dt>保存</dt><dd>{s.name} · {regression?'连续实测值回归':'分类'} · 项目光谱表 + CSV{s.export_npz?' + NPZ':''}</dd>
-        </dl>
-        <small>按原图分组，采集批次与实物关系未知。确认后按普通表保存到项目，文件自动写入项目导出目录，可另存到其他位置。</small>
+  return <section className={'draft-review sampling-card'+(card.patch_preview?' sampling-blocks':'')} aria-label="光谱采样方案">
+    <header>
+      <strong>{running?'正在采样':card.status==='succeeded'?'采样完成':card.status==='failed'?'采样失败':
+        card.missing?'选择采样方式':s.method==='patch_mean'?'分块采样预览':'采样预览'}</strong>
+      {card.status==='succeeded'&&<span>{s.method==='patch_mean'?s.patch_size+'×'+s.patch_size+' 分块均值':methods[s.method]}</span>}
+      {card.status==='review'&&<span>{card.external?'外部 ENVI + JSON · ':!s.cube_ids?'全项目 · ':''}
+        {card.images} {card.external?'对':'张图'} · {card.regions} 个区域</span>}
+      {!running&&<button type="button" className="sampling-link" onClick={onHide}
+        title="可从项目光谱表重新打开">收起</button>}
+    </header>
+    {card.status==='review'&&!running&&<fieldset disabled={disabled}>
+      {card.missing?<SamplingChoices card={card} change={change}/>:<>
+        {card.patch_preview?<PatchPreview plan={card.patch_preview} sessionId={sessionId} token={review_token}
+          total={card.regions} resize={size=>change({patch_size:size})}/>:<SamplingAdvice card={card}/>}
+        <SamplingChoices card={card} change={change}/>
         {regression&&<>
-          <p>每个区域填写一个实测值。同一窗口内，调整取谱参数会保留可核对的值和单位。</p>
+          <p>回归采样，请为每个区域填写一个实测值。</p>
           {!!check?.length&&<p role="status">有 {check.length} 个区域的来源、范围或单位需要核对，请检查标记项。</p>}
           {!!unitChecks.length&&<button type="button" onClick={()=>changeMeasurements({
             values,unit,check:check?.filter(key=>!values[key]?.trim())
@@ -373,30 +453,42 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ne
           {!targets&&<p role="status">请核对全部区域的实测值。</p>}
         </>}
       </>}
+      {confirmHint&&<small role="status">请核对上方预览，点击「确认采样」开始。</small>}
+      {!card.missing&&<small>采集批次未知，保存为普通项目光谱表和 CSV{s.export_npz?'、NPZ':''}。</small>}
       <div className="work-actions">
-        {!card.missing&&<button className="draft-primary" disabled={regression&&!targets} onClick={()=>void act({kind:'sampling_confirm',review_token,
-          ordinary_without_complete_batches:true,...(targets?{regression_targets:targets,target_unit:unit.trim()||null}:{})})}>确认执行采样</button>}
+        {!card.missing&&<button ref={confirmButton} className="draft-primary" disabled={regression&&!targets||card.estimated_rows===0} onClick={()=>void act({kind:'sampling_confirm',review_token,
+          ordinary_without_complete_batches:true,...(targets?{regression_targets:targets,target_unit:unit.trim()||null}:{})})}>确认采样</button>}
+        {!card.missing&&(s.method==='patch_mean'?
+          <button type="button" onClick={()=>change({method:'region_mean'})}>改按区域采样</button>:
+          <button type="button" onClick={()=>change({method:'patch_mean',patch_size:undefined})}>改为分块采样</button>)}
         <button onClick={()=>void act({kind:'sampling_cancel',review_token})}>取消采样</button>
       </div>
-    </fieldset>:<p>{card.spec.name} · {title(card.spec)}</p>}
+    </fieldset>}
     {running&&<SamplingProgress progress={card.progress}/>}
     {card.error&&<p role="alert">{card.error}</p>}
     {card.status==='succeeded'&&table_id&&card.shape&&<>
-      <strong>{card.shape[0]} 条光谱 × {card.shape[1]} 波段</strong>
-      <p>光谱行数不代表独立实物数。项目表编号 <span title={table_id}>{table_id.slice(0,8)}</span></p>
-      <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {regression?'连续目标回归'+(card.target_unit?' · '+card.target_unit:''):'分类 · '+Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
-      {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
-      {Object.values(card.exports??{}).map(path=><p className="sampling-path" key={path}>已保存至 <span>{path}</span></p>)}
-      {!!card.export_failed?.length&&<p role="alert">项目光谱表已保存，{card.export_failed.join('、')} 导出失败。请另存到可写目录，无需重新采样。</p>}
-      <div className="work-actions">
-        {sessionId&&(card.exports?.csv||card.exports?.npz)&&<button onClick={()=>void showFolder()}>打开所在文件夹</button>}
-        <button disabled={saving} onClick={()=>void saveCopy()}>{saving?'正在另存…':'另存到其他目录'}</button>
-        {onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看提取数据</button>}
-        <button disabled={disabled||!canTrain} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案{newChat?'（新对话）':''}</button>
-        <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布</button>
-      </div>
+      <p>{card.images} 张图共提取 <strong>{card.shape[0].toLocaleString('zh-CN')} 条光谱</strong>，每条 {card.shape[1]} 个波段。已保存到项目。</p>
+      {!!card.export_failed?.length&&<p role="alert">{card.export_failed.join('、')} 导出失败。请在采样详情中另存，无需重新采样。</p>}
+      {purpose!=='export'&&<SamplingPreprocess key={table_id} sessionId={sessionId} tableId={table_id} token={review_token}
+        command={command} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
+        pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>}
+      {purpose==='export'&&folderAction}
+      <details className="sampling-options">
+        <summary>采样详情与导出</summary>
+        <p>{s.name} · {title(s)} · {card.wavelengths?card.wavelengths.join('–')+' nm':'波长未知'}</p>
+        <p>{regression?'回归'+(card.target_unit?' · '+card.target_unit:''):Object.entries(card.counts??{}).map(([name,n])=>name+' '+n+' 条').join(' · ')}</p>
+        <small>光谱条数不等于独立样品数。{card.images===1?'只有一张原图，请另备独立测试数据。':'同一实物的光谱请放在同一组。'}</small>
+        {!!card.zero_removed&&<p>已剔除 {card.zero_removed} 个零范数像元。</p>}
+        <div className="work-actions">
+          {onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看光谱表</button>}
+          <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布</button>
+          {purpose!=='export'&&folderAction}
+          <button disabled={saving} onClick={()=>void saveCopy()}>{saving?'正在另存…':'另存文件'}</button>
+        </div>
+        {Object.values(card.exports??{}).map(path=><p className="sampling-path" key={path}><span>{path}</span></p>)}
+      </details>
     </>}
-    {actError&&!running&&card.status==='review'&&<p role="alert">{actError}</p>}
+    {actError&&!running&&<p role="alert">{actError}</p>}
     {saved&&<p role="status">{saved}</p>}
     {error&&<p role="alert">{error}</p>}
   </section>;

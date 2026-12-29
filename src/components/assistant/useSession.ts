@@ -1029,6 +1029,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           // Only a live, completed chat can move focus. Hydration and recovery never replay navigation.
           if ('content' in body && detail.request?.request_id===requestId && detail.request.status==='completed'
               && !detail.pending && !pending.stopped && !stopRequested.current) {
+            if(chatScope && detail.workflow_state?.sampling==='review' && result.events.some(event=>
+              event.event==='step' && event.data.status==='ok' && event.data.tool==='experiments.sampling_presentation')){
+              openChatScope();
+            }
             const link=result.events.filter(event=>event.event==='step' && event.data.status==='ok'
               && event.data.tool==='experiments.csv_training_created').at(-1);
             const receipt=link?.event==='step' ? link.data.result_summary : undefined;

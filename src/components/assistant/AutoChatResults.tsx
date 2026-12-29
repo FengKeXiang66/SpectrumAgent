@@ -11,6 +11,8 @@ import AnnotationCanvas from '../annotation/canvas/AnnotationCanvas';
 import SaveDialog from '../annotation/SaveDialog';
 import type { AssistantSession } from './useSession';
 import { editCommand, tools, type ChatImage, type ChatScope, type EditMode } from './chat-annotation';
+import SamplingGoals, {samplingChoice,type SamplingChoice} from './SamplingGoals';
+import type {SamplingState} from './SamplingCard';
 import './chat-canvas.css';
 
 async function loadImage(item:ChatImage, project:string, previous?:FrameBase) {
@@ -42,7 +44,7 @@ async function loadImage(item:ChatImage, project:string, previous?:FrameBase) {
 type FrameBase=Awaited<ReturnType<typeof datasets.preview>>;
 type Frame=Awaited<ReturnType<typeof loadImage>>;
 type Pending={kind:'review';then?:'batch'|'single'|number}|{kind:'add'|'cut';geometry:Geometry}|{kind:'remove';point:Pixel}|{kind:'class';id:string};
-type Props={scope:ChatScope;session:AssistantSession;command:RefObject<((text:string)=>boolean)|null>};
+type Props={onSavedView?:(active:boolean)=>void;sampling?:SamplingState;scope:ChatScope;session:AssistantSession;command:RefObject<((text:string)=>boolean)|null>};
 const ignore=()=>{};
 const detail=(e:unknown)=>e instanceof Error ? e.message : describeAnnotationError(e);
 
@@ -56,7 +58,7 @@ export function reviewScope(items:ChatImage[],rows:Summary[]){
   return {saved,remaining,review,failed,changed:ordered.filter(row=>row.dirty)};
 }
 
-export default function AutoChatResults({scope,session,command}:Props) {
+export default function AutoChatResults({scope,session,command,sampling,onSavedView}:Props) {
   const {items,batch}=scope;
   const [position,setPosition]=useState(scope.start??0);
   const item=items[position];
@@ -67,6 +69,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
   const [selected,setSelected]=useState('');
   const [pending,setPending]=useState<Pending>();
   const [save,showSave]=useState<'single'|'batch'>();
+  const [afterSave,setAfterSave]=useState(false);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -106,7 +109,15 @@ export default function AutoChatResults({scope,session,command}:Props) {
   const live=()=>session.isCurrentEpoch(session.selectionEpoch) && !!root.current;
   const current=frame?.base.id===item.id ? frame : undefined;
   const disabled=busy || !session.canSend || !!session.state.pending || !!session.active?.annotation_card;
-  const locked=disabled || !!save || !!pending;
+  const locked=disabled || !!save || !!pending || !!sampling?.busy;
+  const resumeSampling=sampling?.status==='review'||sampling?.status==='running';
+  const ready=!!rows && saved.length===items.length && !scopeError;
+  const handoff=afterSave&&ready&&!!sampling&&!error&&!pending&&!save;
+  useEffect(()=>{
+    onSavedView?.(handoff);
+    if(handoff)root.current?.scrollIntoView({block:'nearest'});
+    return ()=>onSavedView?.(false);
+  },[handoff,onSavedView]);
   const setLocked=session.setAnnotationLocked;
   useEffect(()=>{
     setLocked(busy || !!pending || !!save);
@@ -124,7 +135,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
     const next=items.findIndex((image,i)=>i>position&&ids.has(image.id));
     go(next<0?items.findIndex(image=>ids.has(image.id)):next);
   };
-  async function configure(){
+  async function configure(choice?:SamplingChoice){
     if(writing.current||!saved.length||locked)return;
     writing.current=true;setBusy(true);
     try{
@@ -135,10 +146,13 @@ export default function AutoChatResults({scope,session,command}:Props) {
         const next=byId.get(row.cube_id);
         return !next||!savedAnnotation(next)||next.stamp!==row.stamp;
       })){
-        setRows(latest);setNotice('标注已变化，请核对新的训练范围。');return;
+        setAfterSave(false);setRows(latest);setNotice('标注已变化，请核对已保存的图片范围。');return;
       }
+      const ids=saved.map(row=>row.cube_id);
       close();
-      await session.prepareSelection(saved.map(row=>row.cube_id),!!session.active?.workflow_state?.training_draft);
+      if(choice&&sampling){
+        await sampling.act({kind:'sampling_start',purpose:'inspect',...choice,images:ids.length,cube_ids:ids});
+      }else await session.prepareSelection(ids,!!session.active?.workflow_state?.training_draft);
     }catch{if(live())setError('读取标注状态失败，请重试。');}
     finally{writing.current=false;if(live())setBusy(false);}
   }
@@ -157,6 +171,7 @@ export default function AutoChatResults({scope,session,command}:Props) {
   // Writes use the displayed revision. The server owns the draft and its undo history.
   async function edit(action:()=>Promise<unknown>,message:string,change=true) {
     if (!current || disabled || writing.current || !live() || save) return false;
+    setAfterSave(false);
     writing.current=true;setBusy(true);setError('');setNotice('');
     const n=ticket.current;
     let applied=false;
@@ -247,8 +262,19 @@ export default function AutoChatResults({scope,session,command}:Props) {
           pending.kind==='add'?'确认补标':'确认删除';
         if(text.trim()===confirm){apply();return true;}
       }
+      const choice=samplingChoice(text);
+      if(choice&&sampling){
+        if(locked)setNotice('请先完成当前操作。');
+        else if(resumeSampling){close();void sampling.act('resume');}
+        else if(ready)void configure(choice);
+        else setNotice(!rows?'正在核对保存状态，请稍后再试。':saved.length?
+          '还有图片未保存。请继续核对，或在下方选择只采已保存的图片。':'请先核对并保存标注。');
+        return true;
+      }
+      if(handoff&&/^(?:返回|查看标注|修改标注)$/.test(text.trim())){setAfterSave(false);return true;}
       const op=editCommand(text);
       if(op===null)return false;
+      setAfterSave(false);
       if(op==='cancel') {
         if (!busy) {
           setPending(undefined);
@@ -287,6 +313,18 @@ export default function AutoChatResults({scope,session,command}:Props) {
     };
     return ()=>{command.current=null;};
   });
+  const nextStep=sampling&&(resumeSampling?
+    <div className="work-actions">
+      <span>已保存 {saved.length} 张图的标注。</span>
+      <button type="button" disabled={locked} onClick={()=>{close();void sampling.act('resume');}}>查看当前采样方案</button>
+      {handoff&&<button type="button" disabled={locked} onClick={()=>setAfterSave(false)}>查看标注</button>}
+    </div>:
+    <SamplingGoals images={saved.length} disabled={locked} choose={choice=>void configure(choice)}
+      back={handoff?()=>setAfterSave(false):undefined}/>);
+  if(handoff)return <section className="chat-canvas sampling-handoff" ref={root} aria-label="保存结果" aria-live="polite">
+    {nextStep}
+    {notice&&<small>{notice}</small>}
+  </section>;
   const canDraw=!!current && !locked && !readOnly && !original;
   const deletePoint=mode==='remove' && combined;
   const hint=mode==='move'?'滚轮缩放，拖动查看。选择工具可修改标注。':
@@ -306,11 +344,11 @@ export default function AutoChatResults({scope,session,command}:Props) {
     </div>
     {scopeError?<p role="alert">标注状态读取失败 <button onClick={refreshScope}>重试</button></p>:!rows?<small>正在核对保存状态…</small>:
       <div className="cc-line">
-        <small>已保存 {saved.length} / {items.length} · 未保存 {remaining.length} · 已修改 {changed.length}</small>
+        <small>已保存 {saved.length} / {items.length}{!ready&&' · 还有 '+(items.length-saved.length)+' 张待核对'}</small>
         {!!toReview.length&&<button disabled={locked} onClick={()=>locate(toReview)}>继续核查剩余 {toReview.length} 张</button>}
-        {!toReview.length&&remaining.length>failed.length&&<button disabled={locked} onClick={()=>locate(remaining)}>继续处理未保存图片</button>}
+        {!toReview.length&&remaining.length>failed.length&&<button disabled={locked} onClick={()=>locate(remaining)}>继续核对</button>}
         {!!failed.length&&<button disabled={locked} onClick={()=>locate(failed)}>失败 {failed.length} 张</button>}
-        {!!saved.length&&!pending&&!save&&<button className="draft-primary" disabled={locked} onClick={()=>void configure()}>
+        {!!saved.length&&!pending&&!save&&!sampling&&<button className="draft-primary" disabled={locked} onClick={()=>void configure()}>
           使用已保存的 {saved.length} 张配置训练
         </button>}
       </div>}
@@ -385,7 +423,11 @@ export default function AutoChatResults({scope,session,command}:Props) {
               try {
                 const next=await loadImage(item,project,current.base);
                 if(version && (next.savedId!==version || next.working.dirty))throw Error('标注版本已变化');
-                if(live()){setFrame(next);setNotice('已保存并导出 '+ids.length+' 张。');}
+                if(live()){
+                  setFrame(next);
+                  setAfterSave(true);
+                  setNotice(sampling?'':'已保存 '+ids.length+' 张图的标注。');
+                }
               } catch {if(live()){
                 setFrame(undefined);setError('标注已保存，请刷新画布查看。');
               }}
@@ -396,6 +438,12 @@ export default function AutoChatResults({scope,session,command}:Props) {
       </>}
     </> : !error && <p role="status">正在读取标注和原图…</p>}
     {notice && <p role="status">{notice}</p>}
+    {sampling&&!!saved.length&&!pending&&!save&&!scopeError&&(
+      ready?nextStep:
+      <details className="sampling-options"><summary>只对已保存的 {saved.length} 张图采样</summary>
+        {nextStep}
+      </details>
+    )}
     {error && <p role="alert">{error} <button disabled={busy || !!save} onClick={()=>setReload(v=>v+1)}>刷新画布</button></p>}
   </section>;
 }

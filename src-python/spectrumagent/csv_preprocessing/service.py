@@ -72,7 +72,8 @@ class CsvPreprocessing(CsvIntake):
         self.paths,self.database,self.protocol,self.drafts,self.store=intake.paths,intake.database,intake.protocol,intake.drafts,intake.store
         self.fault=fault or (lambda _:None)
         register_draft_provider(self.drafts)
-        self.protocol.registry.register(Adapter(OP,'csv_preprocessing.execute','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile))
+        self.protocol.registry.register(Adapter(OP,'csv_preprocessing.execute','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile,
+            read_result=self.store.result))
 
     def _binding(self,caller,identifier):
         with connect_database(self.database) as db:

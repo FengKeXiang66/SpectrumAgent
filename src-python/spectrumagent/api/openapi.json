@@ -7894,6 +7894,12 @@
                   },
                   {
                     "$ref": "#/components/schemas/SamplingQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PatchQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SpectrumPreviewQuery"
                   }
                 ],
                 "title": "Body"
@@ -15120,6 +15126,29 @@
           "experiments.sampling_draft": {
             "additionalProperties": false,
             "properties": {
+              "purpose": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "classify",
+                      "inspect",
+                      "export"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "按标注区域分类、了解光谱差异或仅导出。整图染色请使用原图训练。",
+                "title": "Purpose"
+              },
+              "current_batch": {
+                "default": false,
+                "description": "本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。",
+                "title": "Current Batch",
+                "type": "boolean"
+              },
               "target_kind": {
                 "default": "classification",
                 "description": "工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。",
@@ -15207,10 +15236,17 @@
                 "type": "integer"
               },
               "patch_size": {
-                "default": 3,
-                "minimum": 3,
-                "title": "Patch Size",
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "minimum": 3,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "无重叠块均值。省略或传 null 按标注推荐边长，用户指定时传奇数，例如 13。",
+                "title": "Patch Size"
               },
               "max_per_class": {
                 "anyOf": [
@@ -19057,6 +19093,22 @@
             "type": "string",
             "const": "annotation_complete",
             "title": "Kind"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "raw",
+                  "snv",
+                  "l2"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           },
           "cube_ids": {
             "items": {
@@ -23545,6 +23597,22 @@
             "type": "string",
             "const": "csv_start_training",
             "title": "Kind"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "raw",
+                  "snv",
+                  "l2"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           },
           "table_id": {
             "type": "string",
@@ -28909,6 +28977,31 @@
         ],
         "title": "Parameters"
       },
+      "PatchQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "image_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Image Index"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "review_token",
+          "image_index"
+        ],
+        "title": "PatchQuery"
+      },
       "Permission": {
         "properties": {
           "revision": {
@@ -32188,6 +32281,9 @@
                 "$ref": "#/components/schemas/Open"
               },
               {
+                "$ref": "#/components/schemas/StartSampling"
+              },
+              {
                 "$ref": "#/components/schemas/Update"
               },
               {
@@ -32204,6 +32300,7 @@
                 "sampling_cancel": "#/components/schemas/Cancel",
                 "sampling_confirm": "#/components/schemas/Confirm",
                 "sampling_open": "#/components/schemas/Open",
+                "sampling_start": "#/components/schemas/StartSampling",
                 "sampling_update": "#/components/schemas/Update"
               }
             }
@@ -32240,6 +32337,29 @@
       },
       "SamplingDraft": {
         "properties": {
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "classify",
+                  "inspect",
+                  "export"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose",
+            "description": "按标注区域分类、了解光谱差异或仅导出。整图染色请使用原图训练。"
+          },
+          "current_batch": {
+            "type": "boolean",
+            "title": "Current Batch",
+            "description": "本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。",
+            "default": false
+          },
           "target_kind": {
             "type": "string",
             "enum": [
@@ -32327,10 +32447,17 @@
             "default": 1
           },
           "patch_size": {
-            "type": "integer",
-            "minimum": 3.0,
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 3.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Patch Size",
-            "default": 3
+            "description": "无重叠块均值。省略或传 null 按标注推荐边长，用户指定时传奇数，例如 13。"
           },
           "max_per_class": {
             "anyOf": [
@@ -33320,6 +33447,45 @@
         ],
         "title": "SpectrumLine"
       },
+      "SpectrumPreviewQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "snv",
+              "l2"
+            ],
+            "title": "Preset"
+          },
+          "acknowledge_development": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledge Development"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "review_token",
+          "table_id",
+          "preset",
+          "acknowledge_development"
+        ],
+        "title": "SpectrumPreviewQuery"
+      },
       "SpectrumValues": {
         "properties": {
           "sampling": {
@@ -33583,6 +33749,83 @@
           "action"
         ],
         "title": "StandardRequest"
+      },
+      "StartSampling": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_start",
+            "title": "Kind"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "classify",
+              "inspect",
+              "export"
+            ],
+            "title": "Purpose"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "region_mean",
+              "patch_mean"
+            ],
+            "title": "Method",
+            "default": "region_mean"
+          },
+          "patch_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 3.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Size"
+          },
+          "images": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Images"
+          },
+          "intake_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intake Id"
+          },
+          "cube_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cube Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "purpose",
+          "images"
+        ],
+        "title": "StartSampling"
       },
       "Step": {
         "properties": {

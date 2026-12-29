@@ -875,13 +875,13 @@ class StateMachine:
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
             self.store.preflight(self.session_id)
-            from .clarification_flow import route
+            from .clarification_flow import retry_receipt, route
             # Explicit composer mode only changes routing, never grants execution.
             # Keep the original draft/task persisted while chatting or accessing history.
             ordinary = content.startswith('切换到普通对话：')
             if ordinary:
                 content = content.removeprefix('切换到普通对话：')
-            elif not self.tools.online or bound_reply(content):
+            elif not self.tools.online or bound_reply(content) or retry_receipt(content):
                 routed = route(self, content)
                 if routed is not None:
                     route_trace.mark("clarification")

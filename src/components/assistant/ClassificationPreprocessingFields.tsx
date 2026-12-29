@@ -1,10 +1,20 @@
 import { classificationOperators, type ExperimentStep } from './preprocessing-form';
 import { useState } from 'react';
+import {presetLabels, type Preset} from './ui-actions';
+
+export function simplePreset(steps:ExperimentStep[]):Preset|undefined {
+  if(!steps.length)return 'raw';
+  if(steps.length!==1)return;
+  const [step]=steps;
+  if(step.op==='snv'&&(step.ddof===undefined||step.ddof===1))return 'snv';
+  if(step.op==='l2'&&(step.epsilon===undefined||step.epsilon===1e-12))return 'l2';
+}
 
 export default function ClassificationPreprocessingFields({ steps, onChange, disabled, operators = classificationOperators }: {
   steps: ExperimentStep[]; onChange(steps: ExperimentStep[]): void; disabled: boolean; operators?: string[];
 }) {
   const [op, setOp] = useState('savgol');
+  const preset=simplePreset(steps);
   const update = (index: number, key: string, value: number | string | null) =>
     onChange(steps.map((step, i) => {
       if (i !== index) return step;
@@ -16,7 +26,16 @@ export default function ClassificationPreprocessingFields({ steps, onChange, dis
     <input type="number" step="any" value={steps[index][key] ?? ''} onChange={event =>
       update(index, key, event.target.value === '' ? null : Number(event.target.value))} /></label>;
   return <fieldset disabled={disabled}><legend>训练预处理步骤</legend>
-    <p>参数写入训练方案；需要学习的参数仅在训练折内拟合，再应用于验证和测试数据。</p>
+    {preset&&<div className="work-actions">
+      {(['raw','snv','l2'] as const).filter(key=>key==='raw'||operators.includes(key)).map(key=>
+        <button type="button" key={key} aria-pressed={preset===key}
+          onClick={()=>{if(key!==preset)onChange(key==='raw'?[]:key==='snv'?[{op:'snv',ddof:1}]:[{op:'l2',epsilon:1e-12}]);}}>
+          {presetLabels[key]}
+        </button>)}
+    </div>}
+    <details className="sampling-options" open={!preset}>
+    <summary>{preset?'自定义步骤与参数':'已设置 '+steps.length+' 步预处理'}</summary>
+    <p>需要学习的参数仅在训练折内拟合。</p>
     <label>算子<select value={op} onChange={event => setOp(event.target.value)}>
       {operators.map(value => <option key={value}>{value}</option>)}</select></label>
     <button type="button" disabled={!operators.includes(op)} onClick={() => { if (operators.includes(op)) onChange([...steps, { op }]); }}>添加一步</button>
@@ -37,5 +56,6 @@ export default function ClassificationPreprocessingFields({ steps, onChange, dis
         {step.op === 'l2' && numeric(index, 'epsilon', 'epsilon（留空使用 1e-12）')}
       </div>
     </li>)}</ol>
+    </details>
   </fieldset>;
 }

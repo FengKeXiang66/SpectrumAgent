@@ -608,7 +608,7 @@ def _managed_freeze(store, data, document, saved=None):
     return pending
 
 
-def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None):
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None, preset=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
         raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
@@ -646,6 +646,11 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         document.update(name='项目训练表 PLSR', task_type='regression', target_name='y',
                         target_unit=data.metadata.targets.unit,additional_metrics=[])
         document['model']['kind']='plsr'
+    if preset:
+        from .sampling_preset import configure
+        if comparison or (previous or {}).get('document'):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '已有训练方案，请在新对话中选择预处理。')
+        configure(document, preset)
     if comparison:
         if not classes:
             raise DataError('EXPERIMENT_CONFIG_INVALID', '分类候选不能用于回归表。')

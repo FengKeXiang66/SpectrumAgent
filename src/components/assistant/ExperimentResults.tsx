@@ -169,6 +169,10 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <h4>{result.name} · {hasTest?'训练与测试结果':'仅训练拟合定型结果'}</h4>
     <p>{result.model.goal} · 输入光谱 {result.model.spectrum_label??'未记录'}</p>
     <p>已归档 · 实验 {result.experiment_id.slice(0,8)} · 模型 {result.model.model_id.slice(0,8)}</p>
+    {result.model.csv_partition&&<p className="experiment-note">{!hasTest?
+      '当前只有训练拟合结果。请用未参与建模的数据验证预测能力。':
+      regression?'结合测试集误差与残差图，检查哪些实测值范围预测偏差更大。':
+      '先看测试集的混淆矩阵，找出容易混淆的类别，再结合各类样本数判断表现。'}</p>}
     <ArchiveScope result={result}/>
     <div className="work-actions">
       {predict&&<button type="button" className="draft-primary" aria-expanded={choosing} disabled={!enabled||bandsDisabled}

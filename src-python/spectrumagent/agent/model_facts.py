@@ -52,6 +52,8 @@ position = dict(current=n, total=n, completed=b, revision=n, next_step=n, curren
 study = dict(training_revision=n, folds=n, grouping=v.group, evaluation_target=v.study['evaluation_target'],
              spec=obj(v.study_spec), archive_id=uid, candidate_count=n, exploratory=b)
 sampling = dict(status=v.status, missing=v.parameter, revision=n, pairing_preview_id=uid, replay_id=uid,
+                patch_estimate=obj(dict(recommended=n, covered=n, regions=n, estimated_rows=n,
+                                        min_class_percent=n, meets_goal=b)),
                 **fields(b, 'pairing_pending pairing_ready split_pending split_available'), plan=obj(v.sampling))
 sources = v.keyed(v.pattern('[SI][1-9][0-9]{0,6}'), v.input_kind, 96)
 roles = 'last_queried focused session_training'
@@ -80,6 +82,7 @@ FACTS = {
                              study_draft=obj(study), latest_study=v.study_view, sampling_state=obj(sampling),
                              experiment_inputs=obj(dict(csv=many(obj(dict(source_ref=v.ref, pending=b, ready=b,
                                                                          table_id=uid)), 32),
+                                                        sampled_table=obj(dict(table_id=uid, purpose=enum('classify inspect export'))),
                                                         csv_page=obj(v.page), workspace=obj(dict(
                                                             stage=v.status, imported=n, saved=n, paired=n, missing_labels=n))))),
     'workspace.facts': dict(workspace_split=obj(dict(**v.header, current=obj(images), workspace_selection=selection,

@@ -91,7 +91,9 @@ def test_fixed_intent_sources_and_no_tasks_from_preview(env):
     production=list(app.state.task_protocol.registry._adapters.values())
     assert [a.operation.canonical_id for a in production]==['dataset.csv.publish',
         *['spectral.extract.'+m for m in ('specified_pixels','region_center','stride','region_mean',
-                                          'region_median','eroded_mean','patch_mean','region_cluster')]]
+                                          'region_median','eroded_mean','patch_mean','patch_mean','region_cluster')]]
+    assert [a.operation.implementation_version for a in production
+            if a.operation.canonical_id=='spectral.extract.patch_mean']==['1','2']
     assert app.state.task_protocol.authorizer is not None  # Real native stages only; no test adapter.
     assert not any('task_protocol' in str(t) for t in app.state.agent_tools.snapshot())
 

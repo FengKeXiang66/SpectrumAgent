@@ -390,12 +390,16 @@ def html_report(result, figures=()):
     config = result["config"]
     has_test = config.get("test") is not None
     unit_value = (config.get("test") or config["train"])["evaluation_unit"]
-    protocol_line = ('<p>协议：仅训练拟合定型（无留出测试集）。训练指标仅为拟合成绩，导出归档模型可用于推理。</p>'
-                     if not has_test else
-                     '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>')
+    if has_test:
+        protocol_line = '<p>训练指标反映拟合效果。测试用途为' + escape(evaluation_label(result)) + '。'
+        if result.get('csv_partition') and config['test_usage']=='independent_test':
+            protocol_line += '将结果用作独立测试依据前，请核实测试实物未参与训练、预处理拟合或选模。'
+        protocol_line += '</p>'
+    else:
+        protocol_line = '<p>仅训练拟合定型（无留出测试集）。训练指标仅为拟合成绩，导出归档模型可用于推理。</p>'
     body = [f'<h1>{escape(config["name"])}</h1>',
             protocol_line, partition_html(result),
-            '<p>评价单位：' + escape('标注区域' if unit_value=='region' else unit_value) +
+            '<p>评价单位：' + escape({'region':'标注区域','spectrum':'光谱','center_pixel':'中心像元'}.get(unit_value,unit_value)) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
             '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in sorted(config['classes'].items(), key=lambda pair: class_key(pair[1])))) + '</p>']

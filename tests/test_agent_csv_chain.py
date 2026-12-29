@@ -554,7 +554,8 @@ def test_table_choice_and_truth(csv_env, tmp_path, first):
             assert all(r['true_class']==result['classes'][str(truth[i])] for i,r in enumerate(rows))
 
 
-def test_csv_new_chat_disconnect_keeps_study_and_replays_once(csv_env, tmp_path):
+@pytest.mark.parametrize('preset',[None, 'l2'])
+def test_csv_new_chat_disconnect_keeps_study_and_replays_once(csv_env, tmp_path, preset):
     from backend.database import connect_database
     from spectrumagent.experiments.csv_training import prepare_from_csv
 
@@ -573,12 +574,22 @@ def test_csv_new_chat_disconnect_keeps_study_and_replays_once(csv_env, tmp_path)
     target = sessions.create(request_id=key, project_id=caller.project_id)['id']
     assert sessions.create(request_id=key, project_id=caller.project_id)['id'] == target != source
     sessions.activate(target)
+    # The source draft has already reserved a holdout. A second draft must
+    # neither consume those rows nor overwrite the study when it is rejected.
+    denied = list(stream(app, target, dict(ui_action=dict(kind='csv_start_training',table_id=table)),
+                         ScriptedModel(), str(uuid4())))
+    assert any(k=='error' and v['code']=='MANAGED_HOLDOUT' for k,v in denied)
+    assert not (base._read(target) or {}).get('document') and base._read(source)==original
+    table = publish(csv_env, tmp_path, kind='regression', target_unit='%', group='source', seed=19)
     body = dict(ui_action=dict(kind='csv_start_training', table_id=table))
+    if preset:
+        body['ui_action']['preset']=preset
     model, rid = ScriptedModel(), str(uuid4())
     events = stream(app, target, body, model, rid)
     card = next(v['result_summary'] for k, v in events if k == 'step' and v['tool'] == 'experiments.draft_presentation')
     events.close()
     saved = base._read(target)
+    assert saved['document']['preprocessing']==([dict(op='l2',epsilon=1e-12)] if preset else [])
     assert saved['revision'] == 1 and 'test' not in saved['document']
     assert saved['document']['csv_selection']['table_id'] == table and table[:8] in card['draft_summary']
     assert 'PLSR' in card['draft_summary'] and '%' in card['draft_summary']

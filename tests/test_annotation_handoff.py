@@ -15,6 +15,89 @@ from spectrumagent.agent.ui_actions import AnnotationComplete
 from pydantic import ValidationError
 
 
+@pytest.mark.parametrize('source,preset', [('table', None), ('table', 'snv'), ('images', None), ('images', 'snv')])
+def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(application, client, tmp_path, source, preset):
+    import time
+    from test_experiment_conversation import ScriptedModel, tool
+    from test_workspace_training import request
+    from spectrumagent.extraction.sampling import Confirm
+
+    from spectrumagent.api.project_paths import set_project_paths
+    paths=application.state.experiments.paths
+    with connect_database(paths.database) as db:
+        project=projects.current(db)
+    set_project_paths(paths,project,'',str(tmp_path/'outputs'))
+    sid, base, _ = imported(application, tmp_path, 4, prepare_training=False)
+    native = application.state.extraction.sampling
+    caller = native.caller(sid)
+    model = ScriptedModel(tool('experiments.sampling_draft', {'purpose':'classify','current_batch':True}))
+    events = request(application, sid, model, content='想区分这批图片里不同品种，先帮我选合适的采样方案')
+    assert 'experiments.sampling_draft' in {item['function']['name'] for item in model.requests[0][1]}
+    review = native.current_card(caller)
+    assert review and review['status']=='review', events
+    assert review['images']==4 and review['spec']['method']=='region_mean'
+    assert sorted(review['class_sources'].values())==[2,2]
+    assert review['intake_origin']['count']==4
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    native.action(caller,Confirm(kind='sampling_confirm', review_token=review['review_token'],
+                                 ordinary_without_complete_batches=True))
+    for _ in range(600):
+        result=native.current_card(caller)
+        if result['status']!='running':
+            break
+        time.sleep(.05)
+    assert result['status']=='succeeded', result.get('error')
+    assert result['shape']==[review['estimated_rows'],6]
+    assert set(result['exports'])=={'csv'}
+    # A successful extraction does not establish reflectance. The managed
+    # table can now supply an exploratory draft without a unit conversion.
+    assert result['measurement_pending']
+    data=application.state.extraction.store.read(result['table_id'])
+    assert data.metadata.rows.grouping_basis=='source' and len(set(data.metadata.rows.group_ids))==4
+    options = {'preset':preset} if preset else {}
+    if preset:
+        import numpy as np
+        from spectrumagent.extraction.sampling import SpectrumPreviewQuery
+        from spectrumagent.data import DataError
+        query = SpectrumPreviewQuery(session_id=sid, review_token=review['review_token'],
+            table_id=result['table_id'], preset=preset, acknowledge_development=True)
+        for change in [dict(review_token='obsolete'), dict(table_id=str(uuid4()))]:
+            with pytest.raises(DataError, match='采样结果已变化'):
+                native.preview_spectrum(caller, query.model_copy(update=change))
+        assert not (base._read(sid) or {}).get('document')
+        url='/api/v1/agent/extractions/current'
+        assert client.post(url, json=query.model_dump(exclude={'acknowledge_development'})).status_code in (400,422)
+        response=client.post(url, json=query.model_dump())
+        assert response.status_code==200, response.text
+        preview=response.json()
+        with connect_database(paths.database) as db:
+            uses=db.execute("SELECT scope_json FROM csv_preprocess_use WHERE operation LIKE 'development:%'").fetchall()
+        assert len(uses)==1
+        use=json.loads(uses[0][0])
+        assert use['table']==result['table_id'] and len(use['images'])==1
+        assert int(use['mask'],16).bit_count()==1
+        values = data.X[0].astype(float)
+        np.testing.assert_allclose(preview['original'], values)
+        np.testing.assert_allclose(preview['processed'], (values-values.mean())/values.std(ddof=1))
+        assert preview['bands']==[1,2,3,4,5,6]
+        assert native.current_card(caller)==result
+    if source == 'table':
+        events=action(client,sid,'csv_start_training',table_id=result['table_id'],**options)
+        assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
+        doc=base._read(sid)['document']
+        assert doc['csv_selection']['table_id']==result['table_id']
+        assert '探索性建模' in doc['notes'] and '不推定为反射率' in doc['notes']
+        assert 'workspace_selection' not in doc
+    else:
+        cubes=result['spec']['cube_ids']
+        events=action(client,sid,'annotation_complete',cube_ids=cubes,**options)
+        assert step(events, 'experiments.draft_presentation')['draft_revision']>=1
+        doc=base._read(sid)['document']
+        assert [r['cube_id'] for r in doc['workspace_selection']]==cubes
+    assert doc['preprocessing']==([dict(op='snv',ddof=1)] if preset else [])
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+
+
 def test_offline_open_training_card_is_a_draft_request_only():
     from spectrumagent.agent.training_handoff import intent
     assert intent('打开训练草稿卡开始配置') == 'prepare'

@@ -99,7 +99,7 @@ def _label_map(snapshot):
 
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
             fit_only=False, authorize=None, request_id=None, refresh=None, initial=None, class_source="annotation",
-            checkpoint=None, test_numbers=None, inference_numbers=None, test_usage=None):
+            checkpoint=None, test_numbers=None, inference_numbers=None, test_usage=None, preset=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -253,6 +253,12 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         document.pop('preprocessing', None)
         document['model'] = {}
         document['notes'] = '仅接入用户指定的已保存标注；未替用户选择预处理或模型参数。'
+    if preset:
+        from .sampling_preset import configure
+        if refresh or initial:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '已有训练方案，请在新对话中选择预处理。')
+        configure(document, preset)
+        document['notes'] = '使用标注原图，按单像元取谱，步长 1。'
     if initial:
         document['notes'] = '使用已保存的原图区域标注。'
     if class_source == 'folder':
@@ -294,6 +300,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         db.execute('BEGIN IMMEDIATE')
         check()
         dialogue._check_training_change(db,owner)
+        if preset and (dialogue._read(owner, db) or {}).get('document'):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '已有训练方案，请在新对话中选择预处理。')
         if authorize:
             authorize(db)
         if refresh:

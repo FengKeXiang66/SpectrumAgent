@@ -355,6 +355,8 @@ model_info = dict(model_id=uid, run_id=uid, stage=enum('draft candidate producti
 inference = dict(status=status, model_id=uid, inference_run_id=uid,
                  **fields(count, 'n_foreground n_pixels out_of_domain_count n_predictions'))
 sampling = dict(status=status, revision=count, method=method, target_kind=target, missing=parameter, ready=boolean,
+                purpose=enum('classify inspect export'), auto_size=boolean, meets_goal=boolean,
+                estimated_rows=count, covered=count, recommended=count,
                 **fields(count, 'images regions step patch_size n_clusters radius seed max_per_class max_per_region '
                                 'minimum_retained_pixels cube_count'), export_npz=boolean)
 split_preview = dict(plan_ref=pattern('P[a-f0-9]{12}'), can_apply=boolean, parameters_valid=boolean,

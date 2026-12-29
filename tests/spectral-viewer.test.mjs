@@ -56,7 +56,7 @@ test('spectral viewer in the project work panel',async t=>{
     assert.doesNotMatch(csv,/区域聚类簇编号/);
   }
   const card={spec:{name:'test',method:'stride'},status:'succeeded',table_id:'t',shape:[3,2],classes:[]};
-  assert.match(render(h(Sampling,{card,onViewer:assert.fail})),/查看提取数据/);
+  assert.match(render(h(Sampling,{card,onViewer:assert.fail})),/查看光谱表/);
   const panel=await readFile('src/components/assistant/SpectralTablesPanel.tsx','utf8');
   assert.match(panel,/onViewTable\(selected.id,selected.name\).*在查看器中浏览/);
 });

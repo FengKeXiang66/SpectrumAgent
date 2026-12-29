@@ -324,8 +324,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 split_csv(dialogue, dialogue.service.paths, session, test_table_id=ui_action['test_table_id'],
                           expected_source=(ui_action['revision'], ui_action['table_id']))
             else:
-                prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
-                                 test_table_id=ui_action.get('test_table_id'))
+                try:
+                    prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
+                                     test_table_id=ui_action.get('test_table_id'), preset=ui_action.get('preset'))
+                except DataError as error:
+                    if error.code != 'SAMPLE_STAGE_INVALID':
+                        raise
+                    yield from finish('尚未创建训练方案。请先核对这张光谱表的物理量、缩放和预处理记录。'
+                                      '如果数值来源不明，请先回到原图核查，避免重复缩放。', clarify=True)
+                    return
             yield from present({'draft_changed': True})
             return
         if kind == 'experiment_confirm':

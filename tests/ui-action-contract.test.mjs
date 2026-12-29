@@ -38,6 +38,7 @@ function compareFields(label, schema, body, types, tag) {
       const csv = label==='csv_start_training';
       const replace = csv && !(type.getProperty('revision').flags & ts.SymbolFlags.Optional);
       if (csv && !replace && p.name==='revision') assert.ok(property(type,'revision').flags & ts.TypeFlags.Never);
+      if (replace && p.name==='preset') assert.ok(property(type,'preset').flags & ts.TypeFlags.Never);
       const bound = replace && ['test_table_id','revision'].includes(p.name);
       assert.equal(!(p.flags & ts.SymbolFlags.Optional), supplied || bound || !!schema.required?.includes(p.name), label+'.'+p.name);
     }
@@ -52,7 +53,7 @@ function compareFields(label, schema, body, types, tag) {
     const uppercase = rust.includes('#[serde(rename_all = "UPPERCASE")]\npub enum '+enumName);
     const members = rustBody(enumName).split(',').map(v=>v.trim()).filter(Boolean);
     assert.deepEqual(new Set(members.map(v => uppercase?v.toUpperCase():snake(v))), new Set(values), key+' Rust enum');
-    const tsValues = types.flatMap(t => variants(property(t,name)).map(v => v.value));
+    const tsValues = types.flatMap(t => variants(property(t,name)).filter(v=>!(v.flags & ts.TypeFlags.Never)).map(v => v.value));
     assert.deepEqual(new Set(tsValues), new Set(values), key+' TS enum');
   }
 }

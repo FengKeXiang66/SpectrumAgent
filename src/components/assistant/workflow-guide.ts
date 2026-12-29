@@ -183,8 +183,8 @@ const guide = (stage: GuideStage, progress: number, note: string, ...actions: Gu
   ({ stage, progress, note, actions });
 const firstLine = (value: unknown) => typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0] : '';
 const listData = link('data','查看已导入的数据');
-export const samplingExample='从项目已保存标注中采样，按 5×5 无重叠像元块取平均光谱，每类最多 4000 条，保存为 CSV。';
-export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
+export const samplingExample='我想从项目全部已保存的标注中提取光谱表，先帮我按分析目标选择取谱方式。';
+export const samplingLabel='从已保存标注提取光谱';
 const training = link('train','用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = link('auto','预览自动标注', '开始自动标注');
 const manual = link('manual','进入人工标注');
@@ -322,9 +322,9 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     && auth.revision===train.revision && !!auth.review_token && auth.review_token===train.review_token;
   switch (stage) {
     case 'sampling_review':
-      return guide('intake_active',2,'可在对话中补充或修改取谱参数，核对后在采样卡确认执行。');
+      return guide('intake_active',2,'核对采样预览。可以说“改成 13×13”，合适后点“确认采样”。');
     case 'sampling_running':
-      return guide('intake_active',2,'正在从标注区域采样，完成后自动导出，可直接建模。');
+      return guide('intake_active',2,'正在从标注区域提取光谱，完成后可以选择预处理方式。');
     case 'training_running':
     case 'study_running':
       return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');

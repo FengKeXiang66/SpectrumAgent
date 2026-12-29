@@ -90,9 +90,9 @@ def identity(op, version, params=None, *, adapter='preprocess.image_run'):
         if op not in MODELS or type(version) is not int or version!=1 or op=='savgol' and (type((params or {}).get('derivative')) is not int or params['derivative'] not in (0,1,2)):raise KeyError((op,version))
         return csv_identity(op,params)
     if adapter=='extraction.image':
-        if type(version) is not int or version!=1:raise KeyError((adapter,op,version))
-        from spectrumagent.extraction.kernel import identity as extraction_identity
-        return extraction_identity(op).model_dump()
+        from spectrumagent.extraction.kernel import identity as extraction_identity, versions
+        if type(version) is not int or version not in versions(op):raise KeyError((adapter,op,version))
+        return extraction_identity(op,str(version)).model_dump()
     kernel = _kernel(adapter, op)
     if kernel is None or type(version) is not int or version != 1:
         raise KeyError((adapter, op, version))
@@ -235,8 +235,8 @@ def describe(adapter, op, params=None, *, version=1, context=None):
         from spectrumagent.csv_preprocessing.models import MODELS
         if op in MODELS and type(version) is int and version==1:return csv_description(op,params,version,context)
     if adapter=='extraction.image':
-        from spectrumagent.extraction.kernel import METHODS
-        if op in METHODS and type(version) is int and version==1:return extraction_description(op,version)
+        from spectrumagent.extraction.kernel import METHODS, versions
+        if op in METHODS and type(version) is int and version in versions(op):return extraction_description(op,version)
     from .operator_conditions import assess
     kernel = _kernel(adapter, op)
     if kernel is None or type(version) is not int or version != 1:
@@ -303,8 +303,8 @@ def catalog(adapter=None):
                     result.append(dict(**describe(path,op,variant),selector=variant))
             continue
         if path=='extraction.image':
-            from spectrumagent.extraction.kernel import METHODS
-            result.extend(describe(path,m) for m in METHODS)
+            from spectrumagent.extraction.kernel import METHODS, versions
+            result.extend(describe(path,m,version=versions(m)[-1]) for m in METHODS)
             continue
         kernels = IMAGE_KERNELS if path in IMAGE_ADAPTERS else EXPERIMENT_KERNELS if path in EXPERIMENT_ADAPTERS else ()
         for kernel in kernels:
@@ -323,12 +323,13 @@ def extraction_description(method,version=1):
         reasons=[] if name in ('execute','plan','save_full_result') else ['EXTRACTION_NOT_A_FITTED_TRANSFORM'],
         pending=['FIXED_SAVED_ANNOTATION_RAW_SOURCE_AND_PARAMETERS'] if name in ('execute','plan','save_full_result') else []) for name in CAPABILITIES}
     return dict(op=method,version=version,implemented=True,identity=selected,identities=[dict(selector={},**selected)],adapter='extraction.image.'+method,
-        implementation_version='1',version_source='N03 registered extraction.image version 1',selector={},
+        implementation_version=str(version),version_source=f'N03 registered extraction.image version {version}',selector={},
         entrypoint='spectrumagent.extraction.kernel.compute',execution_entry='spectrumagent.extraction.service.ExtractionService.execute',replay_entry=None,
         parameter_model=model.__module__+'.'+model.__name__,params_schema=model.model_json_schema(),
         publication=dict(recipe_editor=False,agent=False,classification_editor=False),
         path_requirements='固定已保存JSON及原影像；N02字段、真实输入和用户动作经N07a；CsvStore发布；目录不授权。',
-        input_conditions=[],semantics=dict(mathematics='最终有效区域原值提取，奇数完整块不重叠；区域聚类仅对分配副本归一化，代表谱保持原量纲；全局网格不保证配准，腐蚀不证明纯度。',fit_required=False),capabilities=caps)
+        input_conditions=[],semantics=dict(mathematics=('每个区域选取完整块最多的网格起点，同数优先靠近中心。块不重叠，每块取均值。'
+            if method=='patch_mean' and version==2 else '最终有效区域原值提取，奇数完整块不重叠。区域聚类仅对分配副本归一化，代表谱保持原量纲。全局网格不保证配准，腐蚀不证明纯度。'),fit_required=False),capabilities=caps)
 
 
 def editor_operators(kind):
