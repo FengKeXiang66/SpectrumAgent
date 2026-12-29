@@ -162,6 +162,7 @@ class ExperimentArchive:
                 'score_definition': record.get('score_definition', SCORE_DEFINITIONS[kind]),
                 'sha256': record['model_sha256'], 'classes': config['classes'],
                 'resample_method': config.get('resample_method'),
+                **({'excluded_ranges_nm': config['excluded_ranges_nm']} if config.get('excluded_ranges_nm') else {}),
                 'wavelengths_nm': config['wavelengths_nm'], 'preprocessing': config['preprocessing'],
                 'parameters': config['model'], 'input_stage': config['train'].get('input_stage', 'roi_images'),
                 'neighborhood': config['train']['neighborhood'],

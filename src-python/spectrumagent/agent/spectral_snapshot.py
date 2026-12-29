@@ -151,7 +151,8 @@ def metadata(db, tools, spec, check, *, admitted=False):
         require(axis is not None and (document.get('axis') or {}).get('role') != 'test',
                 '需要草稿中已确认的训练侧物理波长轴。')
         axis = np.asarray(axis, dtype=float)
-        meta.update(record=record, unit='训练输入', revision=record['revision'])
+        meta.update(record=record, unit='训练输入', revision=record['revision'],
+                    excluded_ranges_nm=document.get('excluded_ranges_nm', ()))
         steps = document.get('preprocessing', [])
         if document.get('workspace_selection'):
             rows, files, associations = workspace(db, tools, record, check)
@@ -186,19 +187,20 @@ def metadata(db, tools, spec, check, *, admitted=False):
                     and any(u.role == 'source_table' and u.source == provenance.ref('csv_table', selection['table_id'])
                             for u in book.upstream(frozen).items),
                     '冻结训练侧缺少与项目表对应的来源凭据，不能改读原表。')
+            frozen_axis = np.asarray(document['wavelengths_nm'])
             require(document['train'] == csv_training._archive_spec(info['ref'], selection['group_kind'], manifest.get('spectrum'))
-                    and manifest['project_id'] == project and np.array_equal(axis, manifest['wavelengths_nm'])
+                    and manifest['project_id'] == project and np.array_equal(frozen_axis, manifest['wavelengths_nm'])
                     and manifest.get('axis_operations', []) == selection.get('axis_operations', []))
             csv = csv_usage.metadata(store, selection['table_id'], pins=meta['pins'])
             rec, doc = csv[:2]
             require(rec['sha256'] == manifest['data_csv_sha256'] and rec['metadata_sha256'] == manifest['metadata_sha256']
                     and doc.processing.state == 'known' and doc.fitting.scope == 'none')
-            csv_training._axis_replay(csv_training.wavelengths(doc.axis), axis, manifest.get('axis_operations', []))
+            csv_training._axis_replay(csv_training.wavelengths(doc.axis), frozen_axis, manifest.get('axis_operations', []))
             mask = csv_usage.partition(document, doc)
             split = selection.get('test_partition_sha256')
             expected = selection['split_counts']['train']
             require(doc.targets.kind == document.get('task_type','classification'))
-            require(expected*len(axis) <= 2097152 and expected <= 50000 and path.stat().st_size <= 32*1024**2, LIMIT)
+            require(expected*len(frozen_axis) <= 2097152 and expected <= 50000 and path.stat().st_size <= 32*1024**2, LIMIT)
             require((mask is None and (split or expected == doc.matrix.shape[0])) or
                     (mask is not None and int((~mask).sum()) == expected))
             require(not split or mask is not None or selection['group_kind'] == 'row',
@@ -318,7 +320,7 @@ def load(tools, meta, entry, check):
         ids = [m.sample_id for m in members]
         chosen, entry['stats'] = sample(labels, [ids[i] for i in owners], limit, check)
         return chosen
-    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select)
+    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select, **config.mask_options)
     if 'access' in meta:
         require(len(samples.X) == meta['expected'] and samples.sources[str(meta['path'])]['sha256'] == meta['sha'])
         kind = doc['csv_selection']['group_kind']

@@ -16,7 +16,7 @@ SG 平滑的阶数指多项式次数，只有求导才设非零 derivative。缺
 
 DRAFT_MODELS = """同模型只传变化项，切换 kind 清除不兼容参数。lda 为自动收缩 LDA。PLS 需 n_components、scale、max_iter。SVM/SVR 需 kernel、C，随机森林需 n_estimators。回归用 plsr、svr、rfr。"""
 
-DRAFT_BANDS = """先 SG 和波段聚合，再 band_select，最后 PCA。聚合区间不可重叠。SPA 需 top_k，VIP 需 top_k 或 threshold（同时给先筛阈值）。明确波长用 explicit，增删传核实后的完整列表，改容差只改该步，恢复全波段移除该步。"""
+DRAFT_BANDS = """屏蔽波段用 draft_update 顶层 excluded_ranges_nm，传完整区间列表，每项为一对起止波长（nm，含端点），空列表清除，可与 axis.kind=crop 同改。先屏蔽，再分段 SG 和波段聚合，再 band_select，最后 PCA。聚合区间不可重叠。SPA 需 top_k，VIP 需 top_k 或 threshold（同时给先筛阈值）。明确波长用 explicit，增删传核实后的完整列表，改容差只改该步，恢复全波段移除该步。"""
 
 DRAFT_ROI = """原图用 roi_images，逐项核对 header_ref、roi_ref、sample_id，可选 data_ref、centers_ref、batch，不猜匹配或材质。已保存划分固定成员。训练、测试共用取谱，修改任一侧即可。每区域一条谱用 region_method=region_mean、region_median 或 eroded_mean（erosion_radius 默认 1），清空像元上限，邻域和步长均为1，关闭无重叠，不传空邻域，按区域评价，不打开采样表单。恢复单像元 neighborhood=1，3 或 5 为区域内非重叠邻域均值，明确兼容旧采样才传 sampling_stride。max_per_class、sampling_seed 只改训练侧。"""
 

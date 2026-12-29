@@ -129,7 +129,7 @@ def open_scene(path, frozen, check, *, representative=True):
     header = open_envi(path, raw=True)
     require(header.shape[2]*len(meta['wavelengths_nm']) <= 16*1024**2,
             '波长映射矩阵超过 64 MiB，无法在本次预算内核验。')
-    dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header)
+    dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header, excluded_ranges_nm=meta.get('excluded_ranges_nm', ()))
     h, w = dataset.shape[:2]
     require(min(h, w) >= meta['neighborhood'], '原图尺寸小于模型邻域。')
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')

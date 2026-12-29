@@ -108,6 +108,7 @@ def compute(tools, args, entry, meta, latest, same, check):
     entry['size'] += plan_bytes*8
     entry.update(adapter=meta['adapter'], table_number=meta.get('table_number'), revision=meta.get('revision'), baseline=meta['steps'],
                  label=meta['label'], axis=meta['axis'], axis_unit=meta['axis_unit'], unit=meta['unit'],
+                 excluded_ranges_nm=meta.get('excluded_ranges_nm', ()),
                  seed=SEED, new_input=bool(latest and not same))
     if same:
         with reading(tools) as db:

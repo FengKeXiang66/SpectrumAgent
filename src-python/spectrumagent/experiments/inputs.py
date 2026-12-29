@@ -121,20 +121,50 @@ class Samples:
     member_data: tuple = ()
 
 
-def mapping_weights(source, target, window, nearest_tolerance):
+def mapping_weights(source, target, window, nearest_tolerance, excluded_ranges_nm=()):
     source, target = np.asarray(source), np.asarray(target)
     if not len(source) or not np.isfinite(source).all() or len(np.unique(source)) != len(source):
         raise DataError("EXPERIMENT_AXIS_INVALID", "原始波长须有限且互异")
     weights = np.zeros((len(source), len(target)), np.float32)
+    if excluded_ranges_nm:
+        from .schema import retained_bands
+        keep = retained_bands(source, excluded_ranges_nm)
+        starts = sorted(r['start_nm'] for r in excluded_ranges_nm)
+        segments = np.searchsorted(starts, source)
     for column, value in enumerate(target):
-        indices = np.flatnonzero((source >= value - window / 2) & (source < value + window / 2))
+        nearby = (source >= value - window / 2) & (source < value + window / 2)
+        if excluded_ranges_nm:
+            # A large window or nearest-channel fallback cannot bridge a masked interval.
+            eligible = keep & (segments == np.searchsorted(starts, value))
+            nearby &= eligible
+        indices = np.flatnonzero(nearby)
         if not len(indices):
-            nearest = int(np.argmin(np.abs(source - value)))
-            if abs(source[nearest] - value) > nearest_tolerance:
+            distances = np.abs(source - value)
+            if excluded_ranges_nm:
+                distances = np.where(eligible, distances, np.inf)
+            nearest = int(np.argmin(distances))
+            if distances[nearest] > nearest_tolerance:
                 raise DataError("EXPERIMENT_AXIS_INVALID", "目标波长附近没有可用通道", wavelength_nm=float(value))
             indices = np.asarray([nearest])
         weights[indices, column] = 1 / len(indices)
     return weights
+
+
+def map_spectra(raw, scale, weights, masked):
+    # NaN * 0 would contaminate every retained channel.
+    if masked and not np.isfinite(raw).all():
+        used = weights.any(axis=1)
+        return (raw[..., used] / float(scale)) @ weights[used]
+    return (raw / float(scale)) @ weights
+
+
+def masked_archive(X, waves, target, excluded_ranges_nm):
+    if excluded_ranges_nm and X.shape[1] == len(waves):
+        from .schema import retained_bands
+        keep = retained_bands(waves, excluded_ranges_nm)
+        if np.array_equal(waves[keep], target):
+            return X[:, keep], waves[keep]
+    return X, waves
 
 
 def quality_mask(mapped, used, quality):
@@ -219,7 +249,7 @@ def continuous(values):
     raise DataError('EXPERIMENT_TARGET_INVALID', '回归目标必须是一维有限数值，不能包含缺失值')
 
 
-def archives(spec, target, classes, check=None):
+def archives(spec, target, classes, check=None, *, excluded_ranges_nm=()):
     arrays, labels, origins, manifest, seen = [], [], [], {}, set()
     for value in spec.paths:
         path = Path(value)
@@ -239,6 +269,7 @@ def archives(spec, target, classes, check=None):
             X = spectra_matrix(archive[spec.spectra_key])
             y = archive_labels(archive[spec.labels_key], classes) if classes else continuous(archive[spec.labels_key])
             waves = wavelengths_nm(archive[spec.wavelengths_key], spec.wavelength_unit)
+            X, waves = masked_archive(X, waves, target, excluded_ranges_nm)
             if waves.shape != (len(target),) or not np.array_equal(waves, target):
                 raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测")
             if X.shape != (len(y), len(waves)):
@@ -254,7 +285,7 @@ def archives(spec, target, classes, check=None):
     return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit)
 
 
-def _mapped_rows(dataset, weights, first, radius, selected_regions=None):
+def _mapped_rows(dataset, weights, first, radius, selected_regions=None, *, masked=False):
     last = min(first + 32, dataset.shape[0])
     low, high = max(0, first-radius), min(dataset.shape[0], last+radius)
     if selected_regions is None:
@@ -272,7 +303,7 @@ def _mapped_rows(dataset, weights, first, radius, selected_regions=None):
     if np.iscomplexobj(raw):
         raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
     raw = raw.astype(np.float64)
-    mapped = (raw / float(dataset.metadata["scale_factor"])) @ weights
+    mapped = map_spectra(raw, dataset.metadata["scale_factor"], weights, masked)
     return low, high, raw, mapped
 
 
@@ -290,7 +321,7 @@ def _origin(header, member, row, col, region):
                 region=int(region), **({'batch':member.batch} if member.batch else {}))
 
 
-def _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select=None):
+def _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select=None, excluded_ranges_nm=()):
     # Keep the original global candidate order and RNG calls, including explicit
     # center CSV order. Only the selected row blocks need a second read.
     y = np.concatenate(labels)
@@ -319,7 +350,7 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
             progress()
         dataset = open_envi(header, data_path, raw=True)
         source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == "um" else 1)
-        weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
+        weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
         allowed = None
         if select is not None and member.region_split:
             allowed, _ = roi_maps(Path(member.roi_path), dataset.shape[:2], classes, region_split=member.region_split)
@@ -331,7 +362,7 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
             if block != first:
                 if progress:
                     progress()
-                low, _, _, mapped = _mapped_rows(dataset, weights, first, radius, allowed)
+                low, _, _, mapped = _mapped_rows(dataset, weights, first, radius, allowed, masked=bool(excluded_ranges_nm))
                 block = first
             X[start+index] = _center_spectrum(mapped, row-low, col, radius)
             origins[start+index] = _origin(header, member, row, col, regions[pos])
@@ -339,7 +370,7 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
     return Samples(X, y[selected], origins, manifest, spec.evaluation_unit, excluded, sampling)
 
 
-def _region_rows(dataset, weights, regions, truth, spec, report):
+def _region_rows(dataset, weights, regions, truth, spec, report, *, masked=False):
     # Apply the frozen split before reading spectra. Only selected ROI spans reach the reader.
     from scipy.ndimage import find_objects
     from spectrumagent.extraction import kernel
@@ -365,7 +396,7 @@ def _region_rows(dataset, weights, regions, truth, spec, report):
             for _, raw in kernel.blocks(group):
                 if np.iscomplexobj(raw):
                     raise DataError('EXPERIMENT_INPUT_INVALID', '不支持复数光谱')
-                mapped = (raw.astype(np.float64) / scale) @ weights
+                mapped = map_spectra(raw.astype(np.float64), scale, weights, masked)
                 yield mapped[quality_mask(mapped, raw[:, used], spec.quality)]
 
         n = 0
@@ -391,7 +422,7 @@ def _region_rows(dataset, weights, regions, truth, spec, report):
     report(len(ids), len(ids))
 
 
-def image_samples(spec, target, classes, progress=None, *, select=None):
+def image_samples(spec, target, classes, progress=None, *, select=None, excluded_ranges_nm=()):
     from scipy.ndimage import find_objects, minimum_filter, maximum_filter
 
     arrays, labels, origins, manifest, excluded = [], [], [], {}, 0
@@ -415,13 +446,13 @@ def image_samples(spec, target, classes, progress=None, *, select=None):
         unit = str(dataset.metadata.get("wavelength units", "")).lower()
         if unit and unit not in WAVELENGTH_UNITS[spec.wavelength_unit]:
             raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突")
-        weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
+        weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
         regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"], member.region_split,
                                   by_region=bool(spec.region_method))
         if len(np.unique(truth[regions > 0])) > 1:
             raise DataError('ANNOTATION_NOT_TRAINABLE', '同一图片的所有 ROI 必须使用同一类别。')
         if spec.region_method:
-            for region, label, spectrum, n in _region_rows(dataset, weights, regions, truth, spec, report):
+            for region, label, spectrum, n in _region_rows(dataset, weights, regions, truth, spec, report, masked=bool(excluded_ranges_nm)):
                 arrays.append(spectrum[None, :])
                 labels.append(np.asarray([label], np.int64))
                 origins.append(dict(source=str(header), sample_id=member.sample_id, region=region,
@@ -465,7 +496,7 @@ def image_samples(spec, target, classes, progress=None, *, select=None):
                 progress()
             last = min(first + 32, dataset.shape[0])
             low, high, raw, mapped = _mapped_rows(dataset, weights, first, radius,
-                regions if select is not None and member.region_split else None)
+                regions if select is not None and member.region_split else None, masked=bool(excluded_ranges_nm))
             used = raw[:, :, weights.sum(axis=1) > 0]
             valid = quality_mask(mapped, used, spec.quality)
             region_block = regions[low:high]
@@ -499,16 +530,19 @@ def image_samples(spec, target, classes, progress=None, *, select=None):
     if not labels:
         raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心")
     if candidates:
-        output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select)
+        output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select, excluded_ranges_nm)
     else:
         output = Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit, excluded)
     output.member_data = tuple(member_data)
     return output
 
 
-def load_input(spec, target, classes, progress=None, *, select=None):
+def load_input(spec, target, classes, progress=None, *, select=None, excluded_ranges_nm=()):
     try:
-        data = archives(spec, target, classes, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress, select=select)
+        if spec.kind == "npz":
+            data = archives(spec, target, classes, progress, excluded_ranges_nm=excluded_ranges_nm)
+        else:
+            data = image_samples(spec, target, classes, progress, select=select, excluded_ranges_nm=excluded_ranges_nm)
     except ValueError as error:
         detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
         raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error

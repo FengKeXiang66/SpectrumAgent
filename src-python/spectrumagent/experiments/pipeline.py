@@ -2,11 +2,12 @@
 import numpy as np
 
 from spectrumagent.data import DataError
-from .schema import aggregate_bins
+from .schema import aggregate_bins, segment_edges
 
 
 class SpectralPipeline:
-    def __init__(self, steps):
+    def __init__(self, steps, excluded_ranges_nm=()):
+        self.excluded_ranges_nm = excluded_ranges_nm
         self.steps = steps
         self.fitted = None
 
@@ -14,8 +15,11 @@ class SpectralPipeline:
     def _step(X, step, fitted=None):
         if step.op == "savgol":
             from scipy.signal import savgol_filter
-            X = savgol_filter(X, step.window, step.polyorder, deriv=step.derivative,
-                              delta=step.delta_nm, mode=step.mode, axis=1)
+            def apply(block):
+                return savgol_filter(block, step.window, step.polyorder, deriv=step.derivative,
+                                     delta=step.delta_nm, mode=step.mode, axis=1)
+            X = (np.concatenate([apply(X[:, a:b]) for a, b in zip(fitted, fitted[1:])], axis=1)
+                 if fitted is not None else apply(X))
         elif step.op == "l2":
             norm = np.linalg.norm(X, axis=1, keepdims=True)
             X = X / np.where(norm > step.epsilon, norm, 1.)
@@ -80,6 +84,9 @@ class SpectralPipeline:
         self.fitted = []
         for step in self.steps:
             fitted = None
+            if step.op == "savgol" and getattr(self, 'excluded_ranges_nm', ()):
+                step.check_axis(current_axis, self.excluded_ranges_nm)
+                fitted = segment_edges(current_axis, self.excluded_ranges_nm)
             if step.op == "band_select":
                 from .band_selection import select_bands
 

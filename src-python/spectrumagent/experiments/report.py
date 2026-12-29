@@ -315,11 +315,14 @@ def configuration_html(config):
         return escape(' · '.join([names.get(kind, kind.upper()), *parts]))
 
     steps = ''.join('<li>'+describe(step, 'op')+'</li>' for step in config['preprocessing'])
+    from .schema import exclusion_summary
     waves = config['wavelengths_nm']
+    mask = exclusion_summary(config.get('excluded_ranges_nm'), len(waves), len(config.get('unmasked_wavelengths_nm') or waves))
     return ('<section data-experiment-config="1" style="overflow-wrap:anywhere"><h2>模型与预处理</h2>'
             '<p><b>模型</b>　'+describe(config['model'], 'kind')+'</p>'
             f'<p>输入波长 {waves[0]:g}–{waves[-1]:g} nm，共 {len(waves)} 个波段</p>'
-            '<b>预处理（按执行顺序）</b>'+('<ol>'+steps+'</ol>' if steps else '<p>无附加步骤</p>')+'</section>')
+            + ('<p>'+escape(mask)+'</p>' if mask else '')
+            + '<b>预处理（按执行顺序）</b>'+('<ol>'+steps+'</ol>' if steps else '<p>无附加步骤</p>')+'</section>')
 
 
 def confusion_table(score, classes, role):

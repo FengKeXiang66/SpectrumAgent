@@ -114,7 +114,7 @@ def values_for_issue(p):
     return p.candidate if p.candidate is not UNSET else p.current
 
 
-def _sg(report, step, axis, prefix, fields):
+def _sg(report, step, axis, prefix, fields, excluded=()):
     w, p, d = (step.get(k) for k in ('window', 'polyorder', 'derivative'))
     window, poly, deriv, delta = (fields[k].constraints for k in ('window', 'polyorder', 'derivative', 'delta_nm'))
     window.parity, window.step = 'odd', 2
@@ -127,7 +127,7 @@ def _sg(report, step, axis, prefix, fields):
             param.constraints.available = False
         report.add(prefix + '.op', 'sg_axis_required', 'SG 需要物理波长轴，请放在 PCA 和选带前并核对前序聚合。')
         return
-    gaps = np.diff(axis)
+    gaps = schema.segment_steps(axis, excluded)
     facts = report.facts[prefix]
     facts.update(polyorder=p, derivative=d, window=w)
     if gaps.size:
@@ -145,7 +145,9 @@ def _sg(report, step, axis, prefix, fields):
     elif not np.allclose(gaps, step['delta_nm'], rtol=1e-8, atol=1e-10):
         report.add(prefix + '.delta_nm', 'sg_spacing', '指定间距与本步输入不符。',
                    Recommendation((spacing,), '本步波长轴的实际间距（nm）', 'rule'))
-    upper = len(axis) - (len(axis) % 2 == 0)
+    shortest = int(min(np.diff(schema.segment_edges(axis, excluded))))
+    upper = shortest - (shortest % 2 == 0)
+    scope = f'最短连续区间 {shortest} 个波段' if excluded else f'本步输入 {len(axis)} 个波段'
     lower = max(1, (p if p is not None else max(0, d or 0)) + 1)
     lower += 1 - lower % 2
     window.minimum, window.maximum, window.exclusive_min = lower, upper, False
@@ -159,7 +161,7 @@ def _sg(report, step, axis, prefix, fields):
         window.available = False
         window.minimum = window.maximum = None
         report.add(prefix + '.polyorder', 'sg_no_window',
-                   f'本步只有 {len(axis)} 个波段，最大奇数窗口 {upper}。请降低阶数或调整前序步骤。')
+                   f'{scope}，最大奇数窗口 {upper}。请降低阶数或调整前序步骤。')
     elif w is None or w % 2 != 1 or not lower <= w <= upper:
         rec = None
         if w is not None and p is not None and p >= 0 and (d is None or 0 <= d <= min(2, p)):
@@ -168,7 +170,7 @@ def _sg(report, step, axis, prefix, fields):
             rec = Recommendation(choices, '按与指定窗口的距离并列取最近合法奇数。较大窗口覆盖更多相邻波段'
                                  if len(choices) == 2 else '按与指定窗口的距离取最近合法奇数')
         report.add(prefix + '.window', 'sg_window_required' if w is None else 'sg_window',
-                   f'本步输入 {len(axis)} 个波段，窗口须为 {lower}–{upper} 的奇数且大于阶数。', rec)
+                   f'{scope}，窗口须为 {lower}–{upper} 的奇数且大于阶数。', rec)
     if p is None or p < 0 or w is not None and p >= w:
         report.add(prefix + '.polyorder', 'sg_polyorder', '多项式阶数须为非负整数且严格小于窗口。')
     if d is None or d < 0 or d > deriv.maximum:
@@ -248,7 +250,7 @@ def _pipeline(report, document, original, params, candidate):
         fields = report.group(model, prefix, step, current, edits[index] if index < len(edits) else {},
                               candidate=candidate)
         if op == 'savgol':
-            _sg(report, step, axis, prefix, fields)
+            _sg(report, step, axis, prefix, fields, document.get('excluded_ranges_nm', ()))
         elif op == 'pca':
             c = fields['n_components'].constraints
             c.maximum, c.requires = width, RANK
