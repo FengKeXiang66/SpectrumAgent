@@ -19,6 +19,8 @@ export type InferenceDraft = {
   restart_token?: string | null;
   review_token?: string | null;
   foreground_enabled: boolean;
+  window_adjustable?: boolean;
+  neighborhood?: number;
   todo: string;
   advice?: string;
   notes?: string;
@@ -58,7 +60,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
   );
   const ADVANCED_FG = new Set([
     '亮度探测波段', '边缘亮度下限', '边缘亮度上限', '边缘异常比例', '每侧探查列数',
-    '至少屏蔽左侧列数', '至少屏蔽右侧列数',
+    '顶部屏蔽行数', '底部屏蔽行数', '至少屏蔽左侧列数', '至少屏蔽右侧列数',
   ]);
   const mainGroups: InferenceDraft['groups'] = [];
   const collapsedGroups: InferenceDraft['groups'] = [];
@@ -71,6 +73,8 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     if (group.title === '前景筛选') {
       const byLabel = Object.fromEntries(group.fields.map(field => [field.label, field.value]));
       const mode = byLabel['前景规则'];
+      const top = Number(byLabel['顶部屏蔽行数'] ?? 0);
+      const bottom = Number(byLabel['底部屏蔽行数'] ?? 0);
       const left = Number(byLabel['至少屏蔽左侧列数'] ?? 0);
       const right = Number(byLabel['至少屏蔽右侧列数'] ?? 0);
       const searchCols = byLabel['每侧探查列数'];
@@ -81,14 +85,14 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       } else if (mode === '待选择') {
         primaryFields.push({label: '前景规则', value: '待选择（请采用下方建议或关闭去背景）'});
       } else if (mode) {
-        const edgeNote = (left > 0 || right > 0)
-          ? `固定裁边 左 ${left} / 右 ${right} 列`
+        const edgeNote = (top || bottom || left || right)
+          ? `固定裁边 上 ${top} / 下 ${bottom} 行 · 左 ${left} / 右 ${right} 列`
           : searchCols === '0' ? '不裁左右边缘' : '自动检测左右边缘';
         primaryFields.push({label: '前景规则', value: `已启用去暗背景 · ${edgeNote}`});
       }
       for (const field of group.fields) {
         if (field.label === '前景规则') continue;
-        const isCropNonZero = (field.label === '至少屏蔽左侧列数' || field.label === '至少屏蔽右侧列数')
+        const isCropNonZero = ['顶部屏蔽行数','底部屏蔽行数','至少屏蔽左侧列数','至少屏蔽右侧列数'].includes(field.label)
           && Number(field.value) > 0;
         if (!ADVANCED_FG.has(field.label) || isCropNonZero || changed.has(field.label)) {
           primaryFields.push(field);

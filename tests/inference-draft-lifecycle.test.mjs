@@ -17,6 +17,8 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
     assert.ok(rgba[8]>0);
     assert.equal(paintBrightness(grid,0.3,rgba),1/6);
     assert.equal(rgba[8],0);
+    assert.equal(paintBrightness(grid,0,rgba,{top_min:1,right_min:1}),0);
+    assert.equal(paintBrightness(grid,0,rgba,{bottom_min:1,left_min:1}),2/6);
     assert.equal(decodeBrightness({rows:1}),null);
     const { default: Card, inferenceDraft } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
     const { ForegroundSuggestion } = await server.ssrLoadModule('/src/components/assistant/ForegroundProbeCard.tsx');
@@ -119,7 +121,15 @@ test('ENVI foreground card summarizes core settings and adjustment form folds ad
     }));
     assert.match(formHtml, /常用调整 · 前景去背景/);
     assert.match(formHtml, /aria-label="亮度阈值滑条"[^>]*min="0\.1"[^>]*max="0\.613725"/);
-    assert.match(formHtml, /左右边缘固定裁切/);
+    assert.match(formHtml, /四边固定裁切/);
+    for (const side of ['top','bottom','left','right']) assert.ok(formHtml.includes('name="'+side+'_min"'));
+    const windowHtml = adjustable => renderToStaticMarkup(createElement(Form, {
+      edit:{revision:7,values:{}},card:{...card,window_adjustable:adjustable,neighborhood:3},
+      conflict:false,canAct:true,save(){},send(){},onCancel(){},
+    }));
+    assert.match(windowHtml(true),/空间平滑窗口.*5×5/s);
+    assert.match(windowHtml(false),/3×3（固定与模型训练邻域一致/);
+    assert.doesNotMatch(windowHtml(false),/name="neighborhood"/);
     assert.match(formHtml, /高级参数（边缘自动探测、探测波段与质量筛选，一般无需修改）/);
     assert.doesNotMatch(formHtml, /<details class="draft-details adjustment-section" open=""/);
   } finally { await server.close(); }

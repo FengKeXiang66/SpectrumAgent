@@ -15781,6 +15781,30 @@
                     ],
                     "title": "Threshold"
                   },
+                  "top_min": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Top Min"
+                  },
+                  "bottom_min": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Bottom Min"
+                  },
                   "left_min": {
                     "anyOf": [
                       {
@@ -17616,6 +17640,7 @@
               "profiles": {
                 "anyOf": [
                   {
+                    "description": "默认仅 ['raw', 'sg1', 'sg2']（SG 须满足波长条件）。修改时沿用当前候选，仅在用户明确要求时加入 absorbance 或 continuum。",
                     "items": {
                       "enum": [
                         "raw",
@@ -18083,6 +18108,32 @@
               }
             ],
             "title": "Threshold"
+          },
+          "top_min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top Min"
+          },
+          "bottom_min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bottom Min"
           },
           "left_min": {
             "anyOf": [
@@ -26336,6 +26387,19 @@
       },
       "InferenceAdjustment": {
         "properties": {
+          "neighborhood": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0,
+                "description": "取谱邻域边长（正奇数）"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neighborhood"
+          },
           "expected_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,

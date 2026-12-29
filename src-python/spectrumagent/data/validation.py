@@ -186,6 +186,33 @@ def validation_error(code, error, allowed_fields=(), *, schema=None):
     return failure
 
 
+# Only these structured constraints may be rebuilt across the journal and model boundary.
+STUDY_FAMILIES = {
+    'components_min': ('plsda', 'plsr'), 'components_max': ('plsda', 'plsr'),
+    'svm_kernels': ('svm', 'svr'), 'svm_c': ('svm', 'svr'),
+    'svr_epsilon': ('svr',), 'svr_max_iter': ('svr',),
+    'rf_n_estimators': ('rf', 'rfr'), 'rf_max_depths': ('rf', 'rfr'),
+    'cnn_epochs': ('cnn1d',), 'cnn_learning_rates': ('cnn1d',),
+}
+
+
+def configuration_issue(code, context):
+    if code == 'INFERENCE_STAGE_MISMATCH':
+        m, k = context.get('fixed_window'), context.get('requested_window')
+        if all(type(n) is int and 0 < n <= 10**15 for n in (m, k)) and m != k:
+            return dict(fixed_window=m, requested_window=k,
+                        detail=f'该模型按 {m}×{m} 像元邻域训练，推理空间邻域须与训练一致（固定为 {m}×{m}），'
+                               f'不可改为 {k}×{k}；仅按区域取谱训练的模型支持在 ENVI 推理时调整空间平滑窗口。')
+    if code == 'STUDY_PREPARE_INVALID':
+        key, kind = context.get('study_parameter'), context.get('required_model')
+        if isinstance(key, str) and kind in STUDY_FAMILIES.get(key, ()):
+            return dict(study_parameter=key, required_model=kind,
+                        detail=f'参数 {key} 未对应当前候选模型，请在 model_kinds 中加入 {kind}。')
+        if key == 'sg_windows':
+            return dict(study_parameter=key, detail='SG 窗口必须为至少 3 的奇数，且不超过最短连续波段区间。')
+    return {}
+
+
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     result = {'error': error.code}
@@ -213,6 +240,8 @@ def safe_error(error):
     if error.code in recovery:
         action, detail = recovery[error.code]
         result.update(outcome='blocked', next_action=action, retryable=False, detail=detail)
+    if issue := configuration_issue(error.code, error.payload.context):
+        return {**result, **issue}
     if error.code == 'INVALID_SPLIT':
         # Project only audited categories, never local class names, paths or raw diagnostics.
         reasons = {

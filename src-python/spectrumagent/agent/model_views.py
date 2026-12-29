@@ -7,6 +7,8 @@ import json
 import math
 import re
 
+from spectrumagent.data.validation import configuration_issue, STUDY_FAMILIES
+from spectrumagent.experiments.inference_errors import REASONS as INFERENCE_ERRORS
 from .egress import _DECODER
 from . import study_receipt
 from .tool_policy import KIT_NAMES, EXPERIMENT_GROUPS
@@ -216,7 +218,7 @@ issue_code = enum('ambiguous_step unknown_parameter INVALID_BATCH AUTO_COMPLEX I
                   'WORKSPACE_PLAN_EXPIRED WORKSPACE_PLAN_REFERENCE_REQUIRED AGENT_BUDGET_EXCEEDED '
                   'TOOL_NOT_IMPLEMENTED TOOL_NOT_FOUND EGRESS_BLOCKED EXPERIMENT_SAMPLING_INVALID '
                   'REGION_COUNT_INSUFFICIENT INVALID_ARGUMENTS VALIDATION_ERROR PREPROCESS_INVALID '
-                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE')
+                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE ' + ' '.join(INFERENCE_ERRORS))
 parameter = enum('arguments field params version pipeline steps step action query target source source_ref source_refs '
                  'operation expected_revision revision draft_id task_type table_id table_ids test_table_id test_numbers '
                  'inference_numbers model_id experiment_id archive_id study_id candidate_id split_method scope '
@@ -231,7 +233,8 @@ parameter = enum('arguments field params version pipeline steps step action quer
                  'feature_col_start feature_col_end target_col_ref sample_col_ref batch_col_ref source_col_ref '
                  'training_draft draft_edit target_kind encoding values_stage values_quantity excluded_ranges_nm '
                  'min_mean min_std max_zero_fraction saturation region_method erosion_radius non_overlapping sampling_seed '
-                 + ' '.join(op_fields) + ' ' + ' '.join(model))
+                 'top_min bottom_min left_min right_min profiles normalizations model_kinds sg_windows '
+                 + ' '.join(STUDY_FAMILIES) + ' ' + ' '.join(op_fields) + ' ' + ' '.join(model))
 
 
 def location(value):
@@ -259,6 +262,7 @@ def error_view(data):
     if not isinstance(data, dict):
         return {'error': 'TOOL_FAILED'}
     out = project(data, error_fields)
+    out.update(configuration_issue(out.get('error'), data))
     out.update(numbered(data, 'field', dict(location=location, rule=rule,
                           expected=pattern(r'(?:>=?|<=?) -?[0-9]{1,10}(?:\.[0-9]{1,8})?')), 8))
     if data.get('error') == 'INFERENCE_INPUT_INVALID' or data.get('error') == 'EXPERIMENT_SOURCE_INVALID':
@@ -296,7 +300,7 @@ sample_status = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 topic = enum('task annotation training inference study sampling task_query results progress errors empty '
              'references rounds stop summary overview current latest result coefficients parameters field '
              'model preprocessing extraction split status plan draft adoption batch classification foreground prediction')
-observe = dict(topic=topic, detail=topic, query_domain=topic, status=status, conclusion=status, **page,
+observe = dict(error=issue_code, raw_status=status, topic=topic, detail=topic, query_domain=topic, status=status, conclusion=status, **page,
                **fields(count, 'ready failed completed running choices'))
 planning = dict(stage=status, kind=enum('automatic labels references permission mapping freeze reuse task guide'),
                 **fields(count, 'total affected target_count skipped failed empty'), ready=boolean,
@@ -603,6 +607,8 @@ VIEWS = {
     'experiments.study_adopt': write,
     'experiments.study_cancel': dict(cancelled_preview=boolean),
     'experiments.study_prepare': dict(study_grid_json=encoded(obj(dict(
+        profiles=many(enum('raw sg1 sg2 absorbance continuum')), normalizations=many(enum('none l2 snv msc standard_scale')),
+        sg_windows=many(count), model_kinds=many(models),
         **fields(count, 'folds seed prepCount modelCount'), scoring=enum(['RMSE', '实物 pooled OOF', '观测级折均值'])))),
                                       training_revision=count, task_type=task, candidate_count=count, folds=count),
     'experiments.study_result': study,
@@ -619,7 +625,7 @@ VIEWS = {
     'experiments.sample_evaluation_update': evaluate,
     'experiments.inference_foreground_preview': trial,
     'experiments.inference_cancel': dict(cancelled_draft=boolean),
-    'experiments.inference_get': dict(**launch, query=topic, topic=topic, result_verified=boolean,
+    'experiments.inference_get': dict(**launch, error=issue_code, query=topic, topic=topic, result_verified=boolean,
                                       model_id=uid, run_id=uid, target=either(status, topic)),
     'experiments.inference_inspect': inspect_inference,
     'experiments.inference_update': dict(**launch, model_id=uid, model_neighborhood=count, model_evaluation_unit=unit),
@@ -676,6 +682,11 @@ def receipt(name, raw):
     data = decode(raw)
     if name == 'unavailable' or not isinstance(data, dict):
         return {'status': 'unavailable'}
+    if (name in ('tasks.observe', 'experiments.inference_get')
+            and data.get('status', data.get('raw_status')) in ('failed', 'interrupted', 'cancelled')
+            and isinstance(data.get('error'), str) and data['error'] in INFERENCE_ERRORS
+            and data.get('write_status') != 'unknown'):
+        return {**project(data, VIEWS[name]), 'reason': INFERENCE_ERRORS[data['error']]}
     if data.get('error') or data.get('write_status') == 'unknown':
         return error_view(data)
     if name == 'experiments.study_result':

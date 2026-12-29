@@ -5,6 +5,8 @@ import { decodeBrightness, paintBrightness } from './brightness-preview';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 const cropFields = [
+  {key:'top_min',label:'顶部固定裁切行数',hint:'从画面顶部向下屏蔽（默认 0 行）',integer:true,min:0},
+  {key:'bottom_min',label:'底部固定裁切行数',hint:'从画面底部向上屏蔽（默认 0 行）',integer:true,min:0},
   {key:'left_min',label:'左侧固定裁切列数',hint:'单位：列 · 固定屏蔽画面最左侧列数（默认 0）',integer:true,min:0},
   {key:'right_min',label:'右侧固定裁切列数',hint:'单位：列 · 固定屏蔽画面最右侧列数（默认 0）',integer:true,min:0},
 ];
@@ -54,6 +56,8 @@ export function extractCurrentForeground(card?: InferenceDraft) {
     threshold: parseFinite(byLabel['亮度阈值']),
     edgeLow: parseFinite(byLabel['边缘亮度下限']),
     edgeHigh: parseFinite(byLabel['边缘亮度上限']),
+    topMin: parseFinite(byLabel['顶部屏蔽行数']),
+    bottomMin: parseFinite(byLabel['底部屏蔽行数']),
     leftMin: parseFinite(byLabel['至少屏蔽左侧列数']),
     rightMin: parseFinite(byLabel['至少屏蔽右侧列数']),
     edgeSearchCols: parseFinite(byLabel['每侧探查列数']),
@@ -70,7 +74,7 @@ function Field({field,disabled,required,values,currentValue}:{
   </label>;
 }
 
-function BrightnessPreview({probe,threshold}:{probe:ForegroundProbe;threshold:number}) {
+function BrightnessPreview({probe,threshold,crop}:{probe:ForegroundProbe;threshold:number;crop:Record<string,number>}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const grid = useMemo(()=>decodeBrightness(probe),[probe]);
   const [fraction,setFraction] = useState<number>();
@@ -78,15 +82,15 @@ function BrightnessPreview({probe,threshold}:{probe:ForegroundProbe;threshold:nu
     const ctx = canvas.current?.getContext('2d');
     if (!grid || !ctx) return;
     const image = ctx.createImageData(grid.columns,grid.rows);
-    setFraction(paintBrightness(grid,threshold,image.data));
+    setFraction(paintBrightness(grid,threshold,image.data,crop));
     ctx.putImageData(image,0,0);
-  },[grid,threshold]);
+  },[grid,threshold,crop]);
   if (!grid) return null;
   return <div className="brightness-preview">
     <canvas ref={canvas} width={grid.columns} height={grid.rows} aria-label="亮度阈值抽样预览"
       style={{aspectRatio:String(grid.aspect),width:`min(100%, ${220*grid.aspect}px)`}}/>
     {fraction!==undefined && <strong>预计保留 {(fraction*100).toFixed(1)}% 像元</strong>}
-    <small>抽样图 · {probe.sample} · 黑色为滤除部分，仅按探查波段和亮度估算，未计边缘与质量筛选。</small>
+    <small>抽样图 · {probe.sample} · 黑色为滤除部分，按亮度和四边固定裁切估算，未计自动探边、邻域和质量筛选。</small>
   </div>;
 }
 
@@ -126,7 +130,11 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
   const fgDisabled=foregroundMode==='off';
   const [error,setError]=useState('');
 
-  const hasCropEdits = Boolean(values.left_min || values.right_min || (current.leftMin ?? 0) > 0 || (current.rightMin ?? 0) > 0);
+  const currentCrop:Record<string,number|undefined> = {top_min:current.topMin,bottom_min:current.bottomMin,
+    left_min:current.leftMin,right_min:current.rightMin};
+  const crop = Object.fromEntries(cropFields.map(({key})=>[key,parseFinite(values[key]) ?? currentCrop[key] ?? 0]));
+  const hasCropEdits = cropFields.some(({key})=>Boolean(values[key]) || (currentCrop[key] ?? 0)>0);
+  const windowSize=card?.neighborhood;
   const hasAdvancedEdits = Boolean(
     values.wavelengths_nm || values.edge_search_columns || values.edge_bad_fraction
     || values.edge_low || values.edge_high || values.min_mean || values.min_std
@@ -169,8 +177,11 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
         fg={mode:'brightness_edges', ...fgValues, ...(waves.length?{wavelengths_nm:waves}:{})};
       }
     }
-    if(!Object.keys(qValues).length&&!fg){setError('请填写至少一个要修改的参数，或选择开关。');return;}
+    const neighborhood=card?.window_adjustable ? parseFinite(read('neighborhood')) : undefined;
+    const windowChanged=neighborhood!==undefined && neighborhood!==windowSize;
+    if(!Object.keys(qValues).length&&!fg&&!windowChanged){setError('请填写至少一个要修改的参数，或选择开关。');return;}
     void send({kind:'inference_adjust',expected_revision:revision,...(probeId?{probe_id:probeId}:{}),
+      ...(windowChanged?{neighborhood}:{}),
       ...(Object.keys(qValues).length?{quality:qValues}:{}), ...(fg?{foreground:fg}:{})});
   };
   return <form ref={panel} className="inference-adjustment" aria-label="微调推理参数" onSubmit={submit}
@@ -181,6 +192,15 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
     }}>
     {conflict && <p role="alert">草稿修订或探查已变化。已保留原微调内容，不能覆盖当前配置。请核对后取消微调，再从新方案编辑。</p>}
     <p className="adjustment-intro">常用调整只需开关去背景或拖动亮度阈值；留空项保持原设置。{probeId?'未填项沿用本次探查建议。':'调整后可点「重新探查前景」核对效果。'}</p>
+    {windowSize && <fieldset disabled={!canAct}><legend>空间平滑窗口</legend>
+      {card?.window_adjustable ? <>
+        <select name="neighborhood" aria-label="空间平滑窗口" defaultValue={values.neighborhood ?? windowSize}>
+          {Array.from(new Set([1,3,5,7,windowSize])).map(k=>
+            <option key={k} value={k}>{k}×{k} {k===1?'单像元':'滑动平均'}</option>)}
+        </select>
+        <small>仅影响推理。启用前景筛选时，窗口内全部像元都须高于阈值。大窗口可能混合不同材质。</small>
+      </> : <span>{windowSize}×{windowSize}（固定与模型训练邻域一致，不可修改）</span>}
+    </fieldset>}
     <fieldset disabled={!canAct}><legend>常用调整 · 前景去背景</legend>
       <div className="adjustment-grid">
         <label>去背景模式<select aria-label="前景开关" name="foregroundMode" defaultValue={foregroundMode}>
@@ -209,7 +229,7 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
           <span>收紧（滤除更多背景 · {formatSliderNumber(rangeMax, step)}）→</span>
         </div>
         {values.wavelengths_nm?.trim() ? <small>探测波段已修改，应用后请重新探查前景。</small>
-          : probe?.brightness_preview && !conflict ? <BrightnessPreview probe={probe} threshold={sliderVal}/>
+          : probe?.brightness_preview && !conflict ? <BrightnessPreview probe={probe} threshold={sliderVal} crop={crop}/>
           : <small className="adjustment-hint">
           {probe?.sample_retained !== undefined && !values.threshold
             ? `当前建议抽样保留约 ${(probe.sample_retained * 100).toFixed(1)}% 像元；背景留太多就往右拖，样品边缘被黑掉就往左拖。`
@@ -219,10 +239,10 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
     </fieldset>
 
     <details className="draft-details adjustment-section" open={hasCropEdits}>
-      <summary>左右边缘固定裁切（画面两侧有导轨或黑边时再填）</summary>
+      <summary>四边固定裁切（上 / 下 / 左 / 右）</summary>
       <fieldset disabled={!canAct}><div className="adjustment-grid">
         {cropFields.map(field=><Field key={field.key} field={field} values={values} disabled={fgDisabled}
-          currentValue={field.key==='left_min'?current.leftMin:current.rightMin}/>)}
+          currentValue={currentCrop[field.key]}/>)}
       </div></fieldset>
     </details>
 

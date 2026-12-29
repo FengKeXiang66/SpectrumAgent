@@ -40,6 +40,7 @@ from .mat_io import archive_files, load_archive_arrays, spectra_matrix, waveleng
 from .schema import InputModel, Quality, region_description
 from .exclusions import ExclusionRules
 from .service import write_json, read_json, save_arrays
+from .inference_errors import REASONS as FAILURE_REASONS
 
 
 BACKGROUND_COLORS = {'brightness': (0, 0, 0), 'other': (224, 224, 224)}
@@ -67,9 +68,30 @@ def supports_envi_staining(metadata):
     )
 
 
-def region_pixel_inference_note(metadata):
-    if metadata.get('input_stage') == 'roi_images' and metadata.get('evaluation_unit') == 'region':
+def adjustable_window(metadata):
+    return (metadata.get('input_stage') == 'roi_images' and metadata.get('evaluation_unit') == 'region'
+            and metadata.get('input_kind') != 'managed_v1' and not metadata.get('spatial'))
+
+
+def envi_window_size(metadata, requested):
+    m = metadata['neighborhood']
+    k = m if requested is None else requested
+    if k != m and not adjustable_window(metadata):
+        from spectrumagent.data.validation import configuration_issue
+        context = dict(fixed_window=m, requested_window=k)
+        issue = configuration_issue('INFERENCE_STAGE_MISMATCH', context)
+        raise DataError('INFERENCE_STAGE_MISMATCH', issue.get('detail', '空间邻域须与模型训练一致。'), **context)
+    if type(k) is not int or k < 1 or k % 2 == 0:
+        raise DataError('INFERENCE_INPUT_INVALID', '空间平滑窗口须为正奇数。')
+    return k
+
+
+def region_pixel_inference_note(metadata, neighborhood=None):
+    if adjustable_window(metadata):
+        k = neighborhood or metadata.get('neighborhood', 1)
         sampling = metadata.get('region_sampling') or '标注区域取谱'
+        if k > 1:
+            return f'模型训练按{sampling}，本次 ENVI 染色使用 {k}×{k} 像元窗口滑动平均，边界可能跨界混合。'
         return f'模型训练按{sampling}，本次 ENVI 染色按逐像元（1×1）独立预测（单像元噪声高于训练时的区域汇总谱）。'
     return None
 
@@ -166,6 +188,8 @@ class BrightnessEdges(InputModel):
     mode: Literal['brightness_edges']
     wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=1)]
     threshold: FiniteFloat
+    top_min: Annotated[int, Field(ge=0)] = 0
+    bottom_min: Annotated[int, Field(ge=0)] = 0
     left_min: Annotated[int, Field(ge=0)]
     right_min: Annotated[int, Field(ge=0)]
     edge_search_columns: Annotated[int, Field(ge=0)]
@@ -225,6 +249,13 @@ class ENVIInference(InputModel):
     foreground: Annotated[Union[NoForeground,BrightnessEdges],Field(discriminator='mode')] = NoForeground(mode='none')
     exclusions: ExclusionRules | None = None
     region: ENVIInferenceRegion | None = None
+    neighborhood: Annotated[int, Field(ge=1)] | None = None
+
+    @model_validator(mode='after')
+    def odd_window(self):
+        if self.neighborhood is not None and self.neighborhood % 2 == 0:
+            raise ValueError('空间平滑窗口须为正奇数')
+        return self
 
 
 def matching_train_member(header, binary, model_record, model_sources, *, check=None, manifest=None):
@@ -509,6 +540,9 @@ def exclusion_map(height, width, radius, level, foreground, left, right):
         reasons[-radius:]=4;reasons[:,:radius]=4;reasons[:,-radius:]=4
     if level is not None:
         reasons[np.isfinite(level)&(level<=foreground.threshold)]=1
+        reasons[:foreground.top_min] = 2
+        if foreground.bottom_min:
+            reasons[-foreground.bottom_min:] = 2
     reasons[:,:left]=2
     if right:reasons[:,-right:]=2
     return reasons
@@ -536,10 +570,12 @@ def valid_centers(valid, k, low, first, last, level, foreground, left, right):
     valid = valid.copy()
     valid[:,:left]=False
     if right:valid[:,-right:]=False
-    safe = minimum_filter(valid.astype(np.uint8), k, mode='constant', cval=0)[first-low:last-low] > 0
     if level is not None:
-        safe &= np.isfinite(level[first:last])&(level[first:last]>foreground.threshold)
-    return safe
+        block = level[low:low+len(valid)]
+        valid &= np.isfinite(block) & (block > foreground.threshold)
+        valid[:max(0, foreground.top_min-low)] = False
+        valid[max(0, len(level)-foreground.bottom_min-low):] = False
+    return minimum_filter(valid, k, mode='constant', cval=0)[first-low:last-low]
 
 
 class InferenceService:
@@ -576,6 +612,8 @@ class InferenceService:
                 raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理')
         elif not supports_envi_staining(metadata):
             raise DataError('INFERENCE_STAGE_MISMATCH', '该模型按光谱样本训练，不能直接冒充整图像元分类模型')
+        else:
+            k = envi_window_size(metadata, spec.neighborhood)
         csv_entries = {}
         if spec.kind == 'csv':
             from . import csv_inference
@@ -626,18 +664,19 @@ class InferenceService:
                     if file_snapshot(binary,check) != image:
                         raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 在核验期间发生变化。')
                 region_info = resolve_envi_region(path, dataset, spec, model_record, model_sources,
-                                                  neighborhood=metadata['neighborhood'], check=check, manifest=manifest)
+                                                  neighborhood=k, check=check, manifest=manifest)
                 if region_info and file_snapshot(binary, check) != image:
                     raise DataError('INFERENCE_SOURCE_CHANGED', '原图在子区域核验期间发生变化，请重新审阅。')
                 eff_h, eff_w = region_info['shape'] if region_info else dataset.shape[:2]
                 images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape),
                                      **({'region': region_info} if region_info else {})}
-                if metadata['neighborhood'] > min(eff_h, eff_w):
+                if k > min(eff_h, eff_w):
                     raise DataError('INFERENCE_INPUT_INVALID', '模型要求的邻域大于输入图像尺寸')
                 fg=spec.foreground
                 if fg.mode!='none':
                     wave=np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
-                    if fg.left_min+fg.right_min>=eff_w or np.any(np.min(np.abs(wave[:,None]-fg.wavelengths_nm),axis=0)>spec.nearest_tolerance_nm):
+                    if (fg.left_min+fg.right_min>=eff_w or fg.top_min+fg.bottom_min>=eff_h
+                            or np.any(np.min(np.abs(wave[:,None]-fg.wavelengths_nm),axis=0)>spec.nearest_tolerance_nm)):
                         raise DataError('INFERENCE_FOREGROUND_INVALID','前景规则的边缘宽度或探测波长与原图不兼容')
             if on_file:
                 on_file(index)
@@ -880,6 +919,8 @@ class InferenceService:
                      started_at=start, finished_at=finish, error=error,
                      kind=kind if kind in ('csv','npz','envi') else None,
                      phase=phase if phase in ('checking','preparing','predicting','reporting') else 'checking')
+        if error in FAILURE_REASONS:
+            state['error_reason'] = FAILURE_REASONS[error]
         for field in ('checked_files','completed_files','total_files','completed_rows','total_rows'):
             count = source.get(field)
             if type(count) is int and count >= 0:
@@ -922,6 +963,8 @@ class InferenceService:
             cancel = state['cancel_requested'] or bool(active and active[1].is_set())
             status = task_phase(state['status'], cancel)
         summary = dict(status=status)
+        if status in ('failed', 'interrupted', 'cancelled'):
+            summary['error'] = state['error'] if state['error'] in FAILURE_REASONS else 'INFERENCE_FAILED'
         if bounded:
             summary['worker'] = bool(active and (not cancel or active[1].is_set()))
         if status in ('queued', 'running', 'cancel_requested'):
@@ -1209,7 +1252,7 @@ class InferenceService:
                     model.config.train.region_method, model.config.train.erosion_radius)}
                    if getattr(model.config.train, 'region_method', None) else {}),
             }
-            training_unit_note = region_pixel_inference_note(train_meta) if config.input.kind == 'envi' else None
+            training_unit_note = region_pixel_inference_note(train_meta, config.input.neighborhood) if config.input.kind == 'envi' else None
             result = {'run_id': run_id, 'model_id': config.model_id, 'kind': config.input.kind,
                       'created_at': datetime.now(timezone.utc).isoformat(), 'model_sha256': current['model_sha256'],
                       'classes': {str(label): name for label, name in model.config.classes.items()}, 'files': rows,
@@ -1298,6 +1341,8 @@ class InferenceService:
         except Exception as error:
             code = error.code if isinstance(error, DataError) else 'INFERENCE_FAILED'
             state.update(status='cancelled' if code == 'INFERENCE_CANCELLED' else 'failed', error=code, finished_at=time())
+            if code in FAILURE_REASONS:
+                state['error_reason'] = FAILURE_REASONS[code]
         finally:
             try:
                 with self.lock:
@@ -1355,7 +1400,7 @@ class InferenceService:
         if region_info:
             dataset = EnviWindow(dataset, region_info)
         height, width = dataset.shape[:2]
-        k, q = model.config.train.neighborhood, spec.quality
+        k, q = spec.neighborhood or train.neighborhood, spec.quality
         radius = k // 2
         level,left,right,preview,preview_waves=self._image_context(dataset,spec,model.config.wavelengths_nm,progress)
         preview_image=Image.fromarray(preview)
@@ -1381,11 +1426,16 @@ class InferenceService:
                     total += padded[r:r+last-first, c:c+width]
             X = total[safe] / k**2
             X = _replay_spectra(X / spatial['divisor'], operations) if spatial else X.astype(np.float32)
-            prediction = np.empty(len(X), np.int64)
+            predictions = []
+            kept = np.empty(len(X), bool)
             for start in range(0, len(X), 8192):
                 progress(completed_rows=first, total_rows=height)
-                prediction[start:start+8192] = model.predict(X[start:start+8192], model.config.wavelengths_nm)
-            labels[first:last][safe] = prediction
+                chunk = slice(start, start+8192)
+                values, valid_rows = model.predict_pixels(X[chunk], model.config.wavelengths_nm)
+                kept[chunk] = valid_rows
+                predictions.append(values)
+            safe[safe] = kept
+            labels[first:last][safe] = np.concatenate(predictions)
             accepted[first:last] = safe
             progress(completed_rows=last, total_rows=height)
         reasons[accepted]=0
@@ -1397,7 +1447,9 @@ class InferenceService:
         with storage.atomic_output(folder/f'{index}.png',kind='INFERENCE_MAP') as stream:
             image.save(CheckedStream(stream,check),format='PNG')
         counts={name:int((reasons==code).sum()) for code,name in ((1,'brightness'),(2,'side_edges'),(3,'quality_or_neighborhood'),(4,'image_boundary'))}
-        return labels[accepted], int((~accepted).sum()), height*width, {'shape':[height,width],'edges':{'left':left,'right':right},
+        return labels[accepted], int((~accepted).sum()), height*width, {'shape':[height,width],'edges':{'left':left,'right':right,
+                'top':getattr(spec.foreground,'top_min',0),'bottom':getattr(spec.foreground,'bottom_min',0)},
+                'neighborhood':k,
                 **({'region': region_info} if region_info else {}),
                 'exclusion_counts':counts,'preview_wavelengths_nm':preview_waves}
 

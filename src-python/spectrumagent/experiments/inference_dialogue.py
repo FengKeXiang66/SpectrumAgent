@@ -18,7 +18,7 @@ from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_NOTES
 from .conversation import PATHS, merge
-from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining
+from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining, adjustable_window, envi_window_size
 from .inference_presentation import change_list, display_groups
 from .exclusions import read_exclusions
 from .schema import EVALUATION_UNITS
@@ -576,6 +576,7 @@ class InferenceDialogue:
                 extra.pop(key, None)
             input_doc = merge(input_doc, extra)
         document = dict(model_id=model_id, input=input_doc)
+        self._check_window(owner, document, {'sources': sources})
         with self.lock, connect_database(self.database) as db:
             from .inputs import file_snapshot
             db.execute('BEGIN IMMEDIATE')
@@ -688,7 +689,7 @@ class InferenceDialogue:
             details['复用的模型参数'] = {key:model[key] for key in ('preprocessing','parameters','wavelengths_nm')}
         science = prediction_note(model)
         if shown.get('input',{}).get('kind')=='envi' and model.get('task_type') != 'regression':
-            if scale_note := region_pixel_inference_note(model or {}):
+            if scale_note := region_pixel_inference_note(model or {}, shown['input'].get('neighborhood')):
                 science += ' ' + scale_note
             science += ' 整图邻域可能跨材质边界，前景筛除与闭集分类均不能识别未知类别。'
         def display(label, value):
@@ -703,6 +704,8 @@ class InferenceDialogue:
             'editable':bool(row['active'] and not row['run_id']),
             'state':'submitted' if row['run_id'] else 'draft' if row['active'] else 'closed',
             'run_id':row['run_id'],
+            'window_adjustable':adjustable_window(model or {}),
+            'neighborhood':shown.get('input',{}).get('neighborhood') or (model or {}).get('neighborhood'),
             'foreground_enabled':shown.get('input',{}).get('foreground',{}).get('mode')=='brightness_edges',
             'todo':question,
             'groups': [{'title':title,'fields':[{'label':label,'value':display(label,pair[1])}
@@ -753,19 +756,20 @@ class InferenceDialogue:
         if config:
             shown = config.model_dump(mode='json')
             shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in (config.input.paths or [])]
-            neighborhood=config.input.neighborhood if config.input.kind!='envi' else model['neighborhood']
+            neighborhood=config.input.neighborhood or model['neighborhood']
             unit=config.input.evaluation_unit if config.input.kind!='envi' else model['evaluation_unit']
             if config.input.kind=='csv' and config.input.table_ids:
                 shown['input']['paths'] = ['项目 CSV '+table_id[:8] for table_id in config.input.table_ids]
-            scale_note = region_pixel_inference_note(model) if config.input.kind == 'envi' else None
+            scale_note = region_pixel_inference_note(model, neighborhood) if config.input.kind == 'envi' else None
             unit_note = ('（模型训练按'+EVALUATION_UNITS[model['evaluation_unit']]+'评价）' if config.input.kind=='csv' else
-                         '（训练按区域取谱，本次按单像元输出染色图）' if scale_note else
+                         '（训练按区域取谱，本次逐像元输出染色图）' if scale_note else
                          '（沿用归档模型）' if unit==model['evaluation_unit'] else
                          '（与归档模型要求的'+EVALUATION_UNITS[model['evaluation_unit']]+'不同）')
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
                    '输入格式：'+{'npz':'NPZ / MAT 光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
                    '输入源：'+'、'.join(shown['input']['paths']),
                    ('按已有光谱逐条预测，不重复进行空间平均。' if config.input.kind == 'csv' else
+                    f"空间邻域：{neighborhood}×{neighborhood}（区域取谱模型，可调）" if scale_note else
                     f"空间邻域：{neighborhood}×{neighborhood}（模型要求{model['neighborhood']}×{model['neighborhood']}）"),
                    '评价单位：'+EVALUATION_UNITS[unit]+unit_note]
             if config.input.kind=='npz':
@@ -817,6 +821,7 @@ class InferenceDialogue:
                       'wavelength_unit':'波长单位','mapping_window_nm':'映射窗口','nearest_tolerance_nm':'最近通道容差',
                       'quality':'质量筛选','min_mean':'最低均值','min_std':'最低标准差','max_zero_fraction':'零值比例上限',
                       'saturation':'饱和上限','foreground':'前景筛选','threshold':'亮度阈值','wavelengths_nm':'亮度探测波段',
+                      'top_min':'顶部屏蔽行数','bottom_min':'底部屏蔽行数',
                       'left_min':'左侧最少屏蔽列数','right_min':'右侧最少屏蔽列数','edge_search_columns':'边缘探查列数',
                       'edge_low':'边缘亮度下限','edge_high':'边缘亮度上限','edge_bad_fraction':'边缘异常比例'}
             if csv:
@@ -860,6 +865,16 @@ class InferenceDialogue:
             if structured:
                 summary['presentation']['todo'] = summary['question']
         return summary, config, seed, model
+
+    def _check_window(self, owner, document, row):
+        spec = document.get('input') or {}
+        if spec.get('kind') != 'envi' or not document.get('model_id') or spec.get('neighborhood') is None:
+            return
+        model = self.base.service.archive.model_metadata(document['model_id'])
+        envi_window_size(model, spec['neighborhood'])
+        if spec.get('source_refs'):
+            config = self.config(owner, document=document, row=row, model=model)
+            self.service.inspect(config, register=False)
 
     def apply_inline(self, owner, payload, *, probe_id=None):
         from spectrumagent.agent.tools.inference import InlineInferenceAdjustment, InferenceUpdate
@@ -954,6 +969,8 @@ class InferenceDialogue:
                 if region.get('mode') == 'full':
                     patch['input'].pop('region', None)
             doc = merge(previous,patch)
+            if 'model_id' in patch or {'neighborhood', 'source_refs', 'region'} & (patch.get('input') or {}).keys():
+                self._check_window(owner, doc, row)
             if 'input' in patch or 'model_id' in patch:
                 doc.pop('csv_choices', None)
             if validate_inline:

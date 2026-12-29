@@ -5,7 +5,7 @@ n, b, num, uid = v.count, v.boolean, v.number, v.uid
 enum, fields, obj, many = v.enum, v.fields, v.obj, v.many
 
 axis = v.axis
-foreground = dict(mode=v.mode, **fields(n, 'left_min right_min edge_search_columns'),
+foreground = dict(mode=v.mode, **fields(n, 'left_min right_min top_min bottom_min edge_search_columns'),
                   **fields(num, 'threshold edge_bad_fraction edge_low edge_high'))
 inputs = dict(kind=v.input_kind, source_refs=many(v.ref, 64), path_refs=many(v.ref, 64), table_ids=many(uid),
               wavelength_unit=enum('nm um'), input_stage=enum('spectra neighborhood_mean'), **v.extraction,

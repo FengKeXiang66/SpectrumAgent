@@ -14,7 +14,7 @@ from .service import read_json, write_json
 
 REPORT = 'report.html'
 MANIFEST = 'report-manifest.json'
-REASONS = {'brightness':'低亮度', 'side_edges':'左右边缘', 'quality_or_neighborhood':'质量或邻域',
+REASONS = {'brightness':'低亮度', 'side_edges':'边缘屏蔽', 'quality_or_neighborhood':'质量或邻域',
            'image_boundary':'图像外边界'}
 
 
@@ -242,10 +242,14 @@ def render_report(result, config, companions, *, regions=None):
     columns = sorted(classes,key=int)
     votes = Counter(winner for rows in directories.values() for _,_,winner in rows)
     config_view = {**config, 'input':{key:value for key,value in config.get('input',{}).items() if key!='paths'}}
+    window = result['files'][0].get('neighborhood') if result['files'] else None
+    if window:
+        config_view['input']['neighborhood'] = window
     content = [f'<h1>ENVI 分类对比报告</h1><p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>']
     statistics = [f'<p>模型 SHA-256 <code>{escape(result["model_sha256"])}</code></p>',
                '<p>预测图和多数票用于查看结果。无真值标签。像元百分比的分母为全部已分类像元。</p>',
-               *([f'<p>{escape(result["training_unit_note"])}</p>'] if result.get('training_unit_note') else []),
+               *([f'<p>{escape(result["training_unit_note"])}</p>'] if result.get('training_unit_note') else
+                 [f'<p>推理空间邻域 {window}×{window}，与训练一致。</p>'] if type(window) is int else []),
                f'<details><summary>运行配置</summary><pre>{escape(json.dumps(config_view,ensure_ascii=False,indent=2))}</pre></details>',
                '<h2>批次汇总</h2>',
                table(['纳入推理的文件','按范围排除的文件','总像元','已分类','未分类'],

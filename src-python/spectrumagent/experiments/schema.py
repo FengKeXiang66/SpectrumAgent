@@ -42,7 +42,8 @@ class StudySpec(InputModel):
     components_min: Annotated[int, Field(ge=1, le=64)] | None = None
     components_max: Annotated[int, Field(ge=1, le=64)] | None = None
     sg_windows: Annotated[list[Annotated[int, Field(ge=3)]], Field(min_length=1)] | None = None
-    profiles: Annotated[list[Literal['raw', 'sg1', 'sg2', 'absorbance', 'continuum']], Field(min_length=1)] | None = None
+    profiles: Annotated[list[Literal['raw', 'sg1', 'sg2', 'absorbance', 'continuum']], Field(
+        min_length=1, description="默认仅 ['raw', 'sg1', 'sg2']（SG 须满足波长条件）。修改时沿用当前候选，仅在用户明确要求时加入 absorbance 或 continuum。")] | None = None
     normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc', 'standard_scale']], Field(min_length=1)] | None = None
     center: bool | None = None
     include_current_preprocessing: bool | None = None

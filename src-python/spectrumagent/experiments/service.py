@@ -101,7 +101,20 @@ class ExperimentModel:
         if X.ndim != 2 or X.shape[1] != len(wavelengths_nm) or not np.isfinite(X).all():
             raise DataError("EXPERIMENT_INPUT_INVALID", "预测需有限且维度匹配的数值光谱")
         features = self.pipeline.transform(X)
+        return self._responses(features)
+
+    def _responses(self, features):
         return responses_for(self.estimator, getattr(self.config.model, "kind", "plsda"), features, self.classes_)
+
+    def predict_pixels(self, X, wavelengths_nm):
+        """ENVI classification only. Preserve the input row mapping for exclusion masks."""
+        if not np.array_equal(wavelengths_nm, self.config.wavelengths_nm):
+            raise DataError("EXPERIMENT_AXIS_INVALID", "预测波长与训练波长不一致")
+        features, valid = self.pipeline.transform(X, skip_degenerate=True)
+        if not len(features):
+            return self.classes_[:0], valid
+        scores = self._responses(features)
+        return self.classes_[scores.argmax(axis=1)], valid
 
     def predict(self, X, wavelengths_nm):
         if getattr(self,"score_definition",None) == "continuous_estimate":

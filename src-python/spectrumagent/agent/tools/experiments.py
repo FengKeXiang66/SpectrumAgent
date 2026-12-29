@@ -742,6 +742,8 @@ def study_prepare(dialogue, args):
     except ValidationError:
         raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。') from None
     except DataError as error:
+        if error.code == 'STUDY_PREPARE_INVALID':
+            raise
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, error.payload.detail)) from None
     except ValueError as error:
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None

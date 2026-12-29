@@ -454,7 +454,7 @@ def test_envi_neighborhood_prediction_matches_independent_reference(application,
     assert (dialogue.service.folder(model,task['inference_run_id'])/'report.html').is_file()
 
 
-def test_explicit_foreground_masks_centers_without_eroding_brightness(application,tmp_path):
+def test_explicit_foreground_requires_full_window_and_masks_four_edges(application,tmp_path):
     model,dialogue=train(application,tmp_path,image=True)
     waves=np.arange(1100,1145,5,dtype=float)
     raw=np.random.default_rng(38).integers(3000,12000,(68,10,9),dtype=np.uint16)
@@ -466,13 +466,26 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
     header=tmp_path/'foreground.hdr'
     header.with_suffix('.img').write_bytes(raw.tobytes())
     header.write_text('ENVI\nlines=68\nsamples=10\nbands=9\ndata type=12\ninterleave=bip\nbyte order=0\nreflectance scale factor=10000\nwavelength units=nm\nwavelength={'+','.join(map(str,waves))+'}\n',encoding='utf-8')
-    fg={'mode':'brightness_edges','wavelengths_nm':[1100.,1110.,1120.],'threshold':.4,'left_min':1,'right_min':1,
+    fg={'mode':'brightness_edges','wavelengths_nm':[1100.,1110.,1120.],'threshold':.4,'left_min':1,'right_min':1,'top_min':2,'bottom_min':3,
         'edge_search_columns':2,'edge_bad_fraction':.6,'edge_low':.005,'edge_high':1.4}
     owner=AgentStore(dialogue.database).create_session()['id']
     dialogue.capture(owner,f'使用模型 {model} 推理“{header}”')
     dialogue.update(owner,InferenceUpdate(expected_revision=1,input={'kind':'envi','source_refs':['I1'],'wavelength_unit':'nm',
         'mapping_window_nm':5.,'nearest_tolerance_nm':5.,'quality':{'min_mean':0.,'min_std':.002,'max_zero_fraction':.05,'saturation':None},'foreground':fg}))
     config=dialogue.config(owner)
+    revision=dialogue.read(owner)['revision']
+    with pytest.raises(DataError) as fixed:
+        dialogue.apply_inline(owner, dict(expected_revision=revision, neighborhood=5))
+    assert fixed.value.code == 'INFERENCE_STAGE_MISMATCH' and '固定为 3×3' in fixed.value.payload.detail
+    from spectrumagent.data.validation import safe_error
+    from spectrumagent.agent.model_views import receipt
+    assert receipt('experiments.inference_update', safe_error(fixed.value))['detail'] == fixed.value.payload.detail
+    assert dialogue.read(owner)['revision']==revision
+    bad = config.model_copy(deep=True)
+    bad.input.foreground.bottom_min = 66
+    with pytest.raises(DataError) as too_high:
+        dialogue.service.inspect(bad)
+    assert too_high.value.code=='INFERENCE_FOREGROUND_INVALID'
     reviewed=dialogue.service.inspect(config)
     with pytest.raises(DataError) as blocked:
         dialogue.service.submit(owner,config,reviewed)
@@ -483,19 +496,20 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
     assert wait(dialogue.service,model,run)['status']=='succeeded'
     level=np.median(raw[:,:,[0,2,4]].astype(np.float32)/10000,axis=2)
     expected=np.zeros((68,10),bool)
-    for r in range(1,67):
+    for r in range(3,64):
         for c in range(3,8):
-            if level[r,c]<=.4:continue
+            if (level[r-1:r+2,c-1:c+2]<=.4).any():continue
             block=raw[r-1:r+2,c-1:c+2].astype(float)/10000
             if np.any(block.std(axis=2)<=.002) or np.any((block==0).mean(axis=2)>.05):continue
             expected[r,c]=True
-    assert expected[32,3] and not expected[32,4] # brightness is a center gate, not a nine-pixel gate
+    assert expected.any() and not expected[32,3] and not expected[32,4]
     with np.load(dialogue.service.artifact(model,run,'0.npz')) as data:
         from PIL import Image
         with Image.open(dialogue.service.artifact(model,run,'0.png')) as image:
             rgb = np.asarray(image)
         assert np.all(rgb[data['exclusion_reason'] == 1] == 0)
         assert np.all(rgb[data['exclusion_reason'] == 2] == 224)
+        assert (data['exclusion_reason'][:2]==2).all() and (data['exclusion_reason'][-3:]==2).all()
         result = dialogue.service.result(model,run)
         assert result['background_colors'] == {'brightness':'#000000', 'other':'#e0e0e0'}
         for label, color in result['colors'].items():
@@ -504,7 +518,7 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
         np.testing.assert_array_equal(data['valid_mask'],expected)
         np.testing.assert_array_equal(data['exclusion_reason']==0,expected)
     row=dialogue.service.result(model,run)['files'][0]
-    assert row['edges']=={'left':2,'right':1}
+    assert row['edges']=={'left':2,'right':1,'top':2,'bottom':3}
     assert sum(row['exclusion_counts'].values())==row['excluded']
     assert sum(row['counts'].values())+row['excluded']==68*10
     prefix=f'/api/v1/agent/sessions/{owner}/experiment-history/{model}/inferences/{run}/plots/0'
@@ -524,6 +538,87 @@ def test_explicit_foreground_masks_centers_without_eroding_brightness(applicatio
         'quality':{'min_mean':0.,'min_std':.002,'max_zero_fraction':.05,'saturation':None},'foreground':{'mode':'none'}}))
     assert dialogue.config(owner).model_id==model
     assert dialogue.read(owner)['reviewed_revision'] is None
+
+
+def test_region_model_sliding_mean_and_degenerate_pixels(application, tmp_path):
+    from test_sample_evaluation import roi_config
+    body = roi_config(tmp_path).model_dump()
+    for side in ('train', 'test'):
+        body[side]['region_method'] = 'region_mean'
+        body[side]['quality']['min_std'] = 0.
+    body['model']['n_components'] = 1
+    body['preprocessing'] = [dict(op='savgol', window=5, polyorder=2, derivative=1, delta_nm=5.), dict(op='snv')]
+    config = ExperimentConfig.model_validate(body)
+    model_id = application.state.experiments.run(config)['experiment_id']
+    dialogue = application.state.agent_tools.experiment_dialogue.inference
+    owner = AgentStore(dialogue.database).create_session()['id']
+    header = tmp_path/'predict.hdr'
+    header.write_bytes((tmp_path/'train-1.hdr').read_bytes())
+    raw = np.random.default_rng(3).integers(3000, 7000, size=(12,12,9), dtype=np.uint16)
+    # A linear ramp passes min_std=0 but SG1 makes its derivative constant.
+    raw[2:7,2:7] = 1250 + np.arange(9)*625
+    raw.tofile(header.with_suffix('.img'))
+    dialogue.capture(owner, f'使用模型 {model_id} 推理 "{header}"')
+    dialogue.update(owner, InferenceUpdate(expected_revision=1, input=dict(kind='envi', source_refs=['I1'],
+                            foreground={'mode':'none'}, neighborhood=3)))
+    revision = dialogue.read(owner)['revision']
+    with pytest.raises(DataError):
+        dialogue.apply_inline(owner, dict(expected_revision=revision, neighborhood=13))
+    dialogue.apply_inline(owner, dict(expected_revision=revision, neighborhood=5))
+    card = dialogue.presented(owner, 'review')['presentation']
+    assert card['window_adjustable'] and card['neighborhood'] == 5 and '5×5' in card['science']
+    run = dialogue.confirm(owner, '确认推理', 'confirm')['inference_run_id']
+    assert wait(dialogue.service, model_id, run)['status'] == 'succeeded'
+    assert '5×5' in dialogue.service.result(model_id, run)['training_unit_note']
+    with np.load(dialogue.service.artifact(model_id, run, '0.npz')) as data:
+        assert data['exclusion_reason'][4,4] == 3 and not data['valid_mask'][4,4]
+        assert data['valid_mask'].sum() == 8*8-1
+    pipe = SpectralPipeline(config.preprocessing)
+    good, bad = raw[0,0]/10000, raw[4,4]/10000
+    pipe.fit_transform([good])
+    with pytest.raises(DataError, match='SNV'):
+        pipe.transform([good,bad])
+    with pytest.raises(DataError, match='SNV'):
+        pipe.fit_transform([good,bad])
+    from spectrumagent.experiments.schema import Absorbance, MSC, Continuum
+    for step, invalid in [(Absorbance(op='absorbance', clip=False), -good),
+                          (MSC(op='msc'), np.ones_like(good)), (Continuum(op='continuum'), np.zeros_like(good))]:
+        pipe = SpectralPipeline([step])
+        expected = pipe.fit_transform([good])
+        features, keep = pipe.transform([invalid, good, good*np.nan, invalid], skip_degenerate=True)
+        np.testing.assert_array_equal(keep, [False, True, False, False])
+        np.testing.assert_allclose(features, expected)
+        with pytest.raises(DataError) as strict:
+            pipe.transform([good, invalid])
+        assert strict.value.code == 'EXPERIMENT_DEGENERATE'
+
+
+def test_inference_failure_is_an_observed_status_not_a_tool_error(application, tmp_path):
+    body = config_for(tmp_path)
+    body['preprocessing'] = [dict(op='savgol', window=5, polyorder=2, derivative=1, delta_nm=5.), dict(op='snv')]
+    model = application.state.experiments.run(ExperimentConfig.model_validate(body))['model_id']
+    dialogue = application.state.agent_tools.experiment_dialogue.inference
+    owner = AgentStore(dialogue.database).create_session()['id']
+    path, X, waves = input_file(tmp_path)
+    X[0] = np.arange(9) * .125  # SG1 produces a constant row. NPZ must stay strict.
+    np.savez(path, X=X, wavelengths_nm=waves)
+    prepare(dialogue, owner, model, path)
+    run = dialogue.confirm(owner, '确认推理', 'confirm')['inference_run_id']
+    state = wait(dialogue.service, model, run)
+    assert state['status'] == 'failed' and state['error'] == 'EXPERIMENT_DEGENERATE'
+
+    def explain(messages):
+        result = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+        return ChatResult(content=result['error'] + ' · ' + result['reason'], finish_reason='stop')
+
+    for name, args in [('experiments.inference_get', {'query': 'latest'}),
+                       ('tasks.observe', {'basis': 'latest', 'domain': 'inference', 'detail': 'errors'})]:
+        llm = ScriptedModel(tool(name, args), explain)
+        events = list(session_for(application, owner, llm).message(content='刚刚推理为什么失败了？'))
+        assert len(llm.requests) == 2 and not llm.responses
+        result = next(m['content'] for m in reversed(llm.requests[-1][0]) if m['role'] == 'tool')
+        assert 'EXPERIMENT_DEGENERATE' in result and '零方差' in result and path.name not in result
+        assert '零方差' in events[-1][1]['content'] and '模型后续请求失败' not in events[-1][1]['content']
 
 
 def test_real_model_null_fields_inherit_without_reasking(application,tmp_path):
@@ -591,13 +686,13 @@ def test_envi_batch_keeps_empty_scene_and_continues_to_report_and_export(applica
         'foreground':{'mode':'brightness_edges','wavelengths_nm':[1105.,1110.,1115.,1120.,1125.,1130.],
                       'threshold':.11,'left_min':1,'right_min':1,'edge_search_columns':0,
                       'edge_bad_fraction':.6,'edge_low':0.,'edge_high':1.}}))
-    predict = ExperimentModel.predict
+    predict = ExperimentModel.predict_pixels
     seen = []
     def nonempty_only(self, X, wavelengths):
         assert len(X)>0
         seen.extend(X[:,0].tolist())
         return predict(self,X,wavelengths)
-    monkeypatch.setattr(ExperimentModel,'predict',nonempty_only)
+    monkeypatch.setattr(ExperimentModel,'predict_pixels',nonempty_only)
     review = dialogue.presented(owner,'review')
     assert review['presentation']['ready'] and review['presentation']['checked_files']==2
     run = dialogue.confirm(owner,'确认推理','confirm')['inference_run_id']

@@ -12,7 +12,7 @@ class SpectralPipeline:
         self.fitted = None
 
     @staticmethod
-    def _step(X, step, fitted=None):
+    def _step(X, step, fitted=None, *, skip_degenerate=False):
         if step.op == "savgol":
             from scipy.signal import savgol_filter
             def apply(block):
@@ -25,12 +25,16 @@ class SpectralPipeline:
             X = X / np.where(norm > step.epsilon, norm, 1.)
         elif step.op == "snv":
             std = X.std(axis=1, ddof=step.ddof, keepdims=True)
-            if np.any(std <= 1e-12):
+            if skip_degenerate:
+                std[(std <= 1e-12) | ~np.isfinite(std)] = np.nan
+            elif np.any(std <= 1e-12):
                 raise DataError("EXPERIMENT_DEGENERATE", "SNV包含零方差光谱")
             X = (X-X.mean(axis=1, keepdims=True))/std
         elif step.op == "absorbance":
             if step.clip:
                 X = np.maximum(X, step.epsilon)
+            elif skip_degenerate:
+                X = np.where(X > 0, X, np.nan)
             elif np.any(X <= 0):
                 raise DataError("EXPERIMENT_DEGENERATE", "吸光度变换要求反射率严格为正")
             X = -np.log10(X)
@@ -45,7 +49,9 @@ class SpectralPipeline:
                 fitted = reference.copy()
             means = X.mean(axis=1, keepdims=True)
             slopes = ((X - means) @ centered)[:, None] / denominator
-            if np.any(np.abs(slopes) <= step.epsilon):
+            if skip_degenerate:
+                slopes[(np.abs(slopes) <= step.epsilon) | ~np.isfinite(slopes)] = np.nan
+            elif np.any(np.abs(slopes) <= step.epsilon):
                 raise DataError("EXPERIMENT_DEGENERATE", "MSC 回归斜率为零或过小")
             intercepts = means - slopes * reference_mean
             X = (X - intercepts) / slopes
@@ -63,6 +69,9 @@ class SpectralPipeline:
                 vertices = upper_hull(row) if step.method == "convex_hull" else [0, len(row)-1]
                 baseline = np.interp(bands, vertices, row[vertices])
                 if np.any(np.abs(baseline) <= step.epsilon):
+                    if skip_degenerate:
+                        output[index] = np.nan
+                        continue
                     raise DataError("EXPERIMENT_DEGENERATE", "连续统包络线包含零值或过小值")
                 output[index] = row / baseline
             X = output
@@ -74,7 +83,7 @@ class SpectralPipeline:
                           else StandardScaler(with_std=step.op == "standard_scale"))
                 fitted.fit(X)
             X = fitted.transform(X)
-        if not np.isfinite(X).all():
+        if not skip_degenerate and not np.isfinite(X).all():
             raise DataError("EXPERIMENT_DEGENERATE", "预处理产生非有限数值", op=step.op)
         return X, fitted
 
@@ -108,15 +117,28 @@ class SpectralPipeline:
             self.fitted.append(fitted)
         return X
 
-    def transform(self, X):
+    def transform(self, X, *, skip_degenerate=False):
         if self.fitted is None or len(self.fitted) != len(self.steps):
             raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
         X = np.asarray(X, dtype=np.float64)
+        if skip_degenerate:
+            valid = np.isfinite(X).all(axis=1)
+            if not valid.all():
+                X = X[valid]
         for step, fitted in zip(self.steps, self.fitted):
             if step.op in {'center','standard_scale','pca','msc','band_select','band_aggregate'} and fitted is None:
                 raise DataError('EXPERIMENT_MODEL_INVALID', '归档预处理缺少训练时拟合参数，拒绝在推理数据上重新拟合')
-            X, _ = self._step(X, step, fitted)
-        return X
+            if not skip_degenerate:
+                X, _ = self._step(X, step, fitted)
+            elif len(X):
+                # Compact before the next operator, preserving original pixel order.
+                with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+                    X, _ = self._step(X, step, fitted, skip_degenerate=True)
+                keep = np.isfinite(X).all(axis=1)
+                if not keep.all():
+                    valid[valid] = keep
+                    X = X[keep]
+        return (X, valid) if skip_degenerate else X
 
     def output_wavelengths(self, wavelengths_nm):
         if self.fitted is None or len(self.fitted) != len(self.steps):

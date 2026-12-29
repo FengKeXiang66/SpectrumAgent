@@ -5,11 +5,12 @@ export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | '
   | 'intake_preview_auto' | 'intake_preview_chosen' | 'intake_preview_folders';
 
 export type InlineAdjustment = {
+  neighborhood?: number;
   probe_id?: string;
   expected_revision: number;
   quality?: { min_mean?: number; min_std?: number; max_zero_fraction?: number; saturation?: number | null };
   foreground?: { mode: 'none' } | { mode: 'brightness_edges'; wavelengths_nm?: number[]; threshold?: number;
-    left_min?: number; right_min?: number; edge_search_columns?: number; edge_bad_fraction?: number;
+    top_min?: number; bottom_min?: number; left_min?: number; right_min?: number; edge_search_columns?: number; edge_bad_fraction?: number;
     edge_low?: number; edge_high?: number };
 };
 

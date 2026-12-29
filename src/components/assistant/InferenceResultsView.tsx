@@ -8,7 +8,7 @@ import RegionVote,{type VoteMode} from './RegionVote';
 
 type Row = InferenceResult['files'][number];
 export type OpenInferenceView = (result:InferenceResult,fileIndex?:number,voting?:VoteMode)=>void;
-const reasons:Record<string,string>={brightness:'亮度阈值排除',side_edges:'左右边缘屏蔽',
+const reasons:Record<string,string>={brightness:'亮度阈值排除',side_edges:'边缘屏蔽',
   quality_or_neighborhood:'质量或邻域无效',image_boundary:'图像外边界'};
 const labels = (result:InferenceResult) => Object.keys(result.classes).sort((a,b)=>Number(a)-Number(b));
 const path = (row:Row) => row.relative_path || row.name;

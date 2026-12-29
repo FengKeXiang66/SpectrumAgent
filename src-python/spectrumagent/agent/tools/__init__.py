@@ -386,7 +386,7 @@ class ToolRegistry:
                       for i in range(1, 9) if f"field_{i}_location" in safe]
             metadata = {key:value for key,value in safe.items()
                         if key in {'latest_revision','run_id','completed_count','available_refs','workspace_sample_error',
-                                   'split_reason'}
+                                   'split_reason','fixed_window','requested_window','required_model','study_parameter'}
                         or key.startswith('difference_')}
             # A second projection runs when the step is journaled. Retain
             # bounded SG parameters so it can reconstruct the same diagnosis.

@@ -192,7 +192,8 @@ class ExperimentReceipts:
                     'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
                 yield Reply(self.context.redact(detail), True)
             elif name == 'experiments.inference_update' and error.code in {
-                    'INFERENCE_INPUT_INVALID', 'INFERENCE_SOURCE_CHANGED', 'INFERENCE_REGION_INVALID'} and (
+                    'INFERENCE_INPUT_INVALID', 'INFERENCE_SOURCE_CHANGED', 'INFERENCE_REGION_INVALID',
+                    'INFERENCE_STAGE_MISMATCH', 'INFERENCE_FOREGROUND_INVALID'} and (
                     detail := result.get('detail') or error.payload.detail):
                 yield Reply(self.context.redact(detail), True)
             elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',

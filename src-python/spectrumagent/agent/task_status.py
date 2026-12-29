@@ -158,6 +158,10 @@ def _inference(db, tools, item, result, *, export_card=False):
     if data['status'] not in (status,'cancel_requested'):
         raise ValueError()
     result.update(worker=data.get('worker',False), cancel_requested=data['status']=='cancel_requested')
+    if data.get('error'):
+        from spectrumagent.experiments.inference_errors import failure_text
+        result['error'] = data['error']
+        return failure_text(data['error'])
     if status=='succeeded':
         result['result_verified'] = data.get('result_verified') is True
         if not result['result_verified']:
@@ -271,7 +275,7 @@ def render(tools, inquiry, item, result):
             note += '请到原预测入口核对控制权限。'
         else:
             note += '可单独请求停止，须等待执行器到达安全边界。'
-    if inquiry.detail=='errors' and 'failed' not in result:
+    if inquiry.detail=='errors' and 'failed' not in result and not result.get('error'):
         note += '没有可核实的逐项失败明细。'
     if inquiry.detail=='empty':
         note += '此记录没有未检出统计。'

@@ -11,6 +11,8 @@ class BrightnessDraft(ToolInput):
     mode: Literal['brightness_edges']
     wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=1)] | None = None
     threshold: float | None = None
+    top_min: Annotated[int, Field(ge=0)] | None = None
+    bottom_min: Annotated[int, Field(ge=0)] | None = None
     left_min: Annotated[int, Field(ge=0)] | None = None
     right_min: Annotated[int, Field(ge=0)] | None = None
     edge_search_columns: Annotated[int, Field(ge=0)] | None = None
@@ -54,6 +56,7 @@ class ExclusionDraft(ToolInput):
 
 
 class ENVIDraft(ToolInput):
+    neighborhood: Neighborhood | None = Field(None, description='仅区域取谱模型可改正奇数滑动窗口，中心像元或受管模型固定为训练邻域。')
     kind: Literal['envi']
     source_refs: list[Reference] | None = None
     wavelength_unit: Literal['nm','um'] | None = None
@@ -102,6 +105,7 @@ class InferenceUpdate(ToolInput):
 
 
 class InlineInferenceAdjustment(ToolInput):
+    neighborhood: Neighborhood | None = None
     expected_revision: Annotated[int,Field(ge=0)]
     quality: QualityDraft | None = None
     foreground: Annotated[Union[NoForeground,BrightnessDraft],Field(discriminator='mode')] | None = None
@@ -111,6 +115,8 @@ class ForegroundPatch(ToolInput):
     mode: Literal['none', 'brightness_edges'] | None = None
     wavelengths_nm: list[FiniteFloat] | None = Field(None, min_length=1, max_length=32)
     threshold: FiniteFloat | None = None
+    top_min: Annotated[int, Field(ge=0)] | None = None
+    bottom_min: Annotated[int, Field(ge=0)] | None = None
     left_min: int | None = None
     right_min: int | None = None
     edge_search_columns: int | None = None
@@ -186,7 +192,7 @@ def register_inference(registry, dialogue):
     registry.register('experiments.inference_cancel', AdviceOnly,
                       '只关闭当前尚未提交的推理草稿，不影响历史归档；停止后台推理须由用户单独提出，隐藏卡片仅作界面折叠，均不得调用本工具。', cancel)
     registry.register('experiments.inference_get', InferenceGet,
-                      '空参读推理草稿。进度和结果用 query=current 本次或 latest 上次。export_card 展示导出卡。',
+                      '空参读推理草稿。进度、结果和失败原因用 query=current 本次或 latest 上次，失败码已返回时直接说明。export_card 展示导出卡。',
                       lambda args: (dialogue.tool_view(owner_session.get()) if args.query == 'draft'
                                     else dialogue.observe_run(owner_session.get(), args.query)))
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
