@@ -189,6 +189,7 @@ class ExperimentReceipts:
             elif name == 'experiments.draft_update' and error.code in {
                     'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID',
                     'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
+                    'EXPERIMENT_AXIS_INVALID', 'CSV_TRAINING_INPUT_FIXED', 'MANAGED_HOLDOUT',
                     'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
                 yield Reply(self.context.redact(detail), True)
             elif name == 'experiments.inference_update' and error.code in {

@@ -267,6 +267,12 @@ class ImageGrid(ToolInput):
     stop_nm: FiniteFloat
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
 
+    @model_validator(mode='after')
+    def aligned_grid(self):
+        from spectrumagent.experiments.conversation import grid_intervals
+        grid_intervals(self.model_dump())
+        return self
+
 
 class GridAxis(ImageGrid):
     method: Literal['linear', 'spline'] | None = Field(default=None, description='仅项目 CSV，首次默认 linear。')
@@ -1016,7 +1022,10 @@ def register_experiments(registry, dialogue):
             view = context.preflight.inspect(include_changes=False, expected_revision=revision, expected_record=row)
             result.update(can_review=view['can_review'], missing_count=view['missing_count'])
             if not view['can_review']:
+                from ..experiment_context import _validation_issues
                 result['detail'] = dialogue.redact(owner, view['question'])[:500]
+                if issues := _validation_issues(row['document']):
+                    result['validation_issues'] = _json(issues)
         return result
 
     registry.register('experiments.inspect', NoArguments, '查看、重新展示当前训练方案表单卡或重新预检已保存方案。无参数，不修改或执行训练，需有活动草稿。', review)

@@ -7,8 +7,8 @@ import json
 import math
 import re
 
-from spectrumagent.data.validation import configuration_issue, STUDY_FAMILIES
-from spectrumagent.experiments.inference_errors import REASONS as INFERENCE_ERRORS
+from spectrumagent.data.validation import configuration_issue, GRID_ERROR, STUDY_FAMILIES
+from spectrumagent.experiments.inference_errors import TASK_REASONS
 from .egress import _DECODER
 from . import study_receipt
 from .tool_policy import KIT_NAMES, EXPERIMENT_GROUPS
@@ -46,10 +46,10 @@ def obj(schema):
     return lambda value: project(value, schema) or None
 
 
-def many(rule, limit=16):
+def many(rule, limit=16, *, keep_null=False):
     def items(value):
         if isinstance(value, list):
-            return [item for v in value[:limit] if (item := rule(v)) is not None]
+            return [item for v in value[:limit] if (item := rule(v)) is not None or (keep_null and v is None)]
     return items
 
 
@@ -214,11 +214,12 @@ issue_code = enum('ambiguous_step unknown_parameter INVALID_BATCH AUTO_COMPLEX I
                   'OPERATION_NOT_AUTHORIZED SESSION_RESULT_SCOPE_MISMATCH WRITE_RESULT_UNKNOWN REQUEST_INTERRUPTED '
                   'EXPERIMENT_SOURCE_INVALID EXPERIMENT_DRAFT_CONFLICT INFERENCE_DRAFT_CONFLICT EXPERIMENT_CONFIG_INVALID EXPERIMENT_INPUT_CHANGED '
                   'EXPERIMENT_STEP_NOT_FOUND INFERENCE_INPUT_INVALID STUDY_PREPARE_INVALID DRAFT_BINDING_CHANGED '
+                  'CSV_TRAINING_INPUT_FIXED MANAGED_HOLDOUT '
                   'RECIPE_DRAFT_REVISION_CONFLICT TASK_TARGET_REQUIRED SOURCE_CHANGED TOOL_KIT_NOT_ENABLED '
                   'WORKSPACE_PLAN_EXPIRED WORKSPACE_PLAN_REFERENCE_REQUIRED AGENT_BUDGET_EXCEEDED '
                   'TOOL_NOT_IMPLEMENTED TOOL_NOT_FOUND EGRESS_BLOCKED EXPERIMENT_SAMPLING_INVALID '
                   'REGION_COUNT_INSUFFICIENT INVALID_ARGUMENTS VALIDATION_ERROR PREPROCESS_INVALID '
-                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE ' + ' '.join(INFERENCE_ERRORS))
+                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE ' + ' '.join(TASK_REASONS))
 parameter = enum('arguments field params version pipeline steps step action query target source source_ref source_refs '
                  'operation expected_revision revision draft_id task_type table_id table_ids test_table_id test_numbers '
                  'inference_numbers model_id experiment_id archive_id study_id candidate_id split_method scope '
@@ -239,7 +240,7 @@ parameter = enum('arguments field params version pipeline steps step action quer
 
 def location(value):
     if isinstance(value, str) and len(value) <= 128 and re.fullmatch(
-            r'preprocessing\[[0-9]{1,3}\]\.[a-z_]+', value) and parameter(value.split('.')[-1]):
+            r'preprocessing\[[0-9]{1,3}\](?:\.[a-z_]+)?', value) and ('.' not in value or parameter(value.split('.')[-1])):
         return value
     if isinstance(value, str) and len(value) <= 128 and all(
             parameter(s) or pattern(r'[0-9]{1,4}')(s) for s in value.split('.')):
@@ -253,7 +254,7 @@ error_fields = dict(error=issue_code, code=issue_code, issue_code=issue_code, is
                     outcome=enum('needs_input blocked unknown invalid_arguments cancelled budget_exceeded failed'),
                     next_action=enum('check_request stop reconcile clarify_scope check_scope check_sources check_plan '
                                      'check_step preview_again preview_failed read_revision fix_arguments_and_retry'))
-rule = enum('sg_window union_tag_invalid missing required extra_forbidden constraint value_error literal_error enum type int_type float_type '
+rule = enum('aligned_grid sg_window union_tag_invalid missing required extra_forbidden constraint value_error literal_error enum type int_type float_type '
             'bool_type string_type list_type greater_than greater_than_equal less_than less_than_equal '
             'too_short too_long range invalid unsupported')
 
@@ -265,6 +266,8 @@ def error_view(data):
     out.update(configuration_issue(out.get('error'), data))
     out.update(numbered(data, 'field', dict(location=location, rule=rule,
                           expected=pattern(r'(?:>=?|<=?) -?[0-9]{1,10}(?:\.[0-9]{1,8})?')), 8))
+    if any(out.get(f'field_{i}_rule') == 'aligned_grid' for i in range(1, 9)):
+        out['detail'] = GRID_ERROR
     if data.get('error') == 'INFERENCE_INPUT_INVALID' or data.get('error') == 'EXPERIMENT_SOURCE_INVALID':
         refs = data.get('available_refs')
         if isinstance(refs, str) and len(refs) <= 128:
@@ -431,6 +434,22 @@ archive_field = dict(name=enum('X y Y x X_train X_test y_train y_test labels spe
                                'groups group_ids sample_ids data features targets wavelength wave bands'),
                      dtype=pattern(r'(?:u?int|float|complex)(?:8|16|32|64|128)|bool'),
                      shape=pattern(r'[0-9]{1,10}(?: × [0-9]{1,10}){0,3}'), is_3d_cube=boolean, supported=boolean)
+spatial = dict(axis=enum('vertical horizontal'), basis=enum('annotations image'), position=number,
+               test_side=enum('before after'))
+spatial_preview = obj(dict(**spatial, has_overrides=boolean, override_count=count))
+foreground_input = dict(mode=enum('none brightness_edges'), wavelengths_nm=many(number, 32),
+                        **fields(count, 'left_min right_min top_min bottom_min edge_search_columns'),
+                        **fields(number, 'threshold edge_bad_fraction edge_low edge_high'))
+spectrum_input = dict(kind=input_kind, wavelength_unit=enum('nm um'), input_stage=enum('spectra neighborhood_mean'),
+                      **extraction, quality=obj(fields(number, 'min_mean min_std max_zero_fraction saturation')),
+                      **fields(number, 'mapping_window_nm nearest_tolerance_nm'),
+                      **fields(archive_field['name'], 'spectra_key wavelengths_key labels_key groups_key'))
+inference_input = dict(**spectrum_input, foreground=obj(foreground_input), wavelengths_nm=many(number, 64),
+                       encoding=enum('utf-8-sig gb18030'),
+                       region=obj(dict(mode=enum('full model_holdout split box'), axis=spatial['axis'],
+                                       position=number, side=spatial['test_side'],
+                                       **fields(count, 'row_start row_end col_start col_end'))))
+additional_metrics = many(enum('kappa weighted_f1 balanced_accuracy'))
 inspect_input = dict(source_ref=either(ref, uid), kind=input_kind, available=boolean, file_count=count,
                      inspected_files=count, truncated=boolean)
 inspect_inference = dict(source_ref=either(ref, uid), archive_format=input_kind, envi_metadata_available=boolean,
@@ -492,7 +511,7 @@ query = dict(**extraction, explicit_centers=boolean, step=count, op=operator, ke
              required=boolean, clearable=boolean, current=either(number, boolean, value_option),
              default=either(number, boolean, value_option))
 band = dict(**trial, grouping=group, group_count=count, scheme=letter, objective=enum('object batch sample image'))
-launch = dict(**header, **configuration, preprocessing=encoded(pipeline), model=encoded(obj(model)), comparison=encoded(obj(comparison)), input_kind=input_kind, partition=encoded(obj(partition)), evaluation_scope=scope_note)
+launch = dict(**header, **configuration, validation_issues=encoded(many(location)), preprocessing=encoded(pipeline), model=encoded(obj(model)), comparison=encoded(obj(comparison)), input_kind=input_kind, partition=encoded(obj(partition)), evaluation_scope=scope_note)
 csv.update(feature_sections_json=encoded(many(obj(dict(col_start=column, col_end=column, count=count,
                wavelength_unit_candidate=enum('nm um'), **fields(boolean, 'strictly_increasing uniform_step wavelength_source_missing'),
                **fields(count, 'empty_count non_finite_count non_numeric_count'))))),
@@ -592,7 +611,7 @@ VIEWS = {
     'experiments.csv_training_prepare': write,
     'experiments.data_profile': {},  # Dedicated profile_view
     'experiments.draft_cancel': dict(cancelled_draft=boolean, revision=count),
-    'experiments.draft_get': {**launch, **query, 'validation_issues':encoded(many(location))},
+    'experiments.draft_get': {**launch, **query},
     'experiments.inspect': launch,
     'experiments.request_run': launch,
     'experiments.draft_resume': write,
@@ -684,9 +703,9 @@ def receipt(name, raw):
         return {'status': 'unavailable'}
     if (name in ('tasks.observe', 'experiments.inference_get')
             and data.get('status', data.get('raw_status')) in ('failed', 'interrupted', 'cancelled')
-            and isinstance(data.get('error'), str) and data['error'] in INFERENCE_ERRORS
+            and isinstance(data.get('error'), str) and data['error'] in TASK_REASONS
             and data.get('write_status') != 'unknown'):
-        return {**project(data, VIEWS[name]), 'reason': INFERENCE_ERRORS[data['error']]}
+        return {**project(data, VIEWS[name]), 'reason': TASK_REASONS[data['error']]}
     if data.get('error') or data.get('write_status') == 'unknown':
         return error_view(data)
     if name == 'experiments.study_result':
@@ -819,9 +838,16 @@ def arguments(call):
                        seed=count, test_fraction=number, continue_planning=boolean)
         if name == 'experiments.draft_update':
             edit = dict(action=enum('update insert remove append move'), index=count, to_index=count, step=obj(op_fields))
-            allowed.update(train=obj(dict(kind=enum('roi_images npz'), **extraction)),
+            allowed.update(train=obj(spectrum_input), test=obj(spectrum_input), additional_metrics=additional_metrics,
+                           replace_preprocessing=boolean, reset=boolean, undo=boolean, isolation_goal=enum('object batch'),
+                           sample_evaluation=obj(dict(mode=enum('IMAGE MAPPED MIXED'), minimum_valid=count)),
                            axis=obj(axis), excluded_ranges_nm=ranges, preprocessing_edits=many(obj(edit), 24),
                            test_numbers=many(count, 1000), inference_numbers=many(count, 1000))
+        elif name == 'experiments.inference_update':
+            allowed.update(model_id=uid, reset=boolean, clone_closed=boolean, probe_id=uid, input=obj(inference_input))
+        elif name == 'experiments.workspace_split':
+            allowed.update(test_numbers=many(count, 1000), region_test_fraction=number, goal=enum('object batch'),
+                           spatial=obj(dict(**spatial, shift=number, image_number=count)))
         return project(args, allowed)
     if name == 'preprocess.operators':
         return project(args, dict(adapter=adapter, op=operator, version=count, params=obj(op_fields)))
@@ -839,11 +865,15 @@ def arguments(call):
                               action=enum('get events cancel retry_failed continue_remaining'), mode=mode))
 
 
-study_spec = dict(folds=count, seed=count, grouping=group, task_type=task, evaluation_target=study['evaluation_target'],
+study_spec = dict(edit=boolean, edit_study=boolean, reuse_study_id=uid, archive_id=uid,
+                  folds=count, seed=count, grouping=group, task_type=task, evaluation_target=study['evaluation_target'],
                   profiles=many(operator), normalizations=many(operator), model_kinds=many(models),
                   components_min=count, components_max=count, center=boolean, include_current_preprocessing=boolean,
                   sg_windows=many(count, 8), svm_kernels=many(model['kernel']), svm_c=many(number, 8),
-                  rf_n_estimators=many(count, 8), rf_max_depths=many(count, 8), sample_mode=mode, sampling=method)
+                  rf_n_estimators=many(count, 8), rf_max_depths=many(count, 8, keep_null=True),
+                  cnn_epochs=many(count, 8), cnn_learning_rates=many(number, 8), svr_epsilon=number, svr_max_iter=count,
+                  sample_minimum_valid=count, sample_mode=mode,
+                  sampling=enum('inherit pixel block_3x3 block_5x5 region_mean region_median eroded_mean'))
 event = dict(**error_fields, step_count=count, status=status, action=enum('approve reject skip rollback confirm cancel'),
              decision=enum('approve reject confirm cancel'), phase=enum('acting dispatch draft sampling csv_branch '
              'planning review committed query reading pending plan_edit'), stopped=boolean, prior_request_status=status,

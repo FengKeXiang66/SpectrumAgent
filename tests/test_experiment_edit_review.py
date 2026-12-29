@@ -78,7 +78,7 @@ def test_nonuniform_sg_does_not_renumber_snv_and_range_keeps_current_grid(traini
     assert '"wavelength_uniform":false' in str(first.requests[0][0])
     assert events[-1][0] == 'done' and '非等距' in str(first.requests[-1][0])
     assert base._read(owner) == before and not reviews(app, owner)
-    patch['axis'].update(start_nm=900.5, stop_nm=1700.41)
+    patch['axis'].update(start_nm=900.5, stop_nm=1695.5)  # Last aligned point below 1700.41 nm.
     events = run(app, owner, '波长间隔5nm，SG窗口5，阶数2', ScriptedModel(tool(edits.UPDATE, patch)))
     assert steps(events).count(edits.UPDATE) == 1
     middle = base._read(owner)
@@ -105,7 +105,7 @@ def test_nonuniform_sg_does_not_renumber_snv_and_range_keeps_current_grid(traini
 def test_reconsider_off_grid_crop_without_replaying_or_changing_other_parameters(training, choice):
     app, owner, base = training
     initial = combined(base._read(owner)['revision'])
-    initial['axis'].update(start_nm=900.5, stop_nm=1700.41)
+    initial['axis'].update(start_nm=900.5, stop_nm=1695.5)
     run(app, owner, '设置网格并添加SG和SNV', ScriptedModel(tool(edits.UPDATE, initial)))
     before = base._read(owner)
     proposal = dict(expected_revision=before['revision'], axis=dict(kind='crop', start_nm=1000, stop_nm=1600))
