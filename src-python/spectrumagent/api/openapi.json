@@ -24612,12 +24612,16 @@
               },
               {
                 "$ref": "#/components/schemas/ImageInput"
+              },
+              {
+                "$ref": "#/components/schemas/ManagedInput"
               }
             ],
             "title": "Train",
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "managed_v1": "#/components/schemas/ManagedInput",
                 "npz": "#/components/schemas/ArchiveInput",
                 "roi_images": "#/components/schemas/ImageInput"
               }
@@ -24632,11 +24636,15 @@
                   },
                   {
                     "$ref": "#/components/schemas/ImageInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ManagedInput"
                   }
                 ],
                 "discriminator": {
                   "propertyName": "kind",
                   "mapping": {
+                    "managed_v1": "#/components/schemas/ManagedInput",
                     "npz": "#/components/schemas/ArchiveInput",
                     "roi_images": "#/components/schemas/ImageInput"
                   }
@@ -27403,6 +27411,130 @@
           "op"
         ],
         "title": "MSC"
+      },
+      "ManagedInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "managed_v1",
+            "title": "Kind"
+          },
+          "binding": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Binding"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "csv_group_kind": {
+            "type": "string",
+            "enum": [
+              "confirmed_sample",
+              "source",
+              "batch",
+              "row",
+              "external"
+            ],
+            "title": "Csv Group Kind"
+          },
+          "spectrum": {
+            "$ref": "#/components/schemas/SpectrumValues"
+          },
+          "input_stage": {
+            "type": "string",
+            "enum": [
+              "spectra",
+              "pixel",
+              "region_center",
+              "neighborhood_mean",
+              "region_aggregate"
+            ],
+            "title": "Input Stage"
+          },
+          "neighborhood": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Neighborhood"
+          },
+          "evaluation_unit": {
+            "type": "string",
+            "const": "spectrum",
+            "title": "Evaluation Unit"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
+          },
+          "operations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Operations"
+          },
+          "roster": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedRoster"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "binding",
+          "revision",
+          "csv_group_kind",
+          "spectrum",
+          "input_stage",
+          "neighborhood",
+          "evaluation_unit",
+          "target_unit"
+        ],
+        "title": "ManagedInput",
+        "description": "Internal reference only. The local session owns the receipt and source evidence."
+      },
+      "ManagedRoster": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "IMAGE",
+              "MAPPED"
+            ],
+            "title": "Mode"
+          },
+          "identities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Identities"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "identities"
+        ],
+        "title": "ManagedRoster"
       },
       "Mapping": {
         "properties": {

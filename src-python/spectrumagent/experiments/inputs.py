@@ -574,12 +574,25 @@ def image_samples(spec, target, classes, progress=None, *, select=None, excluded
     return output
 
 
-def load_input(spec, target, classes, progress=None, *, select=None, excluded_ranges_nm=()):
+def load_input(spec, target, classes, progress=None, *, select=None, local=None, claim=None,
+               excluded_ranges_nm=()):
     try:
-        if spec.kind == "npz":
+        if spec.kind == 'managed_v1':
+            if excluded_ranges_nm:
+                raise DataError('EXPERIMENT_INPUT_INVALID', '受管样本集的波长轴已冻结，不支持波段排除；请关闭波段排除或重新生成样本集。')
+            from .managed import resolve
+            if progress:
+                progress()
+            data = resolve(local, spec, target, classes, claim=claim)
+        elif spec.kind == 'npz':
             data = archives(spec, target, classes, progress, excluded_ranges_nm=excluded_ranges_nm)
-        else:
+        elif spec.kind == 'roi_images':
+            if local is not None:
+                from .managed import guard_images
+                guard_images(local, *(p for m in spec.members for p in (m.header_path, m.data_path)))
             data = image_samples(spec, target, classes, progress, select=select, excluded_ranges_nm=excluded_ranges_nm)
+        else:
+            raise ValueError
     except ValueError as error:
         detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
         raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error
@@ -620,7 +633,7 @@ def split_preflight(config, fingerprints=None, *, check=None, local=None):
                 raise DataError('INVALID_SPLIT', '受管版本不开放外测。')
             if check:
                 check()
-            data = load_input(spec, config.wavelengths_nm, config.classes, local=local)
+            data = load_input(spec, config.wavelengths_nm, config.classes, local=local, **config.mask_options)
             paths.update({p: entry['sha256'] for p, entry in data.sources.items()})
             continue
         if spec.kind == 'npz':

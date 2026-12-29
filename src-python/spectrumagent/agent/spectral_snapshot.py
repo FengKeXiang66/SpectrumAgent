@@ -336,7 +336,8 @@ def load(tools, meta, entry, check):
         ids = [m.sample_id for m in members]
         chosen, entry['stats'] = sample(labels, [ids[i] for i in owners], limit, check)
         return chosen
-    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select, **config.mask_options)
+    samples = inputs.load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), select=select,
+                                local=dialogue.service.paths, **config.mask_options)
     if 'access' in meta:
         require(len(samples.X) == meta['expected'] and samples.sources[str(meta['path'])]['sha256'] == meta['sha'])
         kind = doc['csv_selection']['group_kind']

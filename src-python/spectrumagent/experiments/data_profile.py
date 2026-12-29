@@ -529,7 +529,8 @@ class DataProfiles:
                 from .workspace_evidence import check_files
                 check_files(record, training_only=True, check=check)
         check()
-        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(), **config.mask_options)
+        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check(),
+                             local=self.dialogue.service.paths, **config.mask_options)
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
         if labels and config.train.kind == 'managed_v1':

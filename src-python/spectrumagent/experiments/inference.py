@@ -426,7 +426,7 @@ def filtered_files(spec, check=None):
     return included,excluded
 
 
-def envi_mapping(path, spec, target, *, dataset=None, excluded_ranges_nm=()):
+def envi_mapping(path, spec, target, *, dataset=None, spatial=None, excluded_ranges_nm=()):
     if dataset is None:
         dataset = open_envi(path, raw=True)
     declared = str(dataset.metadata.get('wavelength units', '')).lower()
@@ -434,6 +434,21 @@ def envi_mapping(path, spec, target, *, dataset=None, excluded_ranges_nm=()):
     if declared and declared not in units[spec.wavelength_unit]:
         raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致')
     source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == 'um' else 1)
+    if spatial:
+        from .saved_spectra import check_measurement
+        from .csv_training import _axis_replay
+        from decimal import Decimal
+        if excluded_ranges_nm:
+            raise DataError('INFERENCE_STAGE_MISMATCH', '受管空间模型要求匹配原波段，不能叠加波段排除。')
+        check_measurement(dataset, spatial['quantity'], spatial['divisor'], spec.wavelength_unit)
+        source = np.array([float(Decimal(str(w)) * (1000 if spec.wavelength_unit == 'um' else 1))
+                           for w in dataset.wavelengths])
+        if (not np.array_equal(source, spatial['axis_nm']) or spec.quality.model_dump() != spatial['quality']
+                or spec.foreground.mode != 'none'
+                or np.any(np.diff(source) <= spec.mapping_window_nm / 2)):
+            raise DataError('INFERENCE_STAGE_MISMATCH', '受管模型要求匹配原波段、质量规则和单通道映射。')
+        _axis_replay(source, np.asarray(target), spatial['operations'])
+        return dataset, None
     weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
     return dataset, weights
 
@@ -504,6 +519,10 @@ def quality_block(dataset, weights, q, low, high, width, *, masked=False):
     if np.iscomplexobj(raw):
         raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
     raw = raw.astype(np.float64)
+    if weights is None:
+        from .inputs import quality_mask
+        physical = raw / float(dataset.metadata['scale_factor'])
+        return raw, quality_mask(physical, raw, q)
     from .inputs import map_spectra
     mapped = map_spectra(raw, dataset.metadata['scale_factor'], weights, masked)
     used = raw[:, :, weights.sum(axis=1) > 0]
@@ -591,7 +610,10 @@ class InferenceService:
                 csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
             else:
-                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'], excluded_ranges_nm=metadata.get('excluded_ranges_nm', ()))
+                dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'],
+                                          spatial=metadata.get('spatial'),
+                                          excluded_ranges_nm=metadata.get('excluded_ranges_nm', ()))
+                guard_images(self.experiments.paths, dataset.data_path)
                 binary = Path(dataset.data_path).resolve()
                 image = file_snapshot(binary, check)
                 if register and image['change_time'] is None:
@@ -1306,8 +1328,24 @@ class InferenceService:
         rgb=np.uint8(np.nan_to_num(np.clip((preview-low)/np.maximum(high-low,1),0,1))*255)
         return level,left,right,rgb,wave[preview_ids].tolist()
 
-    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None):
-        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, **model.config.mask_options)
+    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None, spatial=None):
+        from .managed import guard_images, digest
+        from .csv_training import _axis_replay, _replay_spectra
+        train = model.config.train
+        if model.config.task_type == 'regression':
+            raise DataError('INFERENCE_INPUT_INVALID', '回归不支持整图染色。')
+        if train.kind == 'managed_v1':
+            if (not spatial or spatial['binding'] != train.binding or spatial['window'] != train.neighborhood
+                    or spatial['operations'] != train.operations or spatial['boundary'] != 'full_window_only'
+                    or spatial['preprocessing'] != digest(model.config.model_dump(mode='json')['preprocessing'])):
+                raise DataError('INFERENCE_STAGE_MISMATCH', '模型与已归档的空间依据不匹配。')
+            guard_images(self.experiments.paths, path)
+        dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, spatial=spatial,
+                                        **model.config.mask_options)
+        if spatial:
+            guard_images(self.experiments.paths, dataset.data_path)
+            operations = _axis_replay(np.asarray(spatial['axis_nm']), np.asarray(model.config.wavelengths_nm),
+                                      spatial['operations'])
         if region_info:
             dataset = EnviWindow(dataset, region_info)
         height, width = dataset.shape[:2]

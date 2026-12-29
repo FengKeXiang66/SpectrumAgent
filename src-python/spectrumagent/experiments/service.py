@@ -275,12 +275,14 @@ class ExperimentService:
             if spec.kind == 'managed_v1':
                 if role != 'train' or not source_claim or expected_sources is None:
                     raise DataError('INVALID_SPLIT', '受管训练须通过当前已审阅的草稿提交。')
-                return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, claim=source_claim)
+                return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, claim=source_claim,
+                                  **config.mask_options)
             if on_detail:
                 def input_progress(**details):
                     on_detail(**({'role':role, **details} if details else {}))
-                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress, **config.mask_options)
-            return load_input(spec, config.wavelengths_nm, config.classes, **config.mask_options)
+                return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress,
+                                  local=self.paths, **config.mask_options)
+            return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, **config.mask_options)
 
         def fit_training(train):
             if config.classes and set(train.y.tolist()) != set(config.classes):

@@ -26,6 +26,7 @@ from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
+from .study_confusion import observation_confusion
 from .schema import exclusion_summary, segment_edges, segment_steps
 from .schema import CNN1DConfig, ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
@@ -575,7 +576,7 @@ def study_group_support(config, rows, kind, *, local=None, sample=False):
     spec = config.train
     support = {label:set() for label in config.classes}
     if spec.kind == 'managed_v1':
-        data = load_input(spec, config.wavelengths_nm, config.classes, local=local)
+        data = load_input(spec, config.wavelengths_nm, config.classes, local=local, **config.mask_options)
         if sample:
             from .study_metrics import SampleScorer
             scorer = SampleScorer(config,data)
@@ -1375,7 +1376,7 @@ class StudyService:
                 require(selection and selection.scoring == FIXED_COHORT_SCORING and selection.evaluation_target == 'sample'
                         and selection.definition_digest == training_digest(config, config.sample_evaluation.model_dump()))
         data = load_input(config.train, config.wavelengths_nm, config.classes, progress=progress,
-                          local=self.dialogue.service.paths)
+                          local=self.dialogue.service.paths, **config.mask_options)
         for path, expected in draft.get('expected_hashes', {}).items():
             if data.sources[path]['sha256'] != expected:
                 raise ValueError('训练来源内容与清单不一致，请重新核对配对或划分。')
@@ -1418,11 +1419,7 @@ class StudyService:
                     check_stamps(draft['snapshot'])
                     validate_config(config, training_only=True)
                     access = record_access(self.dialogue.database, config.workspace_evidence, identifier, 'study')
-                data = load_input(config.train,config.wavelengths_nm,config.classes,progress=progress, **config.mask_options)
-                for path, expected in draft.get('expected_hashes',{}).items():
-                    if data.sources[path]['sha256'] != expected:
-                        raise ValueError('训练来源内容与清单不一致，请重新核对配对或划分。')
-                groups, folds, support, seed = make_folds(data,draft['grouping'],opts,config)
+                data, (groups, folds, support, seed) = self.prepare_evaluation(draft, config, progress)
                 save_arrays(folder/'training_cache.npz', X=data.X,y=data.y,
                             groups=groups if groups is not None else np.array([],dtype=str),
                             fold_assignment=np.sum([np.isin(np.arange(len(data.y)),v)*i
