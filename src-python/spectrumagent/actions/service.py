@@ -120,8 +120,6 @@ class OperatorActions:
     @staticmethod
     def _goal(db, owner):
         from spectrumagent.agent import goals
-        if goals.pending(db, owner):
-            image.reject('插话待处理，请重新核对目标', 'GOAL_PENDING')
         return list(goals.latest(db, owner)[:2])
 
     @classmethod

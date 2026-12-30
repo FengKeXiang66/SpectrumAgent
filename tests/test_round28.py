@@ -7,12 +7,10 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from backend.database import connect_database, guarded_by
-from spectrumagent.agent import goals, instructions, session_migrations
+from spectrumagent.agent import goals, session_migrations
 from spectrumagent.agent.execution import RequestControl
-from spectrumagent.agent.llm import ChatResult
 from spectrumagent.agent.scope import ScopedToolRegistry
 from spectrumagent.agent.session_history import SessionHistory
 from spectrumagent.agent.state import AgentStore, StateMachine
@@ -53,43 +51,19 @@ def uid():
 @pytest.fixture
 def env(application, owner):
     history = SessionHistory(application.state.agent_sessions)
-    project = instructions.describe(history,owner)['project_id']
-    def payload(text='不要再试 SVM', mode='revise'):
-        state = instructions.describe(history,owner)
-        return dict(project_id=project, request_id=uid(), goal_id=state['goal_id'],
-                    goal_version=state['goal_version'], mode=mode, content=text)
-    def change():
-        assert instructions.accept(history, owner, payload()) == ('effective',False)
-    return SimpleNamespace(h=history, p=payload, change=change, sid=owner, db=history.database,
+    with connect_database(history.database) as db:
+        project = db.execute('SELECT project_id FROM agent_session WHERE id=?', (owner,)).fetchone()[0]
+    def state():
+        with connect_database(history.database) as db:
+            gid, version, doc = goals.latest(db, owner)
+        return dict(project_id=project, goal_id=gid, goal_version=version,
+                    objective=doc.get('objective'), constraints=doc.get('constraints', []))
+    def change(text='不要再试 SVM'):
+        with connect_database(history.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            goals.revise(db, owner, project, uid(), text, 'message')
+    return SimpleNamespace(h=history, p=state, change=change, sid=owner, db=history.database,
                            registry=application.state.agent_tools, app=application)
-
-
-def test_queue_http_and_replay(env):
-    app, sid = env.app, env.sid
-    model = ScriptedModel(ChatResult(content='SG 是局部多项式平滑。',finish_reason='stop'),
-                          tool(goals.TOOL, dict(intent='revise')))
-    app.state.agent_llm_factory = lambda _:model
-    with TestClient(app) as client:
-        client.headers['Authorization'] = 'Bearer ' + app.state.testing_identity.token
-        url = '/api/v1/agent/sessions/'+sid+'/instructions'
-        post = lambda body:client.post(url,json=body)
-        assert client.get(url).json()['goal_version']==0
-        data = env.p('建立分类方案')
-        assert post(data).json()['goal_version']==1
-        assert post(data).json()['goal_version']==1 and not model.requests
-        assert post(dict(data, content='不同')).status_code==409
-        assert post(dict(data, request_id=uid())).json()['receipt']=='conflict'
-        assert post(dict(env.p(), project_id=uid())).status_code in (404,409)
-        q = env.p('SG 平滑做什么','message')
-        assert post(q).json()['receipt']=='accepted'
-        assert post(q).json()['receipt']=='processed'
-        assert len(model.requests)==1 and client.get(url).json()['goal_version']==1
-        r = env.p(mode='message')
-        assert post(r).json()['receipt']=='accepted'
-        state = client.get(url).json()
-        assert state['goal_version']==2 and state['constraints']==[r['content']]
-        assert len(model.requests)==2 and not state['paused']
-        assert all([t['function']['name'] for t in names]==[goals.TOOL] for _,names in model.requests)
 
 
 def test_inline_goal_and_ordinary(env):
@@ -103,35 +77,6 @@ def test_inline_goal_and_ordinary(env):
     assert '跨回合比较分类器' in str(model.requests[0][0])
     with pytest.raises(DataError):
         env.registry.invoke(goals.TOOL,dict(intent='revise'))
-
-
-def test_two_messages_clarification_restart_and_isolation(env):
-    sid,h = env.sid, env.h
-    other = h.service.create()['id']
-    a,b = env.p(mode='message'),env.p('仅用训练集','message')
-    for data in (a,b):
-        assert instructions.accept(h,sid,data)==('accepted',True)
-    assert instructions.describe(h,other)['instructions']==[]
-    model = ScriptedModel(*(tool(goals.TOOL,dict(intent='revise')) for _ in range(2)))
-    instructions.drain(h,sid,lambda _:model,lambda:env.registry)
-    assert a['content'] in str(model.requests[1][0])
-    assert env.p()['goal_version']==2
-    with pytest.raises(DataError):
-        instructions.accept(h,other,env.p())
-    instructions.accept(h,sid,env.p('换一下','message'))
-    instructions.drain(h,sid,lambda _:ScriptedModel(tool(goals.TOOL,dict(intent='clarify'))),lambda:env.registry)
-    assert instructions.describe(h,sid)['paused']
-    with pytest.raises(DataError):
-        h.start(sid,dict(content='old'))
-    instructions.accept(h,sid,env.p('保持','keep'))
-    data = env.p(mode='message')
-    instructions.accept(h,sid,data)
-    assert instructions.take(h,sid)
-    with connect_database(env.db) as db:
-        instructions.recover(db,uid())
-    assert instructions.accept(h,sid,data)==('interrupted',False)
-    instructions.drain(h,sid,lambda _:pytest.fail(),lambda:env.registry)
-    assert env.p()['goal_version']==2
 
 
 def test_model_send_response_and_dispatch(env):
@@ -192,8 +137,7 @@ def test_serial_commit_and_claim(env):
     worker = Thread(target=write)
     worker.start()
     assert ready.wait(5)
-    data=env.p()
-    contender=Thread(target=instructions.accept,args=(h,sid,data))
+    contender=Thread(target=env.change)
     contender.start()
     release.set()
     worker.join(5)
@@ -234,12 +178,6 @@ def test_question_does_not_cancel_task_or_consume_review(env):
     with connect_database(env.db) as db:
         goals.enqueue(db,task,'experiment',binding)
         db.execute("INSERT INTO experiment_confirmation VALUES(?,?,?,?)",(sid,'experiment',1,'review'))
-    q=env.p('SG 平滑做什么','message')
-    instructions.accept(h,sid,q)
-    with pytest.raises(goals.Obsolete),guarded_by(binding),connect_database(env.db) as db:
-        db.execute("DELETE FROM experiment_confirmation WHERE session_id=?",(sid,))
-    model = ScriptedModel(end())
-    instructions.drain(h,sid,lambda _:model,lambda:env.registry)
     binding.check()
     goals.start_task(binding,task,claim=True)
     goals.start_task(binding,task)
@@ -309,27 +247,3 @@ def test_worker_rejects_stale_before_engine_and_releases(env,monkeypatch):
     dialogue.service.lock.release.assert_called_once()
     assert persist.call_args.args[0]['error']=='GOAL_CHANGED'
     h.finish(sid,rid,'interrupted',False)
-
-
-def test_disconnect_while_goal_message_is_pending(env):
-    sid,h=env.sid,env.h
-    data=env.p(mode='message')
-    instructions.accept(h,sid,data)
-    arrival=Event()
-    release=Event()
-    def wait(messages):
-        arrival.set()
-        assert release.wait(5)
-        return tool(goals.TOOL,dict(intent='revise'))
-    model=ScriptedModel(wait)
-    thread=Thread(target=instructions.drain,args=(h,sid,lambda _:model,lambda:env.registry))
-    thread.start()
-    assert arrival.wait(5)
-    try:
-        assert instructions.accept(h,sid,data)==('pending',False)
-        assert h.cancel(sid,data['request_id'])['cancel_requested']
-    finally:
-        release.set()
-        thread.join(5)
-    assert instructions.accept(h,sid,data)==('interrupted',False)
-    assert env.p()['goal_version']==0 and len(model.requests)==1

@@ -146,6 +146,7 @@
 .project-management-list li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #e3ebef; }
 .project-management-list strong { flex: 1; min-width: 0; }
 .side-current { padding: 2px 7px; font-size: 11px; border-radius: 6px; background: #eaf5f8; color: #0a5670; }
+.project-management-list li .project-danger { flex: none; white-space: nowrap; }
 .project-delete-review > strong { color: #a53930; }
 .project-delete-review label { display: grid; gap: 5px; font-weight: 600; }
 .side-dialog .project-danger { color: #a53930; border-color: #e6c3bf; }

@@ -121,9 +121,8 @@ export function ToolDetail({item,session,ctx,onFill,onOpen,catalog,configure,onV
   const canEdit=selected?editable(selected):!!task&&'version' in item&&item.version===1;
   const config=canEdit&&schema&&editing?parameters(schema,selected?.selector??{},edits):null;
   const line=intent(item,selected,config?.fields);
-  const ready=ctx.current&&!ctx.blocked&&session.canSend&&!session.interrupting&&!session.goals?.sending;
-  const goal=session.goals?.state;
-  const scope=JSON.stringify([session.active?.history_watermark,session.state.entries.length,goal?.goal_id,goal?.goal_version,goal?.instructions.at(-1)?.seq,ready]);
+  const ready=ctx.current&&!ctx.blocked&&session.canSend;
+  const scope=JSON.stringify([session.active?.history_watermark,session.state.entries.length,ready]);
   const model='task' in item&&item.task;
   const input=(key:string,field:Field)=>{
     if(!config||['op','kind'].includes(key))return null;

@@ -430,9 +430,6 @@ pub enum AgentRequest {
     Study { id: String, study_id: String, action: String },
     ForegroundProbe { id: String },
     SessionObjects { id: String, body: ObjectQuery },
-    Instructions { id: String },
-    Interrupt { id: String, project_id: String, request_id: String, goal_id: Option<String>,
-                goal_version: u64, mode: String, content: String, references: Option<Vec<ObjectPin>> },
     CancelRequest { id: String, request_id: String },
     GetRequest { id: String, request_id: String },
     StartAnnotation {
@@ -779,19 +776,6 @@ impl AgentRequest {
                     || body.bring.as_ref().is_some_and(|s| s.len()!=64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
                     || body.vote.as_ref().is_some_and(|s| s.chars().count()>12)
                     || body.group.as_ref().is_some_and(|s| s.chars().count()>13) {
-                    return Err(invalid_request());
-                }
-                Ok(())
-            }
-            Self::Instructions { id } => uuid(id),
-            Self::Interrupt { id, project_id, request_id, goal_id, mode, content, references, .. } => {
-                check_pins(references)?;
-                uuid(id)?;
-                uuid(project_id)?;
-                uuid(request_id)?;
-                if let Some(goal) = goal_id { uuid(goal)?; }
-                if !["message", "revise", "keep"].contains(&mode.as_str())
-                    || content.trim().is_empty() || content.chars().count() > 2048 {
                     return Err(invalid_request());
                 }
                 Ok(())
@@ -1153,12 +1137,6 @@ impl AgentRequest {
                 Some(json!({"project_id":body.project_id, "search":body.search.as_deref().unwrap_or(""),
                     "offset":body.offset.unwrap_or(0), "browse":body.browse.unwrap_or(false),
                     "bring":body.bring, "group":body.group, "vote":body.vote, "region":body.region}))),
-            Self::Instructions { id } => (
-                format!("/api/v1/agent/sessions/{id}/instructions"), Method::GET, None),
-            Self::Interrupt { id, project_id, request_id, goal_id, goal_version, mode, content, references } => (
-                format!("/api/v1/agent/sessions/{id}/instructions"), Method::POST,
-                Some(json!({"project_id":project_id,"request_id":request_id,"goal_id":goal_id,
-                            "goal_version":goal_version,"mode":mode,"content":content,"references":references}))),
             Self::CancelRequest { id, request_id } => (
                 format!("/api/v1/agent/sessions/{id}/requests/{request_id}/cancel"), Method::POST, None),
             Self::GetRequest { id, request_id } => (
@@ -2122,22 +2100,6 @@ mod streaming_tests {
         assert_eq!(delivered, 0);
         assert!(stream_frames(&b"event: done\ndata: {}"[..], &[], &mut |_| Ok(())).is_err());
         assert!(stream_frames(&b"event: progress\ndata: {\"phase\":\"invented\"}\n\n"[..], &[], &mut |_| Ok(())).is_err());
-    }
-
-    #[test]
-    fn round28_instruction_routes() -> Result<(), ForwardError> {
-        let sid = "00000000-0000-0000-0000-000000000001";
-        let rid = "00000000-0000-0000-0000-000000000002";
-        let mut input = json!({"op":"interrupt","id":sid,"project_id":sid,"request_id":rid,
-            "goal_version":0,"goal_id":null,"content":"question","mode":"message"});
-        let (url, method, body) = parse_request(input.clone())?.destination(1234)?;
-        assert_eq!(url.path(), format!("/api/v1/agent/sessions/{sid}/instructions"));
-        assert_eq!(method, Method::POST);
-        assert_eq!(body.unwrap()["request_id"], rid);
-        input["mode"] = json!("execute");
-        assert!(parse_request(input).is_err());
-        assert!(parse_request(json!({"op":"instructions","id":"../other"})).is_err());
-        Ok(())
     }
 
     #[test]

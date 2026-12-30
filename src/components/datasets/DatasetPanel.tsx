@@ -64,10 +64,10 @@ function Thumbnail({ id, request }: { id: string; request: ReturnType<typeof cre
 }
 
 type Callbacks = Parameters<typeof createDatasetActions>[1];
-export default function DatasetPanel({ api, projectId, records, phase, error, focusSearch, onSearchFocused, onReload, onImported, onDeleted, onOpen, onOpenTables, onAttachAnnotations, onConfigurePreprocess }: {
+export default function DatasetPanel({ api, projectId, records, phase, error, onReload, onImported, onDeleted, onOpen, onOpenTables, onAttachAnnotations, onConfigurePreprocess }: {
   onOpenTables(): void;
   api: DatasetTransport; projectId: string; records: CatalogRecord[]; phase: 'idle'|'loading'|'ready'|'error'; error: string;
-  focusSearch: boolean; onSearchFocused(): void; onReload(): void;
+  onReload(): void;
   onImported: Callbacks['imported']; onDeleted: Callbacks['deleted'];
   onOpen(screen: 's04'|'s05', record?: CatalogRecord): void;
   onConfigurePreprocess?(record: CatalogRecord): void;
@@ -98,14 +98,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
   const [statusFilter, setStatusFilter] = useState<DatasetStatus>('');
   const [materialFilter, setMaterialFilter] = useState('');
   const [page, setPage] = useState(0);
-  const searchInput = useRef<HTMLInputElement>(null);
   const requestThumbnail = useMemo(() => createThumbnailQueue(api), [api]);
-  useEffect(() => {
-    if (focusSearch && searchInput.current) {
-      searchInput.current.focus();
-      onSearchFocused();
-    }
-  }, [focusSearch, onSearchFocused]);
   useEffect(() => {
     let cancelled = false;
     void annotations.sampleLabels(projectId).then(rows => {
@@ -207,7 +200,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
         </details>
       </section>}
       <section className="dataset-filters" aria-label="数据检索与筛选">
-        <label>搜索光谱数据<input type="search" ref={searchInput} value={query} placeholder="名称、源路径或标签"
+        <label>搜索光谱数据<input type="search" value={query} placeholder="名称、源路径或标签"
           onChange={event => { setQuery(event.target.value); resetSelectionForFilter(); }} /></label>
         <label>状态<select value={statusFilter} onChange={event => { setStatusFilter(event.target.value as DatasetStatus); resetSelectionForFilter(); }}>
           <option value="">全部状态</option><option value="unlabeled">待标注</option><option value="labeled">已标注</option>

@@ -7,10 +7,10 @@ export const destinations={
   training:'查看训练方案', recipe:'打开配方', regression:'查看回归方案',
   study:'查看寻优方案', inference:'查看推理方案', history:'查询历史实验',
   results:'查看项目结果', ledger:'查看实验台账', context:'查看上下文',
-  workbench:'打开工作台', search:'检索数据', settings:'打开设置', sampling:'查看采样卡',
+  workbench:'打开工作台', settings:'打开设置', sampling:'查看采样卡',
 } as const;
 export type Destination=keyof typeof destinations;
-export const pages={annotation:'s05',workbench:'s02',ledger:'s09',search:'s10',settings:'s11'} as const;
+export const pages={annotation:'s05',workbench:'s02',ledger:'s09',settings:'s11'} as const;
 type Policy={destination:Destination|null;tools:string[];model:boolean;confirm:boolean};
 export type Variant=Policy & {
   canonical_id:string; adapter:string; registration:string; implementation_version:string; selector:Record<string,unknown>;

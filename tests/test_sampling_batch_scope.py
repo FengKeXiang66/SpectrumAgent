@@ -226,10 +226,8 @@ def test_preset_receipt_no_preview(pair,monkeypatch):
     assert not duplicate.requests and not reads and counts()==before and sampler.current_card(caller)==final
 
 
-def test_same_count_replacement_and_pending_instruction(pair):
+def test_same_count_replacement(pair):
     from spectrumagent.extraction.sampling import batch_stamp
-    from spectrumagent.agent import instructions
-    from spectrumagent.agent.session_history import SessionHistory
     app,service,caller,cube,version,second,switch,reads=pair
     sid=caller.session_id
     app.state.agent_sessions.activate(sid)
@@ -248,12 +246,5 @@ def test_same_count_replacement_and_pending_instruction(pair):
         with pytest.raises(DataError):
             sampler.draft(sid,SamplingDraft(method='region_mean'))
     switch('batch',[cube])
-    history=SessionHistory(app.state.agent_sessions)
-    current=instructions.describe(history,sid)
-    payload=dict(project_id=caller.project_id,request_id=str(uuid4()),goal_id=current['goal_id'],
-                 goal_version=current['goal_version'],mode='message',content='先别采样')
-    assert instructions.accept(history,sid,payload)==('accepted',True)
-    with pytest.raises(DataError):
-        sampler.action(caller,start)
-    print('STALE, EMPTY, MISSING, INTERRUPTED reads',reads)
+    print('STALE, EMPTY, MISSING reads',reads)
     assert not reads and not sampler.read(caller)

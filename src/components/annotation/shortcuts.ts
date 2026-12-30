@@ -21,7 +21,7 @@ export function chord(event: KeyInput): string {
 export function bindingProblem(bindings: Record<Command, string>): string | null {
   const seen = new Set<string>();
   for (const value of Object.values(bindings)) {
-    if (!value || /^\d$/.test(value) || value === 'Ctrl+k' || value === 'Ctrl+Enter') return '数字键留给标签；Ctrl+K / Ctrl+Enter 留给常驻对话条。';
+    if (!value || /^\d$/.test(value) || value === 'Ctrl+k' || value === 'Ctrl+Enter') return '数字键留给标签；Ctrl+K / Ctrl+Enter 为保留快捷键。';
     if (seen.has(value)) return '快捷键不能重复。';
     seen.add(value);
   }

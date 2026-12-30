@@ -26,10 +26,10 @@ import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../compone
 const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', recipe:'配方', regression:'回归方案', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
 const sideKey='spectrumagent.assistant.work-tab';
-export default function S01({ session, initialTab = 'guide',onData,onResult,onResults,onPage }: { session: AssistantSession; initialTab?: 'guide' | 'tables' | 'recipe';onPage(page:typeof pages[keyof typeof pages]):void;onData():void;onResult(result:import('../components/project-results/api').ResultRef|null):void;onResults(run?:string):void }) {
+export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onData,onResult,onResults,onPage }: { session: AssistantSession; initialTab?: 'guide' | 'tables' | 'recipe';resetEpoch?: number;onPage(page:typeof pages[keyof typeof pages]):void;onData():void;onResult(result:import('../components/project-results/api').ResultRef|null):void;onResults(run?:string):void }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>(initialTab);
-  useEffect(()=>setTab(initialTab),[initialTab]);
+  useEffect(()=>setTab(initialTab),[initialTab,resetEpoch]);
   const panels=useContext(ShellPanels);
   const collapsed=!panels.guide;
   const menuOpen=panels.left;
@@ -167,17 +167,15 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   }
   const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
   return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section ref={sidebarResize.rootRef} style={sidebarResize.style} className="assistant-s01" data-menu={menuOpen?'open':'closed'} data-drawer={collapsed?'closed':'compact'} data-resizing={sidebarResize.resizing||undefined} aria-label="S01 全屏助手">
-    <AssistantSidebar session={session} sessionButtonsDisabled={sessionButtonsDisabled}>
-      <details className="studio-tools">
-        <summary>分析工具</summary>
-        <nav aria-label="工作区视图">
-          {Object.entries(tabs).map(([key,title])=><button key={key} aria-pressed={tab===key}
+    <AssistantSidebar session={session} sessionButtonsDisabled={sessionButtonsDisabled} />
+    <div className="assistant-s01-mid">
+      <header className="studio-workbar">
+        <nav className="studio-worktabs" aria-label="工作区视图">
+          {Object.entries(tabs).map(([key,title])=><button key={key} type="button"
+            aria-pressed={tab===key}
             onClick={()=>openTab(key as WorkTab)}>{title}</button>)}
         </nav>
-      </details>
-    </AssistantSidebar>
-    <div className="assistant-s01-mid">
-      {tab!=='guide' && <header className="studio-subhead"><button onClick={()=>openTab('guide')}>← 返回对话</button>{tabs[tab]}</header>}
+      </header>
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
         {locate&&locate.epoch===session.selectionEpoch&&<div role="status">
           {session.historyBefore!=null?'正在查找本对话的方案…':'没有找到匹配当前修订的卡片，请在对话上下文中核对方案状态。'}

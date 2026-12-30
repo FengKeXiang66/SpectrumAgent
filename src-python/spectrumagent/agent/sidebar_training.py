@@ -94,7 +94,7 @@ def apply_change(dialogue, sid, record, revision, change):
             raise DataError('INVALID_FORM', '请核对 SG 步骤位置、连续波段数及等距训练波长轴。') from None
 
     def verify(db, updated):
-        if goals.pending(db, sid) or goals.latest(db, sid)[1] != change.goal_version:
+        if goals.latest(db, sid)[1] != change.goal_version:
             raise DataError('GOAL_CHANGED', '目标已变化，请重新核对。')
         allowed = {'name', 'workspace_audit', 'resume_pending_revision'}
         allowed.add('model' if hasattr(change.value,'kind') else 'preprocessing')

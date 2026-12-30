@@ -1,12 +1,10 @@
 """Goal ordering at the actual workflow and HTTP boundaries, using synthetic sessions."""
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
 
-from backend.database import connect_database
-from spectrumagent.agent import conversation, goals, instructions, llm, session_migrations
+from spectrumagent.agent import goals, llm
 from spectrumagent.agent.execution import RequestControl
 from spectrumagent.agent.scope import ScopedToolRegistry
 from spectrumagent.agent.state import AgentStore, StateMachine
@@ -27,7 +25,8 @@ def register(env):
     model = ScriptedModel(tool(goals.TOOL, dict(intent='revise')))
     run(env.app, env.sid, FIRST, model)
     assert env.p()['goal_version'] == 1
-    assert instructions.accept(env.h, env.sid, env.p(SECOND)) == ('effective', False)
+    env.change(SECOND)
+    assert env.p()['goal_version'] == 2
 
 
 def assert_order(messages, current):
@@ -67,6 +66,7 @@ def test_recovery_without_new_input_and_bounded_history(env):
     env.h.finish(env.sid, root, 'interrupted', False)
     rid, _ = env.h.start(env.sid, dict(recover_request_id=root))
     try:
+        from spectrumagent.agent import conversation
         history = conversation.journal_messages(env.db, env.sid, rid, budget=32)
         assert history and '超出上下文预算' in history[0]['content']
         model = ScriptedModel(end())
@@ -80,103 +80,6 @@ def test_recovery_without_new_input_and_bounded_history(env):
         env.h.finish(env.sid, rid, 'completed', True)
 
 
-def test_upgrade_does_not_guess_old_source():
-    db = sqlite3.connect(':memory:')
-    try:
-        db.execute('CREATE TABLE agent_session(id TEXT PRIMARY KEY, created_at TEXT)')
-        db.execute('CREATE TABLE agent_instruction(seq INTEGER PRIMARY KEY, session_id TEXT, status TEXT)')
-        db.execute("INSERT INTO agent_instruction VALUES(1,'old','processed')")
-        session_migrations.migrate(db)
-        session_migrations.migrate(db)
-        assert db.execute('SELECT status,active_request FROM agent_instruction').fetchall() == [('processed', None)]
-    finally:
-        db.close()
-
-
-def test_long_background_is_bounded_and_marked():
-    text = 'a' * 2048
-    short = goals.background(text)
-    long = goals.background(text + 'b')
-    assert users(short) == users(long) == [text]
-    assert long[0]['role'] == 'system' and '仅展示开头' in long[0]['content']
-    assert '仅展示开头' not in short[0]['content']
-
-
-def test_first_interruption_with_bound_task(env):
-    rid = live(env, FIRST)
-    with connect_database(env.db) as db:
-        goals.enqueue(db, uid(), 'experiment', goals.load(env.db, env.sid, rid))
-    data = env.p(SECOND, 'message')
-    assert instructions.accept(env.h, env.sid, data) == ('accepted', True)
-    # The original reply can lose its lease before the queue consumer starts.
-    env.h.finish(env.sid, rid, 'interrupted', False)
-    model = ScriptedModel(tool(goals.TOOL, dict(intent='revise')))
-    instructions.drain(env.h, env.sid, lambda _: model, lambda: env.registry)
-    state = instructions.describe(env.h, env.sid)
-    assert state['goal_version'] == 1
-    assert (state['objective'], state['constraints']) == (FIRST, [SECOND])
-    assert users(model.requests[0][0]) == [FIRST, SECOND]
-    assert instructions.accept(env.h, env.sid, data) == ('effective', False)
-    with connect_database(env.db) as db:
-        assert users(goals.context(db, env.sid)) == [FIRST, SECOND]
-        assert goals.latest(db, env.sid)[2]['authorization_ref'] is None
-
-
-def test_first_interruption_unconfirmed_source(env):
-    run(env.app, env.sid, 'SG 平滑做什么', ScriptedModel(end()))
-    rid = live(env, FIRST)
-    try:
-        assert instructions.accept(env.h, env.sid, env.p(SECOND)) == ('effective', False)
-    finally:
-        env.h.finish(env.sid, rid, 'interrupted', False)
-    with connect_database(env.db) as db:
-        messages = goals.context(db, env.sid)
-        assert users(messages) == [FIRST, SECOND]
-        assert 'SG 平滑做什么' not in str(messages)
-        assert goals.latest(db, env.sid)[2]['objective'] != FIRST
-        assert FIRST not in str(goals.latest(db, env.sid)[2])
-
-
-@pytest.mark.parametrize('stopped', [False, True])
-def test_first_interruption_draft_scope_and_redaction(env, stopped):
-    rid = live(env, FIRST + ' "E:\\private\\example.csv"')
-    try:
-        with connect_database(env.db) as db:
-            db.execute("UPDATE agent_request_progress SET phase='draft',revision=1,stopped=? "
-                       "WHERE session_id=? AND request_id=?", (stopped, env.sid, rid))
-        assert instructions.accept(env.h, env.sid, env.p(SECOND)) == ('effective', False)
-        with connect_database(env.db) as db:
-            messages = goals.context(db, env.sid)
-            assert 'example.csv' not in str(messages) and 'private' not in str(messages)
-            assert (FIRST in str(messages)) == (not stopped)
-            assert users(messages)[-1] == SECOND
-            assert goals.latest(db, env.sid)[2]['constraints'] == ([] if stopped else [SECOND])
-    finally:
-        env.h.finish(env.sid, rid, 'interrupted', False)
-
-
-def test_drain_stale_lease_and_revisions(env):
-    run(env.app, env.sid, FIRST, ScriptedModel(tool(goals.TOOL, dict(intent='revise'))))
-    rid = live(env, FIRST)
-    try:
-        assert instructions.accept(env.h, env.sid, env.p(SECOND)) == ('effective', False)
-        third = '暂缓分类，先解释指标'
-        for text in (third, 'SG 平滑做什么'):
-            assert instructions.accept(env.h, env.sid, env.p(text, 'message')) == ('accepted', True)
-        model = ScriptedModel(tool(goals.TOOL, dict(intent='revise')), end())
-        instructions.drain(env.h, env.sid, lambda _: model, lambda: env.registry)
-        assert env.p()['goal_version'] == 3
-        assert users(model.requests[0][0]) == [FIRST, SECOND, third]
-        assert users(model.requests[1][0]) == [FIRST, SECOND, third, 'SG 平滑做什么']
-    finally:
-        env.h.finish(env.sid, rid, 'interrupted', False)
-    next_model = ScriptedModel(tool(goals.TOOL, dict(intent='revise')))
-    run(env.app, env.sid, '改用 QDA', next_model)
-    assert users(next_model.requests[0][0])[-4:] == [FIRST, SECOND, third, '改用 QDA']
-    assert env.p()['goal_version'] == 4
-    assert instructions.describe(env.h, env.sid)['constraints'] == [SECOND, third, '改用 QDA']
-
-
 @pytest.fixture
 def wire_probe(env, monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).parent / 'fixtures'))
@@ -188,7 +91,7 @@ def wire_probe(env, monkeypatch, tmp_path):
     return probe
 
 
-def test_wire_planning_and_interruption(env, wire_probe):
+def test_wire_planning(env, wire_probe):
     probe = wire_probe
     register(env)
     rid = uid()
@@ -199,10 +102,5 @@ def test_wire_planning_and_interruption(env, wire_probe):
     body = json.loads(sent[0].content)
     assert body['stream']
     assert_order(body['messages'], CURRENT)
-    assert instructions.accept(env.h, env.sid, env.p('SG 平滑做什么', 'message')) == ('accepted', True)
-    instructions.drain(env.h, env.sid, factory, lambda: env.registry)
-    assert len(sent) == 2 and env.p()['goal_version'] == 2
-    assert_order(json.loads(sent[1].content)['messages'], 'SG 平滑做什么')
     probe.check_catalog(sent[0], env.sid, rid, expanded=False, goal=True, preview=True)
-    probe.check_catalog(sent[1], env.sid, None, expanded=False, goal=True, interrupt=True)
     assert not ScopedToolRegistry(env.registry, env.h.service, env.sid).allowed(goals.TOOL)
