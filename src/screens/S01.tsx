@@ -10,7 +10,8 @@ import SessionScope from '../components/assistant/SessionScope';
 import AssistantSidebar from '../components/assistant/AssistantSidebar';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
-import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
+import ObjectPanel from '../components/assistant/ObjectPanel';
+import ContextActions from '../components/assistant/WorkflowGuidePanel';
 import ToolPanel from '../components/assistant/ToolPanel';
 import {pages,type Destination} from '../components/assistant/sidebar-catalog';
 import '../components/assistant/tool-panel.css';
@@ -34,12 +35,12 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   const menuOpen=panels.left;
   const sidebarResize = useSidebarResize(collapsed);
   const [tools,setTools]=useState(()=>{
-    try{return localStorage.getItem(sideKey)!=='guide';}catch{return true;}
+    try{return !['guide','context'].includes(localStorage.getItem(sideKey)??'');}catch{return true;}
   });
-  const [lookup,setLookup]=useState<{query:string}>();
+
   function switchSide(showTools:boolean){
     setTools(showTools);
-    try{localStorage.setItem(sideKey,showTools?'tools':'guide');}catch{/* In-memory preference. */}
+    try{localStorage.setItem(sideKey,showTools?'tools':'context');}catch{/* In-memory preference. */}
   }
   function openToolPage(target:Destination){
     if(!session.isCurrentEpoch(session.selectionEpoch))return;
@@ -63,7 +64,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   const sampling=useSampling(session);
   function openSampling(mode:'open'|'resume'|'new'='open'){
     openTab('guide');
-    void sampling.act(mode==='new'?{kind:'sampling_open'}:mode);
+    void sampling.act(mode==='new'?{kind:'sampling_open',all_saved:true}:mode);
   }
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
     if(owner!==sessionId||!session.isCurrentEpoch(session.selectionEpoch))return;
@@ -85,6 +86,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
   },[sessionId]);
   const sessionButtonsDisabled = session.sessionControlsDisabled || session.sessionsLoading || !session.projectId;
   function openTab(next:WorkTab) {
+    if(next==='context'){switchSide(false);panels.showGuide(true);return;}
     setHistoryError(false);
     setTab(next);
   }
@@ -178,7 +180,7 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
       {tab!=='guide' && <header className="studio-subhead"><button onClick={()=>openTab('guide')}>← 返回对话</button>{tabs[tab]}</header>}
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
         {locate&&locate.epoch===session.selectionEpoch&&<div role="status">
-          {session.historyBefore!=null?'正在查找本对话的方案…':'没有找到匹配当前修订的卡片，请在操作指引中核对方案状态。'}
+          {session.historyBefore!=null?'正在查找本对话的方案…':'没有找到匹配当前修订的卡片，请在对话上下文中核对方案状态。'}
           <button onClick={()=>setLocate(undefined)}>关闭</button></div>}
         <AssistantBar session={session} onReview={navigateGuide} onData={onData} onTables={()=>openTab('tables')} onResult={onResult} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
           sampling={sampling} onOpenExtraction={openSampling}/>
@@ -202,15 +204,35 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
           target={viewer?.project===session.projectId&&(projectView||viewer?.owner===sessionId)?viewer?.target??null:null}
           sessionId={sessionId} onAnnotate={()=>session.openAnnotationOverview?.()} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
           send={sendFromTab}/>}
-        {tab==='context'&&<>
+        </div>}
+    </div>
+    <div className="assistant-sidebar-frame" hidden={collapsed}>
+    {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
+    <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
+      <header className="work-tabs side-tabs">
+        <button type="button" aria-pressed={tools} onClick={()=>switchSide(true)}>算子与工具</button>
+        <button type="button" aria-pressed={!tools} onClick={()=>switchSide(false)}>对话上下文</button>
+        <button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button>
+      </header>
+      <ToolPanel key={JSON.stringify([session.generation,session.projectId,sessionId,session.selectionEpoch])}
+        onVote={(result,fileIndex,voting)=>{
+          if(!session.isCurrentEpoch(session.selectionEpoch))return;
+          if(window.innerWidth<1060)panels.showGuide(false);
+          openViewer({kind:'inference',result,fileIndex,voting});
+        }}
+        session={session} active={tools&&!collapsed} onFill={fillComposer} onOpen={openToolPage}/>
+      <div className="work-panel" hidden={tools}>
+        <ObjectPanel key={JSON.stringify([session.generation,session.projectId,sessionId,session.selectionEpoch])}
+          session={session} active={!collapsed&&!tools} onEdit={()=>{setTab('guide');if(window.innerWidth<1060)panels.showGuide(false);}} input={composerRef}/>
+        <details className="context-runtime"><summary>当前对象与运行信息</summary>
       <SessionScope session={session} compact />
-      <p className="assistant-context" aria-label="当前对话对象">{workspace.cube_id
+      <p className="assistant-context" aria-label="当前对话对象">{workspace?.cube_id
         ? `当前数据：${(selected && datasetDisplayName(selected)) || selectedChoice?.label || displayName || workspace.cube_id.slice(0, 8)}${workspace.gesture_ref ? ' · 已带入最近的画布提示' : ''}`
         : '可在工作台选择数据，或直接告诉助手要处理哪份数据。'}</p>
       <p className="assistant-runtime" aria-label="当前编排版本">{runtime?.skill_name
         ? `当前编排：${runtime.skill_name} · 工具目录 v${runtime.tool_catalogue_version} · 当前会话 ${session.active?.effective_tool_count ?? runtime.tool_count} 个工具`
         : '当前编排版本读取中…'}</p>
-      {choices.length > 0 && <section className="assistant-datasets" aria-label="对话中的数据集选择">
+      {choices?.length > 0 && <section className="assistant-datasets" aria-label="对话中的数据集选择">
         <p>可按序号选择，也可以继续说“第一个”或数据名称。</p>
         <ol>{choices.map(choice => <li key={choice.id}>
           <button disabled={!enabled || state.busy || !!state.pending} aria-pressed={workspace.cube_id === choice.id}
@@ -220,34 +242,15 @@ export default function S01({ session, initialTab = 'guide',onData,onResult,onRe
           <details><summary>数据引用</summary><code>{choice.id}</code></details>
         </li>)}</ol>
       </section>}
-        </>}
-        </div>}
-    </div>
-    <div className="assistant-sidebar-frame" hidden={collapsed}>
-    {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
-    <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
-      <header className="work-tabs side-tabs">
-        <button type="button" aria-pressed={!tools} onClick={()=>switchSide(false)}>操作指引</button>
-        <button type="button" aria-pressed={tools} onClick={()=>switchSide(true)}>算子与工具</button>
-        <button type="button" aria-label="收起工作侧栏" onClick={()=>panels.showGuide(false)}>×</button>
-      </header>
-      <ToolPanel key={JSON.stringify([session.generation,session.projectId,sessionId,session.selectionEpoch])}
-        onVote={(result,fileIndex,voting)=>{
-          if(!session.isCurrentEpoch(session.selectionEpoch))return;
-          if(window.innerWidth<1060)panels.showGuide(false);
-          openViewer({kind:'inference',result,fileIndex,voting});
-        }}
-        session={session} active={tools&&!collapsed} lookup={lookup} onFill={fillComposer} onOpen={openToolPage}/>
-      <div className="work-panel" hidden={tools}>
+        </details>
         <section aria-label="从项目结果继续">
           {session.active?.regression_rebuild&&<button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>
             {session.active.regression_rebuild.status==='assembled'?'查看原任务与完整回归方案':'查看原任务并继续回归重建'} · 修订 {session.active.regression_rebuild.revision}
           </button>}
           {session.projectId && !session.chatScope && <button onClick={()=>onResults()}>选择历史训练结果</button>}
         </section>
-        <WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
-        onLookup={query=>{setLookup({query});switchSide(true);}}
-        tasks={tasks} onNavigate={navigateGuide} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
+        <ContextActions key={session.projectId+':'+(sessionId??'new')} session={session}
+        tasks={tasks} onNavigate={target=>{if(window.innerWidth<1060)panels.showGuide(false);navigateGuide(target);}} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
     </aside>
     </div>
   </section></SampleEvaluationRevisions.Provider>;

@@ -1,3 +1,6 @@
+import type {RefObject as ObjectInputRef} from 'react';
+import type {SessionObject} from './api';
+import {insertObject,occurrences,pinsFor,resolveMentions,withoutObject} from './object-refs';
 import { useGoals } from './useGoals';
 import { canInterrupt, type Mode } from './goal-state';
 import { displayName as recordName } from '../datasets/types';
@@ -33,7 +36,7 @@ function rememberSession(id: string | null) {
 }
 
 type MessageDraft = {
-  text:string; files:Attachment[];
+  text:string; files:Attachment[]; objects?:SessionObject[];
   selection?:[number,number,'forward'|'backward'|'none'];
 };
 type ComposerBuffer = {draft:MessageDraft; unsent?:MessageDraft[]};
@@ -114,6 +117,20 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     composer.current.draft.text=text;
     redraw();
   };
+  function toggleObject(row:SessionObject,input:ObjectInputRef<HTMLTextAreaElement|null>,range?:[number,number],onlyAdd=false){
+    if(composer.current.draft!==draft)return;
+    const exists=occurrences(draft.text).some(m=>m.alias===row.alias);
+    const start=range?.[0]??draft.selection?.[0]??draft.text.length;
+    const end=range?.[1]??start;
+    const next=exists&&!range&&!onlyAdd?{text:withoutObject(draft.text,row.alias),caret:start}:insertObject(draft.text,row,start,end);
+    draft.objects=[...(draft.objects??[]).filter(r=>r.alias!==row.alias),row];
+    setContent(next.text);
+    draft.selection=[next.caret,next.caret,'none'];
+    requestAnimationFrame(()=>{
+      if(composer.current.draft!==draft||draft.text!==next.text)return;
+      input.current?.focus();input.current?.setSelectionRange(next.caret,next.caret);
+    });
+  }
   const restoreUnsent=()=>{
     const buffer=composer.current;
     if(!buffer.unsent?.length)return;
@@ -914,7 +931,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const streamed:AgentEvent[]=[];
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
-        ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
+        ? { content: body.content, request_id: requestId,
+            ...(!chatScope && !body.references && !body.operator_prompt && origin?.current_intake?.sampling_stamp
+              ? {sampling_stamp:origin.current_intake.sampling_stamp} : {}),
+            ...(chatScope && !body.references && !body.operator_prompt ? {sampling_cubes:chatScope.items.map(item=>item.id)} : {}),
+            ...(body.references?{references:body.references}:{}), ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
           if(['done','clarify','human_check','plan'].includes(event.event) ||
               event.event==='error' && event.data.code==='GOAL_CHANGED')accepted=true;
           if(!currentTicket(requestEpoch)||callbacks.current.generation!==requestGeneration||
@@ -1197,10 +1218,45 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     || !!active?.workflow_state?.stage.endsWith('_running');
   const interruptReady=canInterrupt(!!goals.state && enabled && !loading && !archivingSessionId && !recoveryFailed,
     !!annotationLocked,!!pendingAttachments.length,!!state.pending,goals.sending);
+  const mentionRequest=useRef(0);
+  const pendingMentions=useRef<MessageDraft|null>(null);
+  async function resolveDraft(target:MessageDraft,text:string,interactive:boolean){
+    const owner=sessionId.current,project=projectRef.current,ticket=epoch.current;
+    if(!interactive&&pendingMentions.current===target)return false;
+    if(interactive)pendingMentions.current=target;
+    const serial=++mentionRequest.current,original=target.text,picked=target.objects;
+    const current=()=>serial===mentionRequest.current&&target===composer.current.draft&&target.text===original
+      &&target.objects===picked&&owner===sessionId.current&&project===projectRef.current&&ticket===epoch.current
+      &&callbacks.current.generation===generation;
+    try{
+      if(!owner||!project)throw new Error();
+      const rows=await resolveMentions(text,picked??[],async alias=>{
+        const page=await agent.objects(owner,{project_id:project,search:alias});
+        if(page.session_id!==owner||page.project_id!==project)throw new Error();
+        return page.items;
+      });
+      if(!current())return false;
+      target.objects=rows;
+      redraw();
+      return true;
+    }catch{
+      if(interactive&&current())setSyncError('引用未能核对，请在当前对话重新选择。消息未发送。');
+      return false;
+    }finally{
+      if(interactive&&pendingMentions.current===target&&serial===mentionRequest.current)pendingMentions.current=null;
+    }
+  }
+  useEffect(()=>{
+    if(!active?.id||!occurrences(content).length||pinsFor(content,draft.objects))return;
+    const timer=setTimeout(()=>{void resolveDraft(draft,content,false);},250);
+    return ()=>clearTimeout(timer);
+  },[draft,content,active?.id,projectId,generation]);
   const sendInstruction=async(mode:Mode)=>{
     if(!interruptReady || sessionOperation.current || sessionId.current!==goals.state?.session_id)return;
     const text=draft.text;
-    const accepted=await goals.submit(mode,mode==='keep'?'保持原目标，解除暂停':text);
+    if(mode!=='keep'&&occurrences(text).length&&!pinsFor(text,draft.objects)
+      &&!await resolveDraft(draft,text,true))return;
+    const accepted=await goals.submit(mode,mode==='keep'?'保持原目标，解除暂停':text,mode==='keep'?undefined:pinsFor(text,draft.objects));
     if(accepted && mode!=='keep' && composer.current.draft===draft && draft.text===text)setContent('');
     if(accepted && !inFlight.current && !replying)void refreshSession();
   };
@@ -1230,7 +1286,18 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return next;
   });
   return { goals, interrupting, interruptReady, sendInstruction, replying, trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
-    prepareSelection, editComposer, submitComposer: (text: string) => request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true}),
+    toggleObject,prepareSelection, editComposer, submitComposer: async (text: string) => {
+      const target=composer.current.draft;
+      const content=composeOutgoingMessage(text,target.files);
+      if(!occurrences(content).length)
+        return request({content:composeOutgoingMessage(text,composer.current.draft.files)}, {fromComposer:true});
+      if(!pinsFor(content,target.objects)){
+        if(!await resolveDraft(target,content,true)||content!==composeOutgoingMessage(target.text,target.files))return;
+      }
+      const references=pinsFor(content,target.objects);
+      if(!references)return;
+      return request({content,...(references?{references}:{})}, {fromComposer:true});
+    },
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

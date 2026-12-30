@@ -15,7 +15,7 @@ export function readGroupGuide(value:unknown):Guide|undefined{
 export function groupRequest(text:string,kind:Guide['kind']):Selection|undefined{
   const s=text.normalize('NFKC').trim().replace(/\s+/g,'').replace(/[。!]+$/,'')
     .replace(/^(?:请)?(?:帮我|给我|我想)?(?:先)?(?:预览|试试|改成|改为|换成)?/,'');
-  if(/^(?:推荐划分|恢复推荐|按推荐划分|划分测试集|划分训练集和测试集|划分方案)$/.test(s))return recommended;
+  if(/^(?:推荐划分|恢复推荐划分|按推荐划分|划分测试集|划分训练集和测试集|划分方案)$/.test(s))return recommended;
   const per=s.match(/^每(?:个)?(?:类别?|品种)(?:留出?|选|取)?(最后|后)?(\d{1,4}|一|两|二|三|四|五)(组|张)(?:(?:用作|作为|用于|当作|做|作|来)?测试(?:集)?)?$/);
   if(per){
     if(per[3]==='张'&&kind!=='source')return;

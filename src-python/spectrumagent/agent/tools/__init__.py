@@ -253,22 +253,34 @@ class ToolRegistry:
         if self._assembling:
             self._bindings[name] = (adapter, handler)
 
-    def _bind_v2(self, *, complete, require_ready):
+    @classmethod
+    def references(cls, registrations):
+        tools = cls()
+        tools._assembling = True
+        tools.catalogue_version = 2
+        for registration in registrations:
+            tools.register(*registration)
+        tools._bind_v2(complete=False,require_ready=True,references=True)
+        tools._assembling = False
+        return tools
+
+    def _bind_v2(self, *, complete, require_ready, references=False):
         """Bind only the final registrations. Partial builds may omit whole services."""
-        missing = self._tools.keys() - V2_POLICIES.keys()
-        orphaned = V2_POLICIES.keys() - self._tools.keys() if complete else set()
+        from .. import tool_policy
+        policies = tool_policy.REFERENCE_POLICIES if references else V2_POLICIES
+        missing = self._tools.keys() - policies.keys()
+        orphaned = policies.keys() - self._tools.keys() if complete else set()
         if missing or orphaned:
             raise ValueError(f"v2 missing policies: {sorted(missing)}, orphan policies: {sorted(orphaned)}")
-        from .. import tool_policy
         from ..experiment_authorization import LABELS
         bound = {}
         for name, tool in self._tools.items():
-            policy = V2_POLICIES[name]
+            policy = policies[name]
             if name != tool.name or name != policy.name:
                 raise ValueError(f"v2 tool identity mismatch: {name}")
             if (require_ready or tool.ready) and not callable(tool.handler):
                 raise ValueError(f"v2 handler unavailable: {name}")
-            if (policy is not tool_policy.V2_POLICIES.get(name)
+            if (policy is not (tool_policy.REFERENCE_POLICIES if references else tool_policy.V2_POLICIES).get(name)
                     or tool.policy is not None or name not in self._bindings
                     or self._bindings[name][0] is not tool.adapter or self._bindings[name][1] is not tool.handler
                     or (name in LABELS) != (policy.access in {Access.EDIT, Access.SPLIT})

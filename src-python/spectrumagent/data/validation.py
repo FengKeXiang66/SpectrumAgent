@@ -53,7 +53,9 @@ _RULES = {
     'union_tag_not_found': ('required discriminator', '请补充声明的类型或算子标识'),
     'json_invalid': ('JSON', '请提供合法 JSON'),
 }
+GRID_ERROR = '波长网格须递增，步长须大于 0，起止波长之差须为步长的 1 至 9999 倍整数。'
 _MESSAGES = {
+    GRID_ERROR: ('aligned_grid', 'aligned grid', GRID_ERROR),
     '明细列表、查询范围、上次范围引用须三选一': (
         'one_scope', 'cube_ids | scope | selection_ref', '只传一种原始范围引用，不能改选其他范围'),
     '请核对目录或筛选值': ('directory', 'directory | directory_ref', '只传目录名或原目录引用之一'),
@@ -152,6 +154,8 @@ def field_errors(error, allowed_fields=(), *, schema=None):
                 extra['actual'] = params[field]
         elif raw in _MESSAGES:
             rule, expected, message = _MESSAGES[raw]
+            if rule == 'aligned_grid' and path == ('axis', 'grid'):
+                path = ('axis',)
         elif rule == 'extra_forbidden':
             names = _declared(schema, path[:-1]) or (allowed_fields if len(path) == 1 else ())
             if names:
@@ -197,6 +201,11 @@ STUDY_FAMILIES = {
 
 
 def configuration_issue(code, context):
+    if code == 'EXPERIMENT_AXIS_INVALID':
+        if context.get('field') == 'axis':
+            return dict(field='axis', detail=GRID_ERROR)
+        if context.get('field') == 'excluded_ranges_nm':
+            return dict(field='excluded_ranges_nm', detail='屏蔽区间须有效、命中递增波长轴，并至少保留 2 个波段。')
     if code == 'INFERENCE_STAGE_MISMATCH':
         m, k = context.get('fixed_window'), context.get('requested_window')
         if all(type(n) is int and 0 < n <= 10**15 for n in (m, k)) and m != k:

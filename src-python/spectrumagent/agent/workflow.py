@@ -116,6 +116,16 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         text = message.get('content')
         if message['role'] == 'system' and isinstance(text, str) and ('profile' in text or '体检' in text):
             message['content'] = profile_context(text)
+    # Substitute only after ownership filtering. Keep persisted arguments and
+    # the server-side receipt unchanged, including across tool-call replays.
+    if context and context.sample_alias:
+        for message in request.messages:
+            if isinstance(message.get('content'),str):
+                message['content']=message['content'].replace(*context.sample_alias)
+            if message.get('tool_calls'):
+                message['tool_calls']=[dict(call,function=dict(call['function'],
+                    arguments=call['function']['arguments'].replace(*context.sample_alias)))
+                    for call in message['tool_calls']]
     return request
 
 

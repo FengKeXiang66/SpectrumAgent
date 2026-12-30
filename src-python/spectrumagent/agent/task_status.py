@@ -39,6 +39,19 @@ def _count(value, total):
     return type(total) is int and type(value) is int and 0<=value<=total and total>0
 
 
+def _terminal_error(domain, status, code, result):
+    from spectrumagent.experiments.inference_errors import TASK_REASONS
+    if status not in ('failed', 'cancelled', 'interrupted'):
+        return ''
+    fallback = f'{domain}_{status.upper()}'
+    if (status != 'failed' or not isinstance(code, str) or code not in TASK_REASONS
+            or not code.startswith(('EXPERIMENT_', 'CNN1D_', domain + '_'))
+            or code.endswith(('_CANCELLED', '_INTERRUPTED'))):
+        code = fallback
+    result['error'] = code
+    return f'{code} · {TASK_REASONS[code]}'
+
+
 def _training(db, tools, item, result):
     f, sid = item.fact, tools.session_id
     row = db.execute("""SELECT status,snapshot FROM experiment_task WHERE session_id=?
@@ -71,7 +84,7 @@ def _training(db, tools, item, result):
             raise ValueError()
         result['result_verified'] = True
         note += '训练结果摘要可读。'
-    return note
+    return note + _terminal_error('EXPERIMENT', f.status, state.get('error'), result)
 
 
 def _classification(db, tools, item, result):
@@ -143,7 +156,7 @@ def _study(db, tools, item, result):
         if _count(state.get('fold'),state.get('folds')) and state['fold']:
             note += f"的第 {state['fold']}/{state['folds']} 折"
         note += '，已完成候选数未记录。'
-    return note
+    return note + _terminal_error('STUDY', status, state.get('error_code'), result)
 
 
 def _inference(db, tools, item, result, *, export_card=False):

@@ -60,7 +60,7 @@ def entry(data):
     return dict(bytes=len(data),sha256=checksum(data))
 
 
-def synthetic(env, *, wrong=False, labels=1, crop=False, new_image=False, independent=False):
+def synthetic(env, *, wrong=False, labels=1, crop=False, new_image=False, independent=False, model_hash='b'*64):
     service, sid, _, cube, version, app = env
     paths = service.paths
     model, run = str(uuid4()), str(uuid4())
@@ -121,7 +121,7 @@ def synthetic(env, *, wrong=False, labels=1, crop=False, new_image=False, indepe
         header:dict(path=header,sha256=header_hash), binary:dict(path=binary,sha256=binary_hash),
         str(roi):dict(path=str(roi),sha256=row['roi_sha256'],annotation_snapshot_id=roi.parent.name)})
     record = dict(model_id=model,experiment_id=model,status='succeeded',task_type='classification',
-                  config=config,config_sha256=checksum(encode(config).encode()),model_sha256='b'*64,
+                  config=config,config_sha256=checksum(encode(config).encode()),model_sha256=model_hash,
                   artifacts={'sources.json':entry((parent/'sources.json').read_bytes())})
     write_json(parent/'result.json',record)
     write_json(parent/'status.json',dict(status='succeeded'))

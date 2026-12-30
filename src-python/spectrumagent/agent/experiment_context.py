@@ -77,8 +77,7 @@ def image_summary(document, *, with_selection=False):
     for role in ('train', 'test'):
         members = (document.get(role) or {}).get('members', [])
         result[role + '_count'] = len(members)
-        if not with_selection:
-            result[role + '_numbers'] = [by_ref.get(m['roi_ref']) for m in members[:64]]
+        result[role + '_numbers'] = [by_ref.get(m['roi_ref']) for m in members[:64]]
     partitions = [m['region_split'] for m in (document.get('train') or {}).get('members', []) if m.get('region_split')]
     result['shared_images'] = bool(partitions)
     if partitions:
@@ -166,13 +165,14 @@ def _validation_issues(document):
     """Validate configuration fields only. Never resolve sources or inspect members during a chat read."""
     from pydantic import TypeAdapter, ValidationError
     from spectrumagent.experiments import schema
+    from spectrumagent.experiments.conversation import _unmasked_wavelengths, step_output_axis
     from .model_views import location
 
     issues = []
 
     def check(prefix, validate, value):
         try:
-            validate(value)
+            return validate(value)
         except ValidationError as exc:
             for error in exc.errors(include_input=False, include_context=False, include_url=False):
                 parts = error['loc']
@@ -196,10 +196,32 @@ def _validation_issues(document):
         elif spec.get('kind') == 'npz' and not document.get('csv_selection'):
             check(role, schema.ArchiveInput.model_validate,
                   {k: v for k, v in spec.items() if k not in ('paths', 'source_refs')})
+    axis = document.get('axis') or {}
+    waves = _unmasked_wavelengths(document)
+    # Archive-backed axes may require file access. Only check locally known wavelengths.
+    if not axis or (axis.get('kind') == 'grid' and waves is None):
+        issues.append('axis')
+    excluded = document.get('excluded_ranges_nm') or []
+    if excluded and waves is not None:
+        try:
+            waves = schema.masked_axis(waves, excluded)
+        except (ValueError, TypeError, KeyError):
+            issues.append('excluded_ranges_nm')
+            waves = None
     if document.get('preprocessing'):
         step = TypeAdapter(schema.Step)
+        known_axis = waves is not None
         for index, value in enumerate(document['preprocessing'], 1):
-            check(f'preprocessing[{index}]', step.validate_python, value)
+            path = f'preprocessing[{index}]'
+            validated = check(path, step.validate_python, value)
+            if validated is None or not known_axis:
+                continue
+            if isinstance(validated, schema.SG):
+                try:
+                    validated.check_axis(waves, excluded)
+                except ValueError:
+                    issues.append(path)
+            waves = step_output_axis(waves, value)
     if document.get('model'):
         check('model', TypeAdapter(schema.ClassifierConfig).validate_python,
               schema.ExperimentConfig.legacy_classifier(document['model']))
@@ -384,6 +406,21 @@ class ExperimentContext:
                     state['record'].get('document', {}) == (workflow.training_document or {}) and
                     state['record'].get('sources', {}) == (workflow.training_sources or {})):
                 self.initial_training = state
+        self.sampling_binding = None
+        self.sample_alias = None
+        if 'experiments.sampling_draft' in self.names:
+            from spectrumagent.extraction.sampling import confirmed_versions, intake_scope
+            with connect_database(self.dialogue.database) as db:
+                self.sampling_binding = dict(token=workflow.sampling_review,
+                    batch=intake_scope(workflow.intake_document), saved=confirmed_versions(db,workflow.project_id),
+                    canvas=getattr(machine,'sampling_cubes',None), stamp=getattr(machine,'sampling_stamp',None))
+            if workflow.sampled_table:
+                from uuid import uuid4
+                table=workflow.sampled_table['table_id']
+                self.sample_alias=(table,str(uuid4()))
+                if (not (workflow.training and workflow.training.active)
+                        and self.sampling_binding['canvas'] is None and workflow.sampled_table.get('purpose')!='export'):
+                    self.sampling_binding.update(table=table,revision=workflow.sampled_table.get('preset_revision',0))
         self.refresh(workflow)
         self.previous_inference = (self.infer or {}).get('document', {})
 
@@ -481,10 +518,14 @@ class ExperimentContext:
         if not document and facts.has_saved_annotations and not self.paths and not (focus or selected_archive):
             select('inputs', 'saved_annotations')
             if (facts.intake and facts.intake.stage == 'imported' and facts.intake.ready_count
-                    and facts.intake.ready_count == facts.intake.imported_count and not facts.sampling):
+                    and not facts.sampling):
                 select('sampling', 'saved_annotations')
+        if self.sampling_binding and self.sampling_binding['canvas'] is not None:
+            select('sampling', 'saved_annotations')
         if facts.sampled_table and not document and not self.paths and not (focus or selected_archive):
             select('inputs', 'sampled_table')
+            if self.sampling_binding and self.sampling_binding.get('table'):
+                select('sampling', 'sampled_table')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -581,11 +622,21 @@ class ExperimentContext:
 
     def resolve_fields(self, name, args):
         """Bind before validation, authorization and dispatch. Never substitute across sources."""
+        updated = False
+        if self.sample_alias and name.startswith('experiments.'):
+            table, alias = self.sample_alias
+            for field in ('table_id', 'test_table_id'):
+                if args.get(field) == alias:
+                    args[field] = table
+                    updated = True
+            source = args.get('input')
+            if isinstance(source, dict) and alias in (source.get('table_ids') or ()):
+                source['table_ids'] = [table if v == alias else v for v in source['table_ids']]
+                updated = True
         if name not in ('experiments.archive_split', 'experiments.draft_update', 'experiments.inference_update'):
-            return False
+            return updated
         inference = name == 'experiments.inference_update'
         namespace = 'inference' if inference else 'experiment'
-        updated = False
         for spec in ([args] if name == 'experiments.archive_split' else
                      [args.get(k) for k in (('input',) if inference else ('train', 'test'))]):
             if not isinstance(spec, dict):
@@ -670,6 +721,13 @@ class ExperimentContext:
                                          more='查看预览卡明细。续改省略划分即可完整继承，勿用局部编号替换。')
         return view
 
+    def _spatial_preview(self, revision):
+        from spectrumagent.experiments.spatial_split import latest
+        if card := latest(self.dialogue, self.owner, revision):
+            settings = json.loads(card['spatial_json'])
+            count = len(settings.pop('overrides', {}) or {})
+            return dict(settings, has_overrides=bool(count), override_count=count)
+
     def _workspace(self, facts):
         document = facts.training_document or {}
         data = _draft_header(facts)
@@ -685,7 +743,10 @@ class ExperimentContext:
                                requested=self.requested, workspace=True)
         data.update(current=draft['image_split'], workspace_selection=draft['workspace_selection'],
                     parameters=plan_summary(document), test_usage=draft.get('test_usage'))
-        data.update(_pick(draft, 'axis', 'wavelength_range_nm', 'wavelength_step_range_nm', 'validation_issues'))
+        data.update(_pick(draft, 'axis', 'wavelength_range_nm', 'wavelength_step_range_nm',
+                          'uniform_within_segments', 'validation_issues'))
+        if preview := self._spatial_preview(facts.training_revision):
+            data['spatial_preview'] = preview
         from .workflow_rules import training_editable
         if facts.training and not training_editable(dict(
                 active=facts.training.active, run_status=facts.training.run_status,
@@ -720,10 +781,8 @@ class ExperimentContext:
             if 'workspace' in groups and view.get('workspace_selection'):
                 if candidate := self._candidate():
                     view['pending_image_preview'] = candidate
-                if 'experiments.workspace_split' in names:
-                    from spectrumagent.experiments.spatial_split import latest
-                    if card := latest(self.dialogue, self.owner, facts.training_revision):
-                        view['spatial_preview'] = json.loads(card['spatial_json'])
+                if 'experiments.workspace_split' in names and (preview := self._spatial_preview(facts.training_revision)):
+                    view['spatial_preview'] = preview
             data['experiment_draft'] = view
         elif 'inputs' in groups:
             data['experiment_draft'] = _draft_header(facts.training)

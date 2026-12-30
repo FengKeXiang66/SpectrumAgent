@@ -267,6 +267,12 @@ class ImageGrid(ToolInput):
     stop_nm: FiniteFloat
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
 
+    @model_validator(mode='after')
+    def aligned_grid(self):
+        from spectrumagent.experiments.conversation import grid_intervals
+        grid_intervals(self.model_dump())
+        return self
+
 
 class GridAxis(ImageGrid):
     method: Literal['linear', 'spline'] | None = Field(default=None, description='仅项目 CSV，首次默认 linear。')
@@ -1016,7 +1022,10 @@ def register_experiments(registry, dialogue):
             view = context.preflight.inspect(include_changes=False, expected_revision=revision, expected_record=row)
             result.update(can_review=view['can_review'], missing_count=view['missing_count'])
             if not view['can_review']:
+                from ..experiment_context import _validation_issues
                 result['detail'] = dialogue.redact(owner, view['question'])[:500]
+                if issues := _validation_issues(row['document']):
+                    result['validation_issues'] = _json(issues)
         return result
 
     registry.register('experiments.inspect', NoArguments, '查看、重新展示当前训练方案表单卡或重新预检已保存方案。无参数，不修改或执行训练，需有活动草稿。', review)
@@ -1040,9 +1049,10 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_prepare', StudyPreview,
                       '在训练侧准备寻优预览。仅续改寻优预览用 edit_study。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
-    from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '按区域分类、看光谱差异、仅导出可传 purpose 推荐取谱方案。本批用 current_batch=true，指定图片用 cube_ids，默认项目已保存标注。外部用 image_refs 和 annotation_refs。分块预览用 method=patch_mean，不指定 patch_size 时自动推荐。回归用 target_kind=regression，本地填写实测值。仅预览。',
-                      lambda args: dialogue.sampling.draft(owner_session.get(), args,
+    from spectrumagent.extraction.sampling import SamplingProposal
+    registry.register('experiments.sampling_draft', SamplingProposal, '按区域分类、看光谱差异、仅导出可传 purpose 推荐取谱方案。新建默认本批已确认标注，无本批用项目。明确全部传 current_batch=false，指定图片用 cube_ids，续改省略范围。外部用 image_refs 和 annotation_refs。分块预览用 method=patch_mean，不指定 patch_size 时自动推荐。回归用 target_kind=regression，本地填写实测值。仅预览。',
+                      lambda args: dialogue.sampling.propose(owner_session.get(), args,
+                          expected=getattr(experiment_inputs.get(), 'sampling_binding', None),
                           request_id=getattr(request_control.get(), 'request_id', None)))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))

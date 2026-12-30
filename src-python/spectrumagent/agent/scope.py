@@ -784,6 +784,34 @@ class ScopedToolRegistry:
         with bind(session_project(self.service.database, self.session_id)):
             return self._invoke_project(name, arguments)
 
+    def invoke_reference(self, registry, name, args):
+        from .tool_policy import REFERENCE_POLICIES
+        from .step_plan import current_request
+        from .tool_context import dispatch
+        from .observations import digest
+        from .model_views import receipt
+        tool = registry.resolve(name)
+        live = current_request(self.session_id)
+        if (not self.workflow_bound or not registry.workflow_bound or not live or not live.control
+                or live.control is not self.control or self.request_id != live.control.request_id
+                or tool.policy is not REFERENCE_POLICIES.get(name)
+                or self.work and tool.policy.scope == 'global'):
+            raise DataError('OPERATION_NOT_AUTHORIZED','引用请求已失效')
+        self.control.begin('tool')
+        with connect_database(self.service.database) as db:
+            db.execute('BEGIN')
+            self._check_in(db,name,args)
+        token = dispatch.set((self,Caller.MODEL,name,digest(args)))
+        try:
+            self._authorize_execution(tool,args,args)
+            result = registry._invoke(tool,args)
+            public = receipt(name,result)
+            if not public or public.get('status')=='unavailable':
+                raise DataError('TOOL_RESULT_INVALID','无法核验引用回执')
+            return public
+        finally:
+            dispatch.reset(token)
+
     def _invoke_project(self, name, arguments):
         if name == 'annotations.status_batch':
             from spectrumagent.annotation.mapping_store import preview_lock

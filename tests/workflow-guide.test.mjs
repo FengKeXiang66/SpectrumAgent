@@ -134,7 +134,7 @@ test('the panel fills only the composer and preserves the original input across 
   try {
     const {default: S01} = await server.ssrLoadModule('/src/screens/S01.tsx');
     const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
-    const {default: Panel, GuideActions} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+    const {default: Panel} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
     let session;
     function Probe() {session = useSession({enabled:true, generation:1}); return null;}
     renderToStaticMarkup(createElement(Probe));
@@ -151,8 +151,8 @@ test('the panel fills only the composer and preserves the original input across 
     assert.match(expanded, /class="assistant-sidebar-resizer"/);
     const sidebar = html.slice(html.indexOf('<aside class="assistant-s01-right"'));
     assert.doesNotMatch(sidebar, /工作流模式|CSV \/ 回归流程/);
-    const progress=sidebar.match(/<ol class="guide-progress" aria-label="工作进度">(.*?)<\/ol>/s)[1];
-    assert.equal((progress.match(/<li /g)??[]).length,5);
+    assert.match(sidebar,/算子与工具.*对话上下文.*搜索对话对象.*当前对象与运行信息/s);
+    assert.doesNotMatch(sidebar,/下一步建议|操作指引|填入示例/);
     assert.doesNotMatch(sidebar, /class="spectral-tables"|当前 CSV 流程配置与结果|工作区视图/);
     assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /class="spectral-tables"/);
     assert.doesNotMatch(sidebar, /主输入框用途|aria-label="当前工作阶段"/);
@@ -185,45 +185,18 @@ test('the panel fills only the composer and preserves the original input across 
     for (const hidden of [false,true])
       assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/从已保存标注提取光谱/);
     assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/从已保存标注提取光谱/);
-    const operator = /<button type="button"><span>波段聚合<\/span>/;
-    for(const panel of [render([archive],null,true),samplingPanel([],'ready'),render([study],null,true),render([inference(true)],null,true)]){
-      assert.match(panel,/全部已支持算子与模型速查.*点击即可填入输入框，直接编辑或续改方案。/s);
-      assert.match(panel,operator);
-    }
     for(const panel of [render([],null,true),render([archive],null,false),render([ready],{},true)]){
-      assert.match(panel,/<button type="button" disabled=""><span>波段聚合<\/span>/);
+      assert.doesNotMatch(panel,/波段聚合|下一步建议|填入示例/);
     }
-    const enviGuide = render([ready], null, true);
-    const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);
-    assert.match(enviGuide, /当前阶段可用算子与模型/);
-    assert.match(csvGuide, /重采样为等距波长/);
-    assert.match(enviGuide, /波段聚合/);
-    assert.match(enviGuide, /1D-CNN（深度学习）/);
-    const cnn = operatorGroups.find(group => group.title === '分类模型').actions.find(action => action.label === '1D-CNN（深度学习）');
-    assert.equal(cnn.prompt, '模型改用 1D-CNN');
-    assert.match(csvGuide, /波段聚合/);
-    const bands = operatorGroups.find(group => group.title === '波段与取谱');
-    assert.equal(bands.actions.find(action => action.label === '波段聚合').prompt, '添加波段聚合，按宽度 20 nm 取均值');
-    assert.doesNotMatch(enviGuide, /重采样为等距波长/);
-    const npzGuide = render([step('draft_presentation', {draft_ready:true, input_kind:'npz'})], null, true);
-    assert.doesNotMatch(npzGuide, /重采样为等距波长/);
-    assert.doesNotMatch(enviGuide + csvGuide, /采样步长/);
-    assert.match(render([ready], null, true), /波段与取谱.*预处理算子.*分类模型/s);
-    assert.match(render([ready], null, true), /即填即用.*可追问参数/s);
+    const cnn=operatorGroups.find(g=>g.title==='分类模型').actions.find(a=>a.label==='1D-CNN（深度学习）');
+    assert.equal(cnn.prompt,'模型改用 1D-CNN');
+    assert.equal(operatorGroups.find(g=>g.title==='波段与取谱').actions.find(a=>a.label==='波段聚合').prompt,'添加波段聚合，按宽度 20 nm 取均值');
     assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*><span>查看训练方案/);
     assert.match(render([ready], {}, true), /请先在对话区批准或拒绝确认卡/);
 
     let input = '保留这段原稿', last = null;
     const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};
-    const tree = GuideActions({items: get([ready]).actions, disabled:false, fill});
-    const sampling = renderToStaticMarkup(createElement(GuideActions, {
-      items: [{label:'配置训练',prompt:'配置训练'}], disabled:false, fill, onSampling:assert.fail,
-    }));
-    assert.match(sampling, /<div class="guide-actions"><button[^>]*><span>配置训练<.*<button[^>]*>从已保存标注提取光谱.*<\/button><\/div>/);
-    for (const button of Children.toArray(tree.props.children)) {
-      assert.equal(button.props.type, 'button');
-      button.props.onClick();
-    }
+    for (const item of get([ready]).actions)fill(item.prompt);
     assert.match(input, /3 折/);
     assert.equal(guideUndo(input, last), '保留这段原稿');
     assert.equal(guideUndo('我又手改了', last), undefined);
@@ -299,15 +272,10 @@ test('independent training and inference cards survive unrelated actions',()=>{
 });
 
 
-test('image training offers pixel, neighborhood and whole-region sampling only for images', async t => {
-  const server = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
-  t.after(()=>server.close());
-  const {default:Panel} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
-  const render = fields => renderToStaticMarkup(createElement(Panel,{session:{
-    ...initial,canSend:true,content:'',state:{entries:[step('draft_presentation',{draft_ready:true,...fields})]}
-  },onFill(){}}));
-  assert.match(render({input_kind:'roi_images'}), /单像元.*空间邻域.*区域均值.*区域中位数.*腐蚀后均值/s);
-  for(const table of [{csv_selection:true},{input_kind:'npz'}]){
-    assert.doesNotMatch(render(table), /区域均值|区域中位数|腐蚀后均值/);
+test('context actions never duplicate image-only controls for a table',()=>{
+  for(const [fields,table] of [[{input_kind:'roi_images'},false],[{csv_selection:true},true],[{input_kind:'npz'},true]]){
+    const view=get([step('draft_presentation',{draft_ready:true,...fields})]);
+    assert.equal(view.table,table);
+    assert.equal(view.projectCsv,!!fields.csv_selection);
   }
 });

@@ -54,8 +54,8 @@ def coverage(entry, letter):
     return records
 
 
-def member(path, frozen, config, check, pins, weak):
-    ds, _, hdr, binary = src.open_scene(path, frozen, check, representative=False)
+def member(path, frozen, config, check, pins, weak, pairs):
+    ds, _, hdr, binary = src.open_scene(path, frozen, check, representative=False, pairs=pairs)
     spec = config.input
     values = spec.foreground.model_dump()
     h,w,bands = ds.shape
@@ -88,13 +88,14 @@ def member(path, frozen, config, check, pins, weak):
 
 def inspect(dialogue, entry, config, check):
     frozen, row = entry['frozen'], entry['row']
-    paths, excluded, signature = src.manifest(frozen, row, check)
+    paths, excluded, signature, pairs = src.manifest(dialogue, entry['owner'], frozen, row, check,
+                                                    sources=entry['sources'].values())
     src.require(signature == entry['manifest'] and len(paths)==entry['total'] and len(excluded)==entry['excluded'])
     pins, weak, members, repeated = {}, {}, [], []
     for i,path in enumerate(paths,1):
         check()
         try:
-            fingerprint, duplicate = member(path, frozen, config, check, pins, weak)
+            fingerprint, duplicate = member(path, frozen, config, check, pins, weak, pairs)
         except (DataError, OSError, KeyError, ValueError, TypeError, ArithmeticError) as exc:
             detail = (exc.payload.detail if isinstance(exc,DataError) and exc.code in
                       ('FOREGROUND_SOURCE','INFERENCE_AXIS_INVALID','EXPERIMENT_AXIS_INVALID')
@@ -113,7 +114,7 @@ def inspect(dialogue, entry, config, check):
     if ref := row['document']['input'].get('exclusions_ref'):
         file = Path(row['sources'][ref])
         pins[str(file)] = file_snapshot(file,check)
-    src.require(src.manifest(frozen,row,check)[2] == signature)
+    src.require(src.manifest(dialogue,entry['owner'],frozen,row,check)[2] == signature)
     return dict(binding=digest([signature,members,pins]), repeated=repeated, pins=pins,weak=weak,
                 paths=paths,excluded=excluded)
 

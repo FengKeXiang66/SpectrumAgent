@@ -99,7 +99,11 @@ def respond(machine,history):
 def sampling_status(db, sid, stamp):
     """Read only the current review, without projecting its token, targets or local files."""
     row = db.execute("""SELECT json_extract(state_json,'$.card.review_token'),
-        json_extract(state_json,'$.card.status'),json_extract(state_json,'$.card.missing') FROM sampling_review WHERE session_id=?""", (sid,)).fetchone()
+        json_extract(state_json,'$.card.status'),json_extract(state_json,'$.card.missing'),
+        json_extract(state_json,'$.card.table_id'),json_extract(state_json,'$.card.preset_revision'),
+        json_extract(state_json,'$.card.preset') FROM sampling_review WHERE session_id=?""", (sid,)).fetchone()
+    if row and row[1]=='succeeded' and row[5] and observations.digest(['preset',row[0],*row[3:]])==stamp:
+        return 'preset'
     if row and row[0] and observations.digest(['sampling', row[0]]) == stamp:
         return 'input' if row[2] else row[1]
 
@@ -143,6 +147,7 @@ def sampling_context(db, sid, service):
 
 
 SAMPLING_NOTES = {
+    'preset':'已核实采样表预设选择，未试算、建方案或训练。',
     'input':'采样参数尚未补齐，请按采样卡提示在对话中补充。',
     'review':'已核实采样方案待确认，请在当前卡片核对。',
     'running':'采样正在执行，请查看任务进度。',
@@ -233,6 +238,8 @@ def restore(machine,history):
             WHERE r.session_id=? AND r.request_id=?""",(sid,root))[0]
         events = [(kind,json.loads(raw)) for kind,raw in db.execute("""SELECT kind,payload_json FROM agent_session_event
             WHERE session_id=? AND request_id=? AND origin='live' ORDER BY seq""",(sid,root))]
+        from .object_catalog import saved
+        referenced = saved(db, sid, root)
         changed = original['scope_hash'] and original['scope_hash']!=scope_hash(db,sid,tools.service)
         branch = csv_receipt(db, sid, root, tools.service) if original['phase'] == 'csv_branch' else None
         sampling = sampling_status(db, sid, original['stamp']) if original['phase']=='sampling' else None
@@ -243,6 +250,9 @@ def restore(machine,history):
         saved_reads = original['phase'] == 'reading' and db.execute(
             'SELECT 1 FROM agent_request_read WHERE session_id=? AND request_id=? LIMIT 1',
             (sid, root)).fetchone()
+    if referenced:
+        yield done('原引用请求不会重做。请核对历史回执和对应方案版本，若需操作请重新选择。',ask=True)
+        return
     if root==tools.request_id or changed:
         yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
         return
@@ -266,7 +276,7 @@ def restore(machine,history):
         return
     if original['phase']=='sampling':
         yield done(SAMPLING_NOTES.get(sampling, '原采样卡已变化，请核对当前方案。')+'本次没有重新开卡或执行采样。',
-                   ask=sampling not in ('running','succeeded'))
+                   ask=sampling not in ('running','succeeded','preset'))
         return
     terminal = next((v for k,v in reversed(events) if k in ('done','clarify','error')), {})
     progress = terminal.get('step_plan', {}).get('note')

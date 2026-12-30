@@ -55,6 +55,37 @@ def propose(app, sid, domain='study', **kwargs):
     return next(v['result_summary'] for k,v in events if k == 'step')
 
 
+@pytest.mark.parametrize('domain,code', [('training', 'EXPERIMENT_DEGENERATE'), ('study', 'CNN1D_RUNTIME_UNAVAILABLE')])
+def test_failed_task_observation_uses_only_controlled_cause(application, client, tmp_path, monkeypatch, domain, code):
+    from spectrumagent.data import DataError
+    from test_experiment_conversation import confirm_current, wait_task
+    base, sid, *_ = grouped_draft(application, tmp_path)
+    application.state.agent_sessions.activate(sid)
+
+    def fail(*args, **kwargs):
+        raise DataError(code, 'private/synthetic_sample.csv')
+
+    if domain == 'training':
+        assert base.presented(sid, str(uuid4()))['can_run']
+        monkeypatch.setattr(base, 'run_confirmed', fail)
+        confirm_current(application, sid)
+        state = wait_task(base.tasks, sid, base.tasks.latest(sid))
+    else:
+        draft = step(action(client, sid, 'study_auto_start', revision=base._read(sid)['revision'], folds=3),
+                     'experiments.study_preview')
+        monkeypatch.setattr(base.study, 'prepare_evaluation', fail)
+        task = step(action(client, sid, 'study_confirm', study_preview_id=draft['study_preview_id']), 'experiments.study')
+        state = until(base.study, sid, task['study_id'])
+    assert state['status'] == 'failed'
+    model = ScriptedModel(tool('tasks.observe', dict(domain=domain, basis='latest', detail='errors')), end())
+    events = run(application, sid, '核对刚才的失败原因', model)
+    assert steps(events) == ['tasks.observe']
+    result = next(m['content'] for m in reversed(model.requests[1][0]) if m['role'] == 'tool')
+    assert 'synthetic_sample' not in result
+    public = json.loads(result)
+    assert public['raw_status'] == 'failed' and public['error'] == code and public['reason']
+
+
 def test_active_study(application, client, tmp_path, monkeypatch):
     base, sid, *_ = grouped_draft(application, tmp_path)
     application.state.agent_sessions.activate(sid)

@@ -7,7 +7,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = set('''dataset_registry label label_schema label_alias sample_label
+TABLES = set('''agent_object_alias agent_message_object agent_inference_binding dataset_registry label label_schema label_alias sample_label
 preprocess_recipe preprocess_recipe_version project_recipe preprocess_run
 training_run classification_model classification_evaluation classification_export
 training_job experiment_dialogue study_task experiment_inference_task model_registry inference_run sample_target

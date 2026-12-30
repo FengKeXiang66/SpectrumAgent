@@ -78,6 +78,11 @@ class InferenceApproval:
                 or self.dialogue.review_snapshot(db, owner) != self.snapshot):
             raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '当前推理方案没有等待确认或已变更，请重新审阅。')
         projects.require(db, 'experiment', row['document'].get('model_id'))
+        from spectrumagent.agent.object_catalog import check_bound_inputs
+        reviewed_sha = json.loads(row['review']).get('model_sha256')
+        bound_sha = check_bound_inputs(db, owner, row, getattr(self.dialogue,'registry',None), reviewed_sha)
+        if bound_sha and bound_sha!=reviewed_sha:
+            raise DataError('INFERENCE_SOURCE_CHANGED','缺少引用模型的审阅指纹。')
         if any(not table or table[0] != submission.project for table in tables):
             raise projects.denied()
         return row
@@ -126,6 +131,8 @@ class InferenceDialogue:
                 document_json TEXT NOT NULL DEFAULT '{}', sources_json TEXT NOT NULL DEFAULT '{}',
                 active INTEGER NOT NULL DEFAULT 1, reviewed_revision INTEGER, review_turn TEXT,
                 review_json TEXT, run_id TEXT, previous_document_json TEXT)''')
+            if 'reference_stamp' not in {row[1] for row in db.execute('PRAGMA table_info(inference_draft)')}:
+                db.execute('ALTER TABLE inference_draft ADD COLUMN reference_stamp TEXT')
             if 'previous_document_json' not in {row[1] for row in db.execute('PRAGMA table_info(inference_draft)')}:
                 db.execute('ALTER TABLE inference_draft ADD COLUMN previous_document_json TEXT')
             db.execute('''CREATE TABLE IF NOT EXISTS inference_foreground_probe (
@@ -184,6 +191,7 @@ class InferenceDialogue:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self._require_current(db, owner, row)
+            self._inherit_reference(db, owner, row, projected['document'], projected['sources'])
             db.execute("""UPDATE inference_draft SET sources_json=?,document_json=?,revision=revision+1,
                         previous_document_json=document_json,reviewed_revision=NULL,review_turn=NULL,review_json=NULL
                         WHERE session_id=?""",
@@ -273,6 +281,10 @@ class InferenceDialogue:
             else:
                 document = deepcopy(row['document'])
                 sources = row['sources']
+            if was_pending:
+                db.execute('UPDATE inference_draft SET reference_stamp=NULL WHERE session_id=?',(owner,))
+            else:
+                self._inherit_reference(db,owner,row,document,sources)
             db.execute('UPDATE inference_draft SET document_json=?,sources_json=?,revision=revision+1,active=1,'
                        'run_id=NULL,reviewed_revision=NULL,review_turn=NULL,review_json=NULL,previous_document_json=NULL WHERE session_id=?',
                        (json.dumps(document,ensure_ascii=False),json.dumps(sources,ensure_ascii=False),owner))
@@ -622,7 +634,7 @@ class InferenceDialogue:
             db.execute('BEGIN IMMEDIATE')
             self.replace_document(db, owner, before, document, sources={})
 
-    def prepare_files(self, owner, model_id, paths, *, check=None):
+    def prepare_files(self, owner, model_id, paths, *, check=None, binding=None):
         from spectrumagent.data.readers.header import DATA_EXTENSIONS
         before = self.read(owner)
         if self.service.has_active(owner):
@@ -630,11 +642,13 @@ class InferenceDialogue:
         model = self.base.service.archive.model_metadata(model_id, check=check)
         if model['model_id'] != model_id:
             raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。')
+        if binding and (model['sha256'] != binding.fingerprint or before != binding.before):
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '模型或方案已变化，请重新选择。')
         sources = source_aliases({}, paths, 'I')
         formats = {'.csv': 'csv', '.hdr': 'envi', '.npz': 'npz', '.mat': 'npz'}
         kinds = set()
         for path in map(Path, paths):
-            if not path.is_absolute() or not path.exists():
+            if not path.is_absolute() or not path.exists() or binding and not path.is_file():
                 raise DataError('INFERENCE_INPUT_INVALID', '请选择可读取的本地文件或目录。')
             if path.is_dir():
                 for entry in path.rglob('*'):
@@ -658,7 +672,23 @@ class InferenceDialogue:
             raise DataError('INFERENCE_INPUT_INVALID', '该模型不支持整图预测，请先采样为 CSV 或选择光谱矩阵。')
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            self.replace_document(db, owner, before, {'model_id': model_id, 'input': spec}, sources=sources)
+            document = {'model_id': model_id, 'input': spec}
+            if binding:
+                binding.verify(db)
+                current_model = self.base.service.archive.model_metadata(model_id, check=check)
+                if current_model['model_id']!=model_id or current_model['sha256']!=binding.fingerprint:
+                    raise DataError('INFERENCE_DRAFT_CONFLICT','归档模型已变化。')
+                if before and before['active'] and not before['run_id']:
+                    if before['document'] == document and before['sources'] == sources:
+                        if any(before[k] is not None for k in ('review','review_turn','reviewed_revision')):
+                            raise DataError('INFERENCE_DRAFT_CONFLICT','已有审阅记录，请先关闭原方案。')
+                        binding.record(db, before['revision'])
+                        return False
+                    raise DataError('INFERENCE_DRAFT_CONFLICT', '请先核对或关闭当前推理草稿。')
+            self.replace_document(db, owner, before, document, sources=sources)
+            if binding:
+                binding.record(db, self.read(owner, db)['revision'])
+                return True
 
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
@@ -939,6 +969,10 @@ class InferenceDialogue:
                                 latest_revision=row['revision'] if row else 0)
             if (row['run_id'] or not row['active']) and not args.reset:
                 raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+            if probe_id:
+                # Inline edits can run a window check before reaching the write transaction.
+                with connect_database(self.database) as db:
+                    self.require_probe(db, owner, row, probe_id)
             if row['run_id'] and self.service.status(row['document']['model_id'],row['run_id'])['status'] in {'queued','running'}:
                 raise DataError('EXPERIMENT_BUSY','推理正在运行，不能修改其方案')
             patch = provided(args.model_dump(mode='json',exclude_unset=True))
@@ -1000,6 +1034,18 @@ class InferenceDialogue:
             view['inference_advice'] = self.redact(owner, advice)
         return view
 
+    def _inherit_reference(self, db, owner, row, doc, sources):
+        from spectrumagent.agent.object_catalog import check_bound_inputs
+        if not check_bound_inputs(db,owner,row,getattr(self,'registry',None)):
+            return
+        previous = row['document']
+        if (doc.get('model_id')!=previous.get('model_id') or sources!=row['sources']
+                or any(doc.get('input',{}).get(k)!=previous['input'].get(k) for k in ('kind','source_refs'))):
+            raise DataError('INFERENCE_DRAFT_CONFLICT','引用目标已变化，请单独新建方案。')
+        db.execute('''INSERT INTO agent_inference_binding
+            SELECT session_id,revision+1,request_id,model_id,fingerprint,inputs
+            FROM agent_inference_binding WHERE session_id=? AND revision=?''',(owner,row['revision']))
+
     def replace_document(self, db, owner, row, doc, *, sources=None):
         if sources is not None:
             projects.require(db, 'session', owner)
@@ -1009,6 +1055,10 @@ class InferenceDialogue:
             raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请读取最新修订')
         if row is None:
             db.execute('INSERT INTO inference_draft(session_id) VALUES (?)', (owner,))
+        if row and sources is None:
+            self._inherit_reference(db,owner,row,doc,row['sources'])
+        elif sources is not None:
+            db.execute('UPDATE inference_draft SET reference_stamp=NULL WHERE session_id=?',(owner,))
         db.execute('UPDATE inference_draft SET previous_document_json=document_json,document_json=?,revision=revision+1,'
                    'sources_json=COALESCE(?,sources_json),reviewed_revision=NULL,review_turn=NULL,review_json=NULL,'
                    'run_id=NULL,active=1 WHERE session_id=?',
@@ -1072,16 +1122,30 @@ class InferenceDialogue:
         if ((expected_revision is not None and (not row or row['revision'] != expected_revision))
                 or (expected_record is not None and row != expected_record)):
             raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请重新审阅。')
+        from spectrumagent.agent.object_catalog import check_bound_inputs
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            # Defer opening cited inputs until the probe has checked the entire
+            # development scope. Fixed-parameter inference keeps its own preflight.
+            expected_sha = check_bound_inputs(db, owner, row, getattr(self,'registry',None), metadata_only=True)
         view, config, seed, meta = self._view(owner, row, structured=True, previous_document=previous_document, preparing=True)
+        if expected_sha and (meta.get('sha256') != expected_sha or meta.get('model_id') != row['document']['model_id']):
+            raise DataError('INFERENCE_SOURCE_CHANGED','引用模型已变化。')
         if not view.get('editable'):
             return view
+        probing = (config and turn and config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
+                   and not meta.get('spatial') and supports_envi_staining(meta))
+        if expected_sha and not probing:
+            with connect_database(self.database) as db:
+                db.execute('BEGIN')
+                check_bound_inputs(db, owner, row, self.registry, expected_sha)
         if not config or not turn:
             self._invalidate(owner, row)
             return view
         try:
-            if (config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
-                    and not meta.get('spatial') and supports_envi_staining(meta)):
+            if probing:
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
+                view['foreground_suggestion_json'] = json.dumps(probe['suggestion'], ensure_ascii=False)
                 view['presentation']['probe_id'] = probe['probe_id']
                 view.update(probe=True, question=self.probe_text(probe),
                             plan=view['plan'].replace('未启用，仅按质量条件筛除。','等待用户选择前景建议。'))
@@ -1093,7 +1157,9 @@ class InferenceDialogue:
             if check:
                 check()
         except (DataError,OSError,ValueError,KeyError) as error:
-            self._invalidate(owner, row)
+            if not probing:
+                self._invalidate(owner, row)
+            view.pop('foreground_suggestion_json', None)
             view['question'] = self.redact(owner,error.payload.detail) if isinstance(error,DataError) else '无法按声明读取输入，请核对格式、字段和波长。'
             view['presentation']['todo'] = view['question']
             return view
@@ -1106,13 +1172,14 @@ class InferenceDialogue:
             db.execute('BEGIN IMMEDIATE')
             self._require_current(db, owner, row)
             projects.require(db, 'experiment', config.model_id)
+            check_bound_inputs(db, owner, row, getattr(self,'registry',None), reviewed['model_sha256'])
             db.execute("""UPDATE inference_draft SET reviewed_revision=revision,review_turn=?,review_json=?
                           WHERE session_id=?""", (turn,json.dumps(reviewed),owner))
             self.base.set_confirmation(db, owner, 'inference', row['revision'], turn)
         return view
 
     def probe(self, owner, sample=None, *, revision=None, expected=None, check=None):
-        from .foreground_sources import draft, legacy_probe, protect
+        from .foreground_sources import legacy_probe, verify_probe
         row = self.read(owner)
         if (revision is not None and (not row or row['revision'] != revision)
                 or expected is not None and expected != row):
@@ -1120,7 +1187,7 @@ class InferenceDialogue:
         if not row or not row['active'] or row['run_id']:
             raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型')
         try:
-            probe, source = legacy_probe(self, owner, row, sample, check)
+            probe, proof = legacy_probe(self, owner, row, sample, check)
         except DataError as exc:
             from . import csv_usage, source_use
             if exc.payload.detail in (csv_usage.HELD, source_use.RESERVED):
@@ -1129,30 +1196,37 @@ class InferenceDialogue:
             raise
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            draft(self, owner, db, row)
-            protect(db, self, source)
+            verify_probe(db, self, owner, row, proof, check)
             probe['probe_id'] = str(uuid4())
             db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
-                       (owner,row['revision'],json.dumps(probe,ensure_ascii=False)))
+                       (owner,row['revision'],json.dumps(dict(probe, _proof=proof),ensure_ascii=False)))
             db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_turn=NULL,review_json=NULL WHERE session_id=?',(owner,))
             self.base.clear_confirmation(db, owner, 'inference')
         return probe
 
     def probe_result(self, owner, *, row=None):
         with connect_database(self.database) as db:
-            record = db.execute('SELECT revision,payload FROM inference_foreground_probe WHERE session_id=?',(owner,)).fetchone()
-        if not record:
-            raise DataError('INFERENCE_PROBE_REQUIRED','当前会话没有前景探查记录')
-        if row is None:
-            row = self.read(owner)
-        value = json.loads(record[1])
-        return {**value, 'revision':record[0], 'current':bool(value.get('probe_id') and row and row['active']
-                and record[0]==row['revision'] and not row['run_id'])}
+            db.execute('BEGIN')
+            return self._current_probe(db, owner, row or self.read(owner, db))
+
+    def _current_probe(self, db, owner, row):
+        from .foreground_sources import verify_probe
+        record = db.execute('SELECT revision,payload FROM inference_foreground_probe WHERE session_id=?',
+                            (owner,)).fetchone()
+        if record and row and record[0] == row['revision']:
+            try:
+                value = json.loads(record[1])
+                proof = value.pop('_proof')
+                verify_probe(db, self, owner, row, proof)
+                if value.get('probe_id'):
+                    return dict(value, revision=record[0], current=True)
+            except (DataError, OSError, KeyError, ValueError, TypeError):
+                pass
+        # Keep the original record and display events, never return stale pixels.
+        raise DataError('INFERENCE_PROBE_REQUIRED','没有可沿用的前景建议，请核对数据用途后重新探查。')
 
     def require_probe(self,db,owner,row,probe_id):
-        current = db.execute("""SELECT revision,json_extract(payload,'$.probe_id')
-            FROM inference_foreground_probe WHERE session_id=?""",(owner,)).fetchone()
-        if not probe_id or current!=(row['revision'],probe_id):
+        if not probe_id or self._current_probe(db,owner,row)['probe_id'] != probe_id:
             raise DataError('INFERENCE_DRAFT_CONFLICT','原探查已替换或缺少展示依据，请重新探查并核对。')
         if not db.execute("""SELECT 1 FROM agent_session_request r JOIN agent_session_event s
                 USING(session_id,request_id) JOIN agent_session_event d USING(session_id,request_id)

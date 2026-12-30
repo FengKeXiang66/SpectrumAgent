@@ -1,5 +1,6 @@
 export type Mode = 'message'|'revise'|'keep';
 export type Instruction = {
+  references?:import('./object-refs').MessagePin[];
   request_id:string; project_id:string; goal_id:string|null; goal_version:number; content:string; mode:Mode;
 };
 export const labels = {

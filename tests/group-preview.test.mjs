@@ -17,7 +17,7 @@ test('group preview stays local and the active draft shows the applicable split'
   assert.equal(readGroupGuide(guide),guide);
   for(const other of [null,{}, {...guide,kind:'row'}, {...guide,items:items.slice(2)}, {...guide,items:[items[0],items[0]]}])
     assert.equal(readGroupGuide(other),undefined);
-  for(const phrase of ['推荐划分','每类留两组测试','每个品种留 2 张做测试','请帮我每个类别留出２组作为测试集']){
+  for(const phrase of ['推荐划分','恢复推荐划分','每类留两组测试','每个品种留 2 张做测试','请帮我每个类别留出２组作为测试集']){
     const p=preview(phrase);
     assert.deepEqual(p.classes.map(c=>[c.train,c.test]),[[4,2],[4,2],[4,2]]);
     assert.equal(p.trainRows+p.testRows,171);
@@ -32,7 +32,7 @@ test('group preview stays local and the active draft shows the applicable split'
   assert.deepEqual(preview('测试组：1，２，3').testNumbers,[1,2,3]);
   for(const phrase of ['测试组1、2','测试组0、1、2、3','测试组1、2、3、3','第1、2、3、19组做测试','每类留6组','每类留0组','留出100%'])
     assert.ok(preview(phrase).error,phrase);
-  for(const phrase of ['每类留两组可以吗','每类留2组并开始训练','不要留出20%','每类留 1 组？','确认划分','第1、2、3张做测试'])
+  for(const phrase of ['恢复推荐','试试 SNV','改成 13×13','@表1 留出 20%','每类留两组可以吗','每类留2组并开始训练','不要留出20%','每类留 1 组？','确认划分','第1、2、3张做测试'])
     assert.equal(choice(phrase),undefined,phrase);
   assert.equal(groupRequest('每类留2张','batch'),undefined);
   const {DraftCard}=await server.ssrLoadModule(root+'AssistantBar.tsx');

@@ -283,6 +283,11 @@ def prerequisite_hints(document, topic, *, proposal=None):
 
 def _validate_explicit_values(document, patch, edits):
     """Reject explicitly illegal values atomically before persisting any combined edit."""
+    if (patch.get('axis') or {}).get('kind') == 'grid':
+        try:
+            grid_intervals(patch['axis'])
+        except DraftIssue as error:
+            raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='axis') from None
     if edits or 'preprocessing' in patch:
         for index, step in enumerate(document.get('preprocessing') or [], 1):
             op = step.get('op')
@@ -412,11 +417,20 @@ def draft_changes(previous, current):
     return changes
 
 
-def grid_wavelengths(axis):
-    intervals = (axis['stop_nm'] - axis['start_nm']) / axis['step_nm']
+def grid_intervals(axis):
+    from spectrumagent.data.validation import GRID_ERROR
+    start, stop, step = (axis.get(key) for key in ('start_nm', 'stop_nm', 'step_nm'))
+    if not all(type(v) in (float, int) for v in (start, stop, step)) or not (start < stop and step > 0):
+        raise DraftIssue(GRID_ERROR)
+    intervals = (stop - start) / step
     if not 1 <= intervals <= 9999 or not np.isclose(intervals, round(intervals), rtol=0, atol=1e-8):
-        raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
-    return axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']
+        raise DraftIssue(GRID_ERROR)
+    return round(intervals)
+
+
+def grid_wavelengths(axis):
+    count = grid_intervals(axis)
+    return axis['start_nm'] + np.arange(count + 1) * axis['step_nm']
 
 
 def draft_wavelengths(document):
@@ -2457,7 +2471,7 @@ class ExperimentDialogue:
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)
-        _validate_explicit_values(document, patch, edits)
+        _validate_explicit_values(document, dict(patch, axis=csv_grid) if csv_grid else patch, edits)
         proposal = json.loads(saved[0]) if saved else None
         sources = record['sources']
         if crop:
@@ -2490,7 +2504,7 @@ class ExperimentDialogue:
                 try:
                     masked_axis(waves, document['excluded_ranges_nm'])
                 except ValueError as error:
-                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error)) from None
+                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='excluded_ranges_nm') from None
         if (edits or 'preprocessing' in patch) and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
             steps = document.get('preprocessing') or []
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))

@@ -330,6 +330,40 @@ def test_training_receipt_and_repeat_then_inspect(single_app, tmp_path):
     assert base._read(sid)['revision'] == revision + 1
 
 
+def test_invalid_grid_rejected_and_legacy_grid_diagnosed(single_app, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.agent.model_views import receipt
+    from spectrumagent.data import DataError
+    from spectrumagent.experiments.conversation import _validate_explicit_values
+
+    sid, base = workspace_draft(single_app, tmp_path)
+    before = base._read(sid)
+    rev = before['revision']
+    grid = dict(kind='grid', start_nm=1000., stop_nm=1651., step_nm=2.)
+    for invalid in (grid, dict(grid, stop_nm=998.), dict(grid, stop_nm=21000.)):
+        with pytest.raises(ValueError, match='9999'):
+            DraftUpdate(expected_revision=rev, axis=invalid)
+    patch = dict(expected_revision=rev, axis=grid)
+    with pytest.raises(DataError) as rejected:
+        _validate_explicit_values(before['document'], patch, [])
+    assert rejected.value.code == 'EXPERIMENT_AXIS_INVALID'
+    model = Model(tool('experiments.draft_update', patch), say('请核对步长。'))
+    events = send(single_app, sid, '更改网格', model)
+    assert '9999' in str(events) or '9999' in str(model.requests[1:])
+    assert base._read(sid) == before
+    doc = dict(before['document'], axis=grid)
+    with connect_database(base.database) as db:
+        db.execute('UPDATE experiment_dialogue SET document_json=?, reviewed_revision=NULL WHERE session_id=?',
+                   (json.dumps(doc), sid))
+        db.commit()
+    for name, args in [('experiments.draft_get', {}), ('experiments.inspect', {}),
+                       ('experiments.request_run', dict(flow='training', expected_revision=rev))]:
+        events = send(single_app, sid, '核对训练方案', Model(tool(name, args), say('请核对波长轴。')))
+        result = card(events, name)
+        assert result and 'axis' in json.loads(receipt(name, result)['validation_issues']), events[-1]
+    assert base.tasks.latest(sid) is None
+
+
 def test_legacy_missing_quality_reaches_planner(single_app, tmp_path):
     from backend.database import connect_database
     sid, base = workspace_draft(single_app, tmp_path)
@@ -350,6 +384,7 @@ def test_legacy_missing_quality_reaches_planner(single_app, tmp_path):
     drafts = [json.loads(m['content'])['experiment_draft'] for m in model.requests[0][0]
               if m['role']=='system' and m['content'].startswith('{"experiment_draft":')]
     assert [d.get('validation_issues') for d in drafts] == [['train.quality.min_mean','test.quality.min_std']]
+    assert drafts[0]['image_split']['test_numbers'] == [2, 5]
 
 
 def test_path_redaction_preserves_prose_separators():

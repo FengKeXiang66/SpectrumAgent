@@ -33,6 +33,35 @@ def read(folder, name, expected):
     return data
 
 
+def count_rows(archive, expected):
+    """Stream the compact ASCII array written by region_vote.products, verifying before return."""
+    decoder = json.JSONDecoder()
+    checksum = sha256()
+    size = 0
+    buf = ''
+    separator = '['
+    with archive.open('details.json') as stream:
+        while chunk := stream.read(65536):
+            size += len(chunk)
+            checksum.update(chunk)
+            buf += chunk.decode('ascii')
+            index = 0
+            while index+1 < len(buf) and buf[index] == separator:
+                if buf[index:index+2] == '[]':
+                    index += 1
+                    break
+                try:
+                    item, end = decoder.raw_decode(buf,index+1)
+                except json.JSONDecodeError:
+                    break
+                require(isinstance(item,dict))
+                yield item
+                separator, index = ',', end
+            buf = buf[index:]
+    require(buf == ']')
+    report.verify_digest(checksum.hexdigest(), size, expected)
+
+
 def pair(folder, result, index):
     config = report.verified_json(folder, result, 'config.json')
     sources = report.verified_json(folder, result, 'sources.json')
@@ -279,16 +308,20 @@ class RegionVotes:
                 require(scope(db, owner, model, run) == context)
             return comparison
 
-    def request(self, owner, model, run, index, *, expected=None, output=None, for_report=False):
+    def counts(self, owner, model, run, index, key, *, region=None, ties=False, offset=0):
+        # Distinct from expected (generation): require an existing signed-off archive.
+        return self.request(owner, model, run, index, query=(key, region, ties, offset))
+
+    def request(self, owner, model, run, index, *, expected=None, output=None, for_report=False, query=None):
         try:
             with connect_database(self.paths.database) as db:
                 project, revision, parent = scope(db, owner, model, run)
             with projects.activity(self.paths.database, project):
-                return self._request(project, revision, parent, owner, model, run, index, expected, output, for_report)
+                return self._request(project, revision, parent, owner, model, run, index, expected, output, for_report, query)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, BadZipFile, EOFError, OverflowError):
             raise DataError('REGION_VOTE_INVALID','归档不完整、版本不符或无法保存，请核对后重试。') from None
 
-    def _request(self, project, revision, parent, owner, model, run, index, expected, output, for_report):
+    def _request(self, project, revision, parent, owner, model, run, index, expected, output, for_report, query=None):
         folder = storage.resolved_path(self.service.folder(model, run))
         result = self.service._saved_result(folder, model, run)
         require(report.result_digest(result) == parent and result['kind']=='envi'
@@ -318,7 +351,8 @@ class RegionVotes:
                        classes=result['classes'], colors=result['colors'])
         key = digest(binding)
         require(expected is None or key==expected, '来源或修订已变化，请重新核对。')
-        prediction = read(folder,name,artifact)
+        if query is None:
+            prediction = read(folder,name,artifact)
         target = report.archive_path(folder.parent.parent, 'region-votes')
         path = report.archive_path(target, key+'.zip')
         product = ref('region_vote', key)
@@ -331,6 +365,30 @@ class RegionVotes:
             evidence = check(db).identity(product).evidence
         view = dict(key=key, file_index=index, run_id=run, source=origin['kind'],
                     annotation_version=origin['annotation_version'])
+        if query is not None:
+            requested, region, ties, offset = query
+            require(requested == key and evidence and evidence['run_id'] == run and evidence['file_index'] == index)
+            with storage.io_path(path).open('rb') as stream:
+                checksum_state = sha256()
+                while block := stream.read(1024*1024):
+                    checksum_state.update(block)
+                report.verify_digest(checksum_state.hexdigest(), stream.tell(), evidence)
+                stream.seek(0)
+                with ZipFile(stream) as archive:
+                    manifest = json.loads(archive.read('manifest.json'))
+                    require(manifest['binding'] == binding)
+                    page, count = [], 0
+                    for item in count_rows(archive,manifest['artifacts']['details.json']):
+                        if (region is not None and item['region_id'] != str(region)) or (ties and item['status'] != 'tie'):
+                            continue
+                        if offset <= count < offset+12:
+                            values = {str(int(k)):int(v) for k,v in item['counts'].items()}
+                            require(set(values)==set(result['classes']) and all(v>=0 for v in values.values()))
+                            page.append(dict(region=int(item['region_id']), counts=values))
+                        count += 1
+            with connect_database(self.paths.database) as db:
+                require(check(db).identity(product).evidence == evidence)
+            return dict(total=count, offset=offset, items=page)
         if not evidence:
             require(output is None, '当前文件尚未生成区域投票。')
             if expected is None and not for_report:

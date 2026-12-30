@@ -79,7 +79,7 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
         </>
         : reply?.event === 'done' && <details open><summary>波段查询</summary>{reply.data.content}<BandEligibilityChoices session={session}/></details>}
     </div>}
-    <form onSubmit={event => { event.preventDefault(); void session.submitComposer(content); }}
+    <form onSubmit={event => { event.preventDefault(); void (session.interrupting ? session.sendInstruction('message') : session.submitComposer(content)); }}
       onKeyDown={event => {
         if (!event.ctrlKey) return;
         if (event.key.toLowerCase() === 'k') event.preventDefault();
@@ -91,8 +91,9 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
       <div className="assistant-compose-actions">
       <span className="agent-composer-kb">Shift+Enter 换行</span>
       <button type="button" onClick={onExpand}>{attached?'查看附件（'+session.pendingAttachments.length+'）':'展开助手页'}</button>
+      {session.interrupting&&<button type="submit" disabled={!session.interruptReady||!content.trim()}>插话</button>}
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>
-        :<button type="submit" disabled={!session.canSend || (!content.trim()&&!attached)}>发送</button>}
+        :!session.interrupting&&<button type="submit" disabled={!session.canSend || (!content.trim()&&!attached)}>发送</button>}
       </div>
     </form>
   </footer>;

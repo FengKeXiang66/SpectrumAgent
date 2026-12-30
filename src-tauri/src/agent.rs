@@ -238,6 +238,45 @@ impl WorkspaceContext {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectPin {
+    alias: String,
+    kind: String,
+    id: String,
+    version: String,
+    position: u32,
+}
+
+fn check_pins(pins: &Option<Vec<ObjectPin>>) -> Result<(), ForwardError> {
+    if let Some(rows) = pins {
+        if rows.is_empty() || rows.len() > 32 { return Err(invalid_request()); }
+        for row in rows {
+            if row.alias.chars().count() > 32 || row.kind.len() > 24 ||
+                row.version.len() != 64 || !row.version.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid_request());
+            }
+            if row.id.len()!=64 || !row.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                uuid(&row.id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectQuery {
+    project_id: String,
+    search: Option<String>,
+    offset: Option<u32>,
+    browse: Option<bool>,
+    bring: Option<String>,
+    group: Option<String>,
+    vote: Option<String>,
+    region: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MessageBody {
     Recovery {
@@ -257,6 +296,12 @@ pub enum MessageBody {
         content: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operator_prompt: Option<PromptReference>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<Vec<ObjectPin>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampling_cubes: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampling_stamp: Option<String>,
         #[serde(
             default,
             deserialize_with = "present_value",
@@ -384,9 +429,10 @@ pub enum AgentRequest {
     ExperimentTask { id: String, task_id: String, action: String },
     Study { id: String, study_id: String, action: String },
     ForegroundProbe { id: String },
+    SessionObjects { id: String, body: ObjectQuery },
     Instructions { id: String },
     Interrupt { id: String, project_id: String, request_id: String, goal_id: Option<String>,
-                goal_version: u64, mode: String, content: String },
+                goal_version: u64, mode: String, content: String, references: Option<Vec<ObjectPin>> },
     CancelRequest { id: String, request_id: String },
     GetRequest { id: String, request_id: String },
     StartAnnotation {
@@ -725,8 +771,21 @@ impl AgentRequest {
                 Ok(())
             }
             Self::ForegroundProbe { id } => uuid(id),
+            Self::SessionObjects { id, body } => {
+                uuid(id)?;
+                uuid(&body.project_id)?;
+                if body.search.as_ref().is_some_and(|q| q.chars().count() > 128)
+                    || body.offset.unwrap_or(0) > 1_000_000
+                    || body.bring.as_ref().is_some_and(|s| s.len()!=64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    || body.vote.as_ref().is_some_and(|s| s.chars().count()>12)
+                    || body.group.as_ref().is_some_and(|s| s.chars().count()>13) {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
             Self::Instructions { id } => uuid(id),
-            Self::Interrupt { id, project_id, request_id, goal_id, mode, content, .. } => {
+            Self::Interrupt { id, project_id, request_id, goal_id, mode, content, references, .. } => {
+                check_pins(references)?;
                 uuid(id)?;
                 uuid(project_id)?;
                 uuid(request_id)?;
@@ -842,6 +901,21 @@ impl AgentRequest {
             }
             Self::GetRuntime {} => Ok(()),
             Self::SendMessage { id, body } => {
+                if let MessageBody::Content { references, operator_prompt, sampling_cubes, sampling_stamp, .. } = body {
+                    if let Some(stamp) = sampling_stamp {
+                        if stamp.len() != 64 || !stamp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(invalid_request());
+                        }
+                    }
+                    if let Some(ids) = sampling_cubes {
+                        if ids.is_empty() || ids.len() > 1000 || operator_prompt.is_some() || references.is_some() {
+                            return Err(invalid_request());
+                        }
+                        for cube in ids { uuid(cube)?; }
+                    }
+                    check_pins(references)?;
+                    if references.is_some() && operator_prompt.is_some() { return Err(invalid_request()); }
+                }
                 uuid(id)?;
                 let request_id = match body {
                     MessageBody::Recovery { request_id, recover_request_id } => {
@@ -1074,12 +1148,17 @@ impl AgentRequest {
                 Some(json!({"dataset_version_id":dataset_version_id})),
             ),
             Self::ListSessions { .. } => ("/api/v1/agent/sessions".into(), Method::GET, None),
+            Self::SessionObjects { id, body } => (
+                format!("/api/v1/agent/sessions/{id}/objects"), Method::POST,
+                Some(json!({"project_id":body.project_id, "search":body.search.as_deref().unwrap_or(""),
+                    "offset":body.offset.unwrap_or(0), "browse":body.browse.unwrap_or(false),
+                    "bring":body.bring, "group":body.group, "vote":body.vote, "region":body.region}))),
             Self::Instructions { id } => (
                 format!("/api/v1/agent/sessions/{id}/instructions"), Method::GET, None),
-            Self::Interrupt { id, project_id, request_id, goal_id, goal_version, mode, content } => (
+            Self::Interrupt { id, project_id, request_id, goal_id, goal_version, mode, content, references } => (
                 format!("/api/v1/agent/sessions/{id}/instructions"), Method::POST,
                 Some(json!({"project_id":project_id,"request_id":request_id,"goal_id":goal_id,
-                            "goal_version":goal_version,"mode":mode,"content":content}))),
+                            "goal_version":goal_version,"mode":mode,"content":content,"references":references}))),
             Self::CancelRequest { id, request_id } => (
                 format!("/api/v1/agent/sessions/{id}/requests/{request_id}/cancel"), Method::POST, None),
             Self::GetRequest { id, request_id } => (
@@ -2303,6 +2382,23 @@ mod streaming_tests {
         assert!(body.is_none());
         assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":"relative.html"})).is_err());
         assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":std::env::temp_dir().join("report.zip")})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn object_routes_preserve_pins_and_reject_extra_fields() -> Result<(), ForwardError> {
+        let id="00000000-0000-0000-0000-000000000001";
+        let mut req=json!({"op":"session_objects","id":id,"body":{"project_id":id,"search":"模型"}});
+        let (url,verb,_)=parse_request(req.clone())?.destination(1234)?;
+        assert!(url.path().ends_with("/objects"));
+        assert_eq!(verb,Method::POST);
+        req["body"]["path"]=json!("unexpected");
+        assert!(parse_request(req).is_err());
+        let pins=json!([{"alias":"模型1","id":id,"kind":"model","position":0,"version":"a".repeat(64)}]);
+        let mut msg=json!({"op":"send_message","id":id,"body":{"request_id":id,"content":"@模型1","references":pins}});
+        assert_eq!(parse_request(msg.clone())?.destination(1234)?.2.unwrap()["references"],pins);
+        msg["body"]["references"][0]["version"]=json!("invalid");
+        assert!(parse_request(msg).is_err());
         Ok(())
     }
 

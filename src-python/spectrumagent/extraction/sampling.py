@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from threading import RLock, Thread
 from typing import Annotated, Literal
-from uuid import uuid4, uuid5, NAMESPACE_URL
+from uuid import uuid4
 
 import numpy as np
 
@@ -20,10 +20,12 @@ from spectrumagent.data import DataError
 from spectrumagent.tasks import Caller
 from spectrumagent.exports import region_map
 from spectrumagent.exports.common import pinned_source_digests
-from .inputs import frozen, external_frozen
+from .inputs import inputs_for
+from . import scope
 from . import patches
 from .kernel import check_axes, fail, declaration, sampled_groups
 from .models import Prepare
+from spectrumagent.experiments.sampling_preset import Preset
 
 Ref = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
 
@@ -64,7 +66,7 @@ Purpose = Literal['classify','inspect','export']
 
 class SamplingDraft(Closed):
     purpose: Purpose | None = Field(default=None, description='按标注区域分类、了解光谱差异或仅导出。整图染色请使用原图训练。')
-    current_batch: bool = Field(default=False, description='本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。')
+    current_batch: bool | None = Field(default=None, description='新建默认本批已确认标注。仅明确要求项目全部时传 false。续改省略范围。')
     target_kind: Literal['classification','regression'] = Field(default='classification',
         description='工作台连续目标用 regression，由用户在本地确认卡按区域填写实测值。分类使用已保存的类别。')
     cube_ids: list[str] | None = None
@@ -90,8 +92,8 @@ class SamplingDraft(Closed):
     def valid(self):
         if (self.patch_size is not None and self.patch_size%2==0) or not self.name.strip():
             raise ValueError('请填写表名并使用奇数块边长')
-        if self.current_batch and (self.cube_ids is not None or self.image_refs):
-            raise ValueError('本批和指定来源不能同时使用')
+        if self.current_batch is not None and (self.cube_ids is not None or self.image_refs):
+            raise ValueError('批次或项目范围与指定来源不能同时使用')
         if bool(self.image_refs)!=bool(self.annotation_refs) or (self.image_refs and self.cube_ids is not None):
             raise ValueError('请选择工作台样品或同时提供外部原图和标注引用')
         if any(v==[] or v and len(set(v))!=len(v) for v in (self.cube_ids,self.image_refs,self.annotation_refs)):
@@ -105,8 +107,27 @@ class SamplingDraft(Closed):
         return {key:values[key] for key in PARAMS[self.method]}
 
 
+class SamplingProposal(SamplingDraft):
+    preset: Preset | None = Field(default=None,description='单独传此字段，在当前已完成采样表选择预设，不试算、不建稿。')
+
+    @model_validator(mode='after')
+    def exclusive(self):
+        if 'preset' in self.model_fields_set and (not self.preset or self.model_fields_set!={'preset'}):
+            raise ValueError('选择预设时只能提供一个有效的 preset')
+        return self
+
+
+class SelectPreset(Closed):
+    kind: Literal['sampling_preset']
+    review_token: str
+    table_id: str
+    preset: Preset
+    revision: int = Field(ge=0)
+
+
 class Open(Closed):
     kind: Literal['sampling_open']
+    all_saved: bool = False
 
 
 class StartSampling(Closed):
@@ -117,6 +138,7 @@ class StartSampling(Closed):
     patch_size: int | None = Field(default=None, ge=3)
     images: int = Field(ge=1)
     intake_id: str | None = None
+    sampling_stamp: Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     cube_ids: list[str] | None = None
 
     @model_validator(mode='after')
@@ -125,7 +147,7 @@ class StartSampling(Closed):
             raise ValueError('分块采样的边长须为不小于 3 的奇数')
         if bool(self.intake_id) == (self.cube_ids is not None):
             raise ValueError('请指定本批或所选图片')
-        if self.cube_ids is not None and len(set(self.cube_ids)) != len(self.cube_ids):
+        if self.cube_ids is not None and (not self.cube_ids or len(set(self.cube_ids)) != len(self.cube_ids)):
             raise ValueError('图片不能重复')
         return self
 
@@ -153,7 +175,7 @@ class Confirm(Closed):
 
 class SamplingAction(Closed):
     session_id: str
-    ui_action: Annotated[Open | StartSampling | Update | Confirm | Cancel,Field(discriminator='kind')]
+    ui_action: Annotated[Open | StartSampling | Update | Confirm | Cancel | SelectPreset,Field(discriminator='kind')]
 
 
 class SamplingQuery(Closed):
@@ -199,6 +221,25 @@ def missing_parameter(spec, supplied):
     return required if required not in supplied else None
 
 
+def intake_scope(doc):
+    if doc and doc.get('stage')=='imported':
+        return doc.get('id'), tuple(doc.get('imported_ids') or ())
+
+
+def batch_stamp(batch,saved):
+    return sha256(json.dumps([batch[0],[(i,saved.get(i)) for i in batch[1]]]).encode()).hexdigest()
+
+
+def confirmed_versions(db,project):
+    # Unconfirmed edits and open reviews invalidate even an existing export.
+    return dict(db.execute("""SELECT c.cube_id,c.annotation_version_id
+        FROM annotation_confirmation_state c JOIN dataset_registry r ON r.id=c.cube_id
+        JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
+        JOIN annotation_version v ON v.id=c.annotation_version_id AND v.cube_id=c.cube_id
+        WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS
+        (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid""",(project,)))
+
+
 class Sampling:
     def __init__(self,dialogue,service):
         self.dialogue=dialogue
@@ -239,19 +280,24 @@ class Sampling:
         from spectrumagent.experiments import csv_usage, sampling_preset
         store = self.service.store
         with self.lock:
-            card = self.read(caller).get('card', {})
+            state = self.read(caller)
+            card = state.get('card', {})
             if (card.get('status') != 'succeeded' or card.get('review_token') != query.review_token
                     or card.get('table_id') != query.table_id):
                 fail('采样结果已变化，请重新打开本次结果。', 'CSV_REVIEW_STALE')
             with connect_database(self.database) as db:
                 db.execute('BEGIN IMMEDIATE')
                 self.service.protocol._scope(db, caller)
+                if state.get('selected'):
+                    scope.check(store,caller.project_id,state,db)
                 csv_usage.guard_parent(db, store, query.table_id)
                 meta = csv_usage.metadata(store, query.table_id)
                 csv_usage.require(meta[1].identity.project_id == caller.project_id and meta[0]['n_samples'] > 0)
                 # Check the whole carrier before reading it. Only the first
                 # observation (including its original source) informs the preview.
-                csv_usage.protect(db, store, csv_usage.scope(meta))
+                accessed = csv_usage.scope(meta)
+                scope.protect(db, store, caller.project_id, accessed['images'])
+                csv_usage.protect(db, store, accessed)
                 first = np.arange(meta[0]['n_samples']) == 0
                 csv_usage.record_development(db, csv_usage.scope(meta, first))
         data = store.read(query.table_id, cache=False)
@@ -259,23 +305,54 @@ class Sampling:
         return sampling_preset.compare(data.X[0], query.preset)
 
     def current_card(self,caller):
-        card=self.read(caller).get('card')
+        state=self.read(caller)
+        card=state.get('card')
+        if card and card['status'] in ('review','running'):
+            scope.check(self.service.store,caller.project_id,state)
         if card and card['status'] in ('review','running'):
             progress=self.progress.get((caller.session_id,card['review_token']))
             if progress:
                 return dict(card,progress=progress)
         return card
 
-    def save(self,caller,state,*,request_id=None):
+    def choose_preset(self,caller,state,action,*,request_id=None):
+        card=state.get('card',{})
+        if (card.get('status')!='succeeded' or card.get('review_token')!=action.review_token
+                or card.get('table_id')!=action.table_id or card.get('spec',{}).get('purpose')=='export'
+                or card.get('preset_revision',0)!=action.revision):
+            fail('采样结果已变化，请核对本次结果。','CSV_REVIEW_STALE')
+        card.update(preset=action.preset,preset_revision=action.revision+1)
+        self.save(caller,state,request_id=request_id,preset=action)
+        return card
+
+    def save(self,caller,state,*,request_id=None,preset=None,batch_basis=None):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self.service.protocol._scope(db,caller)
+            if batch_basis and self.batch(db,caller)!=batch_basis:
+                fail('导入批次已变化，请重新核对采样范围。','CSV_REVIEW_STALE')
+            if preset:
+                row=db.execute("""SELECT json_extract(t.document,'$.metadata_sha256') FROM spectral_table t
+                    JOIN sampling_review s USING(session_id)
+                    WHERE t.project_id=? AND t.session_id=? AND t.id=?
+                    AND json_extract(s.state_json,'$.card.table_id')=t.id
+                    AND json_extract(s.state_json,'$.card.status')='succeeded'
+                    AND json_extract(s.state_json,'$.card.review_token')=?
+                    AND COALESCE(json_extract(s.state_json,'$.card.preset_revision'),0)=?""",
+                    (caller.project_id,caller.session_id,preset.table_id,preset.review_token,preset.revision)).fetchone()
+                if not row or not row[0] or state.get('metadata_sha256',row[0])!=row[0]:
+                    fail('采样表版本已变化，请重新核对。','CSV_REVIEW_STALE')
+                state['metadata_sha256']=row[0]
+                scope.check(self.service.store,caller.project_id,state,db)
+            if state.get('card',{}).get('status') in ('running','review'):
+                self.validate_bound(caller,state,db)
             if state.get('card',{}).get('status') == 'running':
                 from spectrumagent.agent.goals import enqueue
                 enqueue(db, state['card']['review_token'], 'sampling')
             if request_id:
                 from spectrumagent.agent.observations import digest
-                stamp=digest(['sampling',state['card']['review_token']])
+                stamp=(digest(['preset',preset.review_token,preset.table_id,preset.revision+1,preset.preset])
+                       if preset else digest(['sampling',state['card']['review_token']]))
                 if not db.execute("""UPDATE agent_request_progress SET phase='sampling',stamp=?
                     WHERE session_id=? AND request_id=? AND stopped=0 AND phase='acting'""",
                     (stamp,caller.session_id,request_id)).rowcount:
@@ -283,85 +360,132 @@ class Sampling:
             db.execute("""INSERT INTO sampling_review VALUES(?,?) ON CONFLICT(session_id)
                 DO UPDATE SET state_json=excluded.state_json""",(caller.session_id,json.dumps(state,ensure_ascii=False)))
 
-    def select(self,caller,spec):
+    def select(self,caller,spec,*,intake_id=None,expected=None,stamp=None):
         if spec.image_refs:
             from spectrumagent.experiments.pairing import inventory
             record=self.dialogue._read(caller.session_id)
             def resolve(refs):
                 return [self.dialogue._source(record,ref) for ref in refs]
-            report=inventory({'采样原图':resolve(spec.image_refs),'采样标注':resolve(spec.annotation_refs)},roles=('采样',))
+            report=inventory({'采样原图':resolve(spec.image_refs),'采样标注':resolve(spec.annotation_refs)},roles=('采样',),
+                             check_images=lambda headers: scope.companions(self.service.store,caller.project_id,headers))
             pairs=report['pairs']
             missing, _ = check_inputs('sampling', 'external', paired_annotations=bool(pairs and not report['issues']))
             if missing:fail(f"外部配对失败，异常 {len(report['issues'])} 条，请先核对原图与 JSON")
             for pair in pairs:
-                pair['source_id']=str(uuid5(NAMESPACE_URL,caller.project_id+':'+pair['hdr']))
+                pair['source_id']=scope.external_id(caller.project_id,pair['hdr'])
             selected=[dict(cube_id=p['source_id'],annotation_version_id=p['annotation_sha256']) for p in pairs]
             return selected,pairs
-        saved=self.confirmed(caller)
-        ids=spec.cube_ids or list(saved)
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            self.service.protocol._scope(db,caller)
+            saved=confirmed_versions(db,caller.project_id)
+            batch=self.batch(db,caller)
+            ids=spec.cube_ids
+            if ids is None:
+                if spec.current_batch or (spec.current_batch is None and batch is not None):
+                    ids=self.batch_ids(db,caller,batch,saved,intake_id)
+                else:
+                    ids=list(saved)
+            if stamp and (not batch or batch_stamp(batch,saved)!=stamp):
+                fail('本批标注已变化，请刷新后重新选择。','CSV_REVIEW_STALE')
+            if expected is not None:
+                default_batch=not spec.cube_ids and spec.current_batch is not False
+                if default_batch and batch!=expected['batch']:
+                    fail('本批已变化，请重新核对采样范围。','CSV_REVIEW_STALE')
+                if not spec.cube_ids:
+                    old=expected['saved']
+                    wanted=[i for i in batch[1] if i in old] if default_batch and batch else list(old)
+                    if wanted!=ids:
+                        fail('可采样的图片已变化，请重新核对。','CSV_REVIEW_STALE')
+                if any(expected['saved'].get(i)!=saved.get(i) for i in ids):
+                    fail('标注已变化，请重新核对采样范围。','CSV_REVIEW_STALE')
         missing, _ = check_inputs('sampling', 'workspace', images=bool(ids), annotation_version=set(ids)<=saved.keys())
         if missing:fail('请先在本项目保存所选图像的标注')
         return [dict(cube_id=i,annotation_version_id=saved[i]) for i in ids],None
 
     def confirmed(self,caller):
-        # A previous export can still exist when a manual correction is unsaved.
         with connect_database(self.database) as db:
             self.service.protocol._scope(db,caller)
-            return dict(db.execute('''SELECT c.cube_id,c.annotation_version_id
-                FROM annotation_confirmation_state c JOIN dataset_registry r ON r.id=c.cube_id
-                JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
-                JOIN annotation_version v ON v.id=c.annotation_version_id
-                WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS
-                (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid''',
-                (caller.project_id,)))
+            return confirmed_versions(db,caller.project_id)
 
-    def batch_ids(self,caller,intake_id=None):
+    @staticmethod
+    def batch(db,caller):
         from spectrumagent.experiments.session_state import _intake_document
-        with connect_database(self.database) as db:
-            batch=_intake_document(db,caller.session_id)
-        if not batch or batch['stage']!='imported' or (intake_id and batch['id']!=intake_id):
+        return intake_scope(_intake_document(db,caller.session_id))
+
+    @staticmethod
+    def batch_ids(db,caller,batch,saved,intake_id=None):
+        if not batch or not batch[0] or (intake_id and batch[0]!=intake_id):
             fail('导入批次已变化，请刷新后重新选择本批。')
-        saved=self.confirmed(caller)
-        ids=[i for i in batch['imported_ids'] if i in saved]
+        members=batch[1]
+        found=db.execute("""SELECT count(*) FROM dataset_registry WHERE project_id=?
+            AND id IN (SELECT value FROM json_each(?))""",(caller.project_id,json.dumps(members))).fetchone()[0]
+        if found!=len(members):
+            fail('本批图片缺失或重复，请重新核对导入范围。')
+        ids=[i for i in members if i in saved]
         if not ids:fail('本批还没有可采样的已保存标注，请先核对并保存。')
         return ids
 
-    def draft(self,owner,args,*,request_id=None):
+    def validate_bound(self,caller,state,db=None):
+        if db is None:
+            with connect_database(self.database) as conn:
+                conn.execute('BEGIN')
+                return self.validate_bound(caller,state,conn)
+        self.service.protocol._scope(db,caller)
+        if not state.get('selected') or not state.get('fixed') or len(state['fixed'])!=len(state['selected']):
+            fail('采样卡缺少固定来源，请重新选图。','CSV_REVIEW_STALE')
+        if not state.get('external'):
+            saved=confirmed_versions(db,caller.project_id)
+            if any(saved.get(i['cube_id'])!=i['annotation_version_id'] for i in state['selected']):
+                fail('标注已变化，请核对并保存后重新预览采样方案。','CSV_REVIEW_STALE')
+        scope.check(self.service.store,caller.project_id,state,db)
+
+    def propose(self,owner,proposal,*,expected,request_id):
+        if expected is None:
+            fail('缺少本轮采样依据，请重新核对。','CSV_REVIEW_STALE')
+        if not proposal.preset:
+            args=SamplingDraft.model_validate(proposal.model_dump(exclude_unset=True))
+            return self.draft(owner,args,request_id=request_id,expected=expected)
         caller=self.caller(owner)
         with self.lock:
-            old=self.read(caller).get('card',{})
+            state=self.read(caller)
+            if not expected.get('table') or expected['canvas'] is not None:
+                fail('请先核对当前采样表。训练方案请单独改参。','CSV_REVIEW_STALE')
+            action=SelectPreset(kind='sampling_preset',review_token=expected['token'],table_id=expected['table'],
+                                revision=expected['revision'],preset=proposal.preset)
+            card=self.choose_preset(caller,state,action,request_id=request_id)
+            return dict(status='saved',preset=card['preset'],revision=card['preset_revision'])
+
+    def draft(self,owner,args,*,request_id=None,expected=None):
+        caller=self.caller(owner)
+        with self.lock:
+            state=self.read(caller)
+            old=state.get('card',{})
+            if expected is not None and expected['token']!=old.get('review_token'):
+                fail('当前采样卡已变化，请重新核对。','CSV_REVIEW_STALE')
+            bound=None
             if 'patch_size' in args.model_fields_set and 'method' not in args.model_fields_set:
                 args=args.model_copy(update={'method':'patch_mean'})
-            patch=args.model_dump(exclude_unset=True)
             # Only inherit explicitly supplied fields. Schema defaults must not
             # turn an unanswered question into a confirmed sampling method.
             if old.get('status')=='review':
-                previous=old['spec']
-                inherited={k:previous[k] for k in old.get('supplied',previous) if k in previous}
-                if patch.get('current_batch') or patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
-                    for key in ('cube_ids','image_refs','annotation_refs'):
-                        inherited.pop(key,None)
-                if 'method' in patch and patch['method']!=previous['method'] and old.get('missing')!='method':
-                    from .service import PARAMS
-                    for key in PARAMS[previous['method']]:
-                        inherited.pop(key,None)
-                    inherited.pop('finite_spectrum',None)
-                args=SamplingDraft.model_validate({**inherited,**patch})
-            elif args.purpose and not args.model_fields_set.intersection(
-                    {'cube_ids','image_refs','annotation_refs','current_batch'}):
-                # A goal-only reply belongs to the current intake. Require an
-                # explicit scope to widen it, even when the model omits the flag.
-                from spectrumagent.experiments.session_state import _intake_document
-                with connect_database(self.database) as db:
-                    batch=_intake_document(db,caller.session_id)
-                if batch and batch.get('stage')=='imported':
-                    args=args.model_copy(update={'current_batch':True})
+                if expected is not None and expected.get('canvas') is not None and (
+                        state['external'] or [i['cube_id'] for i in state['selected']]!=expected['canvas']):
+                    fail('画布和采样卡的选图不同，请先核对。','CSV_REVIEW_STALE')
+                bound=state
+                args=self.edit_spec(caller,state,args)
+            elif expected is not None and expected.get('canvas') is not None:
+                canvas=expected['canvas']
+                if not canvas or args.image_refs or args.current_batch is not None or (
+                        args.cube_ids and args.cube_ids!=canvas):
+                    fail('请核对画布选图，改选请先关闭画布。','CSV_REVIEW_STALE')
+                args=args.model_copy(update={'cube_ids':canvas})
             if args.purpose and 'method' not in args.model_fields_set and not (
                     args.model_fields_set & {'step','patch_size','max_per_class','max_per_region','n_clusters','radius'}):
                 args=args.model_copy(update={'method':'region_mean'})
             supplied=args.model_fields_set
             missing=missing_parameter(args,supplied)
-            card=self.prepare(caller,args,request_id=request_id,missing=missing)
+            card=self.prepare(caller,args,request_id=request_id,missing=missing,bound=bound,expected=expected)
             summary=dict(status='review',images=card['images'],regions=card['regions'])
             if missing:
                 summary['missing']=missing
@@ -375,15 +499,77 @@ class Sampling:
                 summary['target_kind']='regression'
             return summary
 
+    def edit_spec(self,caller,state,args):
+        old=state['card']
+        patch=args.model_dump(exclude_unset=True)
+        previous=old['spec']
+        inherited={k:previous[k] for k in old.get('supplied',previous) if k in previous}
+        # A proposal cannot replace an existing binding, including a legacy
+        # all-project card whose spec has no explicit cube_ids.
+        self.check_source_patch(caller,state,args)
+        for key in ('current_batch','cube_ids','image_refs','annotation_refs'):
+            patch.pop(key,None)
+            inherited.pop(key,None)
+        if state['external']:
+            inherited.update(image_refs=previous['image_refs'],annotation_refs=previous['annotation_refs'])
+        else:
+            inherited['cube_ids']=[i['cube_id'] for i in state['selected']]
+        if 'method' in patch and patch['method']!=previous['method'] and old.get('missing')!='method':
+            from .service import PARAMS
+            for key in PARAMS[previous['method']]:
+                inherited.pop(key,None)
+            inherited.pop('finite_spectrum',None)
+        return SamplingDraft.model_validate({**inherited,**patch})
+
+    def check_source_patch(self,caller,state,spec):
+        previous=state['card']['spec']
+        ids=[i['cube_id'] for i in state['selected']]
+        if spec.current_batch is not None:
+            selected,_=self.select(caller,spec)
+            same=not state['external'] and selected==state['selected']
+        elif spec.cube_ids:
+            same=not state['external'] and spec.cube_ids==ids
+        elif spec.image_refs:
+            same=(spec.image_refs==previous.get('image_refs') and spec.annotation_refs==previous.get('annotation_refs'))
+        else:
+            return
+        if not same:
+            fail('不能替换已绑定的采样范围，请先取消旧卡再重新选图。','CSV_REVIEW_STALE')
+
     @pinned_source_digests()
-    def prepare(self,caller,spec,*,request_id=None,missing=None):
+    def prepare(self,caller,spec,*,request_id=None,missing=None,bound=None,expected=None,start=None):
         if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
         if not missing and spec.method!='patch_mean' and (spec.max_per_class or spec.max_per_region):
             fail('每类或每区域上限仅适用于无重叠块均值，请调整采样方式或取消上限。')
-        if spec.current_batch:
-            # Freeze the identities now. A later change of intake must not retarget an edit.
-            spec=spec.model_copy(update=dict(current_batch=False,cube_ids=self.batch_ids(caller)))
-        selected,pairs=self.select(caller,spec)
+        from backend.database import write_guard
+        if guard:=write_guard.get():
+            guard.check()
+        batch_basis=None
+        if bound:
+            selection_scope=bound['card'].get('selection_scope','selected')
+            self.validate_bound(caller,bound)
+            selected,pairs=bound['selected'],bound['external']
+        else:
+            with connect_database(self.database) as db:
+                origin=self.batch(db,caller)
+            selection_scope='external' if spec.image_refs else 'selected' if spec.cube_ids else 'project'
+            if selection_scope=='project' and spec.current_batch is not False and origin:
+                selection_scope='batch'
+                batch_basis=origin
+            stamp=start.sampling_stamp if start else None
+            if expected and not spec.cube_ids and not spec.image_refs and spec.current_batch is not False:
+                stamp=expected.get('stamp')
+            selected,pairs=self.select(caller,spec,intake_id=start and start.intake_id,expected=expected,stamp=stamp)
+            if selection_scope in ('batch','project') and spec.current_batch is not False:
+                with connect_database(self.database) as db:
+                    if self.batch(db,caller)!=origin:
+                        fail('导入批次已变化，请刷新后重试。','CSV_REVIEW_STALE')
+            if start and len(selected)!=start.images:
+                fail('可采样的图片已变化，请重新核对保存状态。')
+        if not pairs:
+            spec=spec.model_copy(update={'cube_ids':[i['cube_id'] for i in selected]})
+            spec.current_batch=None
+            spec.model_fields_set.discard('current_batch')
         targets=[]
         patch_items=[]
         preview=None
@@ -396,7 +582,10 @@ class Sampling:
                 names={p['source_id']:f"配对 {i} · {Path(p['hdr']).name}" for i,p in enumerate(pairs,1)}
             else:
                 names=self.service.sessions.registry.display_names()
-        with (external_frozen(pairs) if pairs else frozen(self.service.sessions,selected)) as (rasters,fixed):
+        binding=bound or dict(selected=selected,external=pairs)
+        if guard:=write_guard.get():
+            guard.check()
+        with inputs_for(self.service.sessions,binding,self.service.store,caller.project_id) as (rasters,fixed):
             class_sources=Counter()
             regions=pixels=0
             for r in rasters:
@@ -427,7 +616,7 @@ class Sampling:
                 spec=spec.model_copy(update={'patch_size':preview['size']})
                 targets=[row for row in targets if row['key'] in participating]
                 class_sources={row['name']:row['sources'] for row in preview['classes']}
-        card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
+        card=dict(status='review',selection_scope=selection_scope,review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
                   regions=regions,classes=sorted(class_sources),class_sources=dict(class_sources),external=bool(pairs))
         if not missing:
             if spec.method in ('region_mean','region_median','eroded_mean'):
@@ -445,16 +634,15 @@ class Sampling:
             if len({row['key'] for row in targets}) != (preview['covered'] if preview else regions):
                 fail('区域标识重复，请先核对原图和标注配对。')
             card['target_rows']=targets
-        if not pairs:
-            from spectrumagent.experiments.session_state import _intake_document
-            with connect_database(self.database) as db:
-                intake = _intake_document(db, caller.session_id)
-            if intake and intake.get('stage') == 'imported':
-                card['intake_origin'] = dict(id=intake['id'], count=len(intake['imported_ids']))
+        if bound:
+            if 'intake_origin' in bound['card']:
+                card['intake_origin']=bound['card']['intake_origin']
+        elif not pairs and origin:
+            card['intake_origin']=dict(id=origin[0],count=len(origin[1]))
         state=dict(card=card,selected=selected,external=pairs,fixed=fixed)
         if positions is not None:
             state['patch_positions']=positions
-        self.save(caller,state,request_id=request_id)
+        self.save(caller,state,request_id=request_id,batch_basis=batch_basis)
         return card
 
     @pinned_source_digests()
@@ -465,15 +653,8 @@ class Sampling:
         if (review_issue(query.review_token,card.get('review_token'),active=card.get('status')=='review')
                 or not card.get('patch_preview') or i>=len(state.get('patch_positions',[]))):
             fail('采样方案已变化，请重新预览','CSV_REVIEW_STALE')
-        selected=state['selected'][i]
-        expected=[state['fixed'][i]]
-        if state['external']:
-            source=external_frozen([state['external'][i]],expected)
-        else:
-            if self.confirmed(caller).get(selected['cube_id'])!=selected['annotation_version_id']:
-                fail('标注已变化，请重新预览','CSV_REVIEW_STALE')
-            source=frozen(self.service.sessions,[selected],expected)
-        with source as (rasters,_):
+        self.validate_bound(caller,state)
+        with inputs_for(self.service.sessions,state,self.service.store,caller.project_id,index=i) as (rasters,_):
             r=rasters[0]
             owner,_=r.ownership if r.ownership is not None else region_map.replay(
                 r.snapshot.document,r.source_id,r.dataset.shape)
@@ -495,25 +676,38 @@ class Sampling:
     def _action(self,caller,action):
         with self.lock:
             state=self.read(caller)
-            if isinstance(action,Open):return self.prepare(caller,SamplingDraft(),missing='method')
+            if isinstance(action,SelectPreset):
+                return self.choose_preset(caller,state,action)
+            if isinstance(action,Open):
+                spec=SamplingDraft(current_batch=False) if action.all_saved else SamplingDraft()
+                return self.prepare(caller,spec,missing='method')
             card=state.get('card',{})
             if isinstance(action,StartSampling):
                 if card.get('status') in ('review','running'):
                     fail('当前对话已有采样方案，请先继续或取消原方案。','CSV_REVIEW_STALE')
-                ids=self.batch_ids(caller,action.intake_id) if action.intake_id else action.cube_ids
-                if not ids or len(ids)!=action.images:
-                    fail('可采样的图片已变化，请重新核对保存状态。')
                 params = dict(patch_size=action.patch_size) if action.patch_size is not None else {}
-                return self.prepare(caller,SamplingDraft(cube_ids=ids,purpose=action.purpose,method=action.method,**params))
+                source=dict(current_batch=True) if action.intake_id else dict(cube_ids=action.cube_ids)
+                return self.prepare(caller,SamplingDraft(**source,purpose=action.purpose,method=action.method,**params),
+                                    start=action)
             if review_issue(action.review_token, card.get('review_token'), active=card.get('status')=='review'):
                 fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
             if isinstance(action,Cancel):
                 self.save(caller,{})
                 return {'status':'cancelled'}
-            if isinstance(action,Update):return self.prepare(caller,action.spec)
+            if isinstance(action,Update):
+                spec=action.spec
+                ids=[i['cube_id'] for i in state['selected']]
+                if spec.cube_ids and spec.cube_ids!=ids and not state['external'] and set(spec.cube_ids)<=set(ids):
+                    # Native selection may narrow the card, preserving pinned versions.
+                    state['card']['selection_scope']='selected'
+                    positions=[ids.index(key) for key in spec.cube_ids]
+                    state={**state,**{k:[state[k][i] for i in positions] for k in ('selected','fixed')}}
+                spec=self.edit_spec(caller,state,spec)
+                return self.prepare(caller,spec,bound=state,missing=missing_parameter(spec,spec.model_fields_set))
+            self.validate_bound(caller,state)
             if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')
             if card.get('missing'):fail(QUESTIONS[card['missing']])
-            spec=SamplingDraft.model_validate(card['spec'])
+            spec=SamplingDraft.model_validate({**card['spec'],'current_batch':None})
             if spec.method=='patch_mean':
                 if not card.get('patch_preview'):
                     fail('划块规则已更新，请重新预览后确认。','CSV_REVIEW_STALE')
@@ -526,10 +720,6 @@ class Sampling:
                 if error.code!='ACTION_OUTPUT_UNAVAILABLE':
                     raise
                 fail('请先在左侧「保存位置」选择可用的项目输出目录，再确认采样。','ACTION_OUTPUT_UNAVAILABLE')
-            if not card['external']:
-                saved=self.confirmed(caller)
-                if any(saved.get(i['cube_id'])!=i['annotation_version_id'] for i in state['selected']):
-                    fail('标注已变化，请核对并保存后重新预览采样方案。','CSV_REVIEW_STALE')
             target=dict(target_kind=spec.target_kind)
             if spec.target_kind=='regression':
                 keys={row['key'] for row in card.get('target_rows',())}
@@ -565,6 +755,7 @@ class Sampling:
         from spectrumagent.agent.goals import start_task
         card=state['card']
         try:
+            scope.check(self.service.store,caller.project_id,state)
             start_task(binding, card['review_token'], claim=True)
             start_task(binding, card['review_token'])
             with (tracking(self.progress,(caller.session_id,card['review_token']),'核对任务与输入',
@@ -575,7 +766,9 @@ class Sampling:
                     task=self.service.query(caller,review['operation_ref'])['task']
                     fail((task.get('error') or {}).get('detail','采样失败，请核对区域与参数'))
                 table_id=result['task']['task_id']
+                scope.check(self.service.store,caller.project_id,state)
                 data=self.service.store.read(table_id,cache=False)
+                state['metadata_sha256']=data.record['metadata_sha256']
                 doc=data.metadata
                 waves=doc.axis.wavelengths
                 zeros={(s,r):v.zero_norm_removed for s,r,v in zip(doc.rows.source_ids,doc.rows.region_ids,doc.support)

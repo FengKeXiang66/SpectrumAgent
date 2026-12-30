@@ -193,6 +193,7 @@ class ExperimentReceipts:
             elif name == 'experiments.draft_update' and error.code in {
                     'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID',
                     'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
+                    'EXPERIMENT_AXIS_INVALID', 'CSV_TRAINING_INPUT_FIXED', 'MANAGED_HOLDOUT',
                     'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
                 yield Reply(self.context.redact(detail), True)
             elif name == 'experiments.inference_update' and error.code in {
@@ -267,6 +268,10 @@ class ExperimentReceipts:
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
                                     redact=self.context.redact, note=note, preflight=preflight)
         if name == 'experiments.sampling_draft':
+            if summary.get('preset'):
+                from spectrumagent.experiments.sampling_preset import LABELS
+                text=f"已在采样表选择「{LABELS[summary['preset']]}」。未试算、建方案或训练。"
+                return 'experiments.sampling_presentation', summary, text, False
             if summary.get('missing'):
                 question = {'method':'请选择取谱方式', 'patch_size':'请指定采样块边长',
                             'n_clusters':'请指定每区域簇数'}[summary['missing']]

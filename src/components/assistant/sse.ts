@@ -74,7 +74,7 @@ export function validateWorkspaceEvent(value: object): asserts value is Workspac
 }
 
 export type ChatEntry = (Exclude<AgentEvent, PreviewEvent | { event: 'plan' }> | { event: 'plan'; data: PlanEventData; decision?: PlanDecision }
-  | { event: 'user'; data: { content: string } }) & { at?:number; requestId?: string | null; stoppedText?:string };
+  | { event: 'user'; data: { content: string; references?:import('./object-refs').MessagePin[] } }) & { at?:number; requestId?: string | null; stoppedText?:string };
 export type PendingCheck = Extract<AgentEvent, { event: 'human_check' }>['data'];
 export type PendingPlan = PlanEventData;
 export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean; delivered?:boolean };

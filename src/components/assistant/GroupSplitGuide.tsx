@@ -1,9 +1,9 @@
-import {useRef,useState} from 'react';
+import {useImperativeHandle,useRef,useState,type RefObject} from 'react';
 import {groupPreview,groupRequest,recommended,type Guide,type Selection} from './group-preview';
-import {useChatCommand,type ChatCommand} from './SamplingGoals';
 import type {SendAction} from './ui-actions';
 
-type Props={guide:Guide;revision:number;disabled:boolean;send:SendAction;command?:ChatCommand};
+export type GroupPreviewCommand=RefObject<((text:string)=>boolean)|null>;
+type Props={guide:Guide;revision:number;disabled:boolean;send:SendAction;command?:GroupPreviewCommand};
 const basis={source:'按来源分组',confirmed_sample:'按实物分组',batch:'按批次分组'};
 
 export default function GroupSplitGuide({guide,revision,disabled,send,command}:Props){
@@ -14,14 +14,14 @@ export default function GroupSplitGuide({guide,revision,disabled,send,command}:P
   const {classes,testNumbers,trainRows,testRows,error}=groupPreview(guide,selection);
   const scarce=classes.find(c=>c.items.length<2);
   const busy=disabled||sending;
-  useChatCommand(command,text=>{
+  useImperativeHandle(command,()=>(text:string)=>{
     if(busy||scarce)return false;
     const next=groupRequest(text,guide.kind);
     if(!next)return false;
     select(next);
     panel.current?.scrollIntoView({block:'center'});
     return true;
-  });
+  },[busy,scarce,guide.kind]);
   function change(number:number){
     select({numbers:testNumbers.includes(number)?testNumbers.filter(n=>n!==number):[...testNumbers,number]});
   }

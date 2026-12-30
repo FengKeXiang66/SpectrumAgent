@@ -10,7 +10,7 @@ from starlette.responses import Response
 from spectrumagent.agent.llm import OpenAICompatibleClient, _json
 from spectrumagent.agent.state import AgentStore, StateMachine
 from spectrumagent.agent.ui_actions import UiAction
-from spectrumagent.extraction.sampling import SamplingDraft
+from spectrumagent.extraction.sampling import SamplingProposal
 from spectrumagent.agent.tools.experiments import CsvImportDraft, CsvProbe, CsvSplit, DraftGet, WorkspaceSplit, WorkspaceSplitPreview
 from spectrumagent.agent.tools.inference import InferenceGet, ForegroundPreview
 from spectrumagent.agent.tools.annotation_observe import AnnotationObserve
@@ -59,7 +59,30 @@ class RegionVoteRequest(AgentInput):
 UUIDText = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
 
 
+class ObjectQuery(AgentInput):
+    project_id: UUIDText
+    search: str = Field(default='', max_length=128)
+    offset: int = Field(default=0, ge=0, le=1000000)
+    browse: bool = False
+    bring: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    vote: str | None = Field(default=None, pattern=r'^投票[0-9]{1,10}$')
+    region: int | None = Field(default=None, ge=1, le=9223372036854775807)
+    group: str | None = Field(default=None, pattern=r'^影像组[0-9]{1,10}$')
+
+
+class ObjectPin(AgentInput):
+    alias: str = Field(min_length=2, max_length=32)
+    kind: str = Field(pattern=r'^[a-z]{1,24}$')
+    id: str = Field(pattern=r'^[a-f0-9-]{36,64}$')
+    version: str = Field(pattern=r'^[a-f0-9]{64}$')
+    position: int = Field(ge=0)
+
+
+ObjectPins = Annotated[list[ObjectPin], Field(min_length=1, max_length=32)]
+
+
 class Instruction(AgentInput):
+    references: ObjectPins | None = None
     project_id: UUIDText
     request_id: UUIDText
     goal_id: UUIDText | None
@@ -714,6 +737,9 @@ class PromptReference(AgentInput):
 
 
 class ContentMessage(RequestMessage):
+    sampling_stamp: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
+    sampling_cubes: Annotated[list[UUIDText], Field(min_length=1, max_length=1000)] | None = None
+    references: ObjectPins | None = None
     content: Annotated[str, Field(min_length=1)]
     workspace: Workspace | None = None
     operator_prompt: PromptReference | None = None
@@ -907,7 +933,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         return {'name':path.name, 'text':text}
 
     @router.get('/sessions/{session_id}/foreground-probe')
-    def foreground_probe(session_id: UUIDText):
+    def foreground_probe(session_id: UUIDText, response: Response):
+        response.headers['Cache-Control'] = 'no-store'
         return experiment_archive(session_id).dialogue.inference.probe_result(session_id)
 
     @router.get('/sessions/{session_id}/studies/{study_id}')
@@ -1400,13 +1427,30 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
 
     from spectrumagent.agent import instructions
 
+    @router.post('/sessions/{session_id}/objects')
+    def session_objects(session_id: UUIDText, body: ObjectQuery):
+        from spectrumagent.agent.object_catalog import listing
+        session_service.scope(session_id)
+        if body.bring:
+            session_service.require_active(session_id)
+        if body.vote:
+            from spectrumagent.agent.object_catalog import resolve, reject
+            with connect_database(database) as db:
+                db.execute('BEGIN')
+                row, = resolve(db, session_id, body.project_id, '@'+body.vote)
+                if row['kind'] != 'vote':
+                    reject()
+            return votes(session_id).counts(session_id, row['model'], row['parent'], row['index'],
+                row['id'], region=body.region, offset=body.offset)
+        return listing(database, session_id, body.project_id, **body.model_dump(exclude={'project_id','vote','region'}))
+
     @router.get('/sessions/{session_id}/instructions')
     def instruction_status(session_id: UUIDText):
         return instructions.describe(history, session_id)
 
     @router.post('/sessions/{session_id}/instructions')
     def interrupt(session_id: UUIDText, body: Instruction, background: BackgroundTasks):
-        status, queued = instructions.accept(history, session_id, body.model_dump())
+        status, queued = instructions.accept(history, session_id, body.model_dump(exclude_unset=True))
         if queued:
             background.add_task(instructions.drain, history, session_id, factory, tools)
         return instructions.describe(history, session_id, receipt=status)
@@ -1431,7 +1475,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
                                                   "annotations.observe": AnnotationObserve.model_json_schema(),
                                                   "tasks.observe": TaskObserve.model_json_schema(),
                                                   "experiments.csv_probe": CsvProbe.model_json_schema(),
-                                                  "experiments.sampling_draft": SamplingDraft.model_json_schema(),
+                                                  "experiments.sampling_draft": SamplingProposal.model_json_schema(),
                                                   "experiments.csv_import_draft": CsvImportDraft.model_json_schema(),
                                                   "experiments.draft_get": DraftGet.model_json_schema(),
                                                   "experiments.inference_get": InferenceGet.model_json_schema(),
@@ -1452,7 +1496,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         reply_stream = progress and request.headers.get('X-SpectrumAgent-Reply') == 'delta-v1'
         if isinstance(body, ContentMessage) and body.operator_prompt is not None:
             from spectrumagent.operator_prompts import PromptMachine, fail
-            if operator_prompts is None or body.workspace is not None:
+            if operator_prompts is None or body.workspace is not None or body.references or body.sampling_cubes:
                 fail('模板通道不可用或附加了不一致的工作区')
             operator_prompts.prepare_send(session_id, body.operator_prompt.prompt_id,
                 body.operator_prompt.verification_id, body.content)

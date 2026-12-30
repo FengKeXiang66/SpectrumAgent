@@ -132,6 +132,9 @@ def prepare_saved(dialogue, sessions, owner, table, review: LocalReview, *, veri
                 require(value.strip() and len(value) <= 160)
             m['object_id'] = m['ref'] if mode == 'IMAGE' else value.strip().casefold() if value else None
         pins = registration(db, review.project_id, members)
+        # A new whole-image replay has no pre-existing training-side grant.
+        from spectrumagent.extraction.scope import protect
+        protect(db,store,review.project_id,images(members),registered=True)
         graph = guard(db, store, members)
         for m, row in zip(members, images(members)):
             m['component'] = managed.digest(sorted(graph.group(row)))
@@ -161,6 +164,7 @@ def prepare_saved(dialogue, sessions, owner, table, review: LocalReview, *, veri
                 verify(db)
             require(latest(db, owner)[:2] == goal and dialogue._read(owner, db) == previous)
             csv_usage.guard_parent(db, store, table)
+            protect(db,store,review.project_id,images(members),registered=True)
             recheck(db, store.paths, {'saved':proof})
             for check in checks:
                 check()

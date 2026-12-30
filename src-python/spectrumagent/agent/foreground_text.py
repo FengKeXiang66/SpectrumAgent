@@ -46,7 +46,7 @@ def extent(frozen):
     return format_region(region.model_dump(mode='json') if region else None)
 
 
-def parameters(frozen,row,numbers,check):
+def parameters(dialogue,owner,frozen,row,numbers,check):
     spec = frozen['config'].input
     values = spec.foreground.model_dump()
     facts = dict(baseline=frozen['origin'], foreground_mode=values['mode'])
@@ -60,11 +60,13 @@ def parameters(frozen,row,numbers,check):
             field.current,field.origin = values[key],'configured'
         facts[key] = str(field.scalars().get('current','未设'))
     if numbers:
-        paths,excluded,_ = src.manifest(frozen,row,check)
+        paths,_,signature,pairs = src.manifest(dialogue,owner,frozen,row,check)
         src.require(max(numbers)<=len(paths),f'排除后仅 {len(paths)} 张。')
         for i in numbers:
-            ds = src.inference_window(paths[i-1], open_envi(paths[i-1], raw=True), frozen, check)
+            path = paths[i-1]
+            ds = src.inference_window(path, open_envi(path, pairs[path], raw=True), frozen, check)
             lines.append(f'排除后第{i}张推理区域宽 {ds.shape[1]} 列，左右合计至多 {ds.shape[1]-1} 列。')
+        src.require(src.manifest(dialogue,owner,frozen,row,check)[2] == signature)
     return dict(facts,local_answer='\n'.join(lines))
 
 

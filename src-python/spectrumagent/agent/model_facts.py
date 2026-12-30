@@ -5,22 +5,17 @@ n, b, num, uid = v.count, v.boolean, v.number, v.uid
 enum, fields, obj, many = v.enum, v.fields, v.obj, v.many
 
 axis = v.axis
-foreground = dict(mode=v.mode, **fields(n, 'left_min right_min top_min bottom_min edge_search_columns'),
-                  **fields(num, 'threshold edge_bad_fraction edge_low edge_high'))
-inputs = dict(kind=v.input_kind, source_refs=many(v.ref, 64), path_refs=many(v.ref, 64), table_ids=many(uid),
-              wavelength_unit=enum('nm um'), input_stage=enum('spectra neighborhood_mean'), **v.extraction,
-              shared_extraction=b, foreground=obj(foreground),
-              region=obj(dict(mode=v.mode)), quality=obj(fields(num, 'min_mean min_std max_zero_fraction saturation')),
-              **fields(n, 'spectral_columns_count wavelengths_nm_count'),
-              **fields(num, 'mapping_window_nm nearest_tolerance_nm'),
-              **fields(v.archive_field['name'], 'spectra_key wavelengths_key labels_key groups_key'))
+foreground = v.foreground_input
+inputs = dict(**v.inference_input, source_refs=many(v.ref, 64), path_refs=many(v.ref, 64), table_ids=many(uid),
+              shared_extraction=b, **fields(n, 'spectral_columns_count wavelengths_nm_count'))
 counts = v.keyed(v.pattern(r'类别[0-9]{1,5}|观测'), n)
 csv = dict(table_id=uid, test_table_id=uid, group_kind=v.group, group_count=n, split_counts=obj(v.split),
            class_counts=counts, group_page=obj(v.page), groups=many(obj(dict(number=n, counts=counts)), 16))
 images = dict(**v.page, **fields(n, 'image_count train_count test_count inference_count group_count mapping_version '
                                 'missing_objects training_regions held_out_regions'),
               shared_images=b, spatial_holdout_saved=b, held_out_purpose=enum('inference_only development_test'),
-              goal=v.group, valid_range=v.interval, inference_numbers=many(n, 64))
+              goal=v.group, valid_range=v.interval, spatial_split=obj(dict(**v.spatial, has_overrides=b)),
+              **fields(many(n, 64), 'inference_numbers train_numbers test_numbers'))
 # Ordinals and roles are configuration selectors, never sample records or geometry.
 selection = many(obj(dict(number=n, role=enum('train test inference region_split'), regions=n, test_regions=n,
                           annotation_version=n, registry_version=n)), 96)
@@ -29,7 +24,8 @@ draft = dict(**v.header, validation_issues=many(v.location), excluded_ranges_nm=
              comparison=obj(v.comparison), preprocessing=v.pipeline, train=obj(inputs), test=obj(inputs),
              axis=obj(axis), current_grid=obj(axis), partition=obj(v.partition), csv_selection=obj(csv),
              split_counts=obj(v.split), split_seed=n, evaluation_scope=v.scope_note, sample_evaluation=obj(v.evaluate),
-             additional_metrics=many(enum('kappa weighted_f1 balanced_accuracy')), wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval,
+             spatial_preview=v.spatial_preview, uniform_within_segments=b,
+             additional_metrics=v.additional_metrics, wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval,
              wavelength_count=n, wavelength_uniform=b, image_split=obj(images), workspace_selection=selection,
              pending_image_preview=obj(dict(**v.split_preview, parameters=obj(parameters))))
 infer = dict(**v.header, editable=b, model_id=uid, run_id=uid, missing=many(v.parameter),
@@ -86,10 +82,12 @@ FACTS = {
                              study_draft=obj(study), latest_study=v.study_view, sampling_state=obj(sampling),
                              experiment_inputs=obj(dict(csv=many(obj(dict(source_ref=v.ref, pending=b, ready=b,
                                                                          table_id=uid)), 32),
-                                                        sampled_table=obj(dict(table_id=uid, purpose=enum('classify inspect export'))),
+                                                        sampled_table=obj(dict(table_id=uid, preset=enum('raw snv l2'), preset_revision=n,
+                                                                               purpose=enum('classify inspect export'))),
                                                         csv_page=obj(v.page), workspace=obj(dict(
                                                             stage=v.status, imported=n, saved=n, paired=n, missing_labels=n))))),
     'workspace.facts': dict(workspace_split=obj(dict(**v.header, current=obj(images), workspace_selection=selection,
+                                                    spatial_preview=v.spatial_preview, uniform_within_segments=b,
                                                     pending_image_preview=obj(dict(**v.split_preview, parameters=obj(parameters))), parameters=obj(parameters),
                                                     axis=obj(axis), wavelength_range_nm=v.interval, wavelength_step_range_nm=v.interval, inspect_only=b,
                                                     missing=many(v.parameter), validation_issues=many(v.location), blocked_by_tasks=many(v.kind)))),

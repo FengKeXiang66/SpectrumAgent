@@ -19,6 +19,28 @@ REASONS = {
 }
 
 
+TASK_REASONS = {
+    **REASONS,
+    'EXPERIMENT_FAILED': '训练失败，请核对输入与训练配置。',
+    'EXPERIMENT_CANCELLED': '训练已取消。',
+    'EXPERIMENT_INTERRUPTED': '训练已中断，请核对原任务记录。',
+    'STUDY_FAILED': '寻优失败，请核对训练输入与候选配置。',
+    'STUDY_CANCELLED': '寻优已取消。',
+    'STUDY_INTERRUPTED': '寻优已中断，请核对原任务记录。',
+    'CNN1D_RUNTIME_UNAVAILABLE': '当前运行环境无法使用一维卷积神经网络。',
+    'EXPERIMENT_CONFIG_INVALID': '实验配置未通过校验。',
+    'EXPERIMENT_SAMPLING_INVALID': '取谱或抽样配置不符合输入要求。',
+    'EXPERIMENT_LV_INVALID': '潜变量数超出当前数据允许的范围。',
+    'EXPERIMENT_ROI_INVALID': '标注区域无效，请核对标注和原图。',
+    'EXPERIMENT_CLASSES_MISSING': '输入数据缺少所需类别。',
+    'EXPERIMENT_SPLIT_OVERLAP': '训练与测试数据存在交叉。',
+    'EXPERIMENT_TARGET_INVALID': '目标数据未通过校验。',
+    'EXPERIMENT_EVALUATION_INVALID': '评价配置或数据无效。',
+    'STUDY_SOURCE_CHANGED': '寻优来源已变更，请重新核对。',
+    'STUDY_PREPARE_INVALID': '寻优方案未通过校验。',
+}
+
+
 def failure_text(code):
     if not isinstance(code, str) or code not in REASONS:
         code = 'INFERENCE_FAILED'

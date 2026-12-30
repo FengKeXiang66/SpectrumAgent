@@ -82,7 +82,14 @@ def test_draft_public_configuration_and_issues():
     assert args['test_numbers'] == [2] and args['inference_numbers'] == [4]
     assert args['preprocessing_edits'][0]['step'] == dict(window=11)
     verify_clean(args)
+    doc['axis'].update(start_nm=1400., stop_nm=1500.)
     assert _validation_issues(doc) == []
+    sg = dict(op='savgol', window=15, derivative=1, polyorder=2, delta_nm=2.)
+    assert _validation_issues(dict(doc, preprocessing=[sg])) == ['preprocessing[1]']
+    assert _validation_issues(dict(doc, preprocessing=[dict(sg, window=9)])) == []
+    assert _validation_issues(dict(doc, preprocessing=[dict(sg, window=9, delta_nm=1.)])) == ['preprocessing[1]']
+    assert _validation_issues(dict(doc, excluded_ranges_nm=[dict(start_nm=1, stop_nm=5)])) == ['excluded_ranges_nm']
+    assert _validation_issues(dict(doc, axis=None)) == ['axis']
     doc['test'] = dict(train, quality={k:v for k,v in quality.items() if k!='min_std'})
     del quality['min_mean']
     assert _validation_issues(doc) == ['train.quality.min_mean','test.quality.min_std']
@@ -102,6 +109,43 @@ def test_draft_public_configuration_and_issues():
     plan.answers['ok'] = ('已核实', 'observed')
     plan.issues['bad'] = '未完成'
     assert plan.final() == ('已核实\n未完成', 'needs_input', 'needs_input')
+
+
+def test_spatial_and_tool_configuration_projection():
+    spatial = polluted(axis='vertical', position=.7, basis='annotations', test_side='after',
+                       overrides={'synthetic_sample.csv': .4}, has_overrides=True, override_count=1)
+    images = dict(spatial_split=spatial, train_numbers=list(range(1, 90)), test_numbers=[91])
+    for key, root, field in [('experiment.facts', 'experiment_draft', 'image_split'),
+                             ('workspace.facts', 'workspace_split', 'current')]:
+        data = {field: images, 'spatial_preview': spatial, 'uniform_within_segments': True}
+        view = model_facts.fact(key, {root: data})[root]
+        assert len(view[field]['train_numbers']) == 64 and view[field]['test_numbers'] == [91]
+        assert view[field]['spatial_split']['position'] == .7 and view['uniform_within_segments']
+        assert view['spatial_preview']['override_count'] == 1
+        verify_clean(view)
+    uid = str(uuid4())
+    spec = polluted(region=polluted(mode='box', row_start=0, row_end=5, col_start=1, col_end=8),
+                    foreground=polluted(mode='brightness_edges', wavelengths_nm=[980., 1140.]),
+                    wavelengths_nm=list(range(70)), spectral_columns=['synthetic_sample.csv'])
+    args = polluted(input=spec, model_id=uid, reset=True)
+    infer = v.arguments(dict(name='experiments.inference_update', arguments=args))
+    assert infer['model_id'] == uid and infer['reset']
+    assert infer['input'] == model_facts.fact('inference.facts', {'inference_draft': args})['inference_draft']['input']
+    assert len(infer['input']['wavelengths_nm']) == 64 and infer['input']['region']['col_end'] == 8
+    assert infer['input']['foreground']['wavelengths_nm'] == [980., 1140.]
+    split = v.arguments(dict(name='experiments.workspace_split', arguments=dict(spatial=spatial)))
+    assert split['spatial']['axis'] == 'vertical'
+    spec = polluted(kind='npz', labels_key='y', groups_key='synthetic_sample.csv', quality=polluted(min_mean=.1))
+    update = v.arguments(dict(name='experiments.draft_update', arguments=dict(train=spec, test=spec,
+        sample_evaluation=dict(mode='MAPPED', mapping=[polluted()]), additional_metrics=['kappa'])))
+    assert update['test'] == update['train'] == dict(kind='npz', labels_key='y', quality=dict(min_mean=.1))
+    assert update['sample_evaluation'] == dict(mode='MAPPED') and update['additional_metrics'] == ['kappa']
+    study = dict(edit=True, reuse_study_id=uid, rf_max_depths=[None, 5], cnn_epochs=[4], cnn_learning_rates=[.01],
+                 svr_epsilon=.1, svr_max_iter=500, sample_minimum_valid=10)
+    assert v.arguments(dict(name='experiments.study_prepare', arguments=polluted(**study))) == study
+    verify_clean([update, infer, split])
+    for code in ('EXPERIMENT_AXIS_INVALID', 'CSV_TRAINING_INPUT_FIXED', 'MANAGED_HOLDOUT'):
+        assert v.receipt('experiments.draft_update', polluted(error=code))['error'] == code
 
 
 def test_nested_contracts_and_errors():

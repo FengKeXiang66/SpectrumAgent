@@ -100,7 +100,7 @@ def test_current_preserves_exact_subset_until_explicit_new_sampling(saved, clien
         assert db.execute('SELECT COUNT(*) FROM spectral_table').fetchone()[0] == 0
     replacement = act('sampling_open')
     assert replacement['images'] == 2 and replacement['review_token'] != card['review_token']
-    assert replacement['spec']['cube_ids'] is None and replacement['spec']['target_kind'] == 'classification'
+    assert replacement['spec']['cube_ids'] == [cube,second] and replacement['spec']['target_kind'] == 'classification'
     with pytest.raises(DataError) as stale:
         service.sampling.action(caller, confirm(card))
     assert stale.value.code == 'CSV_REVIEW_STALE'
@@ -213,7 +213,7 @@ def test_sampling_recovery_follows_exact_card_and_completed_table(saved):
     def resume(messages):
         assert any(m['role']=='user' and '先不训练' in m['content'] for m in messages)
         assert card['review_token'] not in str(messages)
-        assert any('verified_progress' in m.get('content','') and current['table_id'] in m['content']
+        assert any('verified_progress' in m.get('content','') and current['table_id'] not in m['content'] and 'verify_table' in m['content']
                    for m in messages if m['role']=='system')
         return tool('experiments.tables_list',{})
     follow = ScriptedModel(resume,ChatResult(content='已核对光谱表。',finish_reason='stop'))
@@ -667,7 +667,7 @@ def test_chat_sampling_questions_followup_export_and_cancel(saved,client):
     from test_single_loop_agent import say
     next_turn=ScriptedModel(say('可以用刚才的光谱表。'))
     list(machine_for(app,sid,next_turn).message(content='刚采样的这张表下一步怎么做？'))
-    assert result['table_id'] in str(next_turn.requests[0][0])
+    assert result['table_id'] not in str(next_turn.requests[0][0]) and 'sampled_table' in str(next_turn.requests[0][0])
     assert result['review_token'] not in str(next_turn.requests[0][0])
     assert result['exports']['csv'] not in str(next_turn.requests[0][0])
     with np.load(result['exports']['npz'],allow_pickle=False) as data:
