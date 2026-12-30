@@ -1,6 +1,6 @@
 import {CiteResult} from './ObjectPanel';
 import { manualRequest } from './chat-annotation';
-import {analysisGuide,analysisCommand,reportPreview} from './analysis-guide';
+import {analysisGuide,reportPreview} from './analysis-guide';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
@@ -277,7 +277,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     !trainCard.draft_awaiting_edit&&!trainCard.study_preview_retained&&!rolesPending&&
     !session.active?.workflow_state?.study?.preview_pending&&!session.active?.workflow_state?.training_draft?.awaiting_edit
       ?analysisGuide(state.entries,latestTrainingDraft,trainCard.draft_revision):undefined;
-  const guideTarget=useRef<HTMLElement>(null);
   const showReportGuide=!!report&&!grouping&&editorOpen!==roleKey&&!session.chatScope&&
     !(sampling?.card?.status==='review'&&!sampling.hidden);
   const [savedView,setSavedView]=useState(false);
@@ -376,29 +375,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
     if(grouping&&!canvas&&!pendingAttachments.length&&!state.pending&&groupCommand.current?.(content)){
       setContent('');return;
-    }
-    if(comparisonAccess?.current&&typeof preview?.study_preview_id==='string'&&!canvas&&!pendingAttachments.length&&
-        !state.pending&&!session.loading&&!rolesPending&&!(sampling?.card?.status==='review'&&!sampling.hidden)){
-      const task=content.trim().replace(/[。！!]+$/,'');
-      if(task==='返回训练方案'||task==='取消对比'||task==='确认运行对比'&&comparisonAccess.confirm){
-        pinned.current=true;
-        return request({ui_action:{kind:task==='确认运行对比'?'study_confirm':'study_cancel',
-          study_preview_id:preview.study_preview_id}},{fromComposer:true});
-      }
-    }
-    if(showReportGuide&&report&&!pendingAttachments.length&&!state.pending&&!session.loading){
-      const cmd=analysisCommand(content,report);
-      if(cmd){
-        if(cmd==='advice'||cmd==='compare'&&report.folds>0){
-          pinned.current=true;
-          return request({ui_action:{kind:cmd==='advice'?'data_profile_advice':'study_profile_preview',
-            profile_id:report.profileId,revision:report.revision}},{fromComposer:true});
-        }
-        if(cmd==='edit')adjustTraining();
-        else if(cmd==='review')reviewTraining();
-        else locatePanel(guideTarget.current);
-        setContent('');return;
-      }
     }
     if(!pendingAttachments.length && !state.pending && manualRequest.test(content.trim())){
       if(canvas){scrollRoot.current?.querySelector('.chat-canvas')?.scrollIntoView({block:'nearest'});setContent('');return;}
@@ -858,7 +834,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
-              {showNext&&report&&<section className="analysis-next" tabIndex={-1} ref={guideTarget} aria-label="数据分析后的下一步">
+              {showNext&&report&&<section className="analysis-next" aria-label="数据分析后的下一步">
                 {report.folds?<><strong>想看看 {report.variant} 能否改善{trainCard?.task_type==='regression'?'预测':'分类'}效果吗？</strong>
                   <p>原谱和 {report.variant} 用相同的训练分组做 {report.folds} 折验证。先预览，确认后再运行。</p></>:
                   <strong>先处理报告里的复核项，再比较方案。</strong>}
@@ -1109,8 +1085,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
           sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&
             !session.active?.workflow_state?.training_draft?.active?'可以说“保留原谱”或“试试 SNV”':
-          comparisonAccess?.confirm?'可以说“确认运行对比”或“返回训练方案”':
-          showReportGuide?(report?.folds?'可以说“预览对比方案”或“调整预处理”':'可以说“查看训练方案”或“调整预处理”'):
+          comparisonAccess?.confirm?'可以询问对比设置，运行或返回请点击方案卡上的按钮…':
+          showReportGuide?'可以询问报告结果，或描述想调整的预处理方案…':
           grouping?'可以说“每类留 1 组测试”或“留出 20%”':
           imported?.stage==='imported'&&imported.ready_count>0&&imported.ready_count===imported.imported_count&&
             (!sampling?.status||otherBatch)&&!session.active?.workflow_state?.training_draft?.active?'可以说“按区域采样”或“分块采样”':

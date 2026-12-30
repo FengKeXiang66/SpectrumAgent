@@ -28,16 +28,6 @@ export function analysisGuide(entries:readonly ChatEntry[],draftIndex:number,rev
   }
 }
 
-export function analysisCommand(text:string,guide:AnalysisGuide){
-  const input=text.trim().replace(/\s+/g,'').replace(/[。！？?!]+$/,'');
-  if(/^(?:下一步|下一步做什么|接下来怎么做|怎么建模|该怎么建模|按建议继续)$/.test(input))return 'guide';
-  if(/^(?:请|帮我)?(?:调整|修改|编辑)预处理(?:参数|方案)?$/.test(input))return 'edit';
-  if(/^(?:查看|核对)(?:当前)?训练方案$/.test(input))return 'review';
-  if(/^(?:请|让)?AI解读(?:A报告|报告)?$/i.test(input))return 'advice';
-  if(/^(?:帮我|请)?(?:预览对比方案|预览预处理对比|比较预处理方案|对比预处理方案)$/.test(input))return 'compare';
-  if(guide.variant==='SNV'&&/^(?:帮我|请)?(?:比较|对比)(?:原谱|原始光谱)(?:和|与|跟)SNV$/i.test(input))return 'compare';
-}
-
 export function reportPreview(study:Scalars|undefined){
   return typeof study?.analysis_profile_id==='string'&&[2,3].includes(Number(study.analysis_folds))&&
     (study.analysis_variant==='SNV'||study.analysis_variant==='当前预处理');
