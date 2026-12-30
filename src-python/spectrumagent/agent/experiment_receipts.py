@@ -143,6 +143,8 @@ class ExperimentReceipts:
             yield from self.restart(turn, check)
             return
         if error:
+            if not name.startswith('experiments.'):
+                return
             if (error.code in SYSTEM_ERRORS or error.code not in CODE_DIAGNOSTICS
                     or result.get('write_status') == 'unknown'):
                 return

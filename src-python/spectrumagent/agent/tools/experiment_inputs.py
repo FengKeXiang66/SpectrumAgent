@@ -94,7 +94,11 @@ class WorkspaceTrainingPrepare(ToolInput):
 
 
 def archived_result_facts(result):
-    from spectrumagent.experiments.inputs import split_check_text
+    checks = result.get('split_checks') or {'status': 'unavailable'}
+    summary = {key: checks[key] for key in ('status', 'managed_holdout', 'region_holdout', 'duplicate_test_spectra',
+                                           'test_spectra', 'physical_sample_independence') if key in checks}
+    if isinstance(checks.get('conflicts'), list):
+        summary['conflict_count'] = len(checks['conflicts'])
     metrics = {}
     for role in ('train', 'test'):
         if role not in result['metrics']:
@@ -122,7 +126,7 @@ def archived_result_facts(result):
             'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': classes,
             **{k: config[k] for k in ('target_name', 'target_unit') if config.get(k)},
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
-            'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
+            'split_checks': summary}
 
 
 def register_tools(registry, dialogue):

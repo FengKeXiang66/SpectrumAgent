@@ -410,3 +410,46 @@ def test_unbound_and_modified_protocol_are_blocked(gateway, monkeypatch):
         client.chat([dict(role='assistant', content='普通正文')], [])
     assert caught.value.code == 'EGRESS_BLOCKED' and len(sent) == 1
 
+
+
+def test_result_projection_rebuilds_split_summary_and_accepts_only_count_matrices():
+    matrix = polluted(labels=[1, 2], rows=[polluted(true_label=1, counts=[2, 1]),
+                                           polluted(true_label=2, counts=[0, 3])])
+    checks = polluted(status='completed', conflict_count=1, test_spectra=6, duplicate_test_spectra=0,
+                      conflicts=['synthetic_sample.csv'])
+    facts = polluted(metrics=dict(test=dict(n=6, confusion=matrix)), split_checks=checks,
+                     split_check_text='unlisted_synthetic')
+
+    def project():
+        view = v.receipt('experiments.explain_result', dict(topic='result', facts_json=json.dumps(facts)))
+        verify_clean(view)
+        assert not llm._egress_blocked(view)
+        return json.loads(view['facts_json'])
+
+    result = project()
+    assert '1 项冲突' in result['split_check_text']
+    assert result['metrics']['test']['confusion']['rows'][0] == dict(true_label=1, counts=[2, 1])
+    matrix['rows'][0]['counts'] = [1.2, 3.4]
+    assert 'confusion' not in project()['metrics']['test']
+    matrix['rows'][0]['counts'] = [2, 1]
+    matrix['labels'][0] = 'unlisted_synthetic'
+    assert 'confusion' not in project()['metrics']['test']
+
+
+def test_catalog_and_live_correction_do_not_trust_replayed_text_or_ids():
+    from spectrumagent.agent.single_loop import SingleLoop
+    from spectrumagent.data import DataError
+
+    catalog = dict(savgol=polluted(parameters=['window', 'unlisted_synthetic'],
+                                  variants=[polluted(derivative=1, method='unlisted_synthetic')]))
+    view = v.receipt('preprocess.operators', polluted(operators_json=json.dumps(catalog),
+                     operator_1_adapter='unlisted_synthetic.snv', operator_1_default_ddof='unlisted_synthetic'))
+    verify_clean(view)
+    assert json.loads(view['operators_json'])['savgol'] == dict(parameters=['window'], variants=[dict(derivative=1)])
+    verify_clean(v.receipt('preprocess.runs', polluted(query_scope='unlisted_synthetic')))
+    foreign = str(uuid4())
+    error = DataError('TOOL_ARGS_INVALID', 'unlisted_synthetic', reason_code='task_not_experiment',
+                      verified_experiment_id=foreign, experiment_id=foreign)
+    correction = SingleLoop.correction_hint(error)
+    assert foreign not in correction
+    verify_clean(correction)

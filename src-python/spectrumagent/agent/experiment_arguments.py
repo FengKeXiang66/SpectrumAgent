@@ -92,12 +92,17 @@ def validate_arguments(context, name, arguments, raw):
                     (SELECT 1 FROM project_resource WHERE kind='experiment' AND resource_id=?)""",
                     (identifier, context.owner, identifier)).fetchone()
                 if task:
+                    verified = None
                     detail = '请勿将 experiment_task_id 当作实验编号。'
                     if task[0] == 'succeeded' and projects.owned(db, 'experiment', task[1]):
+                        verified = task[1]
                         detail += f'对应的 experiment_id 为 {task[1]}，解读当前实验也可省略 experiment_id。'
                     else:
                         detail += '请通过 experiments.history_list 核对已归档实验。'
-                    raise DataError('TOOL_ARGS_INVALID', detail, reason_code='task_not_experiment')
+                    failure = DataError('TOOL_ARGS_INVALID', detail, reason_code='task_not_experiment')
+                    # Only the live correction may use the session- and project-checked ID.
+                    failure.verified_experiment_id = verified
+                    raise failure
     packed = _json(arguments)
     if context.scrub_json(packed) != packed:
         raise DataError('TOOL_ARGS_INVALID', '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。',

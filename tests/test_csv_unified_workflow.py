@@ -141,6 +141,7 @@ def test_project_csv_tail_per_class_split(csv_env, tmp_path):
     (False,'numbers','linear'), (True,'ratio','linear'), (False,'table','spline'),
 ])
 def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_first,mode,interpolator):
+    from spectrumagent.experiments import managed
     from spectrumagent.experiments.schema import grid_hint
 
     app,worker,caller = csv_env
@@ -164,28 +165,24 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     before = base._read(owner)
     def edit_axis(**fields):
         return base.update(owner,DraftUpdate(expected_revision=base._read(owner)['revision'],axis=fields))
-    bad = edit_axis(kind='grid',start_nm=1199.,stop_nm=1280.,step_nm=5.)
+    bad = edit_axis(kind='grid',start_nm=1195.,stop_nm=1280.,step_nm=5.)
     assert '禁止外推' in bad['unapplied_notes'] and base._read(owner) == before
     edit_axis(kind='grid',start_nm=1210.,stop_nm=1280.,step_nm=5.,
               **({'method':interpolator} if interpolator=='spline' else {}))
     edit_axis(kind='crop',start_nm=1215.,stop_nm=1275.)
-    if split_first:
-        transformed = base._read(owner)
-    split_csv(base,worker.paths,owner,**split)
+    if not split_first:
+        split_csv(base,worker.paths,owner,**split)
     record = base._read(owner)
     expected = np.arange(1215.,1280.,5.)
-    for role in ('train','test'):
-        np.testing.assert_array_equal(covered(record,role)[2],expected)
-        if split_first:
-            def spectra(snapshot):
-                source = snapshot['document'][role]['source_refs'][0]
-                with np.load(snapshot['sources'][source]) as stored:
-                    return stored['X']
-            np.testing.assert_array_equal(spectra(record), spectra(transformed))
+    config = base._config(record,training_only=True)
+    assert record['document']['test'] == {'kind':'reserved'}
+    if split_first:
+        assert config.train.binding == before['document']['train']['binding']
+    np.testing.assert_array_equal(config.wavelengths_nm,expected)
+    samples = managed.resolve(worker.paths,config.train,config.wavelengths_nm,config.classes)
+    assert samples.X.shape[1] == len(expected)
     rules = record['document']['csv_selection']['axis_operations']
-    train_ref = record['document']['train']['source_refs'][0]
-    manifest = json.loads(Path(record['sources'][train_ref]).with_name('manifest.json').read_bytes())
-    assert manifest['axis_operations'] == rules
+    assert config.train.operations == rules
     assert [rule['kind'] for rule in rules] == ['resample','crop'] and rules[0]['method']==interpolator
     assert not grid_hint(expected)
     view = base.update(owner,DraftUpdate(expected_revision=record['revision'],
@@ -243,15 +240,22 @@ def test_reopened_csv_crop_and_resplit(csv_env, tmp_path, change):
     base.resume_training(owner, require_edit=True)
     before = base._read(owner)
     assert before['run_status']=='succeeded' and base.can_crop_wavelength(owner)
-    with pytest.raises(DataError, match='测试集未变化'):
+    with pytest.raises(DataError) as frozen:
         split_csv(base, worker.paths, owner, test_numbers=[5,6])
+    assert frozen.value.code == 'MANAGED_HOLDOUT' and base._read(owner) == before
     if change == 'study':
         app.state.agent_sessions.activate(owner)
         events = run_dialogue(app, owner, '基于当前方案重新发起两折寻优', ScriptedModel(
             enable_kit('experiment','study'), tool('experiments.study_prepare',{'folds':2})))
-        assert step(events,'experiments.study_preview')['study_preview_id']
-        assert base._read(owner)['document']['csv_selection'] == before['document']['csv_selection']
+        preview = step(events,'experiments.study_preview')
+        reopened = base._read(owner)
+        assert reopened['revision'] == before['revision'] + 1
+        assert reopened['document']['csv_selection'] == before['document']['csv_selection']
+        assert reopened['document']['train'] == before['document']['train']
         assert not base.view(owner)['can_run']
+        task = base.study.submit_action(owner,str(uuid4()),preview['study_preview_id'])
+        state = until(base.study,owner,task['study_id'])
+        assert state['status'] == 'succeeded',state
         return
     if change == 'crop':
         base.apply_wavelength(owner, before['revision'], bounds=(1200, 1685))
@@ -259,7 +263,10 @@ def test_reopened_csv_crop_and_resplit(csv_env, tmp_path, change):
         base.apply_wavelength(owner, before['revision'], bounds=(1210, 1670))
         assert base._read(owner)['document']['wavelengths_nm'][0] == 1210
     else:
-        split_csv(base, worker.paths, owner, test_numbers=[1,2])
+        with pytest.raises(DataError) as resplit:
+            split_csv(base, worker.paths, owner, test_numbers=[1,2])
+        assert resplit.value.code == 'MANAGED_HOLDOUT' and base._read(owner) == before
+        return
     assert base._read(owner)['revision'] == before['revision'] + 1
     assert base._read(owner)['run_status']=='idle'
 

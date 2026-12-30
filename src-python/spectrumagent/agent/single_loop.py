@@ -98,13 +98,22 @@ class SingleLoop:
 
     @staticmethod
     def correction_hint(error):
-        from .model_views import error_view
+        from .model_views import error_view, uid
         from .llm import _json
         summary = error_view(safe_error(error))
-        detail = _json(summary)
-        if not summary.get('retryable'):
-            return '本次调用被拒绝，未执行。请先核对对象、权限和来源。' + detail
-        return '上一组工具参数未通过校验，业务操作未执行。请按字段修正后重试：' + detail
+        verified = uid(getattr(error, 'verified_experiment_id', None))
+        if verified and summary.get('reason_code') == 'task_not_experiment':
+            summary['experiment_id'] = verified
+            summary['expected'] = summary['reason'] = summary['detail'] = '请使用对应的 experiment_id，不能用任务编号代替实验编号。'
+        # Keep the catalog explanation out of embedded JSON. Quoted enum examples
+        # otherwise introduce backslash escapes into the surrounding prose.
+        reason = summary.pop('reason', '')
+        for key in ('detail', 'expected'):
+            if summary.get(key) == reason:
+                summary.pop(key)
+        guidance = ('上一组工具参数未通过校验，业务操作未执行。请按字段修正后重试。'
+                    if summary.get('retryable') else '本次调用被拒绝，未执行。请先核对对象、权限和来源。')
+        return guidance + reason + '\n' + _json(summary)
 
     def rejected_group(self, names, rejected, retryable, invalid, turn, check):
         """Return a presentation or a parameter error, never issue a replacement call."""

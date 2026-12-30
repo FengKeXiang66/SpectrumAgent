@@ -729,8 +729,9 @@ def split_check_text(checks, *, show_conflicts=True):
         return f'划分核验：已按绑定快照评价。{spectra}。{independence}。'
     if checks.get('region_holdout'):
         return f'划分核验：{phase}。{spectra}。训练与测试共用原图，按标注区域留出，仅作同图探索性验证。'
-    conflicts = checks['conflicts']
-    detail = f'发现 {len(conflicts)} 项冲突' if conflicts else '未发现文件、原图或已知实物编号交叉'
+    conflicts = checks.get('conflicts', ())
+    conflict_count = len(conflicts) if 'conflicts' in checks else checks['conflict_count']
+    detail = f'发现 {conflict_count} 项冲突' if conflict_count else '未发现文件、原图或已知实物编号交叉'
     if conflicts and show_conflicts:
         detail += '\n' + '\n'.join('• '+item for item in conflicts[:12])
     return f'划分核验：{phase}。{spectra}。{independence}。{detail}'

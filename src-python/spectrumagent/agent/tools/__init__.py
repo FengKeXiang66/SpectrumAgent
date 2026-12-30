@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from backend.database import connect_database
 from spectrumagent.projects import current as project_current
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import DiagnosticValueError, REASON_DIAGNOSTICS
 from spectrumagent.data.validation import safe_error, validation_error, PARAMETER_ERRORS
 from spectrumagent.preprocess.submissions import RESERVED_INPUT_FIELDS
 from ..local_admin import require_agent_access
@@ -349,6 +350,14 @@ class ToolRegistry:
             return tool.adapter.validate_python(arguments, strict=True)
         except ValidationError as error:
             # No raw arguments, coordinate arrays or provider text in errors.
+            if name == 'experiments.study_prepare':
+                for item in error.errors(include_input=False, include_url=False):
+                    cause = item.get('ctx', {}).get('error')
+                    if isinstance(cause, DiagnosticValueError):
+                        spec = REASON_DIAGNOSTICS.get(cause.reason_code)
+                        if spec and 'STUDY_PREPARE_INVALID' in spec.codes:
+                            raise DataError('STUDY_PREPARE_INVALID', spec.reason,
+                                            reason_code=cause.reason_code) from None
             model = getattr(tool.adapter, '_type', None)
             allowed = tuple(getattr(model, 'model_fields', ()))
             failure = validation_error("TOOL_ARGS_INVALID", error, allowed, schema=_parameters(tool.adapter))

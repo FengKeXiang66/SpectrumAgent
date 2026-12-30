@@ -1053,12 +1053,13 @@ def test_label_management_never_opens_annotation_selection(single_app, prefix):
     assert not machine.store.context(sid).get('annotation_pending_target')
     # Scope is validated when the planner actually attempts a canvas operation.
     from spectrumagent.data import DataError
-    with pytest.raises(DataError) as rejected:
-        machine.tools.capture_intent('除了 D3 全部标注', None, machine.store.context(sid),
-                                     batch=[dict(name='annotations.prepare', arguments={})])
-    assert rejected.value.code == 'TASK_TARGET_REQUIRED'
-    assert rejected.value.payload.context['annotation_target_required']
+    machine.tools.capture_intent('除了 D3 全部标注', None, machine.store.context(sid),
+                                 batch=[dict(name='annotations.prepare', arguments={})])
     assert not machine.tools.annotation_grant
+    with pytest.raises(DataError) as rejected:
+        machine.tools.authorize_annotation('annotations.prepare', {})
+    assert rejected.value.code == 'OPERATION_NOT_AUTHORIZED'
+    assert not machine.store.context(sid).get('annotation_pending_target')
 
 
 @pytest.mark.parametrize('flow', ['experiment', 'inference'])
@@ -1202,7 +1203,7 @@ def test_resume_training_from_saved_workspace_without_chat_draft(single_app, tmp
     assert '整个项目' in events[-1][1]['question'] and '指定' in events[-1][1]['question']
     assert not single_app.state.agent_tools.experiment_dialogue._read(sid)
     events = send(single_app, sid, '用整个项目的已保存标注建稿', Model(enable('experiment', 'inputs'),
-                  tool('experiments.workspace_training_prepare', {})))
+                  tool('experiments.workspace_training_prepare', {'all_project_images': True})))
     assert card(events, 'experiments.draft_presentation')
     assert single_app.state.agent_tools.experiment_dialogue._read(sid)['document']['workspace_selection']
 
@@ -1515,7 +1516,7 @@ def test_cold_greeting_offers_core_without_executing_anything(single_app):
     events = list(stream(single_app, owner(single_app), {'content':'你好'}, model, str(uuid4())))
     assert events[-1][0] == 'done' and not any(k=='step' for k, _ in events)
     assert CORE_TOOLS == {'datasets.list', 'datasets.resolve', 'datasets.describe', 'tools.enable_kit',
-                          'workspace.current', 'tasks.observe'}
+                          'workspace.current', 'tasks.observe', 'goals.intent'}
     visible = names(model.requests[0][1])
     assert visible >= CORE_TOOLS | observations.READS | {'experiments.data_profile', 'experiments.draft_update',
         'experiments.inspect', 'experiments.request_run', 'experiments.study_prepare', 'preprocess.preview'}
@@ -2049,7 +2050,8 @@ def test_parameter_consultation_stays_read_only(single_app, tmp_path):
         'expected_revision': before['revision'], 'reset': True,
     })
     reset_events = send_request(single_app, sid, '查看模型参数并重置草稿', Model(query, reset_after_query))
-    assert reset_events[-1][0] == 'clarify' and '确认修改训练草稿' in reset_events[-1][1]['question'], reset_events
+    offer = edit_action(reset_events)
+    assert offer['offer_id'] and offer['revision'] == before['revision']
     assert base._read(sid)['revision'] == before['revision']
     assert base._read(sid)['document'] == before['document']
 
@@ -2060,7 +2062,7 @@ def test_parameter_consultation_stays_read_only(single_app, tmp_path):
     })
     events = send_request(single_app, sid, '查一下模型参数范围，并把潜变量改成 3', Model(query, good_write))
     assert card(events, 'experiments.draft_presentation') is not None, events
-    assert '确认修改训练草稿' not in str(events[-1]), events
+    assert card(events, 'experiment.edit_review') is None, events
     assert base._read(sid)['revision'] == before['revision'] + 1
     assert base._read(sid)['document']['model']['n_components'] == 3
     assert base.tasks.latest(sid) is None

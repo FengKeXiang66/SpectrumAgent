@@ -334,8 +334,22 @@ run = dict(**fields(uid, 'run_id recipe_id recipe_version_id cube_id annotation_
            status=status, error_code=issue_code)
 adapter = enum('experiments.pipeline preprocess.image_run preprocess.matrix modeling.regression modeling.classification '
                'csv.preprocess spectral_tables.preprocess spectral_tables.modeling')
+catalog_parameter = either(parameter, enum('clip wavelengths_nm tolerance_nm target_bands zero_std'))
+selector = obj(dict(method=method, mode=mode, derivative=lambda n: n if count(n) in (0, 1, 2) else None))
 operators = dict(adapter=adapter, count=count, operators_json=encoded(keyed(operator, obj(dict(
-    parameters=many(parameter, 32), variants=many(either(mode, method, operator)))))))
+    parameters=many(catalog_parameter, 32), variants=many(either(selector, mode, method, operator)))))))
+
+
+def operator_adapter(value):
+    if isinstance(value, str):
+        family, _, op = value.rpartition('.')
+        if adapter(family) and operator(op):
+            return value
+    return adapter(value)
+
+
+operator_defaults = {'default_' + key: rule for key, rule in op_fields.items() if key not in ('op', 'intervals')}
+operator_defaults.update(default_clip=boolean, default_zero_std=enum('zeros error'))
 training = dict(status=status, task_status=status, **fields(uid, 'run_id model_id training_run_id model_artifact_id '
                 'dataset_version_id job_id plan_id'), **fields(count, 'revision member_count cv_folds n_components '
                 'max_components seed completed_folds'), **fields(boolean, 'complete binding_complete ready'),
@@ -449,8 +463,51 @@ inspect_inference = dict(source_ref=either(ref, uid), archive_format=input_kind,
                          **fields(count, 'csv_files csv_rows npz_files mat_files envi_files envi_bands draft_revision'),
                          envi_wavelength_min=number, envi_wavelength_max=number, envi_wavelength_unit=enum('nm um'),
                          csv_has_metadata=boolean, restart_requested=boolean)
+
+
+def confusion_counts(value):
+    if not isinstance(value, dict):
+        return None
+    labels, rows = value.get('labels'), value.get('rows')
+    if not (isinstance(labels, list) and 0 < len(labels) <= 32 and all(count(n) is not None for n in labels)
+            and len(set(labels)) == len(labels) and isinstance(rows, list) and len(rows) == len(labels)):
+        return None
+    result = []
+    for label, row in zip(labels, rows):
+        if not isinstance(row, dict) or count(row.get('true_label')) != label:
+            return None
+        cells = row.get('counts')
+        if not isinstance(cells, list) or len(cells) != len(labels) or any(count(n) is None for n in cells):
+            return None
+        result.append(dict(true_label=label, counts=cells.copy()))
+    return dict(labels=labels.copy(), rows=result)
+
+
+split_checks = dict(status=enum('skipped unavailable no_test preflight completed'), managed_holdout=boolean,
+                    region_holdout=boolean, duplicate_test_spectra=count, test_spectra=count, conflict_count=count,
+                    physical_sample_independence=enum('unknown known_ids_disjoint declared_one_image_one_sample overlap'))
+result_metric = obj(dict(**metric, confusion=confusion_counts))
 facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
-             model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=obj(metric), test=obj(metric))))
+             model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=result_metric, test=result_metric)),
+             split_checks=obj(split_checks))
+
+
+def result_facts(value):
+    from spectrumagent.experiments.inputs import split_check_text
+    result = project(value, facts)
+    checks = result.pop('split_checks', None)
+    if checks and checks.get('status') in ('completed', 'preflight') and 'conflict_count' in checks:
+        safe = checks.copy()
+        safe.setdefault('physical_sample_independence', 'unknown')
+        safe.setdefault('duplicate_test_spectra', None)
+        if safe['duplicate_test_spectra'] is not None and 'test_spectra' not in safe:
+            safe['duplicate_test_spectra'] = None
+        result['split_check_text'] = split_check_text(safe, show_conflicts=False)
+    elif checks and checks.get('status') in ('no_test', 'skipped', 'unavailable'):
+        result['split_check_text'] = split_check_text(checks, show_conflicts=False)
+    return result or None
+
+
 origin_config = dict(train=obj(dict(kind=enum('roi_images npz managed_v1'), **extraction)),
                      model=obj(model), preprocessing=pipeline)
 origin = dict(**origin_config, model_id=uid, run_id=uid, study_id=uid, candidate_id=count,
@@ -574,7 +631,8 @@ VIEWS = {
     'preprocess.recipes': dict(recipe_count=count, truncated=boolean),
     'preprocess.run_export': dict(status=status, run_id=uid, format=enum('mat npz csv')),
     'preprocess.run_get': run,
-    'preprocess.runs': dict(**page, unknown_count=count, submission_ref=uid),
+    'preprocess.runs': dict(**page, unknown_count=count, submission_ref=uid,
+                            query_scope=enum(('指定运行编号', '指定样品的预处理记录', '本会话最近一次预处理提交', '本会话指定预处理提交'))),
     'workspace.preprocess': dict(**run, count=count, truncated=boolean),
     'workspace.recipe_edit': recipe,
     'labels.continuous_create': dict(id=uid, field_type=enum('continuous')),
@@ -629,7 +687,7 @@ VIEWS = {
     'experiments.workspace_split': write,
     'experiments.workspace_training_prepare': write,
     'experiments.explain_result': dict(archived_experiment_id=uid, experiment_id=uid, topic=topic,
-                                       facts_json=encoded(obj(facts)), origin_json=encoded(obj(origin))),
+                                       facts_json=encoded(result_facts), origin_json=encoded(obj(origin))),
     'experiments.history_compare': dict(first=uid, second=uid, comparable=boolean,
                                         **{p + k: v for p in ('first_', 'second_') for k, v in metrics.items()}),
     'experiments.history_select': dict(**archive, archived_experiment_id=uid),
@@ -681,7 +739,8 @@ PAGES = {
     'datasets.import': ('dataset', dict(id=uid, existing=boolean, lines=count, bands=count, samples=count)),
     'sources.list': ('source', dict(ref=ref, children=count)),
     'sources.scan': ('entry', dict(ref=ref, kind=input_kind, has_header=boolean)),
-    'preprocess.operators': ('operator', dict(name=operator, version=count, adapter=adapter,
+    'preprocess.operators': ('operator', dict(name=operator, version=count, adapter=operator_adapter,
+                                             **operator_defaults,
                                              implemented=boolean, ai_enabled=boolean,
                                              fit_scope=enum('none train training train_only per_sample'))),
     'preprocess.runs': ('item', run), 'workspace.preprocess': ('item', run),

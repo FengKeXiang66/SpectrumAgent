@@ -10,7 +10,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from spectrumagent.sample_set import Identity, Receipt, SnapshotStore, verify_source
-from spectrumagent.sample_set.samples import encoded
+from spectrumagent.sample_set.samples import encoded, wavelengths
 
 from .class_order import class_key
 from .schema import ManagedInput
@@ -439,14 +439,46 @@ def spec_for(doc, revision):
         operations=(doc.get('csv_selection') or {}).get('axis_operations', [])))
 
 
+def _training_binding(paths, record):
+    document = record['document']
+    spec = spec_for(document, record['revision'])
+    with connect_database(paths.database) as db:
+        evidence, receipt, current = registered(db, spec.binding, spec.revision)
+        require(current == document and record.get('managed_owner') == evidence['owner'])
+    require(document['axis'] == dict(kind='saved_native', wavelengths=document['wavelengths_nm'], declared_unit='nm'))
+    return spec, receipt, evidence
+
+
+def training_axis(paths, record, *, restore=None):
+    """Read the bound training axis only. Never open the reserved test set for editing."""
+    from .csv_training import _axis_replay
+    _, receipt, evidence = _training_binding(paths, record)
+    store = SnapshotStore(paths)
+    document = record['document']
+    if restore is not None:
+        require(fixed(restore) == evidence['fixed'] and restore['train'] == document['train']
+                and restore['csv_snapshot'] == document['csv_snapshot'])
+        document = restore
+    try:
+        if restore is not None:
+            store.verify_bytes(receipt)
+        native = wavelengths(store.inspect(receipt).axis)
+    except DataError as error:
+        raise DataError('CSV_SNAPSHOT_CHANGED', '训练快照核验失败，请核对项目表和快照。') from error
+    expected = document['wavelengths_nm']
+    require(native is not None and document['axis'] == dict(kind='saved_native', wavelengths=expected, declared_unit='nm'))
+    rules = (document.get('csv_selection') or {}).get('axis_operations', [])
+    if rules:
+        _axis_replay(native, expected, rules)
+    else:
+        require(np.array_equal(native, expected))
+    return native
+
+
 def configuration(paths, record, training_only):
     try:
         document = record['document']
-        spec = spec_for(document, record['revision'])
-        with connect_database(paths.database) as db:
-            evidence, receipt, current = registered(db, spec.binding, spec.revision)
-            require(current == document and record.get('managed_owner') == evidence['owner'])
-        require(document['axis'] == dict(kind='saved_native', wavelengths=document['wavelengths_nm'], declared_unit='nm'))
+        spec, receipt, evidence = _training_binding(paths, record)
         SnapshotStore(paths).verify_bytes(receipt)
         if document.get('test') and not training_only:
             if not (evidence.get('holdout') or evidence.get('external')):
