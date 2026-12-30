@@ -334,8 +334,22 @@ run = dict(**fields(uid, 'run_id recipe_id recipe_version_id cube_id annotation_
            status=status, error_code=issue_code)
 adapter = enum('experiments.pipeline preprocess.image_run preprocess.matrix modeling.regression modeling.classification '
                'csv.preprocess spectral_tables.preprocess spectral_tables.modeling')
+catalog_parameter = either(parameter, enum('clip wavelengths_nm tolerance_nm target_bands zero_std'))
+selector = obj(dict(method=method, mode=mode, derivative=lambda n: n if count(n) in (0, 1, 2) else None))
 operators = dict(adapter=adapter, count=count, operators_json=encoded(keyed(operator, obj(dict(
-    parameters=many(parameter, 32), variants=many(either(mode, method, operator)))))))
+    parameters=many(catalog_parameter, 32), variants=many(either(selector, mode, method, operator)))))))
+
+
+def operator_adapter(value):
+    if isinstance(value, str):
+        family, _, op = value.rpartition('.')
+        if adapter(family) and operator(op):
+            return value
+    return adapter(value)
+
+
+operator_defaults = {'default_' + key: rule for key, rule in op_fields.items() if key not in ('op', 'intervals')}
+operator_defaults.update(default_clip=boolean, default_zero_std=enum('zeros error'))
 training = dict(status=status, task_status=status, **fields(uid, 'run_id model_id training_run_id model_artifact_id '
                 'dataset_version_id job_id plan_id'), **fields(count, 'revision member_count cv_folds n_components '
                 'max_components seed completed_folds'), **fields(boolean, 'complete binding_complete ready'),
@@ -456,61 +470,70 @@ inspect_inference = dict(source_ref=either(ref, uid), archive_format=input_kind,
                          **fields(count, 'csv_files csv_rows npz_files mat_files envi_files envi_bands draft_revision'),
                          envi_wavelength_min=number, envi_wavelength_max=number, envi_wavelength_unit=enum('nm um'),
                          csv_has_metadata=boolean, restart_requested=boolean)
-facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
-             model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=obj(metric), test=obj(metric))))
-def _matrix(value, score):
-    """Project a complete, reconciled matrix or omit it. Never truncate one axis."""
+
+
+def confusion_counts(value):
     if not isinstance(value, dict):
         return None
     labels, rows = value.get('labels'), value.get('rows')
-    if (not isinstance(labels, list) or not 1 <= len(labels) <= 64
-            or not all(type(label) is int and abs(label) <= 10**15 for label in labels)
-            or len(set(labels)) != len(labels) or not isinstance(rows, list) or len(rows) != len(labels)):
+    if not (isinstance(labels, list) and 0 < len(labels) <= 32 and all(count(n) is not None for n in labels)
+            and len(set(labels)) == len(labels) and isinstance(rows, list) and len(rows) == len(labels)):
         return None
-    clean = []
-    total = correct = 0
-    for i, row in enumerate(rows):
-        if not isinstance(row, dict) or type(row.get('true_label')) is not int or row['true_label'] != labels[i]:
+    result = []
+    for label, row in zip(labels, rows):
+        if not isinstance(row, dict) or count(row.get('true_label')) != label:
             return None
-        counts = row.get('counts')
-        if not isinstance(counts, list) or len(counts) != len(labels) or any(count(c) is None for c in counts):
+        cells = row.get('counts')
+        if not isinstance(cells, list) or len(cells) != len(labels) or any(count(n) is None for n in cells):
             return None
-        clean.append(dict(true_label=labels[i], counts=counts))
-        total += sum(counts)
-        correct += counts[i]
-    if total == score.get('n') and correct == score.get('correct'):
-        return dict(labels=labels, rows=clean)
+        result.append(dict(true_label=label, counts=cells.copy()))
+    return dict(labels=labels.copy(), rows=result)
 
 
-def result_facts(data):
-    """Only typed facts leave the local result. Rebuild text instead of accepting archive prose."""
-    if not (out := project(data, facts)):
-        return None
-    for role, score in out.get('metrics', {}).items():
-        matrix = _matrix(data['metrics'][role].get('confusion'), score)
-        if matrix is not None:
+split_checks = dict(status=enum('skipped unavailable no_test preflight completed'), managed_holdout=boolean,
+                    region_holdout=boolean, duplicate_test_spectra=count, test_spectra=count, conflict_count=count,
+                    duplicate_count=count,
+                    physical_sample_independence=enum('unknown known_ids_disjoint declared_one_image_one_sample overlap'))
+
+def result_metric(value):
+    score = project(value, metric)
+    matrix = confusion_counts(value.get('confusion')) if isinstance(value, dict) else None
+    if matrix:
+        counts = [row['counts'] for row in matrix['rows']]
+        total = sum(map(sum, counts))
+        correct = sum(row[i] for i, row in enumerate(counts))
+        if total == score.get('n') and correct == score.get('correct', correct):
             score['confusion'] = matrix
-    checks = project(data.get('split_checks'), dict(
-        status=enum('completed no_test unavailable skipped'), conflict_count=count,
-        duplicate_count=count, region_holdout=boolean,
-        physical_sample_independence=enum('unknown known_ids_disjoint declared_one_image_one_sample overlap')))
-    out['split_checks'] = checks
-    note = '未记录完整核验，实物独立性未知。'
-    if checks.get('status') == 'no_test':
-        note = '未设留出集，仅有训练拟合成绩。'
-    elif checks.get('status') == 'completed':
-        n = out.get('metrics', {}).get('test', {}).get('n')
-        duplicate = checks.get('duplicate_count')
-        if n is not None and duplicate is not None and duplicate <= n:
-            note = f'测试光谱 {n} 条，与训练集精确相同 {duplicate} 条。'
-            if checks.get('conflict_count'):
-                note += '发现划分冲突。'
-            note += ('同图分区留出，仅作探索。' if checks.get('region_holdout') else
-                     {'known_ids_disjoint': '已知实物编号无交叉。', 'overlap': '原图或实物可能重复。',
-                      'declared_one_image_one_sample': '按用户声明一图一物。'}.get(
-                          checks.get('physical_sample_independence'), '实物独立性未知。'))
-    out['split_check_text'] = '划分核验：' + note
-    return out
+    return score or None
+
+
+facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
+             model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=result_metric, test=result_metric)),
+             split_checks=obj(split_checks))
+
+
+def result_facts(value):
+    from spectrumagent.experiments.inputs import split_check_text
+    result = project(value, facts)
+    checks = result.pop('split_checks', None)
+    if checks and checks.get('status') in ('completed', 'preflight') and 'conflict_count' in checks:
+        # Only the aggregate for the evaluated cohort may survive a second projection.
+        n = result.get('metrics', {}).get('test', {}).get('n')
+        duplicates = checks.pop('duplicate_test_spectra', None)
+        total = checks.pop('test_spectra', None)
+        previous = checks.pop('duplicate_count', None)
+        if total is None and duplicates is None:
+            total, duplicates = n, previous
+        if n is not None and n == total and duplicates is not None and duplicates <= n:
+            checks['duplicate_count'] = duplicates
+        safe = dict(checks, test_spectra=n, duplicate_test_spectra=checks.get('duplicate_count'))
+        safe.setdefault('physical_sample_independence', 'unknown')
+        result['split_check_text'] = split_check_text(safe, show_conflicts=False)
+    elif checks and checks.get('status') in ('no_test', 'skipped', 'unavailable'):
+        result['split_check_text'] = split_check_text(checks, show_conflicts=False)
+    if 'split_check_text' in result:
+        result['split_checks'] = {k: v for k, v in checks.items() if k not in ('test_spectra', 'duplicate_test_spectra')}
+    return result or None
 
 
 origin_config = dict(train=obj(dict(kind=enum('roi_images npz managed_v1'), **extraction)),
@@ -636,7 +659,8 @@ VIEWS = {
     'preprocess.recipes': dict(recipe_count=count, truncated=boolean),
     'preprocess.run_export': dict(status=status, run_id=uid, format=enum('mat npz csv')),
     'preprocess.run_get': run,
-    'preprocess.runs': dict(**page, unknown_count=count, submission_ref=uid),
+    'preprocess.runs': dict(**page, unknown_count=count, submission_ref=uid,
+                            query_scope=enum(('指定运行编号', '指定样品的预处理记录', '本会话最近一次预处理提交', '本会话指定预处理提交'))),
     'workspace.preprocess': dict(**run, count=count, truncated=boolean),
     'workspace.recipe_edit': recipe,
     'labels.continuous_create': dict(id=uid, field_type=enum('continuous')),
@@ -743,7 +767,8 @@ PAGES = {
     'datasets.import': ('dataset', dict(id=uid, existing=boolean, lines=count, bands=count, samples=count)),
     'sources.list': ('source', dict(ref=ref, children=count)),
     'sources.scan': ('entry', dict(ref=ref, kind=input_kind, has_header=boolean)),
-    'preprocess.operators': ('operator', dict(name=operator, version=count, adapter=adapter,
+    'preprocess.operators': ('operator', dict(name=operator, version=count, adapter=operator_adapter,
+                                             **operator_defaults,
                                              implemented=boolean, ai_enabled=boolean,
                                              fit_scope=enum('none train training train_only per_sample'))),
     'preprocess.runs': ('item', run), 'workspace.preprocess': ('item', run),

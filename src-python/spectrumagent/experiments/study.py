@@ -1062,7 +1062,8 @@ class StudyService:
             patch = {**self._draft_spec(previous), **patch}
 
         resumed = bool(archive_id or not original or not original['document'] or original['run_status'] != 'idle')
-        if resumed and not archive_id and training_editable(original):
+        reopening = resumed and not archive_id and training_editable(original)
+        if reopening:
             # Keep the reopened draft's exact workspace/CSV selection, even after viewing another archive.
             revision = original['revision'] + 1
             document = dict(original['document'])
@@ -1077,7 +1078,12 @@ class StudyService:
             record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
         sampled = study_input(record, patch.get('sampling'))
-        config = self.dialogue._config(sampled, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
+        # Managed inputs can only be read against the currently committed revision.
+        # Reopening changes only the pending revision marker, never the data selection.
+        from . import managed
+        rebound = reopening and managed.marked(record['document'])
+        source = original if rebound else sampled
+        config = self.dialogue._config(source, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
         from spectrumagent.data.validation import STUDY_FAMILIES, configuration_issue
         explicit_models = {'model_kinds', *STUDY_FAMILIES}
         model = record['document'].get('model') or {}
@@ -1196,6 +1202,10 @@ class StudyService:
                 and previous['grouping']==grouping and previous['config'].get('sample_evaluation')==(
                     config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None)):
             raise DiagnosticValueError('study_unchanged', '设置与当前方案一致，未重发寻优方案。')
+        if rebound:
+            # The transaction below rechecks the original before publishing both revisions.
+            train = managed.spec_for(record['document'], record['revision'])
+            config = config.model_copy(update={'train': train})
         identifier = str(uuid4())
         config=config.model_copy(update={'study_selection':StudySelection(study_id=identifier,
             evaluation_target=settings['evaluation_target'],grouping=grouping,

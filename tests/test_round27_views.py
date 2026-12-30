@@ -412,21 +412,68 @@ def test_unbound_and_modified_protocol_are_blocked(gateway, monkeypatch):
 
 
 
+def test_result_projection_rebuilds_split_summary_and_accepts_only_count_matrices():
+    matrix = polluted(labels=[1, 2], rows=[polluted(true_label=1, counts=[2, 1]),
+                                           polluted(true_label=2, counts=[0, 3])])
+    checks = polluted(status='completed', conflict_count=1, test_spectra=6, duplicate_test_spectra=0,
+                      conflicts=['synthetic_sample.csv'])
+    facts = polluted(metrics=dict(test=dict(n=6, confusion=matrix)), split_checks=checks,
+                     split_check_text='unlisted_synthetic')
+
+    def project():
+        view = v.receipt('experiments.explain_result', dict(topic='result', facts_json=json.dumps(facts)))
+        verify_clean(view)
+        assert not llm._egress_blocked(view)
+        return json.loads(view['facts_json'])
+
+    result = project()
+    assert '1 项冲突' in result['split_check_text']
+    assert result['metrics']['test']['confusion']['rows'][0] == dict(true_label=1, counts=[2, 1])
+    matrix['rows'][0]['counts'] = [1.2, 3.4]
+    assert 'confusion' not in project()['metrics']['test']
+    matrix['rows'][0]['counts'] = [2, 1]
+    matrix['labels'][0] = 'unlisted_synthetic'
+    assert 'confusion' not in project()['metrics']['test']
+
+
+def test_catalog_and_live_correction_do_not_trust_replayed_text_or_ids():
+    from spectrumagent.agent.single_loop import SingleLoop
+    from spectrumagent.data import DataError
+
+    catalog = dict(savgol=polluted(parameters=['window', 'unlisted_synthetic'],
+                                  variants=[polluted(derivative=1, method='unlisted_synthetic')]))
+    view = v.receipt('preprocess.operators', polluted(operators_json=json.dumps(catalog),
+                     operator_1_adapter='unlisted_synthetic.snv', operator_1_default_ddof='unlisted_synthetic'))
+    verify_clean(view)
+    assert json.loads(view['operators_json'])['savgol'] == dict(parameters=['window'], variants=[dict(derivative=1)])
+    verify_clean(v.receipt('preprocess.runs', polluted(query_scope='unlisted_synthetic')))
+    foreign = str(uuid4())
+    error = DataError('TOOL_ARGS_INVALID', 'unlisted_synthetic', reason_code='task_not_experiment',
+                      verified_experiment_id=foreign, experiment_id=foreign)
+    correction = SingleLoop.correction_hint(error)
+    assert foreign not in correction
+    verify_clean(correction)
+
+
 def test_result_view_keeps_counts_and_rejects_private_or_inconsistent_details():
     from spectrumagent.agent.model_views import result_facts
     matrix = dict(labels=[7, 2], rows=[dict(true_label=7, counts=[3, 1], note="private"),
                                       dict(true_label=2, counts=[0, 2])])
     raw = dict(split_check_text="private", classes={"7":"private"}, task_type="classification",
                metrics=dict(test=dict(n=6, correct=5, confusion=matrix)),
-               split_checks=dict(status='completed', duplicate_count=0,
+               split_checks=dict(status='completed', conflict_count=0, test_spectra=6, duplicate_test_spectra=0,
                                  physical_sample_independence='unknown', conflicts=['private']))
     result = result_facts(raw)
     assert 'private' not in str(result)
-    assert "实物独立性未知" in result['split_check_text'] and '相同 0 条' in result['split_check_text']
+    assert "实物独立性未知" in result['split_check_text'] and '0 条光谱与训练侧精确相同' in result['split_check_text']
     assert result['metrics']['test']['confusion']['rows'][0] == dict(true_label=7, counts=[3,1])
     assert result_facts(result) == result
     from spectrumagent.agent.llm import _egress_blocked
     assert not _egress_blocked(result)
-    for unsafe in ([1], [2, 4], [True, 3], [4, -1], ['private', 4]):
+    for mismatch in [dict(test_spectra=7), dict(duplicate_test_spectra=7)]:
+        changed = result_facts(dict(raw, split_checks={**raw['split_checks'], **mismatch}))
+        assert 'duplicate_count' not in changed['split_checks']
+        assert '精确相同' not in changed['split_check_text']
+    for unsafe in ([1], [2, 4], [2, 2], [True, 3], [4, -1], ['private', 4]):
         matrix['rows'][0]['counts'] = unsafe
         assert 'confusion' not in result_facts(raw)['metrics']['test']

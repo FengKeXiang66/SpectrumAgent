@@ -94,7 +94,11 @@ class WorkspaceTrainingPrepare(ToolInput):
 
 
 def archived_result_facts(result):
-    from spectrumagent.experiments.inputs import split_check_text
+    checks = result.get('split_checks') or {'status': 'unavailable'}
+    summary = {key: checks[key] for key in ('status', 'managed_holdout', 'region_holdout', 'duplicate_test_spectra',
+                                           'test_spectra', 'physical_sample_independence') if key in checks}
+    if isinstance(checks.get('conflicts'), list):
+        summary['conflict_count'] = len(checks['conflicts'])
     metrics = {}
     for role in ('train', 'test'):
         if role not in result['metrics']:
@@ -114,15 +118,6 @@ def archived_result_facts(result):
         metrics['test']['csv_group_kind'] = group
         if group == 'row':
             metrics['test']['independence_note'] = '训练侧未分组，不能据此认定测试来源或实物独立。'
-    checks = result.get('split_checks') or {}
-    split = {key: checks[key] for key in ('status', 'physical_sample_independence', 'region_holdout')
-             if key in checks}
-    split['conflict_count'] = len(checks.get('conflicts') or [])
-    # Retain only the aggregate count if it describes this exact evaluated cohort.
-    duplicates = checks.get('duplicate_test_spectra')
-    if (type(duplicates) is int and 'test' in metrics and checks.get('test_spectra') == metrics['test']['n']
-            and 0 <= duplicates <= metrics['test']['n']):
-        split['duplicate_count'] = duplicates
     classes = config['classes']
     if (config.get('train') or {}).get('csv_group_kind'):
         classes = {key: f'类别{key}' for key in classes}
@@ -131,7 +126,7 @@ def archived_result_facts(result):
             'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': classes,
             **{k: config[k] for k in ('target_name', 'target_unit') if config.get(k)},
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
-            'split_checks': split, 'split_check_text': split_check_text(checks, show_conflicts=False)}
+            'split_checks': summary}
 
 
 def register_tools(registry, dialogue):

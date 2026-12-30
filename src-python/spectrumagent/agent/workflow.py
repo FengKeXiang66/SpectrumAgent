@@ -6,7 +6,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from spectrumagent.data.error_catalog import SYSTEM_ERRORS
-from spectrumagent.data.validation import local_error, PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
+from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
 from . import context as memory, observations, route_trace, step_plan
 from .llm import ABSOLUTE_FRAGMENT, _mask_drive_paths, validate_tool_response
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
@@ -1479,7 +1479,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             record_rejection(reply.tool_calls[index-1], error)
                             if error.code in SYSTEM_ERRORS or result.get('write_status') == 'unknown':
                                 raise error
-                            failures.append(f'{index} {name} ' + local_error(error, result, single.context.redact))
+                            # This correction goes back to the model, including on a partial batch failure.
+                            reason = result.get('reason') or safe_error(error)['reason']
+                            failures.append(f'{index} {name} {reason}')
                             if name == edits.CSV_PREPARE:
                                 break
                             continue

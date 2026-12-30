@@ -919,13 +919,25 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
                 study_preview_invalidated=invalidated)
 
 
-def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
-    from .managed import marked
-    if marked(document):
-        axis = np.asarray(document['wavelengths_nm'])
+def _apply_axis(dialogue, document, sources, rule, *, record, awaiting_edit=False):
+    from . import managed
+    if managed.marked(document):
+        current = np.asarray(document['wavelengths_nm'])
+        axis = current
+        rules = document['csv_selection'].get('axis_operations', [])
+        changed_method = rule['kind'] == 'resample' and rule['method'] != grid_method(document, {})
+        if rules and (rule['start_nm'] < current[0] or rule['stop_nm'] > current[-1] or changed_method):
+            axis = managed.training_axis(dialogue.service.paths, record)
+            # A crop edits the range on the last grid. A wider grid starts at the frozen source.
+            keep = 0
+            if rule['kind'] == 'crop':
+                keep = max((i for i, op in enumerate(rules, 1) if op['kind'] == 'resample'), default=0)
+            rules = rules[:keep]
+            for previous in rules:
+                axis, _ = _axis_rule(axis, previous)
         target, _ = _axis_rule(axis, rule)
-        if not np.array_equal(target, axis):
-            document['csv_selection'].setdefault('axis_operations', []).append(rule)
+        if not np.array_equal(target, current) or changed_method:
+            document['csv_selection']['axis_operations'] = [*rules, rule]
             document['axis']['wavelengths'] = document['wavelengths_nm'] = target.tolist()
         return sources
     manifest = _read_manifest(document, sources)
@@ -964,11 +976,11 @@ def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
     return references
 
 
-def apply_crop(dialogue, document, sources, start, stop, *, awaiting_edit=False):
+def apply_crop(dialogue, document, sources, start, stop, *, record, awaiting_edit=False):
     return _apply_axis(dialogue, document, sources, dict(kind='crop', start_nm=start, stop_nm=stop),
-                       awaiting_edit=awaiting_edit)
+                       record=record, awaiting_edit=awaiting_edit)
 
 
-def apply_resample(dialogue, document, sources, start_nm, stop_nm, step_nm, method='linear'):
+def apply_resample(dialogue, document, sources, start_nm, stop_nm, step_nm, method='linear', *, record):
     return _apply_axis(dialogue, document, sources, dict(kind='resample', start_nm=start_nm, stop_nm=stop_nm,
-                                                       step_nm=step_nm, method=method))
+                                                       step_nm=step_nm, method=method), record=record)

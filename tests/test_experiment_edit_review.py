@@ -135,6 +135,30 @@ def test_query_cannot_authorize_a_followup_cancellation(training):
     assert all(t['function']['name'] != 'experiments.draft_cancel' for t in model.requests[1][1])
 
 
+def test_batch_correction_keeps_local_error_details_off_the_wire(training, monkeypatch):
+    from spectrumagent.data import DataError
+    from spectrumagent.data.error_catalog import REASON_DIAGNOSTICS
+
+    app, owner, base = training
+    before = base._read(owner)
+    secret = '私有样品批号甲乙丙'
+
+    def reject(*args, **kwargs):
+        raise DataError('INVALID_SPLIT', secret, reason_code='group_fraction_needs_two_groups')
+
+    monkeypatch.setattr(base, 'update', reject)
+    batch = tool(edits.UPDATE, dict(expected_revision=before['revision'], name='预览稿'))
+    batch.tool_calls.extend(tool(edits.UPDATE, combined(before['revision'])).tool_calls)
+    model = ScriptedModel(batch, say('请核对分组。'))
+    run(app, owner, '修改方案名称并设置等间隔波长和预处理', model)
+    assert len(model.requests) == 2
+    wire = json.dumps(model.requests[1], ensure_ascii=False)
+    assert '按逐项回执继续' in wire
+    assert secret not in wire
+    assert REASON_DIAGNOSTICS['group_fraction_needs_two_groups'].reason in wire
+    assert base._read(owner) == before
+
+
 def test_mixed_operator_and_draft_queries_then_edit(training):
     app, owner, base = training
     query = tool('experiments.draft_get', {})
@@ -392,29 +416,40 @@ def test_csv_crop_widen_grid_and_undo_restore_verified_spectra(training):
     first = base._read(owner)
     def edit(**fields):
         return base.update(owner, DraftUpdate(expected_revision=base._read(owner)['revision'], **fields))
-    def spectra(record):
-        with np.load(record['sources']['S1']) as source:
-            return source['X'].copy()
+    def spectra():
+        from spectrumagent.experiments import managed
+        config = base._config(base._read(owner), training_only=True)
+        assert config.train.kind == 'managed_v1'
+        return managed.resolve(base.service.paths, config.train, config.wavelengths_nm, config.classes).X.copy()
+    original = spectra()
     edit(axis=dict(kind='crop', start_nm=1100, stop_nm=1500))
     narrow = base._read(owner)
     assert narrow['document']['wavelengths_nm'] == [1100,1200,1300,1400,1500]
+    narrow_values = spectra()
     edit(axis=dict(kind='crop', start_nm=950, stop_nm=1601))
     wide = base._read(owner)
-    np.testing.assert_array_equal(spectra(wide), spectra(first)[:,1:-1])
+    assert wide['document']['train']['binding'] == first['document']['train']['binding']
+    np.testing.assert_array_equal(spectra(), original[:,1:-1])
     edit(undo=True)
     assert base._read(owner)['document'] == narrow['document']
-    np.testing.assert_array_equal(spectra(base._read(owner)), spectra(narrow))
+    np.testing.assert_array_equal(spectra(), narrow_values)
     grid = dict(kind='grid',start_nm=1000,stop_nm=1600,step_nm=5)
     edit(axis=dict(grid, method='spline'),test_usage='none')
     trained = base._config(base._read(owner))
     assert list(trained.wavelengths_nm) == list(range(1000,1601,5)) and trained.resample_method == 'spline'
     assert edit(axis=grid)['draft_changed'] is False
+    gridded = spectra()
+    edit(axis=dict(kind='crop', start_nm=1100, stop_nm=1500))
+    edit(axis=dict(kind='crop', start_nm=1020, stop_nm=1590))
+    np.testing.assert_array_equal(spectra(), gridded[:,4:-2])
     edit(axis=dict(grid, start_nm=1050))
     assert base._config(base._read(owner)).resample_method == 'spline'
 
 
-def test_csv_undo_rejects_corrupt_previous_snapshot(training):
-    from pathlib import Path
+def test_csv_undo_rejects_corrupt_previous_snapshot(training, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments import managed
+    from spectrumagent.sample_set import SnapshotStore
     from spectrumagent.data import DataError
     from spectrumagent.agent.tools.experiments import DraftUpdate
     _, owner, base = training
@@ -422,8 +457,12 @@ def test_csv_undo_rejects_corrupt_previous_snapshot(training):
     base.update(owner, DraftUpdate(expected_revision=original['revision'],
                                    axis=dict(kind='crop', start_nm=1100, stop_nm=1500)))
     current = base._read(owner)
-    previous = Path(original['sources']['S1'])
-    assert previous != Path(current['sources']['S1'])
+    binding = original['document']['train']['binding']
+    assert binding == current['document']['train']['binding']
+    with connect_database(base.database) as db:
+        _, receipt, _ = managed.registered(db, binding, current['revision'])
+    previous = SnapshotStore(base.service.paths)._folder(receipt.identity) / 'samples.npz'
+    assert previous.resolve().is_relative_to(tmp_path.resolve())
     with previous.open('r+b') as stream:
         stream.write(b'broken')
     with pytest.raises(DataError) as failure:

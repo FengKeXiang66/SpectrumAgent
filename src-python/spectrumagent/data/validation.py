@@ -270,7 +270,8 @@ def local_error(error, result, redact):
     sub = REASON_DIAGNOSTICS.get(summary.get('reason_code'))
     if sub and sub.next_step and not text.endswith(sub.next_step):
         text = text.rstrip('。') + '。' + sub.next_step
-    if result.get('operation') == 'write' and result.get('committed') is False:
+    if (result.get('operation') == 'write' and result.get('committed') is False
+            and not any(marker in text for marker in ('未保存', '未修改', '未改动', '原方案已保留', '草稿未变'))):
         text = text.rstrip('。') + '。原方案未改动。'
     return text
 

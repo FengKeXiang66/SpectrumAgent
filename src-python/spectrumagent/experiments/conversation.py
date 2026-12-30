@@ -2296,7 +2296,10 @@ class ExperimentDialogue:
         sources = original['sources']
         if not self.can_undo_draft(original):
             raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿引用已不可用，无法直接撤销。', reason_code='draft_undo_unavailable')
-        if restored.get('csv_snapshot') != current_doc.get('csv_snapshot'):
+        from . import managed
+        if managed.marked(current_doc):
+            managed.training_axis(self.service.paths, original, restore=restored)
+        elif restored.get('csv_snapshot') != current_doc.get('csv_snapshot'):
             from .csv_training import snapshot_sources
             sources, _ = snapshot_sources(self, restored, restored['csv_snapshot'])
         # Restoring back to an unedited resumed archive preserves its edit-before-retrain guard.
@@ -2498,7 +2501,7 @@ class ExperimentDialogue:
             try:
                 if document.get('csv_selection'):
                     from .csv_training import apply_crop
-                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'],
+                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'], record=record,
                                          awaiting_edit=record['document'].get('resume_pending_revision') == record['revision'])
                 else:
                     self._crop(session_id, document, record, crop, proposal, check)
@@ -2511,7 +2514,8 @@ class ExperimentDialogue:
             start, stop, step = (csv_grid[key] for key in ('start_nm', 'stop_nm', 'step_nm'))
             try:
                 from .csv_training import grid_method
-                sources = apply_resample(self, document, sources, start, stop, step, grid_method(document, csv_grid))
+                sources = apply_resample(self, document, sources, start, stop, step, grid_method(document, csv_grid),
+                                         record=record)
             except (OSError, DataError, ValueError) as error:
                 reason = error.payload.detail if isinstance(error, DataError) else '无法完成重采样，请核对波长范围、步长和数据。'
                 unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
