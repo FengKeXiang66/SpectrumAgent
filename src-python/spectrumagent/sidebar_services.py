@@ -94,7 +94,6 @@ INTERNAL = {
 
 PAGES = (
     (INFER, 'results', '区域投票', 'Region Voting · 对已保存的 ENVI 分类结果按标注轮廓计票，唯一最高票获胜，平票待判。'),
-    (DATA, 'search', '检索数据', '在数据页定位影像和表格。'),
     (WORK, 'settings', '设置与出域记录', '打开本机设置，核对出域记录。'),
     (RESULT, 'ledger', '实验台账', '按运行记录浏览训练与评估指标。'),
 )

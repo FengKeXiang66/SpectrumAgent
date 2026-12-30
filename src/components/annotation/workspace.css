@@ -280,16 +280,6 @@
   .aw-workspace .annotation-layers { padding-block: 2px; }
 }
 
-/* Retain the assistant and keyboard focus without taking three rows from the image. */
-[data-current-screen="s05"] .composer form { flex-wrap: nowrap; }
-[data-current-screen="s05"] .composer .composer-context { flex-basis: min(23%, 285px); }
-[data-current-screen="s05"] .composer .assistant-compose-actions { width: auto; }
-[data-current-screen="s05"] .composer .agent-composer-kb { display: none; }
-[data-current-screen="s05"] .composer textarea {
-  flex: 1; min-width: 0; width: auto; min-height: 36px; height: 36px;
-  box-sizing: border-box; padding: 7px 10px; line-height: 20px;
-}
-[data-current-screen="s05"] .composer textarea:focus { height: 58px; }
 .aq-tags { display: flex; gap: 8px; flex-wrap: wrap; }
 .aq-tags span { background: #eef5fa; color: #33516c; padding: 3px 8px; border-radius: 6px; }
 .aq-list { max-height: 168px; overflow: auto; margin-top: 8px; }

@@ -1,53 +1,18 @@
 """Manual extended barriers. Never permit a numerical worker to reach data."""
-from threading import Event, Thread, RLock
+from threading import Event, RLock
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from backend.database import connect_database
-from spectrumagent.agent import goals, instructions
+from spectrumagent.agent import goals
 from spectrumagent.agent.execution import RequestControl
 from spectrumagent.agent.step_plan import StepRequest
-from spectrumagent.agent.scope import ScopedToolRegistry
 from spectrumagent.experiments import study, inference
 from spectrumagent.experiments.admission import Submission, TaskClaim, InferenceClaim
-from test_model_planning import stream, tool, ScriptedModel, owner
+from test_model_planning import owner
 from test_round28 import application, env, uid
-
-
-def test_live_lease_svm_redirect(env,monkeypatch):
-    sent,release=Event(),Event()
-    calls=[]
-    original=ScopedToolRegistry.invoke
-    def spy(self,name,args):
-        calls.append(name)
-        return original(self,name,args)
-    monkeypatch.setattr(ScopedToolRegistry,'invoke',spy)
-
-    def delayed(messages):
-        sent.set()
-        assert release.wait(10)
-        return tool('experiments.draft_update',{'model':{'kind':'svm','kernel':'linear','C':1}})
-    model=ScriptedModel(delayed)
-    rid=uid()
-    events=[]
-    lease=stream(env.app,env.sid,dict(content='比较 SVM 和其他分类方案'),model,rid)
-    worker=Thread(target=events.extend,args=(lease,))
-    worker.start()
-    try:
-        assert sent.wait(10)
-        change=env.p('不再试 SVM','message')
-        assert instructions.accept(env.h,env.sid,change)==('accepted',True)
-        decider=ScriptedModel(tool(goals.TOOL,dict(intent='revise')))
-        instructions.drain(env.h,env.sid,lambda _:decider,lambda:env.registry)
-        assert env.p()['goal_version']==1
-    finally:
-        release.set()
-        worker.join(10)
-    assert not worker.is_alive() and len(model.requests)==1 and not calls
-    assert events[-1][1]['code']=='GOAL_CHANGED'
-    assert env.h.request_state(env.sid,rid)['status']=='interrupted'
 
 
 @pytest.mark.parametrize('flow',['study','inference'])

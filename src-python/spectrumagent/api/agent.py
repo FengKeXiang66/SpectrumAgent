@@ -2,7 +2,7 @@
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request, Query, BackgroundTasks
+from fastapi import APIRouter, Request, Query
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from starlette.responses import FileResponse, StreamingResponse
 from starlette.responses import Response
@@ -79,16 +79,6 @@ class ObjectPin(AgentInput):
 
 
 ObjectPins = Annotated[list[ObjectPin], Field(min_length=1, max_length=32)]
-
-
-class Instruction(AgentInput):
-    references: ObjectPins | None = None
-    project_id: UUIDText
-    request_id: UUIDText
-    goal_id: UUIDText | None
-    goal_version: Annotated[int, Field(ge=0)]
-    mode: Literal['message','revise','keep']
-    content: Annotated[str, Field(min_length=1, max_length=2048)]
 
 
 class ExperimentSelection(AgentInput):
@@ -1429,8 +1419,6 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         queries(request,set())
         return session_projection(session_id,session_service.select(session_id,body.cube_id,include_live=True))
 
-    from spectrumagent.agent import instructions
-
     @router.post('/sessions/{session_id}/objects')
     def session_objects(session_id: UUIDText, body: ObjectQuery):
         from spectrumagent.agent.object_catalog import listing
@@ -1447,17 +1435,6 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             return votes(session_id).counts(session_id, row['model'], row['parent'], row['index'],
                 row['id'], region=body.region, offset=body.offset)
         return listing(database, session_id, body.project_id, **body.model_dump(exclude={'project_id','vote','region'}))
-
-    @router.get('/sessions/{session_id}/instructions')
-    def instruction_status(session_id: UUIDText):
-        return instructions.describe(history, session_id)
-
-    @router.post('/sessions/{session_id}/instructions')
-    def interrupt(session_id: UUIDText, body: Instruction, background: BackgroundTasks):
-        status, queued = instructions.accept(history, session_id, body.model_dump(exclude_unset=True))
-        if queued:
-            background.add_task(instructions.drain, history, session_id, factory, tools)
-        return instructions.describe(history, session_id, receipt=status)
 
     @router.get('/sessions/{session_id}/requests/{request_id}')
     def request_state(session_id: UUIDText, request_id: UUIDText, request: Request):

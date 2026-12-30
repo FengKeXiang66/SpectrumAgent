@@ -671,7 +671,7 @@ class Sampling:
             with guarded_by(binding):
                 return self._action(caller,action)
         except goals.Obsolete:
-            fail('目标已变化或插话待处理，请重新核对采样方案','CSV_REVIEW_STALE')
+            fail('目标已变化，请重新核对采样方案','CSV_REVIEW_STALE')
 
     def _action(self,caller,action):
         with self.lock:
