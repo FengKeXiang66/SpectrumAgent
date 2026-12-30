@@ -417,3 +417,14 @@ def test_unknown_class_and_missing_batch_text_do_not_get_coerced():
     doc=c.DataModelV3.model_validate(body('pixels'))
     evidence=json.loads((FIXTURES/'pixels.batch.json').read_text('utf-8'))
     with pytest.raises(ValueError):c.verify_batch_declaration(doc,{**evidence,'handler':'run'})
+
+
+def test_integer_pixel_support_matches_canonical_contract():
+    pixels = [[0, 0], [1, 42], [2, 9007199254740991]]
+    for source, region in [('source', 'region'), ('咖啡"豆', 'α\\β'), ('é', '豆🌱')]:
+        expected = v2.fingerprint(dict(profile='SA-SUPPORT-1', source_id=source,
+                                       region_id=region, coordinate_base=0, pixels=pixels))
+        assert c.support_fingerprint(source, region, pixels) == expected
+    for invalid in ['e\u0301', b'valid', ' unknown', 'bad\nname']:
+        with pytest.raises(ValueError):
+            c.support_fingerprint(invalid, 'region', pixels)

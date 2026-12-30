@@ -412,6 +412,7 @@ pub enum AgentRequest {
     SelectExperiment { id: String, experiment_id: String },
     CompareExperiments { id: String, first_id: String, second_id: String },
     ArchivedExperimentResult { id: String, experiment_id: String },
+    ExperimentImageErrors { id: String, experiment_id: String, role: String, project: bool },
     ArchivedExperimentPlot { id: String, experiment_id: String, name: String },
     BandValidation { id: String, reference: String, number: u64, workspace: Option<WorkspaceContext>, review: Option<ValidationReview> },
     BandTrial { id: String, group: String, workspace: WorkspaceContext },
@@ -662,6 +663,11 @@ impl AgentRequest {
                 uuid(id)?;
                 uuid(preview_id)?;
                 if matches!(kind.as_str(), "hdr" | "annotation") { Ok(()) } else { Err(invalid_request()) }
+            }
+            Self::ExperimentImageErrors { id, experiment_id, role, .. } => {
+                uuid(id)?;
+                uuid(experiment_id)?;
+                if matches!(role.as_str(), "train" | "test") { Ok(()) } else { Err(invalid_request()) }
             }
             Self::SelectExperiment { id, experiment_id } | Self::ArchivedExperimentResult { id, experiment_id } => {
                 uuid(id)?; uuid(experiment_id)
@@ -1038,6 +1044,14 @@ impl AgentRequest {
                 format!("/api/v1/agent/sessions/{id}/pairing-view/{preview_id}/files/{index}/{kind}"), Method::GET, None),
             Self::SelectExperiment { id, experiment_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/selection"), Method::POST, Some(json!({"experiment_id":experiment_id}))),
             Self::CompareExperiments { id, first_id, second_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/comparison"), Method::POST, Some(json!({"first_id":first_id,"second_id":second_id}))),
+            Self::ExperimentImageErrors { id, experiment_id, role, project } => {
+                let base = if *project {
+                    format!("/api/v1/agent/projects/{id}/results/experiment")
+                } else {
+                    format!("/api/v1/agent/sessions/{id}/experiment-history")
+                };
+                (format!("{base}/{experiment_id}/image-errors/{role}"), Method::GET, None)
+            }
             Self::ArchivedExperimentResult { id, experiment_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/result"), Method::GET, None),
             Self::ArchivedExperimentPlot { id, experiment_id, name } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/plots/{name}"), Method::GET, None),
             Self::ArchivedExperimentExport { id, experiment_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/export/{kind}"), Method::GET, None),
@@ -1424,6 +1438,15 @@ pub(crate) fn forward_http(
     forward_http_scoped(identity, url, method, body, sse, (secrets, &[]))
 }
 
+// Large sampled tables carry per-pixel evidence. Only these local draft operations
+// need a longer read deadline while the engine verifies and freezes the split.
+fn table_draft_timeout(body: Option<&Value>) -> Option<Duration> {
+    match body?.pointer("/ui_action/kind")?.as_str()? {
+        "csv_start_training" | "csv_group_split" => Some(Duration::from_secs(15 * 60)),
+        _ => None,
+    }
+}
+
 // Project paths must be visible in successful settings responses. They remain
 // forbidden in error envelopes; credentials keep the stronger all-response rule.
 pub(crate) fn forward_http_scoped(
@@ -1453,6 +1476,10 @@ pub(crate) fn forward_http_scoped(
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if preparing {
         outgoing = outgoing.timeout(Duration::from_secs(300));
+    } else if sse {
+        if let Some(timeout) = table_draft_timeout(body.as_ref()) {
+            outgoing = outgoing.timeout(timeout);
+        }
     }
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
@@ -1647,6 +1674,9 @@ pub fn forward_stream(
         .timeout(Duration::from_secs(300)))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
+    if let Some(timeout) = table_draft_timeout(body.as_ref()) {
+        outgoing = outgoing.timeout(timeout);
+    }
     if reply_delta {
         outgoing = outgoing.header("X-SpectrumAgent-Reply", "delta-v1");
     }
@@ -1749,6 +1779,17 @@ mod streaming_tests {
         }
         Ok(())
     }
+    #[test]
+    fn only_local_table_draft_writes_extend_the_timeout() {
+        for kind in ["csv_start_training", "csv_group_split"] {
+            assert_eq!(table_draft_timeout(Some(&json!({"ui_action":{"kind":kind}}))),
+                       Some(Duration::from_secs(900)));
+        }
+        for body in [json!({"content":"csv_group_split"}), json!({"ui_action":{"kind":"experiment_confirm"}})] {
+            assert_eq!(table_draft_timeout(Some(&body)), None);
+        }
+    }
+
     #[test]
     fn csv_workflow_keeps_large_requests_and_responses() -> Result<(), Box<dyn std::error::Error>> {
         use std::{io::Write, net::TcpListener, thread};
@@ -2284,6 +2325,7 @@ mod streaming_tests {
         assert_eq!(method,Method::POST);assert_eq!(body,Some(json!({"experiment_id":eid})));
         for (op,suffix,extra) in [
             ("archived_experiment_result","result",json!({})),
+            ("experiment_image_errors","image-errors/test",json!({"role":"test","project":false})),
             ("archived_experiment_plot","plots/test_input.png",json!({"name":"test_input.png"})),
             ("archived_experiment_plot","plots/wavelength_importance.png",json!({"name":"wavelength_importance.png"})),
             ("archived_experiment_export","export/report",json!({"kind":"report","destination":std::env::temp_dir().join("report.html")})),
@@ -2293,6 +2335,11 @@ mod streaming_tests {
             let request=parse_request(value)?;
             assert_eq!(request.destination(1234)?.0.path(),format!("/api/v1/agent/sessions/{sid}/experiment-history/{eid}/{suffix}"));
         }
+        let errors = |role| parse_request(json!({"op":"experiment_image_errors","id":sid,
+            "experiment_id":eid,"project":true,"role":role}));
+        assert_eq!(errors("train")?.destination(1234)?.0.path(),
+            format!("/api/v1/agent/projects/{sid}/results/experiment/{eid}/image-errors/train"));
+        assert!(errors("../test").is_err());
         assert!(parse_request(json!({"op":"experiment_history","id":sid,"limit":51})).is_err());
         assert!(parse_request(json!({"op":"experiment_history","id":sid,"offset":-1})).is_err());
         assert!(parse_request(json!({"op":"archived_experiment_result","id":sid,"experiment_id":"../other"})).is_err());

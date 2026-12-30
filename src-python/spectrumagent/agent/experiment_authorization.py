@@ -448,7 +448,8 @@ class Edit:
                     elif not args.get('axis'):
                         check_native_pipeline(document, args)
                 except DataError as exc:
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', exc.payload.detail + ' 未修改草稿。') from exc
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', exc.payload.detail,
+                                    reason_code=exc.payload.context.get('reason_code')) from exc
         elif self.name == STUDY and args.get('edit'):
             require(state['study'], '当前没有可续改的寻优方案，请先核对原方案。')
         self.handoff = None

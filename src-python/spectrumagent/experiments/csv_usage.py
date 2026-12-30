@@ -8,12 +8,17 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.csv_store.store import bounded, safe_path, sha, parse_data_document
 from spectrumagent.data import DataError
+from spectrumagent.data.validation import CSV_SCOPE_LIMIT as LIMIT
 from . import source_use
 
 CHANGED = '项目表发布依据、父表或冻结划分无法核实，请核对原项目表和快照。'
 HELD = '该范围包含已留出的观测、重复数据或关联来源。请改用无交叉的冻结训练快照。'
 USED = '留出范围与开发读取、预处理或推理前景试算使用的数据交叉或无法证明隔离，请另选未使用的数据。'
-LIMIT = '表格或来源证据超过有界试算预算，请使用较小的独立开发表。'
+# A patch table carries support metadata for every row. Let a single table
+# use more of the original aggregate budget (8 levels x 4 MiB).
+MAX_SCOPE_BYTES = 32 * 1024**2
+MAX_TABLE_BYTES = 16 * 1024**2
+MAX_SCOPE_ROWS = 50000
 
 
 def initialize(db):
@@ -23,29 +28,32 @@ def initialize(db):
         accessed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project_id,operation))""")
 
 
-def require(condition, reason=CHANGED):
+def require(condition, reason=CHANGED, *, reason_code=None):
     if not condition:
-        raise DataError('CSV_PREVIEW_SCOPE', reason)
+        raise DataError('CSV_PREVIEW_SCOPE', reason, reason_code=reason_code)
 
 
-def metadata(store, identifier, depth=0, *, pins=None):
+def metadata(store, identifier, depth=0, *, pins=None, remaining=MAX_SCOPE_BYTES):
     """Never call Store.read/_parents here. Only immutable metadata is needed for admission."""
-    require(depth < 8, LIMIT)
+    require(depth < 8, LIMIT, reason_code='csv_scope_limit')
     record = store.record(identifier)
     require(record.get('storage_kind') == 'csv_v3', '历史 NPZ 没有可核验的 V3 行范围，仅支持原只读入口。')
     plan = store.plan(identifier)
     require(plan and plan['record'] == record and record['id'] == identifier)
     entry = plan['files']['metadata.json']
-    require(entry['bytes'] <= 4*1024**2 and record['n_samples'] <= 50000, LIMIT)
+    size = entry['bytes']
+    require(0 < size <= min(MAX_TABLE_BYTES, remaining)
+            and 0 < record['n_samples'] <= MAX_SCOPE_ROWS, LIMIT, reason_code='csv_scope_limit')
     root = store.root()
     path = safe_path(root, record['metadata_relative'])
     if pins is not None:
         from .inputs import file_snapshot
         pins[path] = file_snapshot(path)
     raw = bounded(path, entry['bytes'])
-    require(sha(raw) == entry['sha256'] == record['metadata_sha256'])
+    require(len(raw) == size and sha(raw) == entry['sha256'] == record['metadata_sha256'])
     doc = parse_data_document(raw)
-    require(doc.schema_version == 3 and doc.identity.artifact_id == identifier
+    require(doc.schema_version == 3 and len(doc.rows.row_ids) == record['n_samples']
+            and doc.identity.artifact_id == identifier
             and doc.identity.project_id == plan['project_id'] and doc.identity.snapshot_id == record['snapshot_id']
             and doc.identity.data_fingerprint == record['data_fingerprint']
             and doc.csv.sha256 == record['sha256'] == plan['files']['data.csv']['sha256'])
@@ -56,7 +64,7 @@ def metadata(store, identifier, depth=0, *, pins=None):
         roots.add(original['sha256'])
     for parent in doc.parents:
         require(parent.kind == 'data_model_v3', '旧载体或外部父表无法只读核实行对应，不能直接试算。')
-        prior, ancestor, keys, _ = metadata(store, parent.artifact_id, depth+1, pins=pins)
+        prior, ancestor, keys, _ = metadata(store, parent.artifact_id, depth+1, pins=pins, remaining=remaining-size)
         require(prior['metadata_sha256'] == parent.content_sha256 and prior['snapshot_id'] == parent.snapshot_id
                 and prior['data_fingerprint'] == parent.data_fingerprint and ancestor.rows == doc.rows
                 and ancestor.sources == doc.sources and ancestor.fitting.scope == 'none'
@@ -170,7 +178,8 @@ def guard_managed(db, table, *, accessed=None, binding=None, store=None):
             if evidence and binding == key and accessed == evidence['scope']:
                 own = held
                 continue
-            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。')
+            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。',
+                            reason_code='managed_source_reserved')
     for _, _, held in facts:
         if held is own:
             continue
@@ -199,7 +208,7 @@ def guard_parent(db, store, table):
              (json_extract(d.document_json,'$.csv_selection.table_id')=? AND
               json_extract(d.document_json,'$.csv_selection.test_partition_sha256') IS NOT NULL)) LIMIT 1""",
             (projects.current(db), table, table)).fetchone():
-        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。')
+        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。', reason_code='managed_source_reserved')
     guard_managed(db, table, store=store)
 
 

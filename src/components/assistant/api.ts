@@ -35,7 +35,10 @@ export type ExperimentScore = {r2?:number;rmse?:number;mae?:number;bias?:number;
   kappa?:number|null;weighted_f1?:number|null;balanced_accuracy?:number|null;evaluation_unit:string;purpose:string;
   confusion:number[][];confusion_labels:number[];macro_labels:number[];confusion_unclassified?:number[];unclassified?:number;
   per_class:{label:number;name:string;support:number;precision:number|null;recall:number|null;f1:number|null}[]};
-export type ExperimentResult = {model_holdout_available?:boolean;reserved_image_count?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
+export type ImageErrors = {role:'train'|'test';evaluation_unit:string;purpose:string;n:number;correct:number;
+  rows:{index:number;number:number|null;name:string;label:number;n:number;correct:number;wrong:number;
+    destinations:{label:number;count:number}[]}[]};
+export type ExperimentResult = {image_error_roles?:('train'|'test')[];model_holdout_available?:boolean;reserved_image_count?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
   processed_wavelengths_nm?:number[];
   wavelength_importance?:{method:string;band_count:number;above_one_count?:number|null;
     top_wavelengths:{rank:number;wavelength_nm:number;vip?:number;score?:number}[];selected_wavelengths_nm?:number[]}|null;
@@ -158,6 +161,12 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  analysis?:{
+    status:'review'|'explore';kind:'regression'|'classification';revision:number;
+    group_count:number|null;group_counts:Record<string,number>;labels?:Record<string,string>;findings:string;plan:string;cautions:string[];
+    pca?:{share:[number,number];points:[number,number,string][];count:number}|null;
+  };
+  ai_advice?:string;
   source_table_id?:string;
   target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;
@@ -227,6 +236,7 @@ export type AgentRequest = {op:'session_objects';id:string;body:ObjectQuery} | {
   | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfileImageName}
   | {op:'data_profile_export';id:string;profile_id:string;destination:string}
   | {op:'archived_experiment_result';id:string;experiment_id:string}
+  | {op:'experiment_image_errors';id:string;experiment_id:string;role:'train'|'test';project:boolean}
   | {op:'archived_experiment_plot';id:string;experiment_id:string;name:string}
   | {op:'archived_experiment_export';id:string;experiment_id:string;kind:'report'|'bundle';destination:string}
   | {op:'cancel_request'|'get_request';id:string;request_id:string}
@@ -423,6 +433,8 @@ export function agentClient(send: InvokeAgent = invoke) {
       forward<{name:DataProfileImageName;png_base64:string}>({op:'data_profile_plot',id,profile_id,name}),
     dataProfileExport:(id:string,profile_id:string,destination:string)=>
       forward<{saved:boolean;bytes:number}>({op:'data_profile_export',id,profile_id,destination}),
+    experimentImageErrors:(id:string,experiment_id:string,role:'train'|'test',project:boolean)=>
+      forward<ImageErrors>({op:'experiment_image_errors',id,experiment_id,role,project}),
     archivedExperimentResult:(id:string,experiment_id:string)=>forward<ExperimentResult>({op:'archived_experiment_result',id,experiment_id}),
     archivedExperimentPlot:(id:string,experiment_id:string,name:string)=>forward<{name:string;png_base64:string}>({op:'archived_experiment_plot',id,experiment_id,name}),
     archivedExperimentExport:(id:string,experiment_id:string,kind:'report'|'bundle',destination:string)=>forward<{saved:boolean;bytes:number}>({op:'archived_experiment_export',id,experiment_id,kind,destination}),

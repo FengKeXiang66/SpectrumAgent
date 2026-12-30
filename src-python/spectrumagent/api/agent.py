@@ -1029,6 +1029,10 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def archived_experiment_result(session_id: UUIDText, experiment_id: UUIDText):
         return experiment_archive(session_id).summary(session_id, experiment_id=experiment_id)
 
+    @router.get('/sessions/{session_id}/experiment-history/{experiment_id}/image-errors/{role}')
+    def archived_image_errors(session_id: UUIDText, experiment_id: UUIDText, role: Literal['train', 'test']):
+        return experiment_archive(session_id).image_errors(session_id, experiment_id, role)
+
     @router.get('/sessions/{session_id}/experiment-history/{experiment_id}/plots/{name}')
     def archived_experiment_plot(session_id: UUIDText, experiment_id: UUIDText, name: str):
         return experiment_archive(session_id).plot(session_id, None, name, experiment_id=experiment_id)
@@ -1479,8 +1483,10 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
                 body.operator_prompt.verification_id, body.content)
             events = history.execute(session_id, payload, lambda rid: PromptMachine(operator_prompts, session_id, factory(session_id)), request_id)
         else:
+            # Only an explicit request for AI interpretation may use the client from a desktop action.
+            use_model = not desktop_action or payload['ui_action']['kind'] == 'data_profile_advice'
             events = history.execute(session_id, payload, lambda rid: StateMachine(
-                store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)),
+                store, session_id, factory(session_id) if use_model else None, scoped(session_id, rid)),
                 request_id, reply_stream=reply_stream)
         async def encode():
             import anyio

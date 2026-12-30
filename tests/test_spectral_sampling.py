@@ -518,11 +518,18 @@ def test_csv_sampling_slot_transfer(saved, tmp_path, guard):
         return
     assert service.prepare(caller, request)['draft']['status'] == 'ready'
     from uuid import uuid4
-    service.sampling.save(caller, {'card': {'status': 'running', 'review_token':str(uuid4())}})
+    with pytest.raises(DataError) as unbound:
+        service.sampling.save(caller, {'card': {'status': 'running', 'review_token':str(uuid4())}})
+    assert unbound.value.code == 'CSV_REVIEW_STALE'
+    service.sampling.prepare(caller, SamplingDraft(method='region_mean'))
+    state = service.sampling.read(caller)
+    state['card']['status'] = 'running'
+    service.sampling.save(caller, state)
     with pytest.raises(DataError) as error:
         csv.prepare(native, external(env, tmp_path))
     assert error.value.code == 'DRAFT_ACTIVE_EXISTS'
-    service.sampling.save(caller, {'card': {'status': 'review'}})
+    state['card']['status'] = 'review'
+    service.sampling.save(caller, state)
     assert csv.prepare(native, external(env, tmp_path))['draft']['status'] == 'ready'
 
 

@@ -320,7 +320,8 @@ class ToolRegistry:
         def check_reserved(value):
             if isinstance(value, dict):
                 if RESERVED_INPUT_FIELDS.intersection(value):
-                    raise DataError('TOOL_ARGS_INVALID', '模型不得提供服务端操作身份或授权上下文')
+                    raise DataError('TOOL_ARGS_INVALID', '模型不得提供服务端操作身份或授权上下文',
+                                    reason_code='operation_context_forbidden')
                 for item in value.values():
                     check_reserved(item)
             elif isinstance(value, list):
@@ -361,18 +362,21 @@ class ToolRegistry:
                     for item in fields:
                         if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
                                 and item.get('field') in nested):
+                            item['rule'] = 'nested_input'
                             item['message'] = '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'
                 elif name == 'experiments.workspace_split':
                     spatial_fields = {'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
                     for item in fields:
                         if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
                                 and item.get('field') in spatial_fields):
+                            item['rule'] = 'nested_spatial'
                             item['message'] = '空间分界线字段属于 spatial 对象，请放入 experiments.workspace_split 的 spatial 内'
                 elif name == 'experiments.workspace_split_preview':
                     spatial_fields = {'spatial', 'axis', 'position', 'shift', 'test_side', 'image_number', 'basis'}
                     for item in fields:
                         if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
                                 and item.get('field') in spatial_fields):
+                            item['rule'] = 'wrong_spatial_tool'
                             item['message'] = '空间分界线预览请改用 experiments.workspace_split(spatial=...)，不要使用 workspace_split_preview'
             raise failure from None
 
@@ -394,22 +398,16 @@ class ToolRegistry:
             if getattr(error, "validated_fields", False):
                 raise
             safe = safe_error(error)
-            fields = [{"field": safe[f"field_{i}_location"], "message": safe[f"field_{i}_message"]}
-                      for i in range(1, 9) if f"field_{i}_location" in safe]
-            metadata = {key:value for key,value in safe.items()
-                        if key in {'latest_revision','run_id','completed_count','available_refs','workspace_sample_error',
-                                   'split_reason','fixed_window','requested_window','required_model','study_parameter'}
-                        or key.startswith('difference_')}
-            # A second projection runs when the step is journaled. Retain
-            # bounded SG parameters so it can reconstruct the same diagnosis.
-            if error.code == 'EXPERIMENT_CONFIG_INVALID' and safe.get('field') in (
-                    'window', 'polyorder', 'derivative', 'delta_nm') and error.payload.context.get('sg_field') == safe['field']:
-                metadata['sg_field'] = safe['field']
-                for key in ('window', 'polyorder', 'derivative'):
-                    value = error.payload.context.get(key)
-                    if type(value) is int and abs(value) < 10**9:
-                        metadata[key] = value
-            raise DataError(error.code, safe.get('detail', error.code), **metadata, **({'fields': fields} if fields else {})) from None
+            metadata = {key: value for key, value in safe.items()
+                        if key not in {'error', 'reason', 'detail', 'expected'} and not key.startswith('field_')}
+            fields = [dict(field=safe[f'field_{i}_location'], message=safe[f'field_{i}_message'])
+                      for i in range(1, 9) if f'field_{i}_location' in safe]
+            if fields:
+                metadata['fields'] = fields
+            failure = DataError(error.code, safe['detail'], **metadata)
+            # Never put the original message into serialized context or model history.
+            failure.local_detail = error.payload.detail
+            raise failure from None
         # Return summaries only. Future draft bindings must implement their
         # specified scalar whitelist here, never return full REST documents.
         if not isinstance(summary, dict) or any(

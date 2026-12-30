@@ -99,4 +99,5 @@ def training_review(dialogue, owner, turn, summary, *, check, redact, note=None,
 
 
 def profile_card(result):
-    return {key: result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count')}
+    return {key: result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count',
+                                           'analysis_revision', 'analysis_variant', 'analysis_folds') if key in result}

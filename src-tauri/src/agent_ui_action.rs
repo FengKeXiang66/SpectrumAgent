@@ -211,11 +211,14 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         next_intent: Option<CsvNextIntent>,
     },
+    DataProfileAdvice { profile_id: String, revision: u64 },
+    StudyProfilePreview { profile_id: String, revision: u64 },
     DataProfileRun {
         source_kind: DataProfileSource,
         #[serde(skip_serializing_if = "Option::is_none")]
         table_id: Option<String>,
     },
+    CsvGroupSplit { revision: u64, table_id: String, test_numbers: Vec<u64> },
     CsvStartTraining {
         table_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -699,9 +702,21 @@ impl UiAction {
                 canonical_id(operation_ref.strip_prefix("csv-ui:").ok_or_else(invalid_request)?)?;
                 canonical_id(review_token)
             }
+            Self::DataProfileAdvice { profile_id, revision }
+            | Self::StudyProfilePreview { profile_id, revision } => {
+                canonical_id(profile_id)?;
+                boundary((1..=MAX_SAFE_INTEGER).contains(revision))
+            }
             Self::DataProfileRun { source_kind, table_id } => {
                 optional_id(table_id.as_deref())?;
                 boundary(table_id.is_none() || matches!(source_kind, DataProfileSource::ProjectCsv))
+            }
+            Self::CsvGroupSplit { revision, table_id, test_numbers } => {
+                canonical_id(table_id)?;
+                let mut seen = std::collections::HashSet::new();
+                boundary((1..=MAX_SAFE_INTEGER).contains(revision)
+                    && (1..=1000).contains(&test_numbers.len())
+                    && test_numbers.iter().all(|n| (1..=MAX_SAFE_INTEGER).contains(n) && seen.insert(*n)))
             }
             Self::CsvStartTraining { table_id, test_table_id, revision, preset } => {
                 boundary(preset.is_none() || (test_table_id.is_none() && revision.is_none()))?;
@@ -883,6 +898,8 @@ mod csv_action_tests {
             json!({"kind":"data_profile_run","source_kind":"project_csv","table_id":id}),
             json!({"kind":"data_profile_run","source_kind":"workspace_annotations"}),
             json!({"kind":"data_profile_run","source_kind":"active_draft"}),
+            json!({"kind":"data_profile_advice","profile_id":id,"revision":1}),
+            json!({"kind":"study_profile_preview","profile_id":id,"revision":2}),
         ] {
             let action: UiAction = serde_json::from_value(expected.clone()).unwrap();
             assert!(action.validate().is_ok());
@@ -890,6 +907,11 @@ mod csv_action_tests {
         }
         for request in [
             json!({"kind":"data_profile_run","source_kind":"path","table_id":id}),
+            json!({"kind":"study_profile_preview","profile_id":id,"revision":1,"folds":5}),
+            json!({"kind":"study_profile_preview","profile_id":id,"revision":0}),
+            json!({"kind":"data_profile_advice","profile_id":"../profile","revision":1}),
+            json!({"kind":"data_profile_advice","profile_id":id,"revision":0}),
+            json!({"kind":"data_profile_advice","profile_id":id,"revision":1,"text":"injected"}),
             json!({"kind":"data_profile_run","source_kind":"project_csv","table_id":"../table.csv"}),
             json!({"kind":"data_profile_run","source_kind":"workspace_annotations","table_id":id}),
             json!({"kind":"data_profile_run","source_kind":"project_csv","path":"data.csv"}),
@@ -917,6 +939,22 @@ mod csv_action_tests {
             json!({"kind":"inference_from_holdout","model_id":id,"paths":[file]}),
         ] {
             assert!(!serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok()));
+        }
+    }
+
+    #[test]
+    fn table_group_split_requires_a_revision_and_unique_group_numbers() {
+        let valid = json!({"kind":"csv_group_split","revision":1,
+            "table_id":"43103baa-1c5d-4bcd-8263-27120be03fd0","test_numbers":[2,4]});
+        let action: UiAction = serde_json::from_value(valid.clone()).unwrap();
+        assert!(action.validate().is_ok());
+        assert_eq!(serde_json::to_value(action).unwrap(), valid);
+        for (key, value) in [("revision", json!(0)), ("table_id", json!("bad")),
+                              ("test_numbers", json!([])), ("test_numbers", json!([1,1])),
+                              ("test_numbers", json!([0]))] {
+            let mut body = valid.clone();
+            body[key] = value;
+            assert!(serde_json::from_value::<UiAction>(body).unwrap().validate().is_err());
         }
     }
 

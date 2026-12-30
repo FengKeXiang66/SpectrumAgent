@@ -12,7 +12,7 @@ const views = {compare:'前后对比',raw:'原始输入',processed:'预处理后
 type ProfileView = keyof typeof views;
 const sources = {project_csv:'项目 CSV',workspace_annotations:'已保存 ENVI 标注',active_draft:'当前草稿训练侧'} as const;
 const number = (value:number|null) => value === null ? '—' : Number(value.toPrecision(5)).toLocaleString('zh-CN',{maximumSignificantDigits:5});
-type Props = {onAction?:SendAction;bandsDisabled?:boolean;sessionId:string;profileId:string;enabled:boolean};
+type Props = {onAction?:SendAction;bandsDisabled?:boolean;sessionId:string;profileId:string;enabled:boolean;activeRevision?:number;adviceInChat?:boolean};
 
 export function ProfileMetricButtons({metric,select,available,direction='sam_deg'}:{
   metric:DataProfileMetric;select:(value:DataProfileMetric)=>void;available:DataProfileMetric[];direction?:DataProfileMetric;
@@ -165,37 +165,86 @@ function ProfilePlot({sessionId,profileId,enabled,name}:Props & {name:DataProfil
   </figure>;
 }
 
-export default function DataProfileCard({onAction,bandsDisabled,sessionId,profileId,enabled}:Props) {
+export function AnalysisBrief({profile,adviceInChat}:{profile:DataProfile;adviceInChat?:boolean}){
+  const data=profile.analysis!;
+  const groups=data.group_count;
+  return <div className="analysis-brief">
+    <div className="analysis-scope">仅训练集 · {number(profile.total_count)} 条光谱
+      {groups!=null&&' · '+groups+' 组'}{data.kind==='classification'&&' · '+profile.classes.length+' 类'}
+    </div>
+    <p>{data.findings}</p>
+    <p className={data.status==='review'?'draft-warning':'analysis-plan'}>
+      <b>{data.status==='review'?'请先复核':'建模建议'}</b>　{data.plan}</p>
+    {data.cautions.some(t=>t!==data.plan)&&<details className="profile-cautions" open={data.status==='review'}>
+      <summary>数据限制与注意事项</summary>
+      {data.cautions.filter(t=>t!==data.plan).map(t=><small key={t}>{t}</small>)}
+    </details>}
+    {profile.ai_advice&&!adviceInChat&&<p className="profile-note"><b>AI 解读</b>　{profile.ai_advice}</p>}
+  </div>;
+}
+
+function Projection({profile}:{profile:DataProfile}){
+  const p=profile.analysis?.pca;
+  if(!p)return null;
+  const palette=['#007c87','#cc6a27','#565cbd','#9a4377','#59942a','#355c77','#ad8d12','#964738','#006dd4','#62369a','#477763','#474851'];
+  const color=(label:string)=>palette[profile.classes.findIndex(c=>c.name===label)]??'#51637d';
+  return <figure className="profile-pca"><figcaption>训练光谱分布 · PCA</figcaption>
+    <svg viewBox="0 0 470 210" role="img" aria-label="训练集主成分散点图">
+      <path d="M10 105H460M235 8V202" stroke="#c0d6df"/>
+      {p.points.map(([x,y,label],i)=><circle key={i} cx={235+x*218} cy={105-y*96} r="2.4" opacity=".67" fill={color(label)}/>)}
+    </svg>
+    <div>{profile.classes.map(c=><span style={{color:color(c.name)}} key={c.name}>● {profile.analysis?.labels?.[c.name]??c.name}　</span>)}</div>
+    <small>横轴 PC1 解释 {(p.share[0]*100).toFixed(1)}% 的方差，纵轴 PC2 解释 {(p.share[1]*100).toFixed(1)}%。
+      用 {number(p.count)} 条训练光谱拟合，展示 {p.points.length} 条。分布不代表准确率。</small>
+  </figure>;
+}
+
+export default function DataProfileCard({onAction,bandsDisabled,sessionId,profileId,enabled,activeRevision,adviceInChat}:Props) {
   const [profile,setProfile] = useState<DataProfile>();
   const [error,setError] = useState('');
   const [retry,setRetry] = useState(0);
   const [metric,setMetric] = useState<DataProfileMetric>('sam_deg');
   const [view,setView] = useState<ProfileView>('compare');
   const [saving,setSaving] = useState(false);
+  const [asking,setAsking]=useState(false);
+  const [expanded,setExpanded]=useState(false);
   const [exportMessage,setExportMessage] = useState('');
   useEffect(()=>{
     if(!enabled)return;
     let active=true;
-    setProfile(undefined);setError('');setMetric('sam_deg');setView('compare');setExportMessage('');
+    setProfile(undefined);setError('');setMetric('sam_deg');setView('compare');setExportMessage('');setExpanded(false);
     void agent.dataProfile(sessionId,profileId)
       .then(value=>{if(active)setProfile(value);},failure=>{if(active)setError(requestError(failure));});
     return ()=>{active=false;};
-  },[enabled,sessionId,profileId,retry]);
+  },[enabled,sessionId,profileId,retry,adviceInChat]);
+  const analysis=profile?.analysis;
+  async function ask(){
+    if(!analysis||!onAction||asking||analysis.revision!==activeRevision||bandsDisabled||!enabled)return;
+    setAsking(true);
+    try{
+      await onAction({kind:'data_profile_advice',profile_id:profileId,revision:analysis.revision});
+      const next=await agent.dataProfile(sessionId,profileId);
+      setProfile(prev=>prev?.profile_id===profileId?next:prev);
+    }catch(e){setError(requestError(e));}
+    finally{setAsking(false);}
+  }
   async function exportHtml() {
     if (!profile || saving) return;
     setSaving(true);
     setExportMessage('');
     try {
       const {save} = await import('@tauri-apps/plugin-dialog');
+      const today=new Date();
+      const date=[today.getMonth()+1,today.getDate()].map(v=>String(v).padStart(2,'0')).join('');
       const path = await save({
-        title:'保存数据分布与差异 HTML 报告',
-        defaultPath:`data-profile-${profileId.slice(0,8)}.html`,
+        title:analysis?'保存 A 数据分析报告':'保存数据分布与差异 HTML 报告',
+        defaultPath:analysis?`A数据分析报告-${date}01.html`:`data-profile-${profileId.slice(0,8)}.html`,
         filters:[{name:'HTML',extensions:['html']}],
       });
       if (!path) return;
       const saved = await agent.dataProfileExport(sessionId, profileId, path);
       setExportMessage(saved.saved
-        ? `已保存 HTML 报告（${saved.bytes.toLocaleString()} 字节），可用浏览器直接离线打开。`
+        ? '报告已保存，可用浏览器离线查看。'
         : '未保存文件。');
     } catch (e) {
       setExportMessage(e && typeof e === 'object' && 'detail' in e ? String(e.detail) : '导出 HTML 报告失败，请换一个新文件名后重试。');
@@ -205,15 +254,27 @@ export default function DataProfileCard({onAction,bandsDisabled,sessionId,profil
   }
   return <section className="draft-review data-profile" aria-label="数据体检">
     <div className="profile-head">
-      <h3>数据体检</h3>
-      {profile&&<button type="button" disabled={!enabled||saving} onClick={()=>void exportHtml()}>
-        {saving?'正在导出 HTML…':'导出 HTML 报告'}
+      <h3>{analysis?'A 数据分析报告':'数据体检'}</h3>
+      {profile&&<button type="button" disabled={!enabled||saving||asking} onClick={()=>void exportHtml()}>
+        {saving?'正在导出…':analysis?'保存报告':'导出 HTML 报告'}
       </button>}
     </div>
     {exportMessage&&<p role="status" className="profile-note">{exportMessage}</p>}
     {error&&<p role="alert">{error} <button type="button" disabled={!enabled} onClick={()=>setRetry(retry+1)}>重试</button></p>}
     {!profile&&!error&&<p role="status">{enabled?'正在读取体检结果…':'等待本机引擎恢复。'}</p>}
-    {profile&&<>
+    {profile&&analysis&&<>
+      <AnalysisBrief profile={profile} adviceInChat={adviceInChat}/>
+      {!profile.ai_advice&&onAction&&analysis.revision===activeRevision&&<div className="work-actions">
+        <button type="button" className="draft-primary" disabled={!enabled||bandsDisabled||asking} onClick={()=>void ask()}>
+          {asking?'正在解读…':'请 AI 解读'}</button>
+        <small>仅发送训练集匿名统计</small>
+      </div>}
+      <details className="draft-details" onToggle={e=>setExpanded(e.currentTarget.open)}>
+        <summary>查看质量、光谱与类别差异</summary>
+        {expanded&&<Projection profile={profile}/>}
+      </details>
+    </>}
+    {profile&&(!analysis||expanded)&&<>
       <ProfileDetails onAction={onAction} bandsDisabled={!enabled||bandsDisabled} profile={profile} metric={metric} onSelectMetric={setMetric} view={view} onView={setView}/>
       {profile.plots.filter(name=>!profile.preprocessing_comparison?.available || view==='compare' ||
         name.startsWith('processed_')===(view==='processed')).map(name=>

@@ -9,7 +9,7 @@ DEFAULT_TOLERANCE_NM = 1.0
 def explicit_indices(width, step, wavelengths_nm):
     axis = np.asarray(wavelengths_nm, dtype=np.float64)
     if axis.shape != (width,) or not axis.size or not np.isfinite(axis).all():
-        raise DataError("EXPERIMENT_DEGENERATE", "固定波段选择需要物理波长轴，不能放在 PCA 之后")
+        raise DataError("EXPERIMENT_DEGENERATE", "固定波段选择需要物理波长轴，不能放在 PCA 之后", reason_code='band_select_after_pca')
     tol = DEFAULT_TOLERANCE_NM if step.tolerance_nm is None else float(step.tolerance_nm)
     indices = set()
     for w in step.wavelengths_nm:
@@ -18,7 +18,7 @@ def explicit_indices(width, step, wavelengths_nm):
             raise DataError("EXPERIMENT_AXIS_MISMATCH",
                             f"目标波长 {w} nm，最近通道 {axis[idx]} nm，超出容差 {tol:g} nm")
         if idx in indices:
-            raise DataError("EXPERIMENT_DEGENERATE", "多个指定波长映射到同一原始波段，请去重或缩小容差")
+            raise DataError("EXPERIMENT_DEGENERATE", "多个指定波长映射到同一原始波段，请去重或缩小容差", reason_code='band_duplicate_targets')
         indices.add(idx)
     return np.asarray(sorted(indices), dtype=np.int64)
 
@@ -27,7 +27,7 @@ def select_bands(X, step, y, default_components, *, wavelengths_nm=None):
     if step.method == "explicit":
         return explicit_indices(X.shape[1], step, wavelengths_nm)
     if step.top_k is not None and step.top_k > X.shape[1]:
-        raise DataError("EXPERIMENT_DEGENERATE", "波段选择 top_k 超过当前输入波段数")
+        raise DataError("EXPERIMENT_DEGENERATE", "波段选择 top_k 超过当前输入波段数", reason_code='band_count_invalid')
     if step.method == "spa":
         indices = _spa(X, step.top_k)
     else:
@@ -42,22 +42,22 @@ def _vip(X, y, step, default_components):
 
     target = np.asarray(y)
     if target.shape != (len(X),) or len(np.unique(target)) < 2:
-        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要当前训练子集的标签，且至少有两类")
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要当前训练子集的标签，且至少有两类", reason_code='vip_labels_missing')
     rank = np.linalg.matrix_rank(X - X.mean(axis=0))
     components = min(step.n_components or default_components or 8, rank, len(X)-1, X.shape[1])
     if components < 1:
-        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要至少一个有效训练特征")
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要至少一个有效训练特征", reason_code='vip_empty_features')
     response = target if target.dtype.kind == "f" else (target[:, None] == np.unique(target)).astype(float)
     estimator = PLSRegression(n_components=int(components)).fit(X, response)
     scores = vip_scores(estimator)
     if scores is None:
-        raise DataError("EXPERIMENT_DEGENERATE", "训练子集无法计算有效的 VIP")
+        raise DataError("EXPERIMENT_DEGENERATE", "训练子集无法计算有效的 VIP", reason_code='vip_degenerate')
     ranked = np.argsort(-scores, kind="stable")
     if step.threshold is not None:
         ranked = ranked[scores[ranked] >= step.threshold]
     indices = ranked[:step.top_k]
     if len(indices) < 2:
-        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择后少于 2 个波段")
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择后少于 2 个波段", reason_code='vip_too_few_bands')
     return indices
 
 
@@ -91,5 +91,6 @@ def _spa(X, top_k):
             if best_indices is None or (subset < best_indices if tied else score > best_score):
                 best_indices, best_score = subset, score
     if best_indices is None:
-        raise DataError("EXPERIMENT_DEGENERATE", "SPA 找不到足够多的线性独立波段，请降低 top_k")
+        raise DataError("EXPERIMENT_DEGENERATE", "SPA 找不到足够多的线性独立波段，请降低 top_k",
+                        reason_code='spa_insufficient_independent_bands')
     return best_indices

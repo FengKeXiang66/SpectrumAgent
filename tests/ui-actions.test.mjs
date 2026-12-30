@@ -44,6 +44,7 @@ test('card handlers issue actions and keep separate draft composer affordances',
     BandReuse: ['apply_explicit_bands','onAction(bandAction(waves.slice(0, n)','onAction(bandAction(frozen'],
     CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv','data_profile_run'],
     DataIntakeCard: ['intake_select_mode','intake_create_labels','data_profile_run'],
+    DataProfileCard: ['data_profile_advice','agent.dataProfileExport'],
     SpectralTablesPanel: ['data_profile_run'],
     AssistantBar: ['experiment_cancel','study_cancel','session.sendAction','experiment_confirm','study_confirm','study_switch_target'],
     ExperimentResults: ['experiment_explain','study_from_archive'],
@@ -73,6 +74,6 @@ test('card handlers issue actions and keep separate draft composer affordances',
   assert.match(assistant,/experiments\.csv_import_presentation/);
   assert.ok(assistant.includes('const pendingRoles = active && Object.keys(roles).length>0;'));
   assert.ok(assistant.includes('const useDraft = canAct && !pendingRoles;'));
-  assert.match(assistant,/active&&typeof card\.input_kind==='string'&&<button disabled=\{!useDraft\}\s+onClick=\{\(\)=>send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\)\}>\s*\{card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布'/);
+  assert.match(assistant,/active&&!guide&&typeof card\.input_kind==='string'&&<button disabled=\{!useDraft\}\s+onClick=\{\(\)=>send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\)\}>\s*\{card\.csv_selection===true&&card\.needs_test===false\?'分析训练集':card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布'/);
   assert.doesNotMatch(assistant,/CsvWorkflow|pipelineCardActionAllowed|ExtractionPanelView/);
 });

@@ -115,7 +115,8 @@ def prepare(dialogue, owner, spec, *, check=None):
     except DataError:
         raise
     except ValueError as error:
-        raise DataError('EXPERIMENT_INPUT_INVALID', str(error)) from None
+        raise DataError('EXPERIMENT_INPUT_INVALID', str(error),
+                        reason_code=getattr(error, 'reason_code', 'archive_split_invalid')) from None
     except OSError:
         raise DataError('EXPERIMENT_INPUT_INVALID', '无法读取切分来源，请核对本地光谱文件。') from None
 

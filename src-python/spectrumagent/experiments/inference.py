@@ -82,7 +82,7 @@ def envi_window_size(metadata, requested):
         issue = configuration_issue('INFERENCE_STAGE_MISMATCH', context)
         raise DataError('INFERENCE_STAGE_MISMATCH', issue.get('detail', '空间邻域须与模型训练一致。'), **context)
     if type(k) is not int or k < 1 or k % 2 == 0:
-        raise DataError('INFERENCE_INPUT_INVALID', '空间平滑窗口须为正奇数。')
+        raise DataError('INFERENCE_INPUT_INVALID', '空间平滑窗口须为正奇数。', reason_code='inference_neighborhood_odd')
     return k
 
 
@@ -291,7 +291,8 @@ def _roi_arrays(member, model_sources=None, check=None):
     if not expected:
         return None, None
     if sha256(path, check) != expected:
-        raise DataError('INFERENCE_REGION_INVALID', '模型归档的标注区域快照已变化，无法安全核验推理区域。')
+        raise DataError('INFERENCE_REGION_INVALID', '模型归档的标注区域快照已变化，无法安全核验推理区域。',
+                        reason_code='annotation_snapshot_changed')
     with np.load(path, allow_pickle=False) as archive:
         regions = archive['annotation_regions'].copy() if 'annotation_regions' in archive else None
         labels = archive['label_map'].copy() if 'label_map' in archive else None
@@ -313,7 +314,7 @@ class EnviWindow:
 
     def read_region(self, first, last, left, right):
         if not (0 <= first < last <= self.shape[0] and 0 <= left < right <= self.shape[1]):
-            raise DataError('INFERENCE_REGION_INVALID', '读取范围超出指定推理区域。')
+            raise DataError('INFERENCE_REGION_INVALID', '读取范围超出指定推理区域。', reason_code='region_read_out_of_bounds')
         r0, _, c0, _ = self.bounds
         return self.dataset.read_region(r0 + first, r0 + last, c0 + left, c0 + right)
 
@@ -335,19 +336,22 @@ def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=No
         line = plan.get('spatial')
         if not line:
             raise DataError('INFERENCE_REGION_INVALID',
-                            '当前模型未记录该原图的图内空间分界线，无法自动继承留出测试区域；请改用 split 或 box 指定推理区域。')
+                            '当前模型未记录该原图的图内空间分界线，无法自动继承留出测试区域；请改用 split 或 box 指定推理区域。',
+                            reason_code='model_missing_spatial_split')
         horizontal = line['axis'] == 'horizontal'
         length = height if horizontal else width
         low, high = 0, length
         if line.get('basis') == 'annotations':
             mask = (regions > 0) if regions is not None else (labels > 0 if labels is not None else None)
             if mask is None or mask.shape != (height, width) or not mask.any():
-                raise DataError('INFERENCE_REGION_INVALID', '缺少可核验的标注外接框快照，无法还原模型空间分界线。')
+                raise DataError('INFERENCE_REGION_INVALID', '缺少可核验的标注外接框快照，无法还原模型空间分界线。',
+                                reason_code='annotation_snapshot_changed')
             indices = np.flatnonzero(np.any(mask, axis=1 if horizontal else 0))
             low, high = int(indices[0]), int(indices[-1]) + 1
         cut = int(round(low + plan['fraction'] * (high - low)))
         if not 0 < cut < length:
-            raise DataError('INFERENCE_REGION_INVALID', '模型空间分界线未留下有效的留出推理区域。')
+            raise DataError('INFERENCE_REGION_INVALID', '模型空间分界线未留下有效的留出推理区域。',
+                            reason_code='spatial_split_empty_holdout')
         if horizontal:
             r0, r1, c0, c1 = (0, cut, 0, width) if line['test_side'] == 'before' else (cut, height, 0, width)
         else:
@@ -357,7 +361,8 @@ def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=No
         length = height if horizontal else width
         cut = int(round(region.position * length))
         if not 0 < cut < length:
-            raise DataError('INFERENCE_REGION_INVALID', '分界线位置超出图像有效范围，未留下有效推理区域。')
+            raise DataError('INFERENCE_REGION_INVALID', '分界线位置超出图像有效范围，未留下有效推理区域。',
+                            reason_code='spatial_split_empty_holdout')
         if horizontal:
             r0, r1, c0, c1 = (0, cut, 0, width) if region.side == 'before' else (cut, height, 0, width)
         else:
@@ -365,11 +370,13 @@ def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=No
     else:
         r0, r1, c0, c1 = region.row_start, region.row_end, region.col_start, region.col_end
         if not (0 <= r0 < r1 <= height and 0 <= c0 < c1 <= width):
-            raise DataError('INFERENCE_REGION_INVALID', f'推理区域超出原图尺寸（{height} × {width}）。')
+            raise DataError('INFERENCE_REGION_INVALID', f'推理区域超出原图尺寸（{height} × {width}）。',
+                            reason_code='region_out_of_image_bounds', height=height, width=width)
     sub_h, sub_w = r1 - r0, c1 - c0
     if neighborhood > min(sub_h, sub_w):
         raise DataError('INFERENCE_REGION_INVALID',
-                        f'指定推理区域尺寸（{sub_h} × {sub_w}）小于模型空间邻域（{neighborhood} × {neighborhood}）。')
+                        f'指定推理区域尺寸（{sub_h} × {sub_w}）小于模型空间邻域（{neighborhood} × {neighborhood}）。',
+                        reason_code='region_smaller_than_neighborhood', sub_h=sub_h, sub_w=sub_w, neighborhood=neighborhood)
     overlap = None
     if member is not None:
         train_mask = None
@@ -404,7 +411,7 @@ def file_entries(spec, check=None):
     for value in spec.paths:
         path = Path(value).expanduser()
         if not path.is_absolute() or not path.exists():
-            raise DataError('INFERENCE_INPUT_INVALID', '推理输入须为存在的绝对文件或目录路径')
+            raise DataError('INFERENCE_INPUT_INVALID', '推理输入须为存在的绝对文件或目录路径', reason_code='inference_local_input')
         if check:
             check()
         if spec.kind == 'npz':
@@ -414,7 +421,8 @@ def file_entries(spec, check=None):
                     raise ValueError('没有找到 NPZ 或 MAT 推理文件。')
                 files.extend((entry, path if path.is_dir() else None) for entry in entries)
             except ValueError as error:
-                raise DataError('INFERENCE_INPUT_INVALID', str(error)) from None
+                raise DataError('INFERENCE_INPUT_INVALID', str(error),
+                                reason_code=getattr(error, 'reason_code', 'inference_read_error')) from None
         elif path.is_dir():
             found = []
             for entry in path.rglob('*' + extension):
@@ -426,17 +434,20 @@ def file_entries(spec, check=None):
         elif spec.kind == 'envi' and path.suffix.lower() in DATA_EXTENSIONS:
             header = find_header(path)
             if header is None:
-                raise DataError('INFERENCE_INPUT_INVALID', '高光谱数据文件缺少同目录伴随 .hdr 头文件')
+                raise DataError('INFERENCE_INPUT_INVALID', '高光谱数据文件缺少同目录伴随 .hdr 头文件',
+                                reason_code='inference_missing_hdr')
             files.append((header, None))
         else:
             files.append((path, None))
     resolved = [path.resolve() for path,_ in files]
     suffixes = {path.suffix.lower() for path in resolved}
     if spec.kind == 'npz' and len(suffixes) > 1:
-        raise DataError('INFERENCE_INPUT_INVALID', '同一次推理不能混用 NPZ 和 MAT 文件，请分别提交。')
+        raise DataError('INFERENCE_INPUT_INVALID', '同一次推理不能混用 NPZ 和 MAT 文件，请分别提交。',
+                        reason_code='inference_mixed_archive_formats')
     allowed = {'.mat', '.npz'} if spec.kind == 'npz' else {extension}
     if not resolved or len(resolved) != len(set(resolved)) or not suffixes <= allowed:
-        raise DataError('INFERENCE_INPUT_INVALID', '没有找到对应格式的输入，或包含重复文件')
+        raise DataError('INFERENCE_INPUT_INVALID', '没有找到对应格式的输入，或包含重复文件',
+                        reason_code='inference_missing_or_duplicate')
     return [(real, path, root) for real,(path,root) in zip(resolved,files)]
 
 
@@ -453,7 +464,8 @@ def filtered_files(spec, check=None):
             included.append(path)
     if not included:
         details = '、'.join(f"{row['file']}（{row['reason']}）" for row in excluded[:8])
-        raise DataError('INFERENCE_INPUT_INVALID', f'输入已全部按用户规则排除（{len(excluded)} 幅）。{details}')
+        raise DataError('INFERENCE_INPUT_INVALID', f'输入已全部按用户规则排除（{len(excluded)} 幅）。{details}',
+                        reason_code='inference_all_excluded')
     return included,excluded
 
 
@@ -463,21 +475,23 @@ def envi_mapping(path, spec, target, *, dataset=None, spatial=None, excluded_ran
     declared = str(dataset.metadata.get('wavelength units', '')).lower()
     from .inputs import WAVELENGTH_UNITS as units
     if declared and declared not in units[spec.wavelength_unit]:
-        raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致')
+        raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致', reason_code='inference_axis_unit_conflict')
     source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == 'um' else 1)
     if spatial:
         from .saved_spectra import check_measurement
         from .csv_training import _axis_replay
         from decimal import Decimal
         if excluded_ranges_nm:
-            raise DataError('INFERENCE_STAGE_MISMATCH', '受管空间模型要求匹配原波段，不能叠加波段排除。')
+            raise DataError('INFERENCE_STAGE_MISMATCH', '受管空间模型要求匹配原波段，不能叠加波段排除。',
+                            reason_code='managed_no_band_exclusion')
         check_measurement(dataset, spatial['quantity'], spatial['divisor'], spec.wavelength_unit)
         source = np.array([float(Decimal(str(w)) * (1000 if spec.wavelength_unit == 'um' else 1))
                            for w in dataset.wavelengths])
         if (not np.array_equal(source, spatial['axis_nm']) or spec.quality.model_dump() != spatial['quality']
                 or spec.foreground.mode != 'none'
                 or np.any(np.diff(source) <= spec.mapping_window_nm / 2)):
-            raise DataError('INFERENCE_STAGE_MISMATCH', '受管模型要求匹配原波段、质量规则和单通道映射。')
+            raise DataError('INFERENCE_STAGE_MISMATCH', '受管模型要求匹配原波段、质量规则和单通道映射。',
+                            reason_code='managed_exact_band_required')
         _axis_replay(source, np.asarray(target), spatial['operations'])
         return dataset, None
     weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
@@ -493,13 +507,15 @@ def npz_values(path, spec, target, check=None, *, excluded_ranges_nm=()):
         if isinstance(error, DataError) and error.code != 'EXPERIMENT_INPUT_INVALID':
             raise
         detail = error.payload.detail if isinstance(error, DataError) else str(error)
-        raise DataError('INFERENCE_INPUT_INVALID', detail) from None
+        key = error.payload.context.get('reason_code') if isinstance(error, DataError) else getattr(error, 'reason_code', None)
+        raise DataError('INFERENCE_INPUT_INVALID', detail, reason_code=key or 'inference_invalid_archive') from None
     from .inputs import masked_archive
     X, waves = masked_archive(X, waves, target, excluded_ranges_nm)
     if (waves.shape != (len(target),) or not np.array_equal(waves, target)):
-        raise DataError('INFERENCE_AXIS_INVALID', '推理光谱的波长必须与模型目标波长逐项一致，不能按列号猜测')
+        raise DataError('INFERENCE_AXIS_INVALID', '推理光谱的波长必须与模型目标波长逐项一致，不能按列号猜测',
+                        reason_code='inference_spectral_axis_mismatch')
     if X.shape[1] != len(target):
-        raise DataError('INFERENCE_INPUT_INVALID', '推理光谱矩阵的列数须与波长数一致')
+        raise DataError('INFERENCE_INPUT_INVALID', '推理光谱矩阵的列数须与波长数一致', reason_code='inference_spectral_columns')
     return X
 
 
@@ -513,7 +529,7 @@ def _status_files(model):
 def probe_channels(wave, foreground, tolerance):
     ids = np.abs(wave[:, None] - np.asarray(foreground.wavelengths_nm)).argmin(axis=0)
     if np.any(np.abs(wave[ids] - foreground.wavelengths_nm) > tolerance):
-        raise DataError('INFERENCE_AXIS_INVALID', '亮度探测波长附近没有足够接近的原始通道')
+        raise DataError('INFERENCE_AXIS_INVALID', '亮度探测波长附近没有足够接近的原始通道', reason_code='foreground_unmapped')
     return ids
 
 
@@ -529,7 +545,8 @@ def side_widths(level, foreground, width):
         left=max(foreground.left_min,int(np.flatnonzero(abnormal[:search]).max(initial=-1))+1)
         right=max(foreground.right_min,int(np.flatnonzero(abnormal[::-1][:search]).max(initial=-1))+1)
         if left+right>=width:
-            raise DataError('INFERENCE_FOREGROUND_INVALID','声明的边缘屏蔽没有留下有效图像列，请核对尺寸和参数')
+            raise DataError('INFERENCE_FOREGROUND_INVALID','声明的边缘屏蔽没有留下有效图像列，请核对尺寸和参数',
+                            reason_code='foreground_edges_empty_image')
     return left, right
 
 
@@ -551,7 +568,7 @@ def exclusion_map(height, width, radius, level, foreground, left, right):
 def quality_block(dataset, weights, q, low, high, width, *, masked=False):
     raw = dataset.read_region(low, high, 0, width)
     if np.iscomplexobj(raw):
-        raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
+        raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱', reason_code='inference_complex_input')
     raw = raw.astype(np.float64)
     if weights is None:
         from .inputs import quality_mask
@@ -600,7 +617,8 @@ class InferenceService:
     def inspect(self, config, *, check=None, on_file=None, register=True):
         metadata = self.experiments.archive.model_metadata(config.model_id,check=check)
         if metadata['task_type']=='regression' and config.input.kind=='envi':
-            raise DataError('INFERENCE_INPUT_INVALID','回归不支持整图染色，请先采样为 CSV 或提供 NPZ、MAT')
+            raise DataError('INFERENCE_INPUT_INVALID','回归不支持整图染色，请先采样为 CSV 或提供 NPZ、MAT',
+                            reason_code='inference_regression_no_envi')
         spec = config.input
         if spec.kind in ('npz', 'csv'):
             stage = metadata['input_stage']
@@ -609,9 +627,11 @@ class InferenceService:
                 expected_stage = 'spectra'  # inputs are already extracted, one spectrum per row
             if (spec.input_stage != expected_stage or spec.neighborhood != metadata['neighborhood']
                     or spec.kind == 'npz' and spec.evaluation_unit != metadata['evaluation_unit']):
-                raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理')
+                raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理',
+                                reason_code='inference_input_stage_mismatch')
         elif not supports_envi_staining(metadata):
-            raise DataError('INFERENCE_STAGE_MISMATCH', '该模型按光谱样本训练，不能直接冒充整图像元分类模型')
+            raise DataError('INFERENCE_STAGE_MISMATCH', '该模型按光谱样本训练，不能直接冒充整图像元分类模型',
+                            reason_code='spectral_model_no_envi_staining')
         else:
             k = envi_window_size(metadata, spec.neighborhood)
         csv_entries = {}
@@ -671,13 +691,15 @@ class InferenceService:
                 images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape),
                                      **({'region': region_info} if region_info else {})}
                 if k > min(eff_h, eff_w):
-                    raise DataError('INFERENCE_INPUT_INVALID', '模型要求的邻域大于输入图像尺寸')
+                    raise DataError('INFERENCE_INPUT_INVALID', '模型要求的邻域大于输入图像尺寸',
+                                    reason_code='inference_neighborhood_exceeds_image')
                 fg=spec.foreground
                 if fg.mode!='none':
                     wave=np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
                     if (fg.left_min+fg.right_min>=eff_w or fg.top_min+fg.bottom_min>=eff_h
                             or np.any(np.min(np.abs(wave[:,None]-fg.wavelengths_nm),axis=0)>spec.nearest_tolerance_nm)):
-                        raise DataError('INFERENCE_FOREGROUND_INVALID','前景规则的边缘宽度或探测波长与原图不兼容')
+                        raise DataError('INFERENCE_FOREGROUND_INVALID','前景规则的边缘宽度或探测波长与原图不兼容',
+                                        reason_code='foreground_incompatible')
             if on_file:
                 on_file(index)
         if register and not (spec.kind == 'csv' and spec.table_ids):
@@ -1384,12 +1406,13 @@ class InferenceService:
         from .csv_training import _axis_replay, _replay_spectra
         train = model.config.train
         if model.config.task_type == 'regression':
-            raise DataError('INFERENCE_INPUT_INVALID', '回归不支持整图染色。')
+            raise DataError('INFERENCE_INPUT_INVALID', '回归不支持整图染色。', reason_code='inference_regression_no_envi')
         if train.kind == 'managed_v1':
             if (not spatial or spatial['binding'] != train.binding or spatial['window'] != train.neighborhood
                     or spatial['operations'] != train.operations or spatial['boundary'] != 'full_window_only'
                     or spatial['preprocessing'] != digest(model.config.model_dump(mode='json')['preprocessing'])):
-                raise DataError('INFERENCE_STAGE_MISMATCH', '模型与已归档的空间依据不匹配。')
+                raise DataError('INFERENCE_STAGE_MISMATCH', '模型与已归档的空间依据不匹配。',
+                                reason_code='inference_spatial_mismatch')
             guard_images(self.experiments.paths, path)
         dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm, spatial=spatial,
                                         **model.config.mask_options)

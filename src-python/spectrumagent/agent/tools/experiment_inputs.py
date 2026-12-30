@@ -50,7 +50,8 @@ class GroupSplitPreview(ToolInput):
 
 class ExplainResult(ToolInput):
     experiment_id: ExperimentId | None = None
-    topic: Literal['result', 'coefficients', 'inference'] = 'result'
+    topic: Literal['result', 'coefficients', 'inference', 'errors'] = 'result'
+    role: Literal['train', 'test'] | None = Field(None, description='逐图错分统计用，默认查看测试集。无测试集时默认查看训练拟合。')
 
 
 class PairedTrainingPrepare(ToolInput):
@@ -136,7 +137,7 @@ def register_tools(registry, dialogue):
             return {key: [dialogue._source(record, ref) for ref in refs] for key, refs in specified.items() if refs}
         except ValueError:
             raise DataError('EXPERIMENT_SOURCE_INVALID', '输入源不可读，请核对本轮引用',
-                            available_refs='、'.join(record['sources'])) from None
+                            available_refs='、'.join(record['sources']), reason_code='experiment_source_ref_invalid') from None
 
     def pair(args):
         owner = owner_session.get()
@@ -210,11 +211,15 @@ def register_tools(registry, dialogue):
             answer = explain_result(dialogue, owner, '', inference_only=True, public=public)
             return {'topic': 'inference', 'answer': dialogue.redact(owner, answer), 'origin_json': _json(public)}
         focus = dialogue.focus(owner)
-        if args.topic == 'coefficients':
+        if args.topic in ('coefficients', 'errors'):
             result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
                       dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
             if not result or result.get('status') != 'succeeded':
-                return {'topic': 'coefficients', 'answer': '请先选择一项已完成的归档实验。'}
+                return {'topic': args.topic, 'answer': '请先选择一项已完成的归档实验。'}
+            if args.topic == 'errors':
+                from ..experiment_flow import image_error_answer
+                return {'topic': 'errors', 'archived_experiment_id': result['experiment_id'],
+                        'answer': image_error_answer(dialogue.service, result, args.role)}
             identifier = result['experiment_id']
             config = result['config']
             processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
@@ -290,4 +295,5 @@ def register_tools(registry, dialogue):
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
                       '训练或测试成绩、过拟合与可靠性用 topic=result，指定实验时传 experiment_id。关键波段用 topic=coefficients。'
+                      '定位哪几张原图错分、某类别召回低或错分去向用 topic=errors，返回本地逐图统计。'
                       '推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)

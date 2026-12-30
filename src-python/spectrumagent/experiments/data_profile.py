@@ -85,7 +85,8 @@ class ObservationSample:
     def __init__(self, cap_per_class=None):
         self.cap = CAP if cap_per_class is None else cap_per_class
         if type(self.cap) is not int or not 1 <= self.cap <= MAX_CAP:
-            raise DataError('DATA_PROFILE_INPUT_INVALID', f'体检每类上限须为 1 至 {MAX_CAP} 的整数。')
+            raise DataError('DATA_PROFILE_INPUT_INVALID', f'体检每类上限须为 1 至 {MAX_CAP} 的整数。',
+                            reason_code='profile_cap_invalid')
         self.rng = np.random.default_rng(SEED)
         self.counts = defaultdict(int)
         self.valid = defaultdict(int)
@@ -490,6 +491,18 @@ def plots(folder, axis, curves, scores, *, physical, processed=False):
         yield name
 
 
+class _ReportScope:
+    def __init__(self, dialogue, owner):
+        from spectrumagent.agent.experiment_authorization import pin
+        self.dialogue, self.owner = dialogue, owner
+        self.initial_training = pin(self)
+
+    def verify_sources(self, db):
+        from spectrumagent.agent.experiment_authorization import snapshot
+        if snapshot(db, self.dialogue, self.owner) != self.initial_training:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请重新核对。')
+
+
 class DataProfiles:
     def __init__(self, dialogue, csv_store, sessions):
         self.dialogue, self.csv_store, self.sessions = dialogue, csv_store, sessions
@@ -653,7 +666,8 @@ class DataProfiles:
                     raise DataError('DATA_PROFILE_AXIS_MISMATCH', '已标注原图的波长轴不一致，请先建立已对齐波长的训练方案。')
                 raster = snap.label_map
                 if raster.shape != data.shape[:2]:
-                    raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。')
+                    raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。',
+                                    reason_code='profile_annotation_size_mismatch')
                 indexed = {int(key): labels[value] for key, value in snap.label_index.items() if value in labels}
                 indices = list(indexed)
                 if indices:
@@ -672,7 +686,8 @@ class DataProfiles:
                                 raw_arr = None
                         if raw_arr is not None:
                             if np.iscomplexobj(raw_arr):
-                                raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                                raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。',
+                                                reason_code='profile_complex_input')
                             row_counts = keep_full.sum(axis=1)
                             max_pixels = max(4096, (64 * 1024 * 1024) // max(1, features * raw_arr.dtype.itemsize))
                             r0 = 0
@@ -709,7 +724,8 @@ class DataProfiles:
                                 if keep.any():
                                     raw_block = data.read_region(start, end, 0, data.shape[1])
                                     if np.iscomplexobj(raw_block):
-                                        raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                                        raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。',
+                                                        reason_code='profile_complex_input')
                                     yield raw_block[keep], lut[raster[start:end][keep]], scale
                 snapshots.check(self.sessions, snap)
                 if indices:
@@ -744,6 +760,28 @@ class DataProfiles:
         return (ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。'),
                 previews, omitted)
 
+    def report_scope(self, owner):
+        return _ReportScope(self.dialogue, owner)
+
+    def split_profile(self, owner, revision, check):
+        """Re-pin the just-saved revision. A split changes the previous request's snapshot."""
+        scope = self.report_scope(owner)
+        record = scope.initial_training['record'] or {}
+        doc = record.get('document') or {}
+        if (record.get('revision') != revision or not doc.get('test') or not doc.get('csv_selection')
+                or (doc.get('train') or {}).get('kind') != 'managed_v1'):
+            return None
+        return self.training_profile(owner, scope, 'active_draft', check=check)
+
+    @staticmethod
+    def matches_report(report, record):
+        doc = record.get('document') or {}
+        binding = (doc.get('train') or {}).get('binding')
+        if not binding:
+            return False
+        stamp = [record['revision'], doc, [binding], report['cap_per_class']]
+        return report['training_binding'] == content_sha256(encode(stamp).encode()).hexdigest()
+
     def training_profile(self, owner, context, source_kind=None, table_id=None, *, cap_per_class=None,
                          check=lambda: None):
         """Only the server-pinned training input may reach an agent-initiated profile."""
@@ -765,6 +803,9 @@ class DataProfiles:
             return missing
         if doc.get('csv_selection') and not doc.get('csv_snapshot'):
             return missing
+        if (train.get('kind') == 'managed_v1' and doc.get('csv_selection')
+                and not doc.get('test') and doc.get('test_usage') != 'none'):
+            return dict(status='needs_source', reason='请先确认测试集划分，之后仅分析训练集。')
         if not (doc.get('csv_snapshot') or workspace or doc.get('split_sha256')
                 or train.get('archive_split_manifest_sha256') or train.get('source_refs') and doc.get('test')):
             return missing
@@ -798,7 +839,8 @@ class DataProfiles:
             for identifier, in recent:
                 check()
                 previous = self.summary(owner, identifier)
-                if previous.get('training_binding') == binding:
+                if (previous.get('training_binding') == binding
+                        and (config.train.kind != 'managed_v1' or not doc.get('csv_selection') or previous.get('analysis'))):
                     return dict(tool_summary(previous), revision=record['revision'], reused=True)
             result = self.run(owner, 'active_draft', cap_per_class=cap_per_class, check=check,
                               training=(context, record, config, binding))
@@ -828,7 +870,7 @@ class DataProfiles:
                     return dict(status='needs_source', candidate_tables_json=encode(self.table_options(project)[:20]),
                                 message='上次体检未记录表编号，请指定要重新体检的光谱表。')
         if table_id is not None and source_kind not in (None, 'project_csv'):
-            raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
+            raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。', reason_code='profile_table_scope')
         kind = 'project_csv' if table_id else source_kind
         record = bound if training is not None else self.dialogue._read(owner)
         has_train = (record and training_inspectable(active=record['active'], status=record['run_status'])
@@ -878,7 +920,8 @@ class DataProfiles:
                 annotation_items, annotation_omitted, annotation_note = ws_previews, ws_omitted[0], None
             folder = self.folder(project, identifier)
             comparison = processed_plots = None
-            if kind == 'active_draft' and record['document'].get('preprocessing') and config.train.kind != 'managed_v1':
+            if kind == 'active_draft' and record['document'].get('preprocessing') and (
+                    config.train.kind != 'managed_v1' or record['document'].get('csv_selection')):
                 comparison, processed_plots = processed_profile(summary, record['document'], config, samples, check)
             summary.update(
                 profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison,
@@ -886,6 +929,10 @@ class DataProfiles:
                 **({'source_table_id': table_id} if kind == 'project_csv' else {}),
                 **({'annotation_previews_omitted': annotation_omitted} if annotation_omitted else {}),
             )
+            if (training is not None and config.train.kind == 'managed_v1'
+                    and record['document'].get('csv_selection')):
+                from .profile_analysis import training_analysis
+                summary['analysis'] = training_analysis(summary, samples, config, record['document'], check)
             # Validate JSON before generating files, including finite arithmetic.
             encode(summary)
             guard.mkdir(folder, parents=True)
@@ -955,7 +1002,34 @@ class DataProfiles:
             raise DataError('DATA_PROFILE_ARTIFACT_CHANGED', '体检产物缺失或已变化，请重新生成。') from None
 
     def summary(self, owner, identifier):
-        return json.loads(self.file(owner, identifier, 'summary.json'))
+        summary = json.loads(self.file(owner, identifier, 'summary.json'))
+        if summary.get('analysis'):
+            with connect_database(self.database) as db:
+                row = db.execute('SELECT digests_json FROM data_profile_run WHERE profile_id=? AND project_id=? AND session_id=?',
+                                 (identifier, projects.current(db), owner)).fetchone()
+            if row and 'advice.json' in json.loads(row[0]):
+                summary['ai_advice'] = json.loads(self.file(owner, identifier, 'advice.json'))['text']
+        return summary
+
+    def save_advice(self, scope, identifier, text):
+        # Keep the original measurements immutable. Publish at most one signed supplement.
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            scope.verify_sources(db)
+            project = projects.current(db)
+            row = db.execute('SELECT digests_json FROM data_profile_run WHERE profile_id=? AND project_id=? AND session_id=?',
+                             (identifier, project, scope.owner)).fetchone()
+            if not row:
+                raise projects.denied()
+            digests = json.loads(row[0])
+            if 'advice.json' not in digests:
+                path = self.folder(project, identifier) / 'advice.json'
+                write_json(path, {'text': text})
+                digests['advice.json'] = sha256(path)
+                db.execute('UPDATE data_profile_run SET digests_json=? WHERE profile_id=? AND project_id=? AND session_id=?',
+                           (encode(digests), identifier, project, scope.owner))
+                return text
+        return self.summary(scope.owner, identifier)['ai_advice']
 
     def plot(self, owner, identifier, name):
         if name not in PLOTS and not ANNOTATION_PLOT.fullmatch(name):
@@ -980,6 +1054,7 @@ class DataProfiles:
 
 
 def tool_summary(summary):
+    from .profile_analysis import analysis_guide
     details = {key: summary[key] for key in (
         'source_name', 'source_kind', 'source_note', 'notice', 'feature_count', 'wavelength_range_nm',
         'equidistant', 'sg_ready', 'sampled', 'cap_per_class', 'seed', 'imbalanced', 'imbalance_ratio', 'quality',
@@ -1001,4 +1076,5 @@ def tool_summary(summary):
             facts['metrics'] = {key: {**stat, 'pairs': stat['pairs'][:10]} for key, stat in comparison['metrics'].items()}
         details['preprocessing_comparison'] = facts
     return dict(profile_id=summary['profile_id'], source_kind=summary['source_kind'], status='succeeded',
-                total_count=summary['total_count'], valid_count=summary['valid_count'], facts_json=encode(details))
+                total_count=summary['total_count'], valid_count=summary['valid_count'], facts_json=encode(details),
+                **analysis_guide(summary))

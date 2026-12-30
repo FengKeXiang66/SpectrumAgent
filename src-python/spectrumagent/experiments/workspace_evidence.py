@@ -54,7 +54,8 @@ def check_versions(db, document):
         goal = document.get('isolation_goal', 'object')
         protected = set().union(*(graph.group(r, goal) for r in reserve))
         if any(protected.intersection(graph.group(r, goal)) for r in active):
-            raise DataError('INVALID_SPLIT', '仅推理图片与训练或测试图片属于同一来源或关联组，请整组留出。')
+            raise DataError('INVALID_SPLIT', '仅推理图片与训练或测试图片属于同一来源或关联组，请整组留出。',
+                            reason_code='inference_reserve_source_overlap')
     for row in document['workspace_selection']:
         cube = row['cube_id']
         projects.require(db, 'cube', cube)
@@ -122,7 +123,7 @@ def legacy_sources(document, sources, files=None, *, training_only=False):
         train = {m['roi_ref'] for m in document['train']['members']}
         if any(r['roi_ref'] not in train and not r.get('source_hash') for r in document['workspace_selection']):
             raise DataError('INVALID_SPLIT', '旧版方案缺少留出图片的来源摘要，无法核对训练和测试是否同源。'
-                            '请重新核对并保存整图划分，再进行训练侧体检或寻优。')
+                            '请重新核对并保存整图划分，再进行训练侧体检或寻优。', reason_code='reserve_missing_provenance')
     copy = deepcopy(document)
     by_ref = members(copy)
     for row in copy['workspace_selection']:
@@ -174,9 +175,9 @@ def recheck(db, document):
     independent = document.get('test_usage') == 'independent_test'
     report = refresh(document, exposed=history(db, document))
     if independent and not report['eligible']:
-        raise DataError('INVALID_SPLIT', report['summary'] + '原独立用途未改变，请重新预览并确认。')
+        raise DataError('INVALID_SPLIT', report['summary'] + '原独立用途未改变，请重新预览并确认。', reason_code='downgrade')
     if report['blocked']:
-        raise DataError('INVALID_SPLIT', report['summary'])
+        raise DataError('INVALID_SPLIT', report['summary'], reason_code='not_independent')
     return report
 
 
@@ -237,11 +238,11 @@ def check_profile_holdouts(db, cubes):
         if any(m['roi_ref'] in refs and (m.get('region_split') or {}).get('test_ids')
                for m in (document.get('train') or {}).get('members', [])):
             raise DataError('DATA_PROFILE_INPUT_INVALID',
-                            '全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。')
+                            '全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。', reason_code='profile_includes_holdout_regions')
         if (any(m['roi_ref'] in refs for m in (document.get('test') or {}).get('members', []))
                 or any(r['cube_id'] in selected for r in document.get('inference_reserve', []))):
             raise DataError('DATA_PROFILE_INPUT_INVALID',
-                            '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。')
+                            '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。', reason_code='profile_includes_holdout_images')
 
 
 def record_profile(database, identifier, cubes, hashes):
@@ -262,7 +263,7 @@ def record_access(database, evidence, identifier, purpose):
     if not evidence:
         return
     if purpose not in ('study', 'fit', 'profile', 'independent_test', 'development_regression'):
-        raise DataError('INVALID_SPLIT', '用途未识别，请重新审阅。')
+        raise DataError('INVALID_SPLIT', '用途未识别，请重新审阅。', reason_code='test_eligibility_changed')
     rows = evidence['selection']
     refs = set(evidence['sides']['train' if purpose in ('study', 'fit', 'profile') else 'test'])
     touched = [row for row in rows if row['roi_ref'] in refs]
@@ -275,15 +276,15 @@ def record_access(database, evidence, identifier, purpose):
         graph = source_use.Graph(db, rows)
         current = History(graph, rows, doc['isolation_goal'])
         if current.binding != evidence['audit'].get('use_binding'):
-            raise DataError('INVALID_SPLIT', source_use.CHANGED)
+            raise DataError('INVALID_SPLIT', source_use.CHANGED, reason_code='test_eligibility_changed')
         if purpose == 'independent_test' and (not evidence['audit']['eligible'] or
                 set(current).intersection(r['number'] for r in touched)):
-            raise DataError('INVALID_SPLIT', '该测试组已使用或独立性未验证，请重新审阅并另留测试组。')
+            raise DataError('INVALID_SPLIT', '该测试组已使用或独立性未验证，请重新审阅并另留测试组。', reason_code='not_independent')
         for row in touched:
             if purpose in ('fit', 'study', 'profile', 'development_regression'):
                 # A sealed group cannot be used for development in another session.
                 if graph.group(row, doc['isolation_goal']) & graph.held:
-                    raise DataError('INVALID_SPLIT', source_use.RESERVED)
+                    raise DataError('INVALID_SPLIT', source_use.RESERVED, reason_code='sealed')
             if row.get('source_hash'):
                 source_use.insert(db, graph.project, identifier, row, purpose, source_use.digest(row), _tokens(row))
         db.execute('INSERT INTO workspace_data_use VALUES (?,?,?,?,?)',

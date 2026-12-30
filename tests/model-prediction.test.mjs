@@ -39,6 +39,35 @@ function mount(file,deps,props) {
   },unmount:()=>slots.forEach(s=>s?.cleanup?.())};
 }
 
+test('class drill-down loads one verified role on demand and filters by numeric label',async()=>{
+  const calls=[];
+  const score={n:6,correct:4,purpose:'development_regression',evaluation_unit:'region',
+    confusion_labels:[7,2],confusion:[[1,2],[0,3]],
+    per_class:[{label:7,name:'甲',support:3},{label:2,name:'乙',support:3}]};
+  const agent={experimentImageErrors:async(...args)=>{
+    calls.push(args);
+    return {...score,role:'test',rows:[
+      {index:1,number:11,name:'first',label:7,n:3,correct:1,wrong:2,destinations:[{label:2,count:2}]},
+      {index:1,number:11,name:'first',label:2,n:1,correct:1,wrong:0,destinations:[]},
+      {index:2,number:12,name:'second',label:2,n:2,correct:2,wrong:0,destinations:[]}]};
+  }};
+  const view=mount('assistant/ClassScores',{'./api':{agent}},{
+    role:'test',sessionId:'session',projectId:'project',score,unit:'标注区域',
+    result:{experiment_id:'experiment',classes:{7:'甲',2:'乙'},image_error_roles:['test']}});
+  await view.flush();
+  assert.equal(calls.length,0);
+  await view.click('甲');
+  view.find(el=>el.type==='th'&&String(el.props.children).includes('#11'));
+  view.find(el=>el.type==='td'&&el.props.children==='乙 × 2');
+  await view.click('乙');
+  view.find(el=>el.type==='th'&&String(el.props.children).includes('#12'));
+  assert.throws(()=>view.find(el=>el.type==='td'&&el.props.children==='乙 × 2'));
+  await view.click('查看全部原图');
+  view.find(el=>el.type==='td'&&el.props.children==='甲 → 乙 × 2');
+  view.find(el=>el.type==='td'&&[el.props.children].flat().join('')==='50.00%');
+  assert.deepEqual(calls,[['project','experiment','test',true]]);
+});
+
 const result={experiment_id:'experiment',name:'含量模型',task_type:'regression',metrics:{train:{}},
   model:{model_id:'specific-model',experiment_id:'experiment',parameters:{},wavelengths_nm:[900,901]},classes:{},reserved_image_count:2,model_holdout_available:true};
 const table={id:'table',name:'待测样本',n_samples:3,n_bands:2,storage_kind:'csv_v3',stage:'reflectance'};

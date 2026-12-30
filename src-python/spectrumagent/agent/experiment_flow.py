@@ -95,6 +95,52 @@ def comparison_answer(summary):
     return '\n'.join(lines)
 
 
+def image_error_answer(service, result, role):
+    """Local text only. No filenames, label text or member lists in the model view."""
+    from collections import Counter, defaultdict
+    from spectrumagent.experiments.image_errors import image_errors, supported_roles
+
+    config = result['config']
+    role = role or ('test' if config.get('test') else 'train')
+    if not config.get(role):
+        return '这份归档没有留出测试集，可查看训练集拟合的逐图统计。'
+    if role not in supported_roles(config):
+        return '逐图错分统计仅适用于原图与标注区域的分类实验。这份结果不支持逐图统计。'
+    data = image_errors(service, result, role)
+    unit = EVALUATION_UNITS.get(data['evaluation_unit'], '观测')
+    title = '训练集拟合' if role == 'train' else evaluation_label(result)
+    lines = [f"实验 {result['experiment_id'][:8]} · {title} · 按{unit}统计。"
+             f"共 {data['n']} 条，判对 {data['correct']} 条，错分 {data['n'] - data['correct']} 条。"]
+    groups = defaultdict(list)
+    predicted = Counter()
+    for row in data['rows']:
+        groups[row['label']].append(row)
+        predicted[row['label']] += row['correct']
+        for item in row['destinations']:
+            predicted[item['label']] += item['count']
+
+    def name(label):
+        text = str(config['classes'][str(label)])
+        return ' '.join(text.split()).replace('|', '｜').replace('`', '｀')
+
+    for label, rows in sorted(groups.items(), key=lambda pair: -sum(r['wrong'] for r in pair[1]))[:10]:
+        total = sum(row['n'] for row in rows)
+        correct = sum(row['correct'] for row in rows)
+        note = '没有任何观测被预测为该类，精确率未定义。' if not predicted[label] else ''
+        lines.append(f"**{name(label)}** · 判对 {correct}/{total}，召回率 {correct/total:.2%}，错分 {total-correct} 条。{note}")
+        if correct == total:
+            continue
+        details = ['| 原图 | 判对 / 真值 | 召回率 | 错分数 | 错分去向 |', '|---|---:|---:|---:|---|']
+        for row in rows[:5]:
+            image = f"#{row['number']}" if row['number'] is not None else f"第 {row['index']} 个输入"
+            wrong = '、'.join(f"{name(d['label'])} {d['count']}" for d in row['destinations']) or '—'
+            details.append(f"| {image} | {row['correct']}/{row['n']} | {row['correct']/row['n']:.2%} | {row['wrong']} | {wrong} |")
+        lines.append('\n'.join(details))
+    if len(groups) > 10 or any(len(rows) > 5 for rows in groups.values()):
+        lines.append('按错分数降序列出前 10 类、每类前 5 张图。完整明细见实验结果的「查看全部原图」。')
+    return '\n\n'.join(lines)
+
+
 def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False, public=None):
     focus = ('experiment', experiment_id, None) if experiment_id else dialogue.focus(session)
     if not focus or (inference_only and focus[0] != 'inference'):
@@ -165,7 +211,6 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         lines.append(f'{name} 混淆矩阵摘要。真值 {sum(actual)} 条，判对 {correct} 条' +
                      (f'，错分到 {wrong}' if wrong else '') + f'。预测为 {name} 共 {sum(predicted)} 条' +
                      (f'，其中其他真值为 {false_positives}' if false_positives else '') + '。')
-    lines.append('这些计数定位了混淆类别。确认原因还需查看相关样本、标注与采集条件。')
     return '\n'.join(lines)
 
 
@@ -402,7 +447,12 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
                     state = manager.submit(session, row['turn_id'], text, confirmation=confirmation)
                 elif ui_action:
-                    if kind == 'study_auto_start':
+                    verify = guide = None
+                    if kind == 'study_profile_preview':
+                        from .profile_advice import comparison_preview
+                        yield 'progress', {'phase':'tool', 'tool':'experiments.study_prepare'}
+                        spec, guide, verify = comparison_preview(dialogue, session, ui_action)
+                    elif kind == 'study_auto_start':
                         record = dialogue._read(session)
                         if not training_editable(record) or record['revision'] != ui_action['revision']:
                             yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
@@ -417,7 +467,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                             return
                         spec = {'edit': True, 'evaluation_target': ui_action['evaluation_target']}
                     reply, card = manager.prepare_structured(session, row['turn_id'], spec, structured=True,
-                        expected_preview=ui_action.get('study_preview_id'), expected_revision=ui_action.get('revision'))
+                        expected_preview=ui_action.get('study_preview_id'), expected_revision=ui_action.get('revision'),
+                        verify=verify)
+                    if guide:
+                        card.update(guide, analysis_profile_id=ui_action['profile_id'])
                     step = store.add_step(row,'experiments.study_preview',{},'ok',card,0)
                     yield machine._step_event(step)
                     yield from finish(reply,clarify=True)
@@ -435,7 +488,11 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                              if result['best'] is not None else '本次所有候选的实物指标均无定义，没有可采用方案；请查看各折排除原因。')
                     if result.get('component_upper_reached'):
                         reply += '\n' + UPPER_BOUND_HINT
-                reply += '\n原训练方案已停用。寻优结束后可回复“恢复原训练方案”，或采用有效候选。核对方案后仍需单独确认训练。'
+                current = dialogue._read(session) or {}
+                if ((current.get('document') or {}).get('train') or {}).get('kind') == 'managed_v1':
+                    reply += '\n完成后可采用候选方案。正式训练需另行确认。'
+                else:
+                    reply += '\n原训练方案已停用。寻优结束后可回复“恢复原训练方案”，或采用有效候选。核对方案后仍需单独确认训练。'
                 yield from finish(reply, outcome=receipt_outcome(state['status']))
             except (ValueError,OSError,KeyError,TypeError,DataError) as error:
                 if isinstance(error, DataError) and error.code == 'PLAN_STEP_BOUNDARY':

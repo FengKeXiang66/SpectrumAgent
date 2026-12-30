@@ -9,7 +9,9 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import DiagnosticValueError
 from spectrumagent.data.readers import open_envi
+from .workspace_audit import isolation_reason
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays, spectra_matrix, wavelengths_nm
 
 WAVELENGTH_UNITS = {
@@ -89,7 +91,7 @@ class CheckedStream:
 def source_path(value):
     path = Path(value).expanduser()
     if not path.is_absolute() or not path.is_file():
-        raise DataError("EXPERIMENT_INPUT_INVALID", "输入须为存在的绝对文件路径", path=str(path))
+        raise DataError("EXPERIMENT_INPUT_INVALID", "输入须为存在的绝对文件路径", path=str(path), reason_code='input_missing')
     return path.resolve()
 
 
@@ -161,7 +163,7 @@ class Samples:
 def mapping_weights(source, target, window, nearest_tolerance, excluded_ranges_nm=()):
     source, target = np.asarray(source), np.asarray(target)
     if not len(source) or not np.isfinite(source).all() or len(np.unique(source)) != len(source):
-        raise DataError("EXPERIMENT_AXIS_INVALID", "原始波长须有限且互异")
+        raise DataError("EXPERIMENT_AXIS_INVALID", "原始波长须有限且互异", reason_code='raw_axis_invalid')
     weights = np.zeros((len(source), len(target)), np.float32)
     if excluded_ranges_nm:
         from .schema import retained_bands
@@ -181,7 +183,8 @@ def mapping_weights(source, target, window, nearest_tolerance, excluded_ranges_n
                 distances = np.where(eligible, distances, np.inf)
             nearest = int(np.argmin(distances))
             if distances[nearest] > nearest_tolerance:
-                raise DataError("EXPERIMENT_AXIS_INVALID", "目标波长附近没有可用通道", wavelength_nm=float(value))
+                raise DataError("EXPERIMENT_AXIS_INVALID", "目标波长附近没有可用通道", wavelength_nm=float(value),
+                                reason_code='target_wavelength_unmapped')
             indices = np.asarray([nearest])
         weights[indices, column] = 1 / len(indices)
     return weights
@@ -224,31 +227,31 @@ def roi_maps(path, shape, classes, header_hash=None, region_split=None, *, by_re
                 held = region_split.test_ids
                 if (len(ids) != region_split.total or len(set(held)) != len(held)
                         or not set(held) < set(ids)):
-                    raise DataError('INVALID_SPLIT', '图内留出区域与标注快照不一致。')
+                    raise DataError('INVALID_SPLIT', '图内留出区域与标注快照不一致。', reason_code='region_snapshot_stale')
                 exclude = np.isin(regions, held) == (region_split.role == 'train')
                 regions[exclude] = 0
                 labels[exclude] = 0
     elif path.suffix.lower() == ".json" and not region_split:
         document = json.loads(path.read_text("utf-8-sig"))
         if document.get("material_confirmed") is False:
-            raise DataError("EXPERIMENT_ROI_INVALID", "标注文件明确标记为未确认")
+            raise DataError("EXPERIMENT_ROI_INVALID", "标注文件明确标记为未确认", reason_code='roi_unconfirmed')
         signature = document.get("source_signature", {}).get("hdr_sha256")
         if signature and signature != header_hash:
-            raise DataError("EXPERIMENT_ROI_INVALID", "标注绑定的HDR与当前原图不同")
+            raise DataError("EXPERIMENT_ROI_INVALID", "标注绑定的HDR与当前原图不同", reason_code='roi_header_mismatch')
         if document.get("imageHeight") != shape[0] or document.get("imageWidth") != shape[1]:
-            raise DataError("EXPERIMENT_ROI_INVALID", "ROI声明尺寸与原图不同")
+            raise DataError("EXPERIMENT_ROI_INVALID", "ROI声明尺寸与原图不同", reason_code='roi_size_mismatch')
         regions = np.zeros(shape, np.int32)
         labels = np.zeros(shape, np.int64)
         names = {name: label for label, name in classes.items()}
         for index, region in enumerate(document["shapes"], 1):
             label = names.get(region.get("label"))
             if label is None:
-                raise DataError("EXPERIMENT_ROI_INVALID", "ROI类别未在实验中声明")
+                raise DataError("EXPERIMENT_ROI_INVALID", "ROI类别未在实验中声明", reason_code='roi_unknown_class')
             points = np.asarray(region.get("points"), dtype=float)
             boundary = np.asarray([shape[1], shape[0]])
             if (points.ndim != 2 or points.shape[1] != 2 or not np.isfinite(points).all()
                     or np.any(points < 0) or np.any(points > boundary)):
-                raise DataError("EXPERIMENT_ROI_INVALID", "ROI坐标非法或越界")
+                raise DataError("EXPERIMENT_ROI_INVALID", "ROI坐标非法或越界", reason_code='roi_out_of_bounds')
             points = np.where(points == boundary, boundary - 1, points)
             mask = Image.new("1", (shape[1], shape[0]))
             draw = ImageDraw.Draw(mask)
@@ -258,20 +261,22 @@ def roi_maps(path, shape, classes, header_hash=None, region_split=None, *, by_re
             elif region.get("shape_type") == "polygon" and len(points) >= 3:
                 draw.polygon([tuple(p) for p in points], fill=1)
             else:
-                raise DataError("EXPERIMENT_ROI_INVALID", "仅支持rectangle或polygon区域")
+                raise DataError("EXPERIMENT_ROI_INVALID", "仅支持rectangle或polygon区域",
+                                reason_code='roi_shape_unsupported')
             selected = np.asarray(mask, dtype=bool)
             if np.any(regions[selected] != 0):
-                raise DataError("EXPERIMENT_ROI_INVALID", "ROI重叠，请先消除歧义")
+                raise DataError("EXPERIMENT_ROI_INVALID", "ROI重叠，请先消除歧义", reason_code='roi_overlap')
             regions[selected], labels[selected] = index, label
     else:
-        raise DataError("EXPERIMENT_ROI_INVALID", "ROI须为JSON或含region_map/label_map的NPZ")
+        raise DataError("EXPERIMENT_ROI_INVALID", "ROI须为JSON或含region_map/label_map的NPZ",
+                        reason_code='roi_format_unsupported')
     if (regions.shape != shape or labels.shape != shape or regions.dtype.kind not in "iu"
             or labels.dtype.kind not in "iu" or np.any(regions < 0)):
-        raise DataError("EXPERIMENT_ROI_INVALID", "ROI位图形状或编码不合法")
+        raise DataError("EXPERIMENT_ROI_INVALID", "ROI位图形状或编码不合法", reason_code='roi_bitmap_invalid')
     for region in np.unique(regions[regions > 0]):
         values = np.unique(labels[regions == region])
         if len(values) != 1 or int(values[0]) not in classes:
-            raise DataError("EXPERIMENT_ROI_INVALID", "每个ROI必须对应唯一声明类别")
+            raise DataError("EXPERIMENT_ROI_INVALID", "每个ROI必须对应唯一声明类别", reason_code='roi_class_ambiguous')
     return regions, labels
 
 
@@ -294,7 +299,7 @@ def archives(spec, target, classes, check=None, *, excluded_ranges_nm=()):
         for candidate in candidates:
             path = record_source(candidate, manifest, check)
             if path in seen:
-                raise DataError("EXPERIMENT_INPUT_INVALID", "输入文件重复", path=str(path))
+                raise DataError("EXPERIMENT_INPUT_INVALID", "输入文件重复", path=str(path), reason_code='input_duplicate')
             seen.add(path)
             if spec.archive_split_manifest_sha256:
                 from .archive_split import verify_snapshot
@@ -308,9 +313,9 @@ def archives(spec, target, classes, check=None, *, excluded_ranges_nm=()):
             waves = wavelengths_nm(archive[spec.wavelengths_key], spec.wavelength_unit)
             X, waves = masked_archive(X, waves, target, excluded_ranges_nm)
             if waves.shape != (len(target),) or not np.array_equal(waves, target):
-                raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测")
+                raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测", reason_code='frozen_axis_mismatch')
             if X.shape != (len(y), len(waves)):
-                raise ValueError('本字段（光谱）行数须与标签一致，列数须与波长数一致。')
+                raise DiagnosticValueError('archive_shape_invalid', '本字段（光谱）行数须与标签一致，列数须与波长数一致。')
             groups = archive_groups(archive[spec.groups_key], len(y)) if spec.groups_key else None
             arrays.append(X)
             labels.append(y)
@@ -318,7 +323,7 @@ def archives(spec, target, classes, check=None, *, excluded_ranges_nm=()):
             origins.extend({"source": str(path), "index": i, **({group_key:groups[i]} if groups is not None else {})}
                            for i in range(len(y)))
     if not arrays:
-        raise DataError("EXPERIMENT_INPUT_INVALID", "没有找到 NPZ 或 MAT 输入")
+        raise DataError("EXPERIMENT_INPUT_INVALID", "没有找到 NPZ 或 MAT 输入", reason_code='input_archive_missing')
     return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit)
 
 
@@ -335,10 +340,10 @@ def _mapped_rows(dataset, weights, first, radius, selected_regions=None, *, mask
             for start, stop in edges.reshape(-1, 2):
                 block = dataset.read_region(r, r+1, int(start), int(stop))
                 if np.iscomplexobj(block):
-                    raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
+                    raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱", reason_code='complex_spectra')
                 raw[r-low, start:stop] = block[0]
     if np.iscomplexobj(raw):
-        raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
+        raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱", reason_code='complex_spectra')
     raw = raw.astype(np.float64)
     mapped = map_spectra(raw, dataset.metadata["scale_factor"], weights, masked)
     return low, high, raw, mapped
@@ -426,13 +431,14 @@ def _region_rows(dataset, weights, regions, truth, spec, report, *, masked=False
                     if min(mask.shape) > 2*spec.erosion_radius else np.zeros_like(mask))
         points = np.argwhere(mask) + [span.start for span in bounds]
         if not len(points):
-            raise DataError('EXPERIMENT_ROI_INVALID', f'标注区域 {region} 腐蚀后为空，请减小半径或选区域均值。')
+            raise DataError('EXPERIMENT_ROI_INVALID', f'标注区域 {region} 腐蚀后为空，请减小半径或选区域均值。',
+                            reason_code='roi_eroded_empty')
         label = int(truth[tuple(points[0])])
         group = kernel.Selection(raster, str(region), label, len(points), points.tolist(), True)
         def chunks():
             for _, raw in kernel.blocks(group):
                 if np.iscomplexobj(raw):
-                    raise DataError('EXPERIMENT_INPUT_INVALID', '不支持复数光谱')
+                    raise DataError('EXPERIMENT_INPUT_INVALID', '不支持复数光谱', reason_code='complex_spectra')
                 mapped = map_spectra(raw.astype(np.float64), scale, weights, masked)
                 yield mapped[quality_mask(mapped, raw[:, used], spec.quality)]
 
@@ -454,7 +460,8 @@ def _region_rows(dataset, weights, regions, truth, spec, report, *, masked=False
             if n:
                 spectrum = acc / n
         if not n:
-            raise DataError('EXPERIMENT_INPUT_INVALID', f'标注区域 {region} 无通过质量检查的像元，请核对筛选条件。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', f'标注区域 {region} 无通过质量检查的像元，请核对筛选条件。',
+                            reason_code='roi_no_valid_pixels')
         yield int(region), label, np.asarray(spectrum, dtype=np.float64), n
     report(len(ids), len(ids))
 
@@ -478,11 +485,11 @@ def image_samples(spec, target, classes, progress=None, *, select=None, excluded
         report(rows_total=dataset.shape[0])
         member_data.append(str(record_source(dataset.data_path, manifest, progress)))
         if spec.neighborhood > min(dataset.shape[:2]):
-            raise DataError("EXPERIMENT_ROI_INVALID", "空间邻域大于图像尺寸")
+            raise DataError("EXPERIMENT_ROI_INVALID", "空间邻域大于图像尺寸", reason_code='neighborhood_exceeds_image')
         source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == "um" else 1)
         unit = str(dataset.metadata.get("wavelength units", "")).lower()
         if unit and unit not in WAVELENGTH_UNITS[spec.wavelength_unit]:
-            raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突")
+            raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突", reason_code='hdr_unit_conflict')
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm, excluded_ranges_nm)
         regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"], member.region_split,
                                   by_region=bool(spec.region_method))
@@ -503,11 +510,11 @@ def image_samples(spec, target, classes, progress=None, *, select=None, excluded
             with centers.open(encoding="utf-8-sig", newline="") as stream:
                 order = [(int(r["row"]), int(r["col"])) for r in csv.DictReader(stream)]
             if len(set(order)) != len(order) or not order:
-                raise DataError("EXPERIMENT_INPUT_INVALID", "中心坐标须非空且不重复")
+                raise DataError("EXPERIMENT_INPUT_INVALID", "中心坐标须非空且不重复", reason_code='centers_invalid')
             center_mask = np.zeros(dataset.shape[:2], bool)
             for row, col in order:
                 if not 0 <= row < dataset.shape[0] or not 0 <= col < dataset.shape[1] or regions[row, col] == 0:
-                    raise DataError("EXPERIMENT_ROI_INVALID", "指定中心越界或不在ROI内")
+                    raise DataError("EXPERIMENT_ROI_INVALID", "指定中心越界或不在ROI内", reason_code='centers_outside')
                 center_mask[row, col] = True
         elif spec.non_overlapping and radius:
             center_mask = np.zeros_like(regions, dtype=bool)
@@ -565,7 +572,7 @@ def image_samples(spec, target, classes, progress=None, *, select=None, excluded
             labels.append(np.asarray([truth[p] for p in selected], np.int64))
             origins.extend(_origin(header, member, r, c, regions[r,c]) for r,c in selected)
     if not labels:
-        raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心")
+        raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心", reason_code='roi_no_valid_centers')
     if candidates:
         output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select, excluded_ranges_nm)
     else:
@@ -591,15 +598,14 @@ def load_input(spec, target, classes, progress=None, *, select=None, local=None,
             data = image_samples(spec, target, classes, progress, select=select, excluded_ranges_nm=excluded_ranges_nm)
         else:
             raise ValueError
-    except ValueError as error:
-        detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
-        raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error
-    except (OSError, KeyError, TypeError) as error:
-        raise DataError("EXPERIMENT_INPUT_INVALID", "无法按声明读取输入", reason=str(error)) from error
+    except DiagnosticValueError as error:
+        raise DataError('EXPERIMENT_INPUT_INVALID', str(error), reason_code=error.reason_code) from error
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise DataError('EXPERIMENT_INPUT_INVALID', '无法按声明读取输入', reason_code='input_read_failed') from error
     if (data.X.ndim != 2 or data.X.shape != (len(data.y), len(target)) or data.y.ndim != 1
             or not len(data.y) or data.X.dtype.kind not in "iuf" or (classes and data.y.dtype.kind not in "iu")
             or not np.isfinite(data.X).all() or (classes and not np.isin(data.y, list(classes)).all())):
-        raise DataError("EXPERIMENT_INPUT_INVALID", "需要有限二维光谱、同长整数标签和声明类别")
+        raise DataError("EXPERIMENT_INPUT_INVALID", "需要有限二维光谱、同长整数标签和声明类别", reason_code='input_dimensions_invalid')
     if spec.kind != 'managed_v1':
         check_sources(data.sources, progress)
     return data
@@ -639,7 +645,7 @@ def split_preflight(config, fingerprints=None, *, check=None, local=None):
         if spec.kind == 'npz':
             files.update(source_path(file) for value in spec.paths for file in archive_files(Path(value)))
             if not files:
-                raise DataError('EXPERIMENT_INPUT_INVALID', '没有找到 NPZ 或 MAT 输入')
+                raise DataError('EXPERIMENT_INPUT_INVALID', '没有找到 NPZ 或 MAT 输入', reason_code='input_archive_missing')
             content_files.update(files)
         elif spec.kind == 'roi_images':
             if local is not None:
@@ -667,7 +673,7 @@ def split_preflight(config, fingerprints=None, *, check=None, local=None):
         if saved := config.workspace_evidence:
             report = saved['audit']
             if report['blocked']:
-                raise DataError('INVALID_SPLIT', report['summary'])
+                raise DataError('INVALID_SPLIT', report['summary'], reason_code=isolation_reason(report))
         return paths, {'status': 'no_test', 'conflicts': [], 'duplicate_test_spectra': None,
                        'physical_sample_independence': 'not_applicable'}
     (train, train_images, train_content, train_ids, train_known), (test, test_images, test_content, test_ids, test_known) = sides
@@ -690,7 +696,7 @@ def split_preflight(config, fingerprints=None, *, check=None, local=None):
     if saved := config.workspace_evidence:
         report = saved['audit']
         if report['blocked'] or config.test_usage == 'independent_test' and not report['eligible']:
-            raise DataError('INVALID_SPLIT', report['summary'])
+            raise DataError('INVALID_SPLIT', report['summary'], reason_code=isolation_reason(report))
         if report['eligible'] and not conflicts:
             independence = 'known_ids_disjoint'
     by_region = (config.train.kind == 'roi_images' and config.test_usage == 'development_regression'

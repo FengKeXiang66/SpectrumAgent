@@ -57,6 +57,9 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
     return dock('训练方案 · 请重新核对');
   if(c.train&&t&&access.current){
     if(c.rolesPending)return dock('训练方案 · 图片用途待应用或重置');
+    if(c.train.csv_group_guide&&c.train.needs_test===true&&!s.study?.preview_pending)
+      return dock('训练方案 · 预览测试分组');
+    if(c.train.analysis_profile_id)return dock('A 报告 · 选择下一步');
     if(access.confirm){
       buttons.push({label:'开始训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});
@@ -71,7 +74,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   if(c.study&&s.study&&access.current){
     if(c.rolesPending)return dock('寻优方案 · 图片用途待应用或重置');
     if(access.confirm)
-      buttons.push({label:s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
+      buttons.push({label:c.study.analysis_profile_id?'确认运行对比':s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
     return dock('寻优方案 · '+(access.row?.note??'待确认'));
   }
   if(s.csv_import&&c.csv?.source_ref===s.csv_import.source_ref){

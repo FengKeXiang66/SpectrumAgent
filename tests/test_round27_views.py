@@ -189,6 +189,7 @@ def test_inspection_aliases_bound_and_rechecked():
     ctx = object.__new__(ExperimentContext)
     ctx.sources = {'inference': {'I1': 'local'}, 'experiment': {}}
     ctx.field_aliases = {}
+    ctx.sample_alias = None
     data = polluted(source_ref='I1', csv_columns_json=json.dumps(['unlisted_synthetic', 'other']))
     name = 'experiments.inference_inspect'
     ctx.remember_fields(name, data)

@@ -26,7 +26,7 @@ def latest(dialogue, owner, revision, preview_id=None):
     if card.get('spatial_revision') != revision:
         card = {}
     if preview_id and card.get('spatial_id') != preview_id:
-        raise DataError('INVALID_SPLIT', '划分预览已更新，请使用最新预览。')
+        raise DataError('INVALID_SPLIT', '划分预览已更新，请使用最新预览。', reason_code='spatial_preview_stale')
     return card
 
 
@@ -140,7 +140,7 @@ def image(dialogue, owner, preview_id, number):
     rows = record['document']['workspace_selection']
     row = next((r for r in rows if r['number'] == number), None)
     if row is None:
-        raise DataError('INVALID_SPLIT', '图片编号超出预览范围。')
+        raise DataError('INVALID_SPLIT', '图片编号超出预览范围。', reason_code='spatial_image_out_of_range')
     return partition(record, row, json.loads(card['spatial_json']), render=True)
 
 

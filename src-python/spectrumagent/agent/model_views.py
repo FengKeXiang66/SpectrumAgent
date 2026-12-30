@@ -7,7 +7,10 @@ import json
 import math
 import re
 
-from spectrumagent.data.validation import configuration_issue, GRID_ERROR, STUDY_FAMILIES
+from spectrumagent.data.error_catalog import (
+    CODE_DIAGNOSTICS, REASON_DIAGNOSTICS, NEXT_ACTIONS, OUTCOMES, STUDY_FAMILIES, resolve_diagnostic,
+)
+from spectrumagent.data.validation import FIELD_RULES, field_diagnostic
 from spectrumagent.experiments.inference_errors import TASK_REASONS
 from .egress import _DECODER
 from . import study_receipt
@@ -210,17 +213,9 @@ header = dict(**fields(count, 'revision previous_revision latest_revision traini
 write = dict(**header, **configuration, **partition, table_id=uid, test_table_id=uid, destination=enum('new replace'),
              split_counts=encoded(obj(split)), preprocessing=encoded(pipeline), model=encoded(obj(model)),
              comparison=encoded(obj(comparison)), adopted_study_id=uid, adopted_candidate_id=count)
-issue_code = enum('ambiguous_step unknown_parameter INVALID_BATCH AUTO_COMPLEX INVALID_SPLIT TOOL_ARGS_INVALID TOOL_FAILED TOOL_RESULT_INVALID '
-                  'OPERATION_NOT_AUTHORIZED SESSION_RESULT_SCOPE_MISMATCH WRITE_RESULT_UNKNOWN REQUEST_INTERRUPTED '
-                  'EXPERIMENT_SOURCE_INVALID EXPERIMENT_DRAFT_CONFLICT INFERENCE_DRAFT_CONFLICT EXPERIMENT_CONFIG_INVALID EXPERIMENT_INPUT_CHANGED '
-                  'EXPERIMENT_STEP_NOT_FOUND INFERENCE_INPUT_INVALID STUDY_PREPARE_INVALID DRAFT_BINDING_CHANGED '
-                  'CSV_TRAINING_INPUT_FIXED MANAGED_HOLDOUT '
-                  'RECIPE_DRAFT_REVISION_CONFLICT TASK_TARGET_REQUIRED SOURCE_CHANGED TOOL_KIT_NOT_ENABLED '
-                  'WORKSPACE_PLAN_EXPIRED WORKSPACE_PLAN_REFERENCE_REQUIRED AGENT_BUDGET_EXCEEDED '
-                  'TOOL_NOT_IMPLEMENTED TOOL_NOT_FOUND EGRESS_BLOCKED EXPERIMENT_SAMPLING_INVALID '
-                  'REGION_COUNT_INSUFFICIENT INVALID_ARGUMENTS VALIDATION_ERROR PREPROCESS_INVALID '
-                  'STUDY_FAILED MODEL_NOT_FOUND MISSING_FIELD PARAMETER_INVALID SAM_UNAVAILABLE ' + ' '.join(TASK_REASONS))
-parameter = enum('arguments field params version pipeline steps step action query target source source_ref source_refs '
+issue_code = enum(CODE_DIAGNOSTICS)
+reason_code = enum(REASON_DIAGNOSTICS)
+parameter = enum('configuration undo study arguments field params version pipeline steps step action query target source source_ref source_refs '
                  'operation expected_revision revision draft_id task_type table_id table_ids test_table_id test_numbers '
                  'inference_numbers model_id experiment_id archive_id study_id candidate_id split_method scope '
                  'preprocessing preprocessing_edits preprocessing_edit replace_preprocessing comparison models model '
@@ -251,32 +246,28 @@ error_fields = dict(error=issue_code, code=issue_code, issue_code=issue_code, is
                     **fields(boolean, 'retryable handler_completed effects_rolled_back committed draft_changed'),
                     **fields(count, 'revision latest_revision previous_revision completed_count'),
                     write_status=enum('unknown'), operation=operation, object_ref=header['object_ref'],
-                    outcome=enum('needs_input blocked unknown invalid_arguments cancelled budget_exceeded failed'),
-                    next_action=enum('check_request stop reconcile clarify_scope check_scope check_sources check_plan '
-                                     'check_step preview_again preview_failed read_revision fix_arguments_and_retry'))
-rule = enum('aligned_grid sg_window union_tag_invalid missing required extra_forbidden constraint value_error literal_error enum type int_type float_type '
-            'bool_type string_type list_type greater_than greater_than_equal less_than less_than_equal '
-            'too_short too_long range invalid unsupported')
+                    reason_code=reason_code, outcome=enum(OUTCOMES), next_action=enum(NEXT_ACTIONS))
+rule = enum(FIELD_RULES)
 
 
 def error_view(data):
     if not isinstance(data, dict):
         return {'error': 'TOOL_FAILED'}
     out = project(data, error_fields)
-    out.update(configuration_issue(out.get('error'), data))
-    out.update(numbered(data, 'field', dict(location=location, rule=rule,
-                          expected=pattern(r'(?:>=?|<=?) -?[0-9]{1,10}(?:\.[0-9]{1,8})?')), 8))
-    if any(out.get(f'field_{i}_rule') == 'aligned_grid' for i in range(1, 9)):
-        out['detail'] = GRID_ERROR
-    if data.get('error') == 'INFERENCE_INPUT_INVALID' or data.get('error') == 'EXPERIMENT_SOURCE_INVALID':
-        refs = data.get('available_refs')
-        if isinstance(refs, str) and len(refs) <= 128:
-            valid = [s for s in refs.split('、')[:12] if ref(s)]
-            if valid:
-                out['available_refs'] = '、'.join(valid)
-                out['detail'] = '请核对来源，可用引用包含 ' + out['available_refs']
-    if 'error' in data and 'error' not in out:
-        out['error'] = 'TOOL_FAILED'
+    if 'error' in data:
+        # Rebuild even for old or tampered journal rows. No prose from the row crosses the boundary.
+        out.pop('reason_code', None)
+        out.update(resolve_diagnostic(out.get('error'), data))
+    out.update(numbered(data, 'field', dict(location=location, rule=rule), 8))
+    for index in range(1, 9):
+        prefix = f'field_{index}_'
+        diagnostic = field_diagnostic(out.get(prefix+'rule'), data.get(prefix+'expected'))
+        if diagnostic:
+            out[prefix+'expected'], out[prefix+'message'] = diagnostic
+            if index == 1 and out.get('error') in ('TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'):
+                out['reason'] = out['detail'] = diagnostic[1]
+    if out.get('available_refs'):
+        out['detail'] = out['reason'] + '可用引用包含 ' + out['available_refs']
     if out.get('error') == 'EXPERIMENT_DRAFT_CONFLICT':
         out.update(project(data, {key: write[key] for key in ('comparison', 'model', 'preprocessing', 'split_counts')}))
     if out.get('write_status') == 'unknown' or out.get('error') == 'WRITE_RESULT_UNKNOWN':
@@ -802,7 +793,10 @@ def receipt(name, raw):
 def historical(name, raw):
     name = canonical(name)
     out = receipt(name, raw)
-    if name == 'workspace.current' and 'error' not in out:
+    if 'error' in out or out.get('write_status') == 'unknown':
+        # Already projected by error_view. Success-specific filters would lose the diagnosis.
+        return dict(out, historical=True)
+    if name == 'workspace.current':
         return dict(historical=True, refresh=name)
     if name == 'experiments.tables_list' and 'tables_json' in out:
         rows = decode(out['tables_json'])
