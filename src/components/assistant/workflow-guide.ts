@@ -257,6 +257,9 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     const folds = typeof study_folds === 'number' ? study_folds : 3;
     const tune = action('在训练集内发起 ' + folds + ' 折交叉验证寻优', '在训练集内发起 ' + folds + ' 折交叉验证寻优');
     if (draft.data.result_summary.csv_selection === true && draft.data.result_summary.needs_test === true) {
+      if (draft.data.result_summary.csv_group_guide)
+        return guide('training_draft_incomplete', 2, '先预览分组，再确认哪些数据用于测试。',
+          link('training','查看分组'), action('推荐划分'), action('每类留 1 组测试'));
       return guide('training_draft_incomplete', 2, todo || '项目 CSV 已接入，正式训练前请划分测试集。',
         action('按 20% 划分测试集', '将当前项目 CSV 按 20% 划分测试集'),
         ...(draft.data.result_summary.csv_grouped === true

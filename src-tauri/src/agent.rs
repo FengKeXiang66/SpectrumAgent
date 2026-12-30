@@ -1367,6 +1367,15 @@ pub(crate) fn forward_http(
     forward_http_scoped(identity, url, method, body, sse, (secrets, &[]))
 }
 
+// Large sampled tables carry per-pixel evidence. Only these local draft operations
+// need a longer read deadline while the engine verifies and freezes the split.
+fn table_draft_timeout(body: Option<&Value>) -> Option<Duration> {
+    match body?.pointer("/ui_action/kind")?.as_str()? {
+        "csv_start_training" | "csv_group_split" => Some(Duration::from_secs(15 * 60)),
+        _ => None,
+    }
+}
+
 // Project paths must be visible in successful settings responses. They remain
 // forbidden in error envelopes; credentials keep the stronger all-response rule.
 pub(crate) fn forward_http_scoped(
@@ -1396,6 +1405,10 @@ pub(crate) fn forward_http_scoped(
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if preparing {
         outgoing = outgoing.timeout(Duration::from_secs(300));
+    } else if sse {
+        if let Some(timeout) = table_draft_timeout(body.as_ref()) {
+            outgoing = outgoing.timeout(timeout);
+        }
     }
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
@@ -1590,6 +1603,9 @@ pub fn forward_stream(
         .timeout(Duration::from_secs(300)))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
+    if let Some(timeout) = table_draft_timeout(body.as_ref()) {
+        outgoing = outgoing.timeout(timeout);
+    }
     if reply_delta {
         outgoing = outgoing.header("X-SpectrumAgent-Reply", "delta-v1");
     }
@@ -1692,6 +1708,17 @@ mod streaming_tests {
         }
         Ok(())
     }
+    #[test]
+    fn only_local_table_draft_writes_extend_the_timeout() {
+        for kind in ["csv_start_training", "csv_group_split"] {
+            assert_eq!(table_draft_timeout(Some(&json!({"ui_action":{"kind":kind}}))),
+                       Some(Duration::from_secs(900)));
+        }
+        for body in [json!({"content":"csv_group_split"}), json!({"ui_action":{"kind":"experiment_confirm"}})] {
+            assert_eq!(table_draft_timeout(Some(&body)), None);
+        }
+    }
+
     #[test]
     fn csv_workflow_keeps_large_requests_and_responses() -> Result<(), Box<dyn std::error::Error>> {
         use std::{io::Write, net::TcpListener, thread};

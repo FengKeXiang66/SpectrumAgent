@@ -114,6 +114,12 @@ def test_real_v3(saved):
     assert other.metadata.geometry.spatial.rows == [1, 3] and other.metadata.geometry.pixels == [[[1, 1]], [[3, 1]]]
     assert np.array_equal(other.X, before[::-1])
     assert old_files == {p.name:p.read_bytes() for p in source_dir.iterdir()}
+    # Selected coordinates must be independent, including the nested pixel pairs.
+    assert child.metadata.geometry.pixels[0][0] is not got.metadata.geometry.pixels[1][0]
+    child.metadata.geometry.pixels[0][0][0] = 0
+    with pytest.raises(DataError):
+        child.verify()
+    got.verify()
     corrupt = got.metadata.model_dump()
     corrupt['geometry']['spatial']['rows'][0] = 0
     with pytest.raises(DataError):

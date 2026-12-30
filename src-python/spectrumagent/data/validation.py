@@ -213,6 +213,9 @@ def configuration_issue(code, context):
     return {}
 
 
+CSV_SCOPE_LIMIT = '表格行数或来源记录过大。请按完整来源分批采样，再核对测试分组。'
+
+
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     result = {'error': error.code}
@@ -235,6 +238,11 @@ def safe_error(error):
         'SESSION_SCOPE_MISMATCH': ('check_scope', '当前会话没有此操作权限，请核对项目和会话。'),
         'EXPERIMENT_BUSY': ('wait', '训练或寻优正在运行，请等待任务结束。'),
         'EXPERIMENT_DRAFT_REQUIRED': ('check_draft', '请先核对当前会话的活动训练草稿。'),
+        'CSV_PREVIEW_SCOPE': ('check_sources', CSV_SCOPE_LIMIT if error.payload.detail == CSV_SCOPE_LIMIT
+                              else '无法核实表格来源或测试集隔离情况，请检查原表和分组。'),
+        'CSV_SPLIT_OVERLAP': ('check_split', '训练与测试数据有重叠，请按完整来源重新分组。'),
+        'CSV_SNAPSHOT_CHANGED': ('check_sources', '原表已变化，请从当前表重新建方案。'),
+        'MANAGED_HOLDOUT': ('check_split', '这份数据已有留出记录，请使用原划分或其他未使用的数据。'),
         'INVALID_SPLIT': ('check_split', '划分无效或无法覆盖所需类别，请核对测试比例、组号及各类可用分组。'),
     }
     if error.code in recovery:

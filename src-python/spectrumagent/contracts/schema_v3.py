@@ -1,4 +1,6 @@
 """Pure CSV dataset v3 declarations. No IO, clocks, migration or execution."""
+from hashlib import sha256
+import json
 from typing import Annotated, Literal
 import unicodedata
 
@@ -25,6 +27,7 @@ def identifier(value):
 
 
 Id = Annotated[str, Field(min_length=1, max_length=160, pattern=r'^[^\x00-\x1f\x7f]+$'), AfterValidator(identifier)]
+_ID_ADAPTER = TypeAdapter(Id)
 VersionThree = Annotated[Literal[3], BeforeValidator(strict_integer)]
 Zero = Annotated[Literal[0], BeforeValidator(strict_integer)]
 One = Annotated[Literal[1], BeforeValidator(strict_integer)]
@@ -248,7 +251,7 @@ class ExtractionBase(Contract):
             if (self.implementation.canonical_id != 'spectral.extract.' + self.method or
                     self.implementation.adapter != 'extraction.image'):
                 raise ValueError('EXTRACTION_IDENTITY_MISMATCH')
-            TypeAdapter(Id).validate_python(self.implementation.implementation_version)
+            _ID_ADAPTER.validate_python(self.implementation.implementation_version)
         return self
 
 
@@ -549,15 +552,22 @@ def verify_batch_declaration(document: DataModelV3, evidence: dict) -> None:
 
 def support_fingerprint(source_id: str, region_id: str, pixels: list[list[int]]) -> str:
     """Hash supplied participating coordinates; never select, erode, sort or sample."""
-    TypeAdapter(Id).validate_python(source_id)
-    TypeAdapter(Id).validate_python(region_id)
+    _ID_ADAPTER.validate_python(source_id)
+    _ID_ADAPTER.validate_python(region_id)
+    if not isinstance(source_id, str) or not isinstance(region_id, str):
+        raise ValueError('CANONICAL_TYPE_INVALID')
     if (type(pixels) is not list or not pixels or any(type(p) is not list or len(p) != 2 or
             any(type(v) is not int or not 0 <= v <= 9007199254740991 for v in p) for p in pixels)):
         raise ValueError('SUPPORT_COORDINATES_INVALID')
     if any(right <= left for left, right in zip(pixels, pixels[1:])):
         raise ValueError('SUPPORT_COORDINATES_ORDER_OR_DUPLICATE')
-    return fingerprint({'profile':'SA-SUPPORT-1','source_id':source_id,'region_id':region_id,
-                        'coordinate_base':0,'pixels':pixels})
+    # This fixed schema has only ASCII keys, canonical NFC identifiers and
+    # bounded integer coordinates. Compact sorted JSON is byte-for-byte
+    # SA-CJSON-1 here, without Decimal conversion for millions of pixel indices.
+    payload = dict(profile='SA-SUPPORT-1', source_id=source_id, region_id=region_id,
+                   coordinate_base=0, pixels=pixels)
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return sha256(canonical.encode('utf-8')).hexdigest()
 
 
 def verify_support(document: DataModelV3, evidence: list[dict]) -> None:

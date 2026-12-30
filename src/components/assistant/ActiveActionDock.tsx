@@ -57,6 +57,8 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
     return dock('训练方案 · 请重新核对');
   if(c.train&&t&&access.current){
     if(c.rolesPending)return dock('训练方案 · 图片用途待应用或重置');
+    if(c.train.csv_group_guide&&c.train.needs_test===true&&!s.study?.preview_pending)
+      return dock('训练方案 · 预览测试分组');
     if(access.confirm){
       buttons.push({label:'开始训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});

@@ -35,7 +35,9 @@ import InferenceAdjustmentForm from './InferenceAdjustmentForm';
 import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
-import SamplingGoals from './SamplingGoals';
+import SamplingGoals,{type ChatCommand} from './SamplingGoals';
+import GroupSplitGuide from './GroupSplitGuide';
+import {readGroupGuide} from './group-preview';
 import SpatialSplitCard from './SpatialSplitCard';
 import {DraftChanges} from './DraftReview';
 import StudyPreview from './StudyPreview';
@@ -100,7 +102,12 @@ function UserText({value}:{value:string}){
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
 }
 
-export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles}:{
+function DraftOptions({folded,children}:{folded:boolean;children:React.ReactNode}){
+  return folded?<details className="draft-details"><summary>查看方案与更多操作</summary>{children}</details>:<>{children}</>;
+}
+
+export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,groupCommand}:{
+  groupCommand?:ChatCommand;
   roles:RoleChanges;onRoles:(changes:RoleChanges)=>void;
   canConfirm:boolean;note?:string;
   card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
@@ -124,7 +131,9 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
   const plan=typeof card.draft_plan==='string'?card.draft_plan:undefined;
   const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
-  const tableStep=active&&card.csv_selection===true&&!card.draft_awaiting_edit&&(
+  const guide=active&&!card.draft_awaiting_edit&&card.needs_test===true&&card.csv_selection===true&&
+    typeof revision==='number'&&!card.draft_ready&&!card.study_preview_retained?readGroupGuide(card.csv_group_guide):undefined;
+  const tableStep=active&&!guide&&card.csv_selection===true&&!card.draft_awaiting_edit&&(
     card.needs_test===true
       ?card.csv_grouped===true?'先展开分组清单，确认同一实物的图片在同一侧。可以直接告诉我哪些组用于测试。'
         :'当前表缺少可用分组。优先准备独立测试表，避免同一实物的光谱拆到两侧。'
@@ -132,61 +141,71 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
         ?'先看预处理前后的训练集分布。核对模型和划分后，再开始训练。'
         :'可先用原始光谱建立基线，或在训练集内试算 SNV，再确认模型。'
       :null);
-  return <section className="draft-review" aria-label="训练方案">
-    <strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
-      {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>
-    {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
-      <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
-      <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
-    </section>}
-    <p className="draft-todo">{active
-      ? canConfirm||card.draft_ready===true?note??todo:todo
-      : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>
-    {tableStep&&<p className="draft-advice">{tableStep}</p>}
-    <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
-    {summary&&<p className="draft-summary">{summary}</p>}
-    {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
-      <ChangeTable key={revision} disabled={!canAct} training exclude={[card.csv_table_id,card.csv_test_table_id]}
-        onSelect={test_table_id=>send({kind:'csv_start_training',revision,table_id:String(card.csv_table_id),test_table_id})}/>}
+  const notices=<>
     {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
     {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note&&!details.includes(note)).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
     {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
-    <div className="work-actions">
-      {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!useDraft}
-        onClick={()=>send({kind:'wavelength_adopt',revision})}>
-        <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
-      {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
-      {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
-        onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
-        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
-      {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
-        onClick={()=>send({kind:'study_auto_start',revision,folds})}>
-        <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
-    </div>
-    {active&&<div className="work-actions">
-      <button disabled={!useDraft} onClick={onPreprocess}>编辑预处理参数</button>
-      <button disabled={!useDraft} onClick={onEdit}>在对话中改参</button>
-      {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
-        onClick={onSelectTraining}>另选图片建新方案</button>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭训练方案</button>
-      {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!useDraft} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
-        开始训练</button>}
-    </div>}
-    {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
-      <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
-    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details"><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
-      {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
-      <pre>{pictures}</pre>
-    </details>}
-    {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
-      <pre>{independenceDetail}</pre>
-    </details>}
-    {plan&&!details.includes(plan)&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
-      <pre>{plan}</pre>
-    </details>}
-    {details&&<RichMessage text={details}/>}
+  </>;
+  return <section className="draft-review" aria-label="训练方案">
+    {!guide&&<strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
+      {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>}
+    {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
+      <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
+      <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
+    </section>}
+    {guide&&typeof revision==='number'?<>
+      {guide.exploratory&&<p className="draft-advice">光谱物理量或数值阶段未声明，本次结果仅用于探索。</p>}
+      <GroupSplitGuide key={guide.table_id+':'+revision} guide={guide} revision={revision}
+        disabled={!useDraft} send={send} command={groupCommand}/>
+    </>:<p className="draft-todo">{active
+      ? canConfirm||card.draft_ready===true?note??todo:todo
+      : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
+    {tableStep&&<p className="draft-advice">{tableStep}</p>}
+    {guide&&notices}
+    <DraftOptions folded={!!guide}>
+      <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
+      {summary&&<p className="draft-summary">{summary}</p>}
+      {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
+        <ChangeTable key={revision} disabled={!canAct} training exclude={[card.csv_table_id,card.csv_test_table_id]}
+          onSelect={test_table_id=>send({kind:'csv_start_training',revision,table_id:String(card.csv_table_id),test_table_id})}/>}
+      {!guide&&notices}
+      <div className="work-actions">
+        {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!useDraft}
+          onClick={()=>send({kind:'wavelength_adopt',revision})}>
+          <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
+        {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
+        {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
+          onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
+          {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
+        {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
+          onClick={()=>send({kind:'study_auto_start',revision,folds})}>
+          <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
+      </div>
+      {active&&<div className="work-actions">
+        <button disabled={!useDraft} onClick={onPreprocess}>编辑预处理参数</button>
+        <button disabled={!useDraft} onClick={onEdit}>在对话中改参</button>
+        {(card.draft_workspace===true||!!card.draft_workspace_notes)&&<button type="button" disabled={!canAct}
+          onClick={onSelectTraining}>另选图片建新方案</button>}
+        <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel',revision:Number(revision)})}>关闭训练方案</button>
+        {canConfirm&&card.draft_ready===true&&typeof revision==='number'&&typeof card.draft_review_token==='string'&&<button className="draft-primary" disabled={!useDraft} onClick={()=>send({kind:'experiment_confirm',revision,review_token:String(card.draft_review_token)})}>
+          开始训练</button>}
+      </div>}
+      {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
+        <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
+      {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details"><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
+        {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
+        <pre>{pictures}</pre>
+      </details>}
+      {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
+        <pre>{independenceDetail}</pre>
+      </details>}
+      {plan&&!details.includes(plan)&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
+        <pre>{plan}</pre>
+      </details>}
+      {details&&<RichMessage text={details}/>}
+    </DraftOptions>
   </section>;
 }
 
@@ -223,6 +242,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const pickerId = useId();
   const firstSend = useRef<{element: HTMLElement; before: DOMRect}[]>([]);
   const canvasCommand=useRef<((text:string)=>boolean)|null>(null);
+  const groupCommand=useRef<((text:string)=>boolean)|null>(null);
+  const grouping=!!trainCard?.csv_group_guide&&trainCard.needs_test===true&&
+    draftAccess(session.active?.workflow_state,{train:trainCard},session.active?.workflow_actions).current;
   const samplingCommand=useRef<((text:string)=>boolean)|null>(null);
   const [savedView,setSavedView]=useState(false);
   const canvas=session.chatScope;
@@ -304,7 +326,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
     }
-    if(!canvas&&!pendingAttachments.length&&!state.pending&&!session.annotationLocked&&samplingCommand.current?.(content)){
+    if(!canvas&&!pendingAttachments.length&&!state.pending&&!session.annotationLocked&&
+      (samplingCommand.current?.(content)||grouping&&groupCommand.current?.(content))){
       setContent('');return;
     }
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
@@ -375,7 +398,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     };
   }, [active, enabled, session.projectId, attach]);
   const sendAction:SendAction=action=>{
-    if(action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training')pinned.current=true;
+    if(action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training'||action.kind==='csv_group_split')pinned.current=true;
     return session.sendAction(action);
   };
   const view=session.active?.workflow_actions;
@@ -391,9 +414,10 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareCsv(view)} canUseImages={canUseImages} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),sampling.card.missing?'edit':'confirm')} send={sendAction}/>;
+  const trainingFromSample=sampling?.card?.status==='succeeded'&&session.active?.workflow_state?.training_draft?.active;
   const samplingItem=samplingCard&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget} tabIndex={-1}>
-      {sampling?.restored||otherBatch?<details className="sampling-history" key={otherBatch?'previous':'restored'}>
+      {sampling?.restored||otherBatch||trainingFromSample?<details className="sampling-history" key={otherBatch?'previous':'restored'}>
         <summary>{otherBatch?'上次采样结果':'采样已完成 · 查看结果与预处理'}</summary>
         {samplingCard}
       </details>:samplingCard}
@@ -699,6 +723,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
+                    groupCommand={currentDraft&&access.current&&!awaitingEdit&&editorOpen!==editorKey?groupCommand:undefined}
                     roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
                     onSelectTraining={()=>setTrainingPicker(true)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
@@ -991,6 +1016,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
           sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&
             !session.active?.workflow_state?.training_draft?.active?'可以说“保留原谱”或“试试 SNV”':
+          grouping?'可以说“每类留 1 组测试”或“留出 20%”':
           imported?.stage==='imported'&&imported.ready_count>0&&imported.ready_count===imported.imported_count&&
             (!sampling?.status||otherBatch)&&!session.active?.workflow_state?.training_draft?.active?'可以说“按区域采样”或“分块采样”':
           welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>

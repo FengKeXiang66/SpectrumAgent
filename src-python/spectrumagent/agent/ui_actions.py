@@ -327,6 +327,19 @@ class CsvImportConfirmAction(ToolInput):
     next_intent: Literal['training','inference'] | None = None
 
 
+class CsvGroupSplit(ToolInput):
+    kind: Literal['csv_group_split']
+    revision: Positive
+    table_id: Uuid
+    test_numbers: Annotated[list[Positive], Field(min_length=1, max_length=1000)]
+
+    @model_validator(mode='after')
+    def distinct(self):
+        if len(set(self.test_numbers)) != len(self.test_numbers):
+            raise ValueError('测试组编号不能重复')
+        return self
+
+
 class CsvTrainingAction(ToolInput):
     kind: Literal['csv_start_training']
     preset: Preset | None = None
@@ -373,7 +386,7 @@ UiAction = Annotated[
     IntakeAction | IntakeSelect | IntakeLabels | AttachAnnotations | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
-    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction |
+    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | CsvGroupSplit | InferenceFromCsvAction |
     InferenceFromFilesAction | InferenceFromHoldoutAction | DataProfileRunAction,
     Field(discriminator='kind'),
 ]
@@ -411,6 +424,8 @@ def label(action):
     if kind in ('csv_start_training', 'annotation_complete') and action.get('preset'):
         source = '采样表' if kind == 'csv_start_training' else '标注原图'
         return f"用{source}建方案，{PRESET_LABELS[action['preset']]}"
+    if kind == 'csv_group_split':
+        return f"确认留出 {len(action['test_numbers'])} 组测试，其余训练"
     if kind == 'csv_start_training':
         if action.get('revision') is not None:
             return '更换测试表 · ' + action['test_table_id'][:8]
@@ -541,7 +556,7 @@ def dispatch(machine, action):
     if kind in ('band_trial_apply', 'band_trial_select'):
         from .band_application import dispatch as band_action
         return band_action(machine, action)
-    if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
+    if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'csv_group_split', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的训练与推理请在项目全局会话操作。')
     inference_entry = kind in INPUT_ACTIONS
     if (inference_entry or kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'}) and getattr(machine.tools, 'work', False):
@@ -577,6 +592,9 @@ def dispatch(machine, action):
     if kind in ('workspace_image_roles', 'apply_explicit_bands', 'spatial_apply', 'spatial_move', 'workspace_split_apply',
                 'workspace_split_discard', 'workspace_repreview') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
+    if kind == 'csv_group_split':
+        from .workflow import generate
+        return generate(machine, content=content, edit_action=('experiments.csv_split', action))
     if kind == 'workspace_image_roles':
         from .experiment_authorization import UPDATE
         from .workflow import generate

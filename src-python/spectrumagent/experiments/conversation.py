@@ -1836,7 +1836,7 @@ class ExperimentDialogue:
             if 'test' in sizes:
                 method = {'external_table': '另一张表', 'specified_groups': '同表指定分组留出',
                           'class_tail': '同表按类尾部留出', 'stratified': '同表分层随机留出',
-                          'random': '同表随机留出'}.get(csv.get('split_method'))
+                          'random': '同表随机留出', 'same_table': '同表留出'}.get(csv.get('split_method'))
                 source = csv.get('test_table_name') or csv.get('test_table_id') or ''
                 summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test'),
                                                            (csv.get('test_table_id') or '')[:8]))))
@@ -1930,7 +1930,7 @@ class ExperimentDialogue:
             independence_text = independence_detail(report)
             if usage != 'none' and not partitions:
                 summary.append('测试用途：' + ('独立留出评价' if usage == 'independent_test' and report.get('eligible') else '开发验证'))
-        elif usage and not partitions:
+        elif usage and not partitions and not (csv and not document.get('test') and usage != 'none'):
             summary.append({'development_regression': '测试用途：开发复现核验', 'independent_test': '测试用途：独立测试',
                             'none': '测试用途：不设测试集（仅训练拟合定型）'}.get(usage, '测试用途：待补充'))
         reserved = document.get('inference_reserve', [])
@@ -2009,6 +2009,10 @@ class ExperimentDialogue:
                       needs_test=not document.get('test') and document.get('test_usage') != 'none')
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
+            if result['needs_test'] and not (preview or claimed or awaiting_edit) and training_editable(record):
+                from .csv_training import group_guide
+                if guide := group_guide(document):
+                    result['csv_group_guide'] = guide
             if csv.get('test_table_id') and document.get('test'):
                 result.update(csv_table_id=csv['table_id'], csv_test_table_id=csv['test_table_id'])
         if ready:

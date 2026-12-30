@@ -276,10 +276,10 @@ def paint(svc, identifier, cfg, X, tmp_path):
     with pytest.raises(DataError):
         inference.envi_mapping(header,spec,cfg.wavelengths_nm,spatial=dict(rule,quality={}))
     captured = []
-    def predict(values, axis):
+    def predict_pixels(values, axis):
         captured.append(values.copy())
-        return np.arange(len(values))%2+1
-    fake = SimpleNamespace(config=cfg,classes_=[1,2],predict=predict)
+        return np.arange(len(values))%2+1, np.ones(len(values), dtype=bool)
+    fake = SimpleNamespace(config=cfg,classes_=[1,2],predict_pixels=predict_pixels)
     k = cfg.train.neighborhood
     folder = svc.folder(identifier)
     engine._image(header,spec,fake,folder,k,lambda **kw:None,lambda:None,region_info=region,spatial=rule)

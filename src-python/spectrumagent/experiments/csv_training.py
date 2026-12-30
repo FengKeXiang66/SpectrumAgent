@@ -187,6 +187,48 @@ def _selection(dialogue, data, kind, labels, groups):
                 total_rows=len(labels), class_counts=dict(Counter(labels)), groups=rows)
 
 
+def group_guide(document):
+    """Display only already-visible class counts of intact, single-class groups before binding a holdout."""
+    selection = document.get('csv_selection') or {}
+    groups = selection.get('groups') or []
+    kind = selection.get('group_kind')
+    if (not 2 <= len(groups) <= 1000 or kind not in ('source', 'confirmed_sample', 'batch')
+            or document.get('test') or document.get('test_usage') == 'none'
+            or document.get('task_type') == 'regression' or selection.get('test_partition_sha256')
+            or selection.get('test_table_id') or document.get('train', {}).get('kind') != 'managed_v1'
+            or selection.get('split_group_counts', {}).get('train') != len(groups)):
+        return None
+    # Merged identities, mixed classes and incomplete summaries need the full split solver.
+    items, totals = [], Counter()
+    for number, group in enumerate(groups, 1):
+        if number != group['number'] or len(group['counts']) != 1:
+            return None
+        label, rows = next(iter(group['counts'].items()))
+        if not label or rows <= 0:
+            return None
+        items.append(dict(number=number, label=label, rows=rows))
+        totals[label] += rows
+    if len(totals) < 2 or totals != selection.get('class_counts') or sum(totals.values()) != selection['total_rows']:
+        return None
+    values = document['train'].get('spectrum') or {}
+    return dict(table_id=selection['table_id'], kind=kind, items=items,
+                exploratory='unknown' in (values.get('quantity'), values.get('stage')))
+
+
+def matches_group_split(record, action):
+    if not record.get('active') or record.get('revision') != action['revision']:
+        return False
+    guide = group_guide(record.get('document') or {})
+    if not guide or guide['table_id'] != action['table_id']:
+        return False
+    test = set(action['test_numbers'])
+    groups = guide['items']
+    # Both sides must retain every class for this guided comparison.
+    return (test < {g['number'] for g in groups}
+            and {g['label'] for g in groups if g['number'] in test}
+            == {g['label'] for g in groups if g['number'] not in test})
+
+
 def _archive_spec(ref, kind, spectrum=None):
     size = ((spectrum or {}).get('sampling') or {}).get('patch_size', 1)
     return dict(kind='npz', source_refs=[ref], spectra_key='X', labels_key='y', wavelengths_key='wavelengths_nm',

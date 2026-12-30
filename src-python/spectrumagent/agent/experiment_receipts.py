@@ -182,6 +182,10 @@ class ExperimentReceipts:
             if name == 'experiments.workspace_split' and error.code in {
                     'INVALID_SPLIT', 'EXPERIMENT_INPUT_CHANGED', 'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
                 yield Reply(self.context.redact(result['detail']), True)
+            elif name == 'experiments.csv_split' and error.code in {
+                    'CSV_PREVIEW_SCOPE', 'CSV_SPLIT_OVERLAP', 'CSV_SNAPSHOT_CHANGED',
+                    'MANAGED_HOLDOUT', 'INVALID_SPLIT'}:
+                yield Reply('划分未保存。' + self.context.redact(error.payload.detail), True)
             elif error.code == 'STUDY_PREPARE_INVALID':
                 detail = '\n\n'.join(dict.fromkeys(filter(None,
                     (error.payload.detail, call['arguments'].get('advice'), note))))
