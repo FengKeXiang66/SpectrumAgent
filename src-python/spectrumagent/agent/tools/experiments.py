@@ -917,6 +917,9 @@ def register_experiments(registry, dialogue):
             summary.update(meta)
             if result.get('grouping') == 'npz_group' and type(result.get('group_count')) is int:
                 summary.update(grouping='npz_group', group_count=result['group_count'])
+                from ..study_receipt import validation_group_counts
+                if sizes := validation_group_counts(result):
+                    summary['validation_group_counts_json'] = _json(sizes)
             summary.update({key: result.get(key) for key in ('best', 'recommended')})
             if result.get('goal'):
                 summary['goal'] = dialogue.redact(owner, result['goal'])

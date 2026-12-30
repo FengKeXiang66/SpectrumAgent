@@ -31,6 +31,14 @@ def _number(value):
     return type(value) in (int, float) and abs(value) <= 10**15 and math.isfinite(value)
 
 
+def validation_group_counts(data):
+    sizes, total, folds = data.get('validation_group_counts'), data.get('group_count'), data.get('folds')
+    if (data.get('grouping') == 'npz_group' and type(total) is int and 0 < total <= 10**15
+            and type(folds) is int and 2 <= folds <= 10 and isinstance(sizes, list) and len(sizes) == folds
+            and all(type(n) is int and 0 < n <= total for n in sizes) and sum(sizes) == total):
+        return sizes.copy()
+
+
 def metadata(data):
     """Use recorded protocols, never infer physical objects from input units or groups."""
     out = dict(validation_scope='training_internal')
@@ -48,6 +56,9 @@ def metadata(data):
         out['evaluation_unit'] = data['evaluation_unit']
     if type(data.get('folds')) is int and 2 <= data['folds'] <= 10:
         out['folds'] = data['folds']
+    if data.get('grouping') == 'npz_group' and data.get('validation_group_basis') in (
+            'source', 'batch', 'confirmed_sample', 'external'):
+        out['validation_group_basis'] = data['validation_group_basis']
     if data.get('recommendation_rule') in ('best_cv_f1', 'best_pooled_oof', 'one_se'):
         out['recommendation_rule'] = data['recommendation_rule']
     if _number(data.get('one_se_threshold')):
@@ -168,6 +179,8 @@ def candidate_metrics(row, meta, *, archive=False):
             keys += ('fold_f1_mean', 'fold_f1_sd')
         elif meta.get('scoring_unit') == 'observation':
             keys += ('cv_f1_sd',)
+            if 'cv_accuracy_sd' in row or (isinstance(prior, dict) and 'cv_accuracy_sd' in prior):
+                keys += ('cv_accuracy_sd',)
         compact = row.get('oof_confusion')
         if sample and archive:
             compact = sample_confusion(row.get('sample_oof'))

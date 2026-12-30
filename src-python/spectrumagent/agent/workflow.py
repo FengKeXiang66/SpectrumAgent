@@ -394,8 +394,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         single.context.edit = None
         unchanged = (can_finish and call['name'] == edits.UPDATE and result.get('draft_changed') is False
                      and not result.get('unapplied_notes'))
+        finish_preview = (can_finish and call['name'] == edits.CSV_PREPARE
+                          and single.context.owner == session_id and not result.get('unapplied_notes'))
         if (yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
-                                                note=note, check=check_request, display_only=not unchanged))):
+                                                note=note, check=check_request, display_only=not unchanged,
+                                                finish_preview=finish_preview))):
             return True
         pinned = edits.pin(single.context)
         edits.require(pinned['record'].get('revision') == result['revision'])

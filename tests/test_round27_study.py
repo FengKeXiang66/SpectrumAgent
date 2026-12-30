@@ -359,14 +359,22 @@ def test_study_exact_processing_and_verified_read_fallback(query):
     from spectrumagent.agent.study_receipt import verified_recommendation
     raw = query(dict(evaluation_target='pixel', evaluation_unit='spectrum', protocol='study_pixel_fold_v1',
                      scoring='fold_mean_macro_f1', recommendation_rule='best_cv_f1', folds=3,
-                     grouping='npz_group', group_count=12, ranking_status='ready',
+                     grouping='npz_group', group_count=12, validation_group_counts=[4, 3, 5],
+                     validation_group_basis='source', ranking_status='ready',
                      best=1, recommended=1, candidates=[
-                         dict(id=1, rank=1, model_kind='lda', cv_f1=.62, cv_f1_sd=.18, cv_accuracy=.70,
+                         dict(id=1, rank=1, model_kind='lda', cv_f1=.62, cv_f1_sd=.18, cv_accuracy=.70, cv_accuracy_sd=.14,
                               preprocessing=[dict(op='snv', file='private')]),
                          dict(id=2, rank=2, model_kind='rf', cv_f1=.53, preprocessing=[]),
                          dict(id=3, rank=3, model_kind='lda', cv_f1=.52, preprocessing=[dict(op='private')])]))
     view = model_views.study_view(raw)
     assert view['group_count'] == 12 and view['grouping'] == 'npz_group'
+    assert view['validation_group_basis'] == 'source'
+    assert 'validation_group_basis' not in model_views.study_view(dict(raw, validation_group_basis='private'))
+    assert json.loads(raw['validation_group_counts_json']) == view['validation_group_counts'] == [4, 3, 5]
+    assert model_views.study_view(view)['validation_group_counts'] == [4, 3, 5]
+    assert rows(view)[0]['cv_accuracy_sd'] == .14
+    for invalid in (None, [4, 8], [4, 4, 3], [0, 5, 7], [True, 4, 7], ['private', 4, 4]):
+        assert 'validation_group_counts' not in model_views.study_view(dict(raw, validation_group_counts_json=json.dumps(invalid)))
     assert rows(view)[0]['preprocessing_ops'] == ['snv'] and rows(view)[1]['preprocessing_ops'] == []
     assert 'preprocessing_ops' not in rows(view)[2] and 'private' not in str(view)
     assert rows(model_views.study_view(view)) == rows(view)

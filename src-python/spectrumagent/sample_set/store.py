@@ -84,9 +84,13 @@ def verify_source(samples: SampleSet, trusted: SampleSet):
     """Compare with an independently rebuilt original or immediate verified parent."""
     require(samples is not trusted and trusted._from_input)
     samples.verify()
-    trusted.verify()
     m = samples.metadata
-    expected = trusted.take(m.parent.indices, m.identity) if m.parent else trusted
+    if m.parent:
+        # take() verifies the entire trusted parent before selecting any rows.
+        expected = trusted.take(m.parent.indices, m.identity)
+    else:
+        trusted.verify()
+        expected = trusted
     require(expected.metadata.identity == m.identity and expected.fingerprint == samples.fingerprint)
     return 'source_checked'
 

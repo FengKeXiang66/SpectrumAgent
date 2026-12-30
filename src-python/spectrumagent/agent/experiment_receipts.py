@@ -1,5 +1,7 @@
 """Presentation only. The loop records each display step before requesting the next."""
 import json
+import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -72,6 +74,28 @@ class Reply:
     clarify: bool
 
 
+def group_preview_reply(text, card):
+    """A requested group preview is complete when the local, unbound guide is present."""
+    guide = card.get('csv_group_guide')
+    if (not guide or not card.get('needs_test') or not card.get('draft_changed')
+            or card.get('draft_unapplied') or card.get('draft_advice')):
+        return None
+    request = re.sub(r'\s+', '', text or '')
+    if not (re.search(r'(?:预览|查看)(?:一下)?分组|分组(?:给我)?(?:预览|看一下)', request)
+            and re.search(r'(?:暂时|暂|先)不(?:做|执行|进行)?划分|不要划分|只(?:查看|预览)分组', request)):
+        return None
+    # Let further parameter edits and multi-step requests continue through the planner.
+    if re.search(r'预处理|SNV|SG|MSC|参数|设置|配置|修改|改用|比较|对比|波段|然后|随后|同时', request, re.I):
+        return None
+    counts = Counter(row['label'] for row in guide['items'])
+    n = len(guide['items'])
+    unit = {'source': '个来源', 'batch': '个批次', 'confirmed_sample': '个样品编号'}[guide['kind']]
+    per_class = f'，每类 {min(counts.values())} 组' if len(set(counts.values())) == 1 else ''
+    hint = ('可以说“每类留 1 组测试”，预览后再确认。' if min(counts.values()) >= 2
+            else '有类别仅 1 组，建议先补充来源。')
+    return f'训练草稿已保存。共 {n} {unit}、{len(counts)} 类{per_class}，尚未划分。{hint}'
+
+
 def observation_reply(name, result):
     """Terminal read receipts carry only facts, never invoke a card presenter."""
     from .observations import ANNOTATION, SUMMARY, INFERENCE
@@ -138,7 +162,8 @@ class ExperimentReceipts:
         # Present the already recorded restart choice without another update.
         return self._present('experiments.inference_update', {}, turn, '', check)
 
-    def after_tool(self, call, result, error, *, last, turn, note, check, display_only=False) -> Iterator[DisplayStep | Reply]:
+    def after_tool(self, call, result, error, *, last, turn, note, check, display_only=False,
+                   finish_preview=False) -> Iterator[DisplayStep | Reply]:
         name = call['name']
         if not error and name == 'experiments.inference_inspect' and result.get('restart_requested'):
             yield from self.restart(turn, check)
@@ -208,7 +233,13 @@ class ExperimentReceipts:
                     'experiments.paired_training_prepare', 'experiments.workspace_training_prepare',
                     'experiments.study_prepare', 'experiments.inference_update'}:
             note = '\n\n'.join(filter(None, (self.explanation, note)))
-        yield from self._present(name, result, turn, note, check, display_only=display_only)
+        for item in self._present(name, result, turn, note, check, display_only=display_only):
+            yield item
+            if (finish_preview and display_only and isinstance(item, DisplayStep)
+                    and item.tool == 'experiments.draft_presentation'
+                    and (answer := group_preview_reply(self.context.raw, item.summary))):
+                yield Reply(answer, True)
+                return
 
     def _present(self, name, result, turn, note, check, *, display_only=False) -> Iterator[DisplayStep | Reply]:
         receipt = self._card(name, result, turn, note, check)

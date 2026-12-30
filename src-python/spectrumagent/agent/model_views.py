@@ -402,6 +402,11 @@ def study_view(data):
         return out or None
     meta = study_receipt.metadata(data)
     out.update(meta)
+    sizes = data.get('validation_group_counts')
+    if sizes is None:
+        sizes = decode(data.get('validation_group_counts_json'))
+    if checked := study_receipt.validation_group_counts(dict(out, validation_group_counts=sizes)):
+        out['validation_group_counts'] = checked
     out['comparison_note'] = ('仅训练侧内部验证。单位、汇总口径或协议不同或未核实，不直接判优。'
                               'SD 为折间标准差，不能当标准误或合并分数的误差。误判对按匿名类别序号从真值指向预测。'
                               'best 为指标最佳编号，recommended 为规则推荐编号。仅按可用分数解读，未展示不代表不存在。')

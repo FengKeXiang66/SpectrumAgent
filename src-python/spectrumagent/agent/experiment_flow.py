@@ -114,9 +114,15 @@ def image_error_answer(service, result, role):
         text = _classification_answer(result, role, brief=True)
         worst = next((row for row in data['rows'] if row['wrong']), None)
         if worst:
-            text += (f"\n按原图和类别统计，第 {worst['index']} 个输入的"
-                     f"{config['classes'][str(worst['label'])]}错分最多，{worst['n']} 条中错分 {worst['wrong']} 条。"
-                     "可在实验结果中点「查看全部原图」核对。")
+            from spectrumagent.api.registry import safe_name
+            image = safe_name(worst['name']).replace('`', '｀')
+            classes = config['classes']
+            destinations = '、'.join(f"{classes[str(item['label'])]} {item['count']} 条"
+                                    for item in worst['destinations'][:5])
+            extra = '，其余见逐图明细' if len(worst['destinations']) > 5 else ''
+            text += (f"\n按原图和类别统计，`{image}`（第 {worst['index']} 个输入）的"
+                     f"{classes[str(worst['label'])]}错分最多，{worst['n']} 条中错分 {worst['wrong']} 条。"
+                     f"被判为{destinations}{extra}。可在实验结果中点「查看全部原图」核对。")
         return text
     unit = EVALUATION_UNITS.get(data['evaluation_unit'], '观测')
     title = '训练集拟合' if role == 'train' else evaluation_label(result)

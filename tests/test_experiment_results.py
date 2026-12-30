@@ -204,7 +204,7 @@ def test_result_is_unavailable_until_task_succeeds(application, tmp_path, monkey
     assert wait_task(dialogue.tasks, session, task['task_id'])['status'] == 'succeeded'
 
 
-def test_managed_sampling_preserves_source_ids_and_evaluation_units():
+def test_managed_sampling_preserves_source_ids_and_evaluation_units(monkeypatch):
     import numpy as np
     from spectrumagent.experiments.image_errors import _group, supported_roles
     from spectrumagent.agent.experiment_flow import _classification_answer
@@ -228,3 +228,12 @@ def test_managed_sampling_preserves_source_ids_and_evaluation_units():
     answer = _classification_answer(result, 'test')
     assert '准确率 60.00%' in answer and '宏平均 F1 0.5800' in answer
     assert '核对乙' in answer and '33.33%' in answer and '2 条被判为甲' in answer
+
+    from spectrumagent.agent.experiment_flow import image_error_answer
+    from spectrumagent.agent.model_views import receipt
+    monkeypatch.setattr('spectrumagent.experiments.image_errors.image_errors', lambda *args: data)
+    data['rows'][0]['name'] = 'private/directory/对应原图.hdr'
+    detail = image_error_answer(None, result, 'test')
+    assert '对应原图' in detail and '被判为甲 2 条' in detail and 'private' not in detail
+    projected = receipt('experiments.explain_result', dict(topic='errors', answer=detail))
+    assert '对应原图' not in str(projected)
