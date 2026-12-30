@@ -16,7 +16,7 @@ test('natural class order keeps both axes, failures and original class IDs align
   assert.deepEqual(score.confusion_labels,[1,2]);
 });
 
-test('a single conversation uses the five-step guide; Project CSV links back to conversational sampling',async()=>{
+test('a single conversation uses the tools and context sidebar; Project CSV links back to conversational sampling',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
     const {default:AssistantBar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
@@ -98,9 +98,9 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     assert.match(page,/aria-label="工作区视图"/);
     assert.match(page,/>对话<.*>项目光谱表<.*>历史与模型<.*>查看器<.*>上下文</s);
     const right=page.slice(page.indexOf('<aside class="assistant-s01-right"'));
-    assert.match(right,/aria-label="工作进度"/);
-    assert.equal((right.match(/<li data-status=/g)??[]).length,5);
-    assert.doesNotMatch(right,/工作流模式|分析流程|独立光谱提取导出/);
+    assert.match(right,/aria-label="工作侧栏".*>算子与工具<.*>对话上下文<.*aria-label="科研对象目录".*aria-label="搜索对话对象"/s);
+    assert.match(right,/aria-label="当前对话对象".*class="workflow-guide".*<summary>相关操作<\/summary>/s);
+    assert.doesNotMatch(right,/aria-label="工作进度"|工作流模式|分析流程|独立光谱提取导出/);
     const tables=renderToStaticMarkup(h(SpectralTablesPanel,{session,onSampling(){}}));
     assert.match(tables,/从已标注 ENVI 采样提取新表/);
     assert.doesNotMatch(tables,/独立光谱提取导出|区域中心像元/);

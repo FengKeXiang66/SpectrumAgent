@@ -199,6 +199,9 @@ def configuration_issue(code, context):
     return result
 
 
+CSV_SCOPE_LIMIT = REASON_DIAGNOSTICS['csv_scope_limit'].reason
+
+
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     ctx = error.payload.context

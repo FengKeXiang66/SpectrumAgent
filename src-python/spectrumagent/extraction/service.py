@@ -21,7 +21,8 @@ from spectrumagent.tasks import Adapter,Caller,InputEvidence,Resolution
 from spectrumagent.tasks.service import digest
 from spectrumagent.preprocess import submissions
 from .kernel import METHODS,declaration,identity,selections,sampled_groups,versions,fail
-from .inputs import frozen,external_frozen,inputs_for
+from .inputs import inputs_for
+from . import scope as read_scope
 from .models import Prepare
 from .result import bundle
 
@@ -121,7 +122,8 @@ class ExtractionService(CsvIntake):
         identifier,reference,request_sha=self.request_identity(caller,body)
         with connect_database(self.database) as db:prior=db.execute('SELECT draft_id FROM csv_user_operation WHERE reference=?',(reference,)).fetchone()
         if prior:
-            self._operation(caller,reference)
+            source = self._operation(caller,reference)[0]
+            read_scope.check(self.store,caller.project_id,self._binding(caller,source)[0])
             try:return self.query(caller,reference)
             except Exception as error:
                 from spectrumagent.data import DataError
@@ -131,13 +133,15 @@ class ExtractionService(CsvIntake):
             unknown=set(body.parameters)-COMMON-set(PARAMS[body.method])
             if unknown:fail('未注册参数：'+','.join(sorted(unknown)))
             selected=[s.model_dump() for s in body.inputs]
-            with (external_frozen(external,expected) if external else frozen(self.sessions,selected,expected)) as (_,fixed):pass
+            requested=dict(selections=selected,external=external,fixed=expected)
+            with inputs_for(self.sessions,requested,self.store,caller.project_id) as (_,fixed):pass
             binding=dict(kind='spectral-extraction',selections=selected,fixed=fixed)
             if external:binding['external']=external
             if body.standalone:
                 binding['standalone'] = True
             with connect_database(self.database,timeout=30) as db:
                 db.execute('BEGIN IMMEDIATE');self.protocol._scope(db,caller)
+                read_scope.check(self.store,caller.project_id,binding,db)
                 if db.execute('SELECT 1 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone():fail('原请求准备中，请重读原请求','CSV_PREPARE_CONFLICT')
                 active=self.drafts.active_slot(db, caller.project_id, caller.session_id, replacing=True)
                 if active:
@@ -258,7 +262,7 @@ class ExtractionService(CsvIntake):
 
     def verify_inputs(self,intent):
         binding,extract=self._plan(intent)
-        with inputs_for(self.sessions,binding) as (rasters,_):
+        with inputs_for(self.sessions,binding,self.store,intent['caller']['project_id']) as (rasters,_):
             groups=selections(rasters,extract)
             if intent['parameters']['target_kind']=='regression':
                 if extract.method=='patch_mean' and extract.implementation.implementation_version=='2':
@@ -274,12 +278,16 @@ class ExtractionService(CsvIntake):
 
     def execute(self,context):
         intent=context['intent'];binding,extract=self._plan(intent)
-        with inputs_for(self.sessions,binding) as (rasters,_):
+        with inputs_for(self.sessions,binding,self.store,intent['caller']['project_id']) as (rasters,_):
             groups=selections(rasters,extract);self.fault('before_raw_read')
+            def guard(db=None):
+                read_scope.check(self.store,intent['caller']['project_id'],binding,db)
+            guard()
             stage('extract','准备取谱')
             result=bundle(rasters,groups,extract,intent['parameters'],intent['caller']['project_id'],context['task_id'],
                           temporary_root=self.store.root()/'cache'/'extraction')
             self.fault('after_computation')
+            guard()
             stage('publish','校验并保存光谱表')
             # Recheck DB version refs before any publication side effects.
             from spectrumagent.exports import snapshots
@@ -289,7 +297,7 @@ class ExtractionService(CsvIntake):
             if any(file_digest(path)!=r.parts[key] for r in rasters for key,path in r.paths.items()):
                 fail('计算后原输入已变化，不能发布','EXTRACTION_SOURCE_CHANGED')
             self.store.validate(result)
-            outcome=self.store.publish(context,result,intent['parameters']['name'])
+            outcome=self.store.publish(context,result,intent['parameters']['name'],check_scope=guard)
             self.fault('after_publication')
             return outcome
 
@@ -300,7 +308,10 @@ class ExtractionService(CsvIntake):
     def reconcile(self,context):
         # Shared final-directory verification only. Incomplete evidence never
         # calls _build, compute, execute or an extraction retry.
-        return super().reconcile(context)
+        def guard(db):
+            binding,_ = self._plan(context['intent'])
+            read_scope.check(self.store,context['intent']['caller']['project_id'],binding,db)
+        return super().reconcile(context,check_scope=guard)
 
     def resume(self,caller,reference):
         self._operation(caller,reference)

@@ -117,6 +117,16 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         text = message.get('content')
         if message['role'] == 'system' and isinstance(text, str) and ('profile' in text or '体检' in text):
             message['content'] = profile_context(text)
+    # Substitute only after ownership filtering. Keep persisted arguments and
+    # the server-side receipt unchanged, including across tool-call replays.
+    if context and context.sample_alias:
+        for message in request.messages:
+            if isinstance(message.get('content'),str):
+                message['content']=message['content'].replace(*context.sample_alias)
+            if message.get('tool_calls'):
+                message['tool_calls']=[dict(call,function=dict(call['function'],
+                    arguments=call['function']['arguments'].replace(*context.sample_alias)))
+                    for call in message['tool_calls']]
     return request
 
 
@@ -640,6 +650,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             edits.require(single and name in single.context.names and name not in single.context.blocked)
             # A local action has one server-selected target. It needs the live
             # scope and Edit checks, never a model discovery round.
+            if edit_action and name == 'experiments.csv_split':
+                from spectrumagent.experiments.csv_training import matches_group_split
+                # Check the same snapshot Edit pins through the write transaction.
+                record = (single.context.initial_training or {}).get('record') or {}
+                edits.require(matches_group_split(record, args),
+                              '方案已变化，或划分后有类别缺失。请核对最新分组，确保每类两边都有数据。')
+                args = {'test_numbers': args['test_numbers']}
             offer = ToolOffer(tools, (), only={name}, blocked=single.context.blocked)
             edits.require(name in offer.names)
             single.context.project_sources(offer.kits)

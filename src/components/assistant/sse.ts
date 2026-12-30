@@ -74,7 +74,7 @@ export function validateWorkspaceEvent(value: object): asserts value is Workspac
 }
 
 export type ChatEntry = (Exclude<AgentEvent, PreviewEvent | { event: 'plan' }> | { event: 'plan'; data: PlanEventData; decision?: PlanDecision }
-  | { event: 'user'; data: { content: string } }) & { at?:number; requestId?: string | null; stoppedText?:string };
+  | { event: 'user'; data: { content: string; references?:import('./object-refs').MessagePin[] } }) & { at?:number; requestId?: string | null; stoppedText?:string };
 export type PendingCheck = Extract<AgentEvent, { event: 'human_check' }>['data'];
 export type PendingPlan = PlanEventData;
 export type ChatState = { entries: ChatEntry[]; pending: PendingCheck | PendingPlan | null; busy: boolean; executing: boolean; error: string | null; phase?:string;preExecution?:boolean; delivered?:boolean };
@@ -108,7 +108,8 @@ export const TOOL_PHASES:Record<string,string> = {
   'experiments.sampling_draft':'正在核对标注范围和取谱方式',
   'experiments.sampling_presentation':'正在整理采样预览',
   'experiments.workspace_training_prepare':'正在从已保存标注建立训练方案',
-  'experiments.csv_split':'正在核对测试数据与划分',
+  'experiments.csv_start_training':'正在核验光谱表并建立方案，大表可能需要几分钟',
+  'experiments.csv_split':'正在核对并保存划分，大表可能需要几分钟',
   'experiments.pairing_preview':'正在核对配对预览', 'experiments.center_replay':'正在核验中心取谱',
   'experiments.paired_training_prepare':'正在根据配对结果建立训练方案',
   'experiments.draft_update':'正在保存训练参数', 'experiments.inspect':'正在预检训练方案',

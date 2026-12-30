@@ -3,6 +3,20 @@ from backend.database import connect_database
 
 
 DDL = """
+CREATE TABLE IF NOT EXISTS agent_inference_binding (
+ session_id TEXT NOT NULL REFERENCES agent_session(id), revision INTEGER NOT NULL,
+ request_id TEXT NOT NULL, model_id TEXT NOT NULL, fingerprint TEXT NOT NULL, inputs TEXT NOT NULL,
+ PRIMARY KEY(session_id,revision)
+);
+CREATE TABLE IF NOT EXISTS agent_object_alias (
+ session_id TEXT NOT NULL REFERENCES agent_session(id), kind TEXT NOT NULL, number INTEGER NOT NULL,
+ object_id TEXT NOT NULL, version TEXT NOT NULL, origin TEXT NOT NULL,
+ PRIMARY KEY(session_id,kind,number), UNIQUE(session_id,kind,object_id,version,origin)
+);
+CREATE TABLE IF NOT EXISTS agent_message_object (
+ session_id TEXT NOT NULL REFERENCES agent_session(id), request_id TEXT NOT NULL, bindings TEXT NOT NULL,
+ PRIMARY KEY(session_id,request_id)
+);
 CREATE TABLE IF NOT EXISTS dataset_intake (
  session_id TEXT PRIMARY KEY REFERENCES agent_session(id), document_json TEXT NOT NULL
 );
@@ -143,7 +157,7 @@ def migrate(db):
         db.execute("ALTER TABLE agent_request_read ADD COLUMN bindings_json TEXT NOT NULL DEFAULT '{}'")
     if 'active_request' not in {row[1] for row in db.execute("PRAGMA table_info(agent_instruction)")}:
         db.execute("ALTER TABLE agent_instruction ADD COLUMN active_request TEXT")
-    for table in ('agent_goal', 'agent_goal_binding', 'agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
+    for table in ('agent_inference_binding', 'agent_object_alias', 'agent_message_object', 'agent_goal', 'agent_goal_binding', 'agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
                   'preprocess_adoption', 'foreground_adoption', 'agent_task_control', 'agent_request_read'):
         for action in ('UPDATE', 'DELETE'):
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} BEFORE {action} ON {table} "

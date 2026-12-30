@@ -345,7 +345,7 @@ model_info = dict(model_id=uid, run_id=uid, stage=enum('draft candidate producti
                   status=status, task_type=task, model_kind=models)
 inference = dict(status=status, model_id=uid, inference_run_id=uid,
                  **fields(count, 'n_foreground n_pixels out_of_domain_count n_predictions'))
-sampling = dict(status=status, revision=count, method=method, target_kind=target, missing=parameter, ready=boolean,
+sampling = dict(preset=enum('raw snv l2'), current_batch=boolean, status=status, revision=count, method=method, target_kind=target, missing=parameter, ready=boolean,
                 purpose=enum('classify inspect export'), auto_size=boolean, meets_goal=boolean,
                 estimated_rows=count, covered=count, recommended=count,
                 **fields(count, 'images regions step patch_size n_clusters radius seed max_per_class max_per_region '
@@ -644,7 +644,25 @@ VIEWS = {
 }
 LOCAL = frozenset({'workspace.preflight', 'annotations.draft_add_region', 'annotations.draft_select_candidates',
                    'modeling.classification_infer', 'modeling.classification_result', 'modeling.classification_task'})
+# Only in explicitly cited requests. Ordinary tool discovery never offers these.
+alias = pattern(r'(?:模型|推理|投票|报告|训练方案|推理方案|训练|寻优|候选|影像组|影像|标注|光谱表|快照|预处理|处理|体检|方案)[1-9][0-9]*',32)
+vote_scope = enum('ties all region')
+reference_args = {
+    'objects.inspect': dict(alias=alias),
+    'objects.votes': dict(alias=alias,scope=vote_scope,region=count,offset=count),
+    'objects.inference_draft': dict(model=alias,images=many(alias,32)),
+}
+reference_config = dict(**origin_config, revision=count,active=boolean,ready=boolean,task_type=task,
+                        test_usage=usage,wavelength_range_nm=interval,excluded_ranges_nm=ranges,
+                        missing=many(parameter),validation_issues=many(location))
 EVENTS = {
+    'objects.inspect': dict(alias=alias,kind=enum('model inference vote report training prediction task study candidate '
+                            'group image annotation table snapshot preprocess operation profile plan'),
+                            configuration=encoded(obj(reference_config)),**configuration,has_truth=boolean,
+                            metadata_only=boolean,**fields(count,'revision images files total classified')),
+    'objects.votes': dict(alias=alias,scope=vote_scope,total=count,offset=count,
+                          counts_json=encoded(many(obj(dict(region=count,counts=keyed(pattern(r'[0-9]+'),count,512))),12))),
+    'objects.inference_draft': dict(model=alias,images=count,revision=count,committed=boolean,submitted=boolean),
     'steps.change': dict(step=count, total=count, revision=count, waiting=boolean, advanced=boolean, draft_revision=count),
     'experiment.edit_review': dict(revision=count),
     'experiments.data_profile_presentation': {},
@@ -822,6 +840,8 @@ def arguments(call):
     schema = VIEWS.get(name, EVENTS.get(name))
     if schema is None or not isinstance(args, dict):
         return {}
+    if name in reference_args:
+        return project(args, reference_args[name])
     if name == 'tools.enable_kit':
         return project(args, dict(kit=kit, group=enum(EXPERIMENT_GROUPS)))
     if name == 'steps.change':

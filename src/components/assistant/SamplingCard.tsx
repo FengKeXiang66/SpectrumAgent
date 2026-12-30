@@ -3,11 +3,11 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {invoke} from '@tauri-apps/api/core';
 import {join} from '@tauri-apps/api/path';
 import type {AssistantSession} from './useSession';
-import type {SendAction} from './ui-actions';
+import type {Preset,SendAction} from './ui-actions';
 import {extractions} from './extraction-api';
 import {spectralTables} from './spectral-table-api';
 import {requestError} from './sse';
-import {samplingChoice,useChatCommand,type ChatCommand,type SamplingChoice,type SamplingPurpose} from './SamplingGoals';
+import {type SamplingChoice,type SamplingPurpose} from './SamplingGoals';
 import SamplingPreprocess from './SamplingPreprocess';
 
 import PatchPreview,{type PatchPlan} from './PatchPreview';
@@ -17,7 +17,7 @@ type Spec={
   purpose?:SamplingPurpose|null;
   export_npz?:boolean;
   target_kind?:'classification'|'regression';
-  method:keyof typeof methods;name:string;step:number;patch_size:number;seed:number;
+  method:keyof typeof methods;name:string;step:number;patch_size:number|null;seed:number;
   max_per_class:number|null;max_per_region:number|null;finite_spectrum:boolean;
   radius:number;minimum_retained_pixels:number;n_clusters:number;
   metric:'cosine'|'euclidean';representative:'mean'|'median';
@@ -25,14 +25,15 @@ type Spec={
 };
 const stages={verify:'核验输入',extract:'提取光谱',publish:'保存与复核',export:'导出文件'};
 type Progress={stage:keyof typeof stages;label:string;completed?:number;total?:number;unit?:string};
-type Card={progress?:Progress;status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
+type Card={selection_scope?:'batch'|'project'|'selected'|'external';preset?:Preset;preset_revision?:number;progress?:Progress;status:'review'|'running'|'succeeded'|'failed';review_token:string;spec:Spec;
   intake_origin?:{id:string;count:number};measurement_pending?:boolean;patch_preview?:PatchPlan;estimated_rows?:number;class_sources?:Record<string,number>;supplied?:string[];
   missing?:string;question?:string;exports?:{csv?:string;npz?:string};export_failed?:string[];
   target_rows?:{key:string;source_id:string;name:string;region:string;measurement_ref?:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
   shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number};
-type SamplingAction={kind:'sampling_open'}
-  |({kind:'sampling_start';purpose:SamplingPurpose;images:number}&SamplingChoice&({intake_id:string}|{cube_ids:string[]}))
+type SamplingAction={kind:'sampling_open';all_saved?:boolean}
+  |({kind:'sampling_start';purpose:SamplingPurpose;images:number;sampling_stamp?:string}&SamplingChoice&({intake_id:string}|{cube_ids:string[]}))
+  |{kind:'sampling_preset';review_token:string;table_id:string;preset:Preset;revision:number}
   |{kind:'sampling_update';review_token:string;spec:Partial<Spec>}|{kind:'sampling_cancel';review_token:string}|
   {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true;
     regression_targets?:Record<string,number>;target_unit?:string|null};
@@ -153,10 +154,14 @@ export function useSampling(session:AssistantSession){
     const after=saved?.startsWith(prefix)?saved.slice(prefix.length):undefined;
     return after&&!session.state.entries.some(row=>row.requestId===after)?'latest':after;
   }
+  const presetReceipt=[...session.state.entries].reverse().find(row=>row.event==='step'&&row.data.status==='ok'&&
+    row.data.tool==='experiments.sampling_presentation');
+  const presetRevision=presetReceipt?.event==='step'&&presetReceipt.data.result_summary.preset?Number(presetReceipt.data.result_summary.revision):0;
   const hasAnchor=(!!id&&samplingStorage(id,'anchor')!==null)||session.state.entries.some(row=>row.event==='step'&&row.data.status==='ok'&&
-    row.data.tool==='experiments.sampling_presentation'&&!!row.data.result_summary.method);
+    row.data.tool==='experiments.sampling_presentation'&&(!!row.data.result_summary.method||!!row.data.result_summary.preset));
   useEffect(()=>{
-    if(!id||!session.enabled||(!confirming&&(busy||acting.current||!shouldReadSampling(status,card?.status,hasAnchor))))return;
+    const presetChanged=status==='succeeded'&&presetRevision>(card?.preset_revision??0);
+    if(!id||!session.enabled||(!confirming&&(busy||acting.current||!presetChanged&&!shouldReadSampling(status,card?.status,hasAnchor))))return;
     const ticket=version.current;
     let closed=false;
     let timer:ReturnType<typeof setTimeout>;
@@ -175,14 +180,17 @@ export function useSampling(session:AssistantSession){
           return;
         }
         if(!next){setCurrent(null);setError(missing);return;}
+        const changed=!!card&&next.status==='succeeded'&&!!next.preset&&next.preset_revision===presetRevision&&
+          card?.preset_revision!==next.preset_revision;
+        if(changed)samplingStorage(id,'hidden',null);
         const hidden=samplingStorage(id,'hidden');
         if(hidden && hidden!==next.review_token)samplingStorage(id,'hidden',null);
         setCurrent(previous=>({
           id,card:next,
-          restored:next.status==='succeeded'&&!previous&&status==='succeeded',
-          hidden:next.status!=='running'&&!next.progress && (hidden===next.review_token ||
+          restored:next.status==='succeeded'&&!changed&&!previous&&status==='succeeded',
+          hidden:!changed&&next.status!=='running'&&!next.progress && (hidden===next.review_token ||
             (previous?.id===id && previous.card.review_token===next.review_token && previous.hidden)),
-          buttonAfter:anchor(id,next),
+          buttonAfter:next.preset_revision===presetRevision?undefined:anchor(id,next),
         }));
         setError('');
         if(next.status==='running'||next.progress)timer=setTimeout(read,1000);
@@ -193,7 +201,7 @@ export function useSampling(session:AssistantSession){
     };
     void read();
     return()=>{closed=true;clearTimeout(timer);};
-  },[epoch,id,session.active,session.enabled,busy,confirming,card?.status,hasAnchor]);
+  },[epoch,id,session.active,session.enabled,busy,confirming,card?.status,hasAnchor,presetRevision]);
   async function act(action:SamplingAction|'resume'|'open'){
     if(latest.current!==current||acting.current||card?.progress||!session.canSend||session.state.pending||!session.isCurrentEpoch(epoch))return;
     if(typeof action==='string'&&current&&card&&!error&&(!status||card.status===status)){
@@ -272,6 +280,8 @@ function title(s:Spec){
 
 export function changeSampling(card:Card, patch:Partial<Spec>):SamplingAction {
   const spec={...card.spec,...patch};
+  // JSON omits undefined. Send an explicit reset to distinguish it from a partial edit.
+  const recommend='patch_size' in patch&&patch.patch_size===undefined&&spec.method==='patch_mean';
   // Limits apply to complete blocks only. Never send an inactive cap.
   if(spec.method!=='patch_mean'){
     spec.max_per_class=null;
@@ -282,7 +292,8 @@ export function changeSampling(card:Card, patch:Partial<Spec>):SamplingAction {
   const chosen=new Set([...(card.supplied??Object.keys(spec)),...Object.keys(patch),
     'method','cube_ids','image_refs','annotation_refs','target_kind','purpose','name','export_npz']);
   return {kind:'sampling_update',review_token:card.review_token,
-    spec:Object.fromEntries(Object.entries(spec).filter(([key])=>chosen.has(key)))};
+    spec:{...Object.fromEntries(Object.entries(spec).filter(([key])=>key!=='current_batch'&&chosen.has(key))),
+      ...(recommend?{patch_size:null}:{})}};
 }
 
 function SamplingChoices({card,change}:{card:Card;change:(patch:Partial<Spec>)=>void}){
@@ -348,8 +359,8 @@ function SamplingProgress({progress}:{progress?:Progress}){
   </div>;
 }
 
-export default function SamplingCard({card,command,confirming,sessionId,canTrain=true,canUseImages=canTrain,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
-  command?:ChatCommand;confirming?:boolean;sessionId?:string;canTrain?:boolean;canUseImages?:boolean;newChat?:boolean;
+export default function SamplingCard({card,confirming,sessionId,canTrain=true,canUseImages=canTrain,newChat,owner='',disabled,act,send,onHide,actError,onViewer}:{
+  confirming?:boolean;sessionId?:string;canTrain?:boolean;canUseImages?:boolean;newChat?:boolean;
   owner?:string;onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const {review_token,spec:s,table_id}=card;
   const running=card.status==='running'||(card.status==='review'&&(confirming||!!card.progress));
@@ -370,22 +381,6 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
   }
   const regression=s.target_kind==='regression';
   const change=(patch:Partial<Spec>)=>void act(changeSampling(card,patch));
-  const [confirmHint,setConfirmHint]=useState(false);
-  const confirmButton=useRef<HTMLButtonElement>(null);
-  useChatCommand(card.status==='review'&&!running?command:undefined,text=>{
-    if(disabled)return false;
-    const choice=samplingChoice(text);
-    if(!card.missing&&(/^确认(?:执行)?采样[！。!]?$/.test(text.trim())||
-        choice?.method==='region_mean'&&!text.includes('区域')&&!text.includes('整体'))){
-      setConfirmHint(true);
-      confirmButton.current?.scrollIntoView({block:'nearest'});
-      return true;
-    }
-    if(!choice)return false;
-    setConfirmHint(false);
-    change({patch_size:undefined,...choice});
-    return true;
-  });
   const canModel=regression||Object.keys(card.counts??{}).length>=2||(!card.counts&&card.classes.length>=2);
   const purpose=regression&&s.purpose==='classify'?'inspect':s.purpose??'inspect';
   const targets=regression&&!check?.length?measuredTargets(card,values):null;
@@ -426,7 +421,7 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
       <strong>{running?'正在采样':card.status==='succeeded'?'采样完成':card.status==='failed'?'采样失败':
         card.missing?'选择采样方式':s.method==='patch_mean'?'分块采样预览':'采样预览'}</strong>
       {card.status==='succeeded'&&<span>{s.method==='patch_mean'?s.patch_size+'×'+s.patch_size+' 分块均值':methods[s.method]}</span>}
-      {card.status==='review'&&<span>{card.external?'外部 ENVI + JSON · ':!s.cube_ids?'全项目 · ':''}
+      {card.status==='review'&&<span>{card.external?'外部 ENVI + JSON · ':card.selection_scope==='batch'?'建卡时本批 · ':card.selection_scope==='project'||!s.cube_ids?'全项目 · ':''}
         {card.images} {card.external?'对':'张图'} · {card.regions} 个区域</span>}
       {!running&&<button type="button" className="sampling-link" onClick={onHide}
         title="可从项目光谱表重新打开">收起</button>}
@@ -453,10 +448,9 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
           {!targets&&<p role="status">请核对全部区域的实测值。</p>}
         </>}
       </>}
-      {confirmHint&&<small role="status">请核对上方预览，点击「确认采样」开始。</small>}
       {!card.missing&&<small>采集批次未知，保存为普通项目光谱表和 CSV{s.export_npz?'、NPZ':''}。</small>}
       <div className="work-actions">
-        {!card.missing&&<button ref={confirmButton} className="draft-primary" disabled={regression&&!targets||card.estimated_rows===0} onClick={()=>void act({kind:'sampling_confirm',review_token,
+        {!card.missing&&<button className="draft-primary" disabled={regression&&!targets||card.estimated_rows===0} onClick={()=>void act({kind:'sampling_confirm',review_token,
           ordinary_without_complete_batches:true,...(targets?{regression_targets:targets,target_unit:unit.trim()||null}:{})})}>确认采样</button>}
         {!card.missing&&(s.method==='patch_mean'?
           <button type="button" onClick={()=>change({method:'region_mean'})}>改按区域采样</button>:
@@ -469,8 +463,9 @@ export default function SamplingCard({card,command,confirming,sessionId,canTrain
     {card.status==='succeeded'&&table_id&&card.shape&&<>
       <p>{card.images} 张图共提取 <strong>{card.shape[0].toLocaleString('zh-CN')} 条光谱</strong>，每条 {card.shape[1]} 个波段。已保存到项目。</p>
       {!!card.export_failed?.length&&<p role="alert">{card.export_failed.join('、')} 导出失败。请在采样详情中另存，无需重新采样。</p>}
-      {purpose!=='export'&&<SamplingPreprocess key={table_id} sessionId={sessionId} tableId={table_id} token={review_token}
-        command={command} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
+      {purpose!=='export'&&<SamplingPreprocess key={table_id+String(card.preset_revision??0)} sessionId={sessionId} tableId={table_id} token={review_token}
+        preset={card.preset} choose={preset=>void act({kind:'sampling_preset',review_token,
+          table_id,preset,revision:card.preset_revision??0})} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
         pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>}
       {purpose==='export'&&folderAction}
       <details className="sampling-options">

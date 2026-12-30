@@ -568,7 +568,8 @@ def _imports_in(db, facts, tables, *, include_document=False):
             json_extract(state_json,'$.card.regions'),
             json_extract(state_json,'$.card.estimated_rows'),
             json_extract(state_json,'$.card.patch_preview.threshold'),
-            json_extract(state_json,'$.card.patch_preview.meets_goal')
+            json_extract(state_json,'$.card.patch_preview.meets_goal'),
+            json_extract(state_json,'$.card.preset'),json_extract(state_json,'$.card.preset_revision')
             FROM sampling_review WHERE session_id=?""",
             (include_document, sid)).fetchone()
         if row:
@@ -585,6 +586,8 @@ def _imports_in(db, facts, tables, *, include_document=False):
                     and db.execute('SELECT 1 FROM spectral_table WHERE id=? AND project_id=?',
                                    (row[4],project)).fetchone()):
                 facts.sampled_table = {'table_id': row[4]}
+                if row[12] in ('raw','snv','l2'):
+                    facts.sampled_table.update(preset=row[12],preset_revision=row[13])
                 if row[5] in ('classify','inspect','export'):
                     facts.sampled_table['purpose'] = row[5]
             if row[1] and {'csv_intake_request','csv_user_operation','configuration_draft'} <= tables:

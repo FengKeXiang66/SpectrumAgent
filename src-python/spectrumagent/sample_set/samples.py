@@ -28,9 +28,20 @@ def boundary(code, message):
 invalid = boundary('SAMPLE_SET_INVALID', '样本集声明、精度或数据不一致')
 
 
+def _metadata_fields(value, *, identity_exclude=None):
+    # Coordinates are plain lists of integers. Let strict validation make the
+    # independent copy, or encode them immediately, without another full copy.
+    exclude = {'geometry': {'pixels'}}
+    if identity_exclude:
+        exclude['identity'] = identity_exclude
+    fields = value.model_dump(exclude=exclude)
+    fields['geometry']['pixels'] = value.geometry.pixels
+    return fields
+
+
 @invalid
 def validate_metadata(value):
-    return Metadata.model_validate(value.model_dump() if isinstance(value, Metadata) else value)
+    return Metadata.model_validate(_metadata_fields(value) if isinstance(value, Metadata) else value)
 
 
 @invalid
@@ -122,7 +133,7 @@ def convert(X, row_ids, request):
 
 def _fingerprint(metadata, arrays):
     # Allocation names are checked separately against the externally held receipt.
-    body = metadata.model_dump(exclude={'identity': {'asset_id', 'snapshot_id'}})
+    body = _metadata_fields(metadata, identity_exclude={'asset_id', 'snapshot_id'})
     layouts = {k: [list(v.shape), v.dtype.str, digest(v)] for k, v in arrays.items()}
     return sha256(encoded(dict(metadata=body, arrays=layouts))).hexdigest()
 
@@ -144,9 +155,17 @@ class SampleSet:
                 (('X', self.X), ('y', self.y), ('y_missing', self.y_missing),
                  ('wavelengths_nm', self.wavelengths_nm)) if value is not None}
 
-    @invalid
     def verify(self):
+        self._verified_metadata()
+
+    @invalid
+    def _verified_metadata(self):
         m = validate_metadata(self.metadata)
+        self._check_arrays(m)
+        require(_fingerprint(m, self.arrays()) == self.fingerprint)
+        return m
+
+    def _check_arrays(self, m):
         require(self._allocation == (m.identity.asset_id, m.identity.snapshot_id))
         require(self.X.shape == tuple(m.matrix.shape) and self.X.dtype == np.dtype(m.matrix.storage_dtype)
                 and missing(self.X) == m.missing)
@@ -163,12 +182,11 @@ class SampleSet:
             expected, mask = labels([None if gap else v for v, gap in zip(self.y.tolist(), self.y_missing)],
                                     m.targets, len(self.X))
             require(digest(self.y) == digest(expected) and digest(mask) == digest(self.y_missing))
-        require(_fingerprint(m, self.arrays()) == self.fingerprint)
 
     @invalid
     def take(self, indices, identity):
         """Select by original positions, never synthesize replacement observation IDs."""
-        self.verify()
+        m = self._verified_metadata()
         if isinstance(indices, np.ndarray):
             require(indices.ndim == 1 and indices.dtype.kind in 'iu')
             indices = indices.tolist()
@@ -179,7 +197,6 @@ class SampleSet:
         def select(items):
             return [items[i] for i in ids]
 
-        m = self.metadata.model_copy(deep=True)
         m.parent = Parent(identity=m.identity, fingerprint=self.fingerprint, row_count=len(self.X), indices=ids)
         m.identity = Identity.model_validate(identity)
         rows, geo = m.rows, m.geometry
@@ -210,6 +227,7 @@ class SampleSet:
         return assemble(m, X, y, mask, from_input=self._from_input)
 
 
+@invalid
 def assemble(metadata, X, y, mask, fingerprint=None, waves=None, *, from_input=False):
     m = validate_metadata(metadata)
     if fingerprint is None:
@@ -218,10 +236,12 @@ def assemble(metadata, X, y, mask, fingerprint=None, waves=None, *, from_input=F
                        (m.identity.asset_id, m.identity.snapshot_id), from_input)
     for array in result.arrays().values():
         array.setflags(write=False)
-    if fingerprint is None:
-        result = replace(result, fingerprint=_fingerprint(m, result.arrays()))
-    result.verify()
-    return result
+    # The new metadata was validated just above. Check the arrays and compute
+    # one digest for both newly created and externally supplied snapshots.
+    result._check_arrays(m)
+    computed = _fingerprint(m, result.arrays())
+    require(fingerprint is None or computed == fingerprint)
+    return replace(result, fingerprint=computed)
 
 
 def _build(X, *, identity, rows, memory_source, y=None, targets=None, axis=None, values=None,

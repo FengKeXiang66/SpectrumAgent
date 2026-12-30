@@ -11,7 +11,7 @@ import AnnotationCanvas from '../annotation/canvas/AnnotationCanvas';
 import SaveDialog from '../annotation/SaveDialog';
 import type { AssistantSession } from './useSession';
 import { editCommand, tools, type ChatImage, type ChatScope, type EditMode } from './chat-annotation';
-import SamplingGoals, {samplingChoice,type SamplingChoice} from './SamplingGoals';
+import SamplingGoals, {type SamplingChoice} from './SamplingGoals';
 import type {SamplingState} from './SamplingCard';
 import './chat-canvas.css';
 
@@ -261,15 +261,6 @@ export default function AutoChatResults({scope,session,command,sampling,onSavedV
         const confirm=pending.kind==='class'?'确认改类':pending.kind==='review'?'确认本图轮廓':
           pending.kind==='add'?'确认补标':'确认删除';
         if(text.trim()===confirm){apply();return true;}
-      }
-      const choice=samplingChoice(text);
-      if(choice&&sampling){
-        if(locked)setNotice('请先完成当前操作。');
-        else if(resumeSampling){close();void sampling.act('resume');}
-        else if(ready)void configure(choice);
-        else setNotice(!rows?'正在核对保存状态，请稍后再试。':saved.length?
-          '还有图片未保存。请继续核对，或在下方选择只采已保存的图片。':'请先核对并保存标注。');
-        return true;
       }
       if(handoff&&/^(?:返回|查看标注|修改标注)$/.test(text.trim())){setAfterSave(false);return true;}
       const op=editCommand(text);

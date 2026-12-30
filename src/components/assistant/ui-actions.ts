@@ -82,6 +82,7 @@ export type UiAction =
   | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'data_profile_run'; source_kind: 'project_csv'; table_id?: string }
   | { kind: 'data_profile_run'; source_kind: 'workspace_annotations'|'active_draft'; table_id?: never }
+  | { kind: 'csv_group_split'; table_id:string; revision:number; test_numbers:number[] }
   | { kind: 'csv_start_training'; table_id: string; test_table_id?: string; revision?: never; preset?:Preset }
   | { kind: 'csv_start_training'; table_id: string; test_table_id: string; revision: number; preset?:never }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
@@ -96,6 +97,7 @@ export function actionLabel(action: UiAction): string {
     return '用'+(action.kind==='annotation_complete'?'标注原图':'采样表')+'建方案，'+presetLabels[action.preset];
   }
   switch (action.kind) {
+    case 'csv_group_split': return '确认留出 '+action.test_numbers.length+' 组测试，其余训练';
     case 'csv_start_training': return action.revision===undefined
       ? '新建训练方案 · '+action.table_id.slice(0,8) : '更换测试表 · '+action.test_table_id.slice(0,8);
     case 'band_validation_start': return '开始开发验证';

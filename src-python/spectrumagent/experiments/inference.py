@@ -1573,6 +1573,15 @@ class InferenceService:
         items = self._ensure_report(folder,result) if result['kind']=='envi' else result['artifacts']
         self._verify_report(folder,items)
         name, derived = self._comparison(owner, folder, result, items)
+        if owner and derived:
+            from spectrumagent.provenance import Sources, ref, Use
+            from .vote_archive import scope
+            with connect_database(self.experiments.paths.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                project, _, parent = scope(db, owner, model_id, run_id)
+                Sources(db, project, owner=owner).record(
+                    ref('inference_report', run_id, derived[name]['sha256']), dict(parent=parent),
+                    [Use('result', ref('experiment_result', run_id))], private=True)
         if derived:
             return {'ready':True, 'report_sha256':derived[name]['sha256']}
         return {'ready':True}

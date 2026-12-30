@@ -45,6 +45,7 @@ class Caller(Enum):
 
 class Access(Enum):
     """Execution rules, independent of model visibility and batch accounting."""
+    REFERENCE = "reference"
     GOAL = "goal"
     SESSION = "session"
     COMPAT = "dedicated"
@@ -74,7 +75,7 @@ class Access(Enum):
             return (Caller.CONFIRM,)
         if self is Access.EDIT:
             return (Caller.MODEL, Caller.BUTTON, Caller.INTERNAL)
-        if self in (Access.GOAL, Access.PLANNING, Access.TRIAL, Access.ADOPTION, Access.INSPECT,
+        if self in (Access.REFERENCE, Access.GOAL, Access.PLANNING, Access.TRIAL, Access.ADOPTION, Access.INSPECT,
                     Access.REQUEST, Access.PROFILE, Access.PREVIEW, Access.INPUT):
             return (Caller.MODEL,)
         if self in (Access.SESSION, Access.RECIPE):
@@ -248,6 +249,14 @@ def index_policies(rows: Iterable[ToolPolicy]):
             raise ValueError(f"conflicting access for {name}")
         policies[name] = row
     return MappingProxyType(policies)
+
+
+# Closed, request-local extension. Never part of the ordinary workflow offer.
+REFERENCE_POLICIES = index_policies((
+    ToolPolicy("objects.inspect","nested","read",core="standard",access=Access.REFERENCE),
+    ToolPolicy("objects.votes","global","read",core="standard",access=Access.REFERENCE),
+    ToolPolicy("objects.inference_draft","global","write",core="standard",access=Access.REFERENCE),
+))
 
 
 # Each declaration is independent of the lifetime of any particular app.
@@ -444,7 +453,7 @@ def call_effect(call) -> Effect:
     """Evaluate a raw model tool call against its dynamic ToolPolicy without static read assumptions."""
     import json
 
-    policy = V2_POLICIES.get(call.name)
+    policy = V2_POLICIES.get(call.name) or REFERENCE_POLICIES.get(call.name)
     if policy is None:
         return Effect.WRITE
     if policy.count_as == "read" and call.name != "experiments.workspace_split_preview":
@@ -462,7 +471,7 @@ def call_effect(call) -> Effect:
 
 def call_is_read_only(call, *, exclude=()) -> bool:
     """True only when the call is outside excluded reads and its dynamic effect never writes."""
-    if call.name in exclude or call.name not in V2_POLICIES:
+    if call.name in exclude or (call.name not in V2_POLICIES and call.name not in REFERENCE_POLICIES):
         return False
     return not call_effect(call).writes
 

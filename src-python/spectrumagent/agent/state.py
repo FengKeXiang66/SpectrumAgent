@@ -531,6 +531,16 @@ class StateMachine:
                         or not online and infer_confirm.fullmatch((kwargs.get('content') or '').strip())):
                     inference_review = dialogue.inference.review_snapshot(db, self.session_id)
                     inference_plan = step_plan.read_in(db, self.session_id)
+        # Local constraint only. Never append canvas members to the user prompt.
+        self.sampling_cubes = kwargs.pop('sampling_cubes', None)
+        self.sampling_stamp = kwargs.pop('sampling_stamp', None)
+        if kwargs.get('references'):
+            from .object_tools import referenced_turn
+            from .request_recovery import bound_stream
+            self.store.preflight(self.session_id)
+            request = step_plan.StepRequest(self.session_id, step_plan.read(self.store.database, self.session_id),
+                control=getattr(self,'control',None), project=project, desktop=selected, scope=binding)
+            return bound_stream(project, referenced_turn(self, kwargs['content'], kwargs['references']), request)
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
         with bind(project):
             original = kwargs.get('content')
@@ -1081,7 +1091,7 @@ class StateMachine:
                 message['content'] = safe
         return messages
 
-    def _chat(self, messages, tools, *, available_names=(), filenames=(), replay_scope=None, input_start=None):
+    def _chat(self, messages, tools, *, available_names=(), filenames=(), replay_scope=None, input_start=None, stream_reply=True):
         # Injected clients also see replayed history. The HTTP client applies
         # its own audited checks after the egress switch.
         control = getattr(self, 'control', None)
@@ -1097,7 +1107,7 @@ class StateMachine:
         if control is not None:
             control.begin('model')
             control.model_seq += 1
-            if self.streaming:
+            if self.streaming and stream_reply:
                 result = yield from control.stream_model(lambda emit: self.llm.chat_cancellable(
                     messages, tools, control, on_delta=emit, filenames=filenames, **options))
                 control.check_goal()

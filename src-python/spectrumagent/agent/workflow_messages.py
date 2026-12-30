@@ -240,7 +240,7 @@ def trial_context(request, tools):
         active['sam'] = sam['letters']
     if service.band_trials.context(tools)[0]:
         active['band'] = True
-    if fg := service.foreground_trials.latest(tools):
+    if fg := service.foreground_trials.context(tools):
         if not (fg.get('blocked') or fg.get('superseded')) and fg.get('row') == tools.experiment_dialogue.inference.read(tools.session_id):
             active['foreground'] = fg['order']
     if active:

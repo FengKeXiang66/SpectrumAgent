@@ -88,6 +88,42 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
         assert doc['csv_selection']['table_id']==result['table_id']
         assert '探索性建模' in doc['notes'] and '不推定为反射率' in doc['notes']
         assert 'workspace_selection' not in doc
+        card = step(events, 'experiments.draft_presentation')
+        guide = card['csv_group_guide']
+        assert guide['kind'] == 'source' and guide['table_id'] == result['table_id']
+        assert guide['exploratory']
+        assert len(guide['items']) == 4 and all(set(g) == {'number', 'label', 'rows'} for g in guide['items'])
+        assert '测试用途：独立测试' not in card['draft_summary']
+        numbers = list({g['label']: g['number'] for g in guide['items']}.values())
+        params = dict(table_id=guide['table_id'], revision=card['draft_revision'], test_numbers=numbers)
+        if not preset:
+            for change in [dict(revision=params['revision']+1), dict(table_id=str(uuid4())),
+                           dict(test_numbers=numbers[:1]), dict(test_numbers=numbers+[55])]:
+                action(client, sid, 'csv_group_split', **{**params, **change})
+                assert base._read(sid)['document'] == doc
+            from spectrumagent.experiments import csv_usage
+            from spectrumagent.data import DataError
+            meta = csv_usage.metadata(application.state.extraction.store, guide['table_id'])
+            size = meta[-1]['files']['metadata.json']['bytes']
+            with pytest.raises(DataError, match='表格行数或来源记录过大'):
+                csv_usage.metadata(application.state.extraction.store, guide['table_id'], remaining=size-1)
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(csv_usage, 'MAX_TABLE_BYTES', size-1)
+                blocked = action(client, sid, 'csv_group_split', **params)
+                assert '划分未保存。表格行数或来源记录过大' in blocked[-1].get('question', ''), str(blocked)[-650:]
+                assert base._read(sid)['document'] == doc
+        events = action(client, sid, 'csv_group_split', **params)
+        assert any(e.get('tool') == 'experiments.draft_presentation' for e in events), str(events)[-1400:]
+        updated = step(events, 'experiments.draft_presentation')
+        assert 'csv_group_guide' not in updated and not updated['needs_test']
+        assert updated['draft_revision'] == params['revision'] + 1
+        doc = base._read(sid)['document']
+        assert doc['test_usage'] == 'development_regression'
+        assert doc['csv_selection']['split_counts']['test'] == sum(
+            item['rows'] for item in guide['items'] if item['number'] in numbers)
+        assert doc['csv_selection']['split_group_counts']['train'] == 2
+        action(client, sid, 'csv_group_split', **params)
+        assert base._read(sid)['document'] == doc
     else:
         cubes=result['spec']['cube_ids']
         events=action(client,sid,'annotation_complete',cube_ids=cubes,**options)
@@ -225,3 +261,47 @@ def test_finish_explains_insufficient_classes(application, client, tmp_path, mon
 def test_completion_contract_is_closed_and_bounded(fields):
     with pytest.raises(ValidationError):
         AnnotationComplete(kind='annotation_complete', **fields)
+
+
+@pytest.mark.parametrize('numbers', [[], [1, 1], [0], [True], [2**53], ['2'], list(range(1, 1002))],
+                         ids=['empty','duplicate','zero','bool','unsafe','string','oversized'])
+def test_group_split_requires_bounded_distinct_numbers(numbers):
+    from spectrumagent.agent.ui_actions import CsvGroupSplit
+    with pytest.raises(ValidationError):
+        CsvGroupSplit(kind='csv_group_split', table_id=str(uuid4()), revision=1, test_numbers=numbers)
+
+
+def test_group_guide_requires_complete_nonoverlapping_classes():
+    from copy import deepcopy
+    from spectrumagent.experiments.csv_training import group_guide, matches_group_split
+
+    table = str(uuid4())
+    groups = [dict(number=i, name='private', counts={label: 5}) for i, label in enumerate('ABBA', 1)]
+    csv = dict(table_id=table, group_kind='confirmed_sample', split_group_counts={'train': 4},
+               groups=groups, total_rows=20, class_counts={'A': 10, 'B': 10})
+    doc = dict(csv_selection=csv, train={'kind': 'managed_v1'}, test_usage='independent_test')
+    before = deepcopy(doc)
+    record = dict(revision=3, active=True, document=doc)
+    action = dict(revision=3, table_id=table, test_numbers=[1, 3])
+    assert matches_group_split(record, action)
+    assert 'private' not in str(group_guide(doc))
+    assert doc == before
+    for change in [dict(test_numbers=[1, 4]), dict(test_numbers=[1, 2, 4]), dict(test_numbers=[1, 3, 5]),
+                   dict(revision=2), dict(table_id=str(uuid4()))]:
+        assert not matches_group_split(record, {**action, **change})
+    assert not matches_group_split(dict(record, active=False), action)
+    for change in [dict(test={'kind': 'reserved'}), dict(task_type='regression'), dict(test_usage='none')]:
+        assert group_guide({**doc, **change}) is None
+    for change in [dict(group_kind='row'), dict(group_kind='external'), dict(total_rows=19),
+                   dict(split_group_counts={'train': 3}), dict(test_table_id=str(uuid4())),
+                   dict(groups=[dict(groups[0], counts={'A': 3, 'B': 2}), *groups[1:]])]:
+        assert group_guide(dict(doc, csv_selection={**csv, **change})) is None
+
+
+def test_table_split_failure_has_a_safe_explanation():
+    from spectrumagent.data import DataError
+    from spectrumagent.data.validation import safe_error
+    for code in ['CSV_PREVIEW_SCOPE','CSV_SPLIT_OVERLAP','CSV_SNAPSHOT_CHANGED','MANAGED_HOLDOUT']:
+        public = safe_error(DataError(code, 'private-file.csv'))
+        assert public['detail'] and 'private-file' not in public['detail']
+        assert public['retryable'] is False

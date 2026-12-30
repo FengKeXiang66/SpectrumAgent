@@ -60,7 +60,7 @@ export default function AppShell({ screen, bodyKey, onNavigate, topActions, chil
           </nav>
           <span className="p-breadcrumb" aria-label="当前位置">{!chat && SCREEN_TITLE[screen]}</span>
           {topActions}
-          {chat && <button className="studio-toggle" aria-label={guide?'收起工作侧栏':'展开算子与工具和操作指引'}
+          {chat && <button className="studio-toggle" aria-label={guide?'收起工作侧栏':'展开算子与工具和对话上下文'}
             aria-expanded={guide} onClick={()=>showGuide(!guide)}><SideIcon right/> 算子与工具</button>}
         </header>
         <div className="p-body" key={bodyKey??screen}>{children}</div>

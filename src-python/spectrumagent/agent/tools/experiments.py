@@ -1047,9 +1047,10 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_prepare', StudyPreview,
                       '在训练侧准备寻优预览。仅续改寻优预览用 edit_study。正式执行另需确认。',
                       lambda args: study_prepare(dialogue, args))
-    from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '按区域分类、看光谱差异、仅导出可传 purpose 推荐取谱方案。本批用 current_batch=true，指定图片用 cube_ids，默认项目已保存标注。外部用 image_refs 和 annotation_refs。分块预览用 method=patch_mean，不指定 patch_size 时自动推荐。回归用 target_kind=regression，本地填写实测值。仅预览。',
-                      lambda args: dialogue.sampling.draft(owner_session.get(), args,
+    from spectrumagent.extraction.sampling import SamplingProposal
+    registry.register('experiments.sampling_draft', SamplingProposal, '按区域分类、看光谱差异、仅导出可传 purpose 推荐取谱方案。新建默认本批已确认标注，无本批用项目。明确全部传 current_batch=false，指定图片用 cube_ids，续改省略范围。外部用 image_refs 和 annotation_refs。分块预览用 method=patch_mean，不指定 patch_size 时自动推荐。回归用 target_kind=regression，本地填写实测值。仅预览。',
+                      lambda args: dialogue.sampling.propose(owner_session.get(), args,
+                          expected=getattr(experiment_inputs.get(), 'sampling_binding', None),
                           request_id=getattr(request_control.get(), 'request_id', None)))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))

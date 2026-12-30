@@ -429,7 +429,7 @@ Only an explicit new_import_intent user action may create another root import.
     def verify_result(self, context, result):
         return self.store.result(context)==result
 
-    def reconcile(self, context):
+    def reconcile(self, context, *, check_scope=None):
         plan=self.store.plan(context['task_id'])
         if plan is None:return Resolution(state='unknown',evidence='no original resource publication plan; do not republish')
         from spectrumagent.exports.common import safe_path
@@ -437,7 +437,7 @@ Only an explicit new_import_intent user action may create another root import.
         if not folder.is_dir():return Resolution(state='unknown',evidence='original staging incomplete; explicit bounded publication resume required')
         # Finalization uses the original immutable DB plan and complete actual
         # bundle, never the mere presence of a directory.
-        self.store.register(context)
+        self.store.register(context, check_scope=check_scope)
         return Resolution(state='succeeded',evidence='original publication plan, full bytes and registry rechecked',result=self.store.result(context))
 
     def resume(self, caller, reference):
