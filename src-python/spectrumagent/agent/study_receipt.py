@@ -31,6 +31,14 @@ def _number(value):
     return type(value) in (int, float) and abs(value) <= 10**15 and math.isfinite(value)
 
 
+def validation_group_counts(data):
+    sizes, total, folds = data.get('validation_group_counts'), data.get('group_count'), data.get('folds')
+    if (data.get('grouping') == 'npz_group' and type(total) is int and 0 < total <= 10**15
+            and type(folds) is int and 2 <= folds <= 10 and isinstance(sizes, list) and len(sizes) == folds
+            and all(type(n) is int and 0 < n <= total for n in sizes) and sum(sizes) == total):
+        return sizes.copy()
+
+
 def metadata(data):
     """Use recorded protocols, never infer physical objects from input units or groups."""
     out = dict(validation_scope='training_internal')
@@ -48,6 +56,9 @@ def metadata(data):
         out['evaluation_unit'] = data['evaluation_unit']
     if type(data.get('folds')) is int and 2 <= data['folds'] <= 10:
         out['folds'] = data['folds']
+    if data.get('grouping') == 'npz_group' and data.get('validation_group_basis') in (
+            'source', 'batch', 'confirmed_sample', 'external'):
+        out['validation_group_basis'] = data['validation_group_basis']
     if data.get('recommendation_rule') in ('best_cv_f1', 'best_pooled_oof', 'one_se'):
         out['recommendation_rule'] = data['recommendation_rule']
     if _number(data.get('one_se_threshold')):
@@ -168,6 +179,8 @@ def candidate_metrics(row, meta, *, archive=False):
             keys += ('fold_f1_mean', 'fold_f1_sd')
         elif meta.get('scoring_unit') == 'observation':
             keys += ('cv_f1_sd',)
+            if 'cv_accuracy_sd' in row or (isinstance(prior, dict) and 'cv_accuracy_sd' in prior):
+                keys += ('cv_accuracy_sd',)
         compact = row.get('oof_confusion')
         if sample and archive:
             compact = sample_confusion(row.get('sample_oof'))
@@ -196,3 +209,25 @@ def candidate_metrics(row, meta, *, archive=False):
         if 'cv_accuracy' in out:
             out['metrics'] += f"，准确率 {out['cv_accuracy']:.2%}"
     return out
+
+
+def verified_recommendation(view):
+    """Summarize only the validated current-turn observation, without another task lookup."""
+    import json
+    if not view or view.get('status') != 'succeeded' or view.get('ranking_status') != 'ready':
+        return ''
+    pick = view.get('recommended') or view.get('best')
+    if not pick:
+        return ''
+    matches = [c for c in json.loads(view.get('candidates_json', '[]')) if c.get('id') == pick]
+    if len(matches) != 1 or matches[0].get('score_status') != 'available' or not matches[0].get('metrics'):
+        return ''
+    row = matches[0]
+    model = {'lda': '收缩 LDA', 'rf': '随机森林', 'plsda': 'PLS-DA', 'plsr': 'PLS 回归',
+             'rfr': '随机森林回归'}.get(row.get('model_kind'), row.get('model_kind', ''))
+    steps = row.get('preprocessing_ops')
+    prep = '' if steps is None else ' · ' + (' → '.join(op.upper() for op in steps) or '原谱')
+    spread = row.get('cv_f1_sd')
+    risk = f"宏平均 F1 的折间标准差为 {spread:.3f}。" if spread is not None else ''
+    return (f"本轮已核实候选 {pick}，{model}{prep}。{row['metrics']}。{risk}"
+            "这是训练集内部验证成绩，尚不能据此判断新样本表现。")

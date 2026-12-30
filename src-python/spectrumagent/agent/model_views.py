@@ -165,7 +165,7 @@ scope_note = enum(['按行留出，未验证跨独立样品、来源或批次的
                    '独立测试', '开发复现核验', '按行留出', '同表留出', '另一张表'])
 partition = dict(external_test=boolean, group_kind=group, evaluation_scope=scope_note,
                  split_method=enum('external_table same_table train_only random stratified group tail tail_per_class '
-                                   'random_rows random_groups manual manual_groups stratified_random'),
+                                   'random_rows random_groups manual manual_groups stratified_random specified_groups class_tail'),
                  **fields(count, 'train_rows test_rows train_groups test_groups'),
                  **fields(uid, 'train_source_table_id test_source_table_id'))
 page = dict(**fields(count, 'total count page pages page_size page_count total_count offset next_offset first_items shown'),
@@ -369,8 +369,15 @@ split_preview = dict(plan_ref=pattern('P[a-f0-9]{12}'), can_apply=boolean, param
                      preview_mode=mode, discarded=boolean, combined=boolean, issue_code=issue_code, issue_field=location,
                      **fields(count, 'revision proposed_test proposed_train change_count matched candidate_trees issue_count'),
                      coverage=number, expired=boolean)
-study_row = dict(**fields(count, 'id rank sample_rank n_components'), model_kind=models)
-study = dict(archive_check_partial=boolean, adopted_candidates_json=encoded(many(count, 32)),
+def study_pipeline(steps):
+    # Never silently project a partially unknown pipeline as raw or as a shorter pipeline.
+    if isinstance(steps, list) and len(steps) <= 16 and all(operator(step) is not None for step in steps):
+        return list(steps)
+
+
+study_row = dict(**fields(count, 'id rank sample_rank n_components'), model_kind=models,
+                 preprocessing_ops=study_pipeline)
+study = dict(grouping=enum('npz_group'), group_count=count, archive_check_partial=boolean, adopted_candidates_json=encoded(many(count, 32)),
              lineage_json=encoded(many(obj(dict(candidate_id=count, draft_revision=count, draft_active=boolean,
                          training_revision=count, experiment_id=uid, successful_inferences=count)), 21)), study_id=uid, status=status, training_revision=count, candidate_count=count, best=count,
              recommended=count, show_card=boolean, evaluation_target=enum('pixel sample'))
@@ -395,6 +402,11 @@ def study_view(data):
         return out or None
     meta = study_receipt.metadata(data)
     out.update(meta)
+    sizes = data.get('validation_group_counts')
+    if sizes is None:
+        sizes = decode(data.get('validation_group_counts_json'))
+    if checked := study_receipt.validation_group_counts(dict(out, validation_group_counts=sizes)):
+        out['validation_group_counts'] = checked
     out['comparison_note'] = ('仅训练侧内部验证。单位、汇总口径或协议不同或未核实，不直接判优。'
                               'SD 为折间标准差，不能当标准误或合并分数的误差。误判对按匿名类别序号从真值指向预测。'
                               'best 为指标最佳编号，recommended 为规则推荐编号。仅按可用分数解读，未展示不代表不存在。')
@@ -485,8 +497,21 @@ def confusion_counts(value):
 
 split_checks = dict(status=enum('skipped unavailable no_test preflight completed'), managed_holdout=boolean,
                     region_holdout=boolean, duplicate_test_spectra=count, test_spectra=count, conflict_count=count,
+                    duplicate_count=count,
                     physical_sample_independence=enum('unknown known_ids_disjoint declared_one_image_one_sample overlap'))
-result_metric = obj(dict(**metric, confusion=confusion_counts))
+
+def result_metric(value):
+    score = project(value, metric)
+    matrix = confusion_counts(value.get('confusion')) if isinstance(value, dict) else None
+    if matrix:
+        counts = [row['counts'] for row in matrix['rows']]
+        total = sum(map(sum, counts))
+        correct = sum(row[i] for i, row in enumerate(counts))
+        if total == score.get('n') and correct == score.get('correct', correct):
+            score['confusion'] = matrix
+    return score or None
+
+
 facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
              model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=result_metric, test=result_metric)),
              split_checks=obj(split_checks))
@@ -497,14 +522,22 @@ def result_facts(value):
     result = project(value, facts)
     checks = result.pop('split_checks', None)
     if checks and checks.get('status') in ('completed', 'preflight') and 'conflict_count' in checks:
-        safe = checks.copy()
+        # Only the aggregate for the evaluated cohort may survive a second projection.
+        n = result.get('metrics', {}).get('test', {}).get('n')
+        duplicates = checks.pop('duplicate_test_spectra', None)
+        total = checks.pop('test_spectra', None)
+        previous = checks.pop('duplicate_count', None)
+        if total is None and duplicates is None:
+            total, duplicates = n, previous
+        if n is not None and n == total and duplicates is not None and duplicates <= n:
+            checks['duplicate_count'] = duplicates
+        safe = dict(checks, test_spectra=n, duplicate_test_spectra=checks.get('duplicate_count'))
         safe.setdefault('physical_sample_independence', 'unknown')
-        safe.setdefault('duplicate_test_spectra', None)
-        if safe['duplicate_test_spectra'] is not None and 'test_spectra' not in safe:
-            safe['duplicate_test_spectra'] = None
         result['split_check_text'] = split_check_text(safe, show_conflicts=False)
     elif checks and checks.get('status') in ('no_test', 'skipped', 'unavailable'):
         result['split_check_text'] = split_check_text(checks, show_conflicts=False)
+    if 'split_check_text' in result:
+        result['split_checks'] = {k: v for k, v in checks.items() if k not in ('test_spectra', 'duplicate_test_spectra')}
     return result or None
 
 

@@ -213,6 +213,7 @@ pub enum UiAction {
     },
     DataProfileAdvice { profile_id: String, revision: u64 },
     StudyProfilePreview { profile_id: String, revision: u64 },
+    StudyModelPreview { profile_id: String, revision: u64 },
     DataProfileRun {
         source_kind: DataProfileSource,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -703,7 +704,8 @@ impl UiAction {
                 canonical_id(review_token)
             }
             Self::DataProfileAdvice { profile_id, revision }
-            | Self::StudyProfilePreview { profile_id, revision } => {
+            | Self::StudyProfilePreview { profile_id, revision }
+            | Self::StudyModelPreview { profile_id, revision } => {
                 canonical_id(profile_id)?;
                 boundary((1..=MAX_SAFE_INTEGER).contains(revision))
             }
@@ -900,6 +902,7 @@ mod csv_action_tests {
             json!({"kind":"data_profile_run","source_kind":"active_draft"}),
             json!({"kind":"data_profile_advice","profile_id":id,"revision":1}),
             json!({"kind":"study_profile_preview","profile_id":id,"revision":2}),
+            json!({"kind":"study_model_preview","profile_id":id,"revision":2}),
         ] {
             let action: UiAction = serde_json::from_value(expected.clone()).unwrap();
             assert!(action.validate().is_ok());
@@ -907,6 +910,8 @@ mod csv_action_tests {
         }
         for request in [
             json!({"kind":"data_profile_run","source_kind":"path","table_id":id}),
+            json!({"kind":"study_model_preview","profile_id":id,"revision":1,"test_numbers":[2]}),
+            json!({"kind":"study_model_preview","profile_id":"../x","revision":1}),
             json!({"kind":"study_profile_preview","profile_id":id,"revision":1,"folds":5}),
             json!({"kind":"study_profile_preview","profile_id":id,"revision":0}),
             json!({"kind":"data_profile_advice","profile_id":"../profile","revision":1}),

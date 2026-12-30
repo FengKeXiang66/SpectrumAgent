@@ -1489,6 +1489,11 @@ class StudyService:
                           group_count=len(set(groups)) if groups is not None else None,
                           samples=len(data.y),evaluation_unit=data.unit,class_group_support=support,
                           sampling=data.sampling,seed=seed,requested_seed=opts['seed'])
+            if draft['grouping'] == 'npz_group' and groups is not None:
+                # Grouped folds need not have equal sizes. Only publish aggregate counts.
+                result['validation_group_counts'] = [len(set(groups[valid].tolist())) for _, valid in folds]
+                if config.train.kind == 'managed_v1':
+                    result['validation_group_basis'] = config.train.csv_group_kind
             result.update(sample_evaluation=draft['config'].get('sample_evaluation'),study_selection=draft['config'].get('study_selection'),
                           classes=draft['config']['classes'])
             write_json(folder/'result.json',result)

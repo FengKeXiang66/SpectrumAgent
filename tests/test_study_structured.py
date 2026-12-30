@@ -114,6 +114,7 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     events = list(machine_for(application, owner, model).message(content='调整寻优，改为四折'))
     assert events[-1][0] == 'clarify', events
     assert not any(k == 'step' and e['status'] == 'ok' for k, e in events)
+    assert '本组未执行' in events[-1][1]['question']
     assert dialogue._read(owner) == before
     assert dialogue.confirmation(owner) == before_confirmation
     assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
@@ -121,10 +122,10 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     model = ScriptedModel(tool('experiments.study_prepare', {'edit_study': True, 'max_per_class': 30}))
     events = list(machine_for(application, owner, model).message(content='调整寻优，步长保持不变，每类上限改成 30'))
     assert events[-1][0] == 'clarify' and '训练方案中修改' in events[-1][1]['question']
-    assert dialogue._read(owner) == before
-    assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
     assert len(model.requests) == 1
+    assert dialogue._read(owner) == before
     assert dialogue.confirmation(owner) == before_confirmation
+    assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
 
 
 def test_fallback_edit_upgrades_legacy_draft_and_failed_archive_change_keeps_confirmation(ready):

@@ -556,10 +556,23 @@ def support_fingerprint(source_id: str, region_id: str, pixels: list[list[int]])
     _ID_ADAPTER.validate_python(region_id)
     if not isinstance(source_id, str) or not isinstance(region_id, str):
         raise ValueError('CANONICAL_TYPE_INVALID')
-    if (type(pixels) is not list or not pixels or any(type(p) is not list or len(p) != 2 or
-            any(type(v) is not int or not 0 <= v <= 9007199254740991 for v in p) for p in pixels)):
+    if type(pixels) is not list or not pixels:
         raise ValueError('SUPPORT_COORDINATES_INVALID')
-    if any(right <= left for left, right in zip(pixels, pixels[1:])):
+    # A patch table can contain millions of pairs. Validate without a generator per point
+    # or a second list slice, retaining the type/range error priority for malformed rows.
+    previous = None
+    unordered = False
+    for point in pixels:
+        if type(point) is not list or len(point) != 2:
+            raise ValueError('SUPPORT_COORDINATES_INVALID')
+        y, x = point
+        if (type(y) is not int or type(x) is not int
+                or not 0 <= y <= 9007199254740991 or not 0 <= x <= 9007199254740991):
+            raise ValueError('SUPPORT_COORDINATES_INVALID')
+        if previous is not None and point <= previous:
+            unordered = True
+        previous = point
+    if unordered:
         raise ValueError('SUPPORT_COORDINATES_ORDER_OR_DUPLICATE')
     # This fixed schema has only ASCII keys, canonical NFC identifiers and
     # bounded integer coordinates. Compact sorted JSON is byte-for-byte

@@ -186,6 +186,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     recovered = set()
     from .query_plan import DISCOVERY_READS, ReadPlan, FOLLOW, FOLLOW_UP, tool_progress
     reads = ReadPlan(machine)
+    study_read = None
     catalogues = set()
     observing = inquiry is not None or trial_only or read_only
     requested_read = None  # Only isolated trials have a single admissible mode.
@@ -309,6 +310,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def finish_query(text, outcome, conclusion):
         nonlocal row, turn_id
+        if (study_read and not write_attempted and not reads.answers and set(reads.issues) == {observations.TASKS}
+                and text == reads.issues[observations.TASKS]):
+            # A secondary status query cannot replace a verified study result or grant access.
+            from .model_views import study_view
+            from .study_receipt import verified_recommendation
+            verified = verified_recommendation(study_view(study_read))
+            if verified:
+                text = verified + '\n未能另行核对任务状态。'
         if row is None or not any(r['id']==row['id'] and r['status']=='running'
                                   for r in store.turn_rounds(session_id,turn_id)):
             row = store.new_round(session_id, content, [], 'running',turn_id=turn_id)
@@ -484,7 +493,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def observe_step(call, effect, step, error):
         """Consume exactly one newly executed native step, including a claimed pending slot."""
-        nonlocal state, followup_kit, write_completed, correction, unresolved_scope
+        nonlocal state, followup_kit, write_completed, correction, unresolved_scope, study_read
         if not error and call['name'] in ('experiments.tables_list', 'experiments.history_list'):
             catalogues.add(call['name'])
         if call['name'] == 'experiments.csv_probe' and single and not error:
@@ -501,6 +510,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return None, False
 
         result = json.loads(step['result_summary'])
+        if call['name'] == 'experiments.study_result':
+            study_read = None if error else result
         if not error and effect.writes and call['name'] not in edits.TRAINING_WRITES:
             write_completed |= result.get('draft_changed') is not False
         if single and not error and call['name'] in ('experiments.input_inspect', 'experiments.inference_inspect'):

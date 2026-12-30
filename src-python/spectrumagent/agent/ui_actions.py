@@ -375,7 +375,7 @@ class InferenceFromCsvAction(ToolInput):
 
 
 class DataProfileAdvice(ToolInput):
-    kind: Literal['data_profile_advice', 'study_profile_preview']
+    kind: Literal['data_profile_advice', 'study_profile_preview', 'study_model_preview']
     profile_id: Uuid
     revision: Positive
 
@@ -416,7 +416,7 @@ LABELS = {
     **INTAKE_COMMANDS, 'intake_retry_failed': '重试登记失败项', 'intake_resume': '继续上次导入',
     'intake_create_labels': '创建标签', 'experiment_confirm': '确认执行训练',
     'wavelength_adopt': '采用波长建议', 'experiment_explain': '解释实验结果',
-    'study_profile_preview': '预览 A 报告建议的对比方案',
+    'study_profile_preview': '预览 A 报告建议的对比方案', 'study_model_preview': '预览建模与寻优方案',
     'study_auto_start': '训练集内自动寻优', 'study_from_archive': '基于归档实验数据寻优',
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
@@ -616,7 +616,7 @@ def dispatch(machine, action):
         args = dict(expected_revision=action['revision'], test_numbers=action['test_numbers'],
                     inference_numbers=action['inference_numbers'])
         return generate(machine, content=content, edit_action=(UPDATE, args))
-    if kind == 'study_profile_preview' and getattr(machine.tools, 'work', False):
+    if kind in ('study_profile_preview', 'study_model_preview') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局对话预览对比方案。')
     if kind == 'data_profile_advice':
         if getattr(machine.tools, 'work', False):
@@ -680,7 +680,7 @@ def dispatch(machine, action):
         return confirmation_route(machine, machine.tools.experiment_dialogue, content,
                                   kind.removesuffix('_confirm'), action=action)
     if kind in {'experiment_cancel', 'experiment_resume', 'inference_cancel', 'study_cancel',
-                'study_switch_target', 'study_auto_start', 'study_profile_preview', 'study_adopt'}:
+                'study_switch_target', 'study_auto_start', 'study_profile_preview', 'study_model_preview', 'study_adopt'}:
         from .session_facts import machine_facts
         from .workflow_rules import decide, subjects
         from .workflow_display import describe
@@ -688,7 +688,7 @@ def dispatch(machine, action):
         facts = machine_facts(machine)
         domain = 'training' if kind.startswith('experiment') else kind.split('_')[0]
         category, operation = 'draft', 'close'
-        if kind in ('study_auto_start', 'study_profile_preview'):
+        if kind in ('study_auto_start', 'study_profile_preview', 'study_model_preview'):
             category, operation = 'entry', 'prepare'
         elif kind == 'study_adopt':
             category, operation = 'task', 'adopt'

@@ -1862,9 +1862,10 @@ class ExperimentDialogue:
                 return f"{sizes[role]} 行" + (f" · {groups[role]} 组" if role in groups else '')
             summary.append(f"训练表：{csv['table_name']} · {size('train')} · {csv['table_id'][:8]}")
             if 'test' in sizes:
+                from .csv_training import reviewed_split_method
                 method = {'external_table': '另一张表', 'specified_groups': '同表指定分组留出',
                           'class_tail': '同表按类尾部留出', 'stratified': '同表分层随机留出',
-                          'random': '同表随机留出', 'same_table': '同表留出'}.get(csv.get('split_method'))
+                          'random': '同表随机留出', 'same_table': '同表留出'}.get(reviewed_split_method(csv))
                 source = csv.get('test_table_name') or csv.get('test_table_id') or ''
                 summary.append('测试：' + ' · '.join(filter(None, (source, method or '划分方式未记录', size('test'),
                                                            (csv.get('test_table_id') or '')[:8]))))

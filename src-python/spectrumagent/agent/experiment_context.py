@@ -288,7 +288,7 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
             return {labels.get(name, '观测'): count for name, count in values.items()}
         # Holdout membership and provenance stay local, including compressed masks.
         csv = {k:v for k,v in csv.items() if k not in (
-            'test_mask_hex','test_partition_sha256','split_group_counts','split_method')}
+            'test_mask_hex','test_partition_sha256','split_group_counts','split_method','split_strategy')}
         from .experiment_receipts import partition_facts
         partition = partition_facts(document)
         if 'evaluation_scope' in partition:

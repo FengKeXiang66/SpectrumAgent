@@ -299,5 +299,5 @@ def register_tools(registry, dialogue):
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
                       '训练或测试成绩、过拟合与可靠性用 topic=result，指定实验时传 experiment_id。关键波段用 topic=coefficients。'
-                      '定位哪几张原图错分、某类别召回低或错分去向用 topic=errors，返回本地逐图统计。'
+                      '类别召回和错分方向用 topic=result 的混淆矩阵。只有定位具体原图时才用 topic=errors。'
                       '推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)

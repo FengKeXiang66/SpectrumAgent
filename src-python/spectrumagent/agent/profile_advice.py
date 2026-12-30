@@ -73,6 +73,15 @@ def comparison_preview(dialogue, owner, action):
                 normalizations=['none'] if current else ['none', 'snv'],
                 include_current_preprocessing=current, model_kinds=['plsr' if regression else 'plsda'],
                 components_min=1, components_max=min(3, report['feature_count']), grouping='auto')
+    # Bind the plan to the reviewed split. Only the training groups determine folds
+    # and the grid. The client cannot supply rows, metrics, model parameters or test IDs.
+    if action.get('kind') == 'study_model_preview':
+        spec.update(model_kinds=['plsr', 'rfr'] if regression else ['plsda', 'lda', 'rf'],
+                    components_max=min(6, report['feature_count']), seed=42,
+                    rf_n_estimators=[80], rf_max_depths=[8])
+        guide.update(analysis_search=True)
+    guide.update(analysis_groups=report['analysis']['group_count'],
+                 analysis_train_rows=report.get('total_count', 0))
     return spec, guide, scope.verify_sources
 
 

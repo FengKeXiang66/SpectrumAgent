@@ -63,10 +63,39 @@ def actions(app, owner, **kwargs):
     return list(machine_for(app,owner,ScriptedModel()).message(**kwargs))
 
 
-def covered(record, role):
-    source = record['document'][role]['source_refs'][0]
-    with np.load(record['sources'][source],allow_pickle=False) as data:
-        return set(data['groups'].tolist()) if 'groups' in data else set(), tuple(data['y']), data['wavelengths_nm']
+def check_split_review(base, owner, expected, label):
+    from spectrumagent.agent import model_views
+    from spectrumagent.agent.experiment_context import draft_metadata
+    review = base.draft_presentation(owner, base.view(owner))
+    assert label in review['draft_summary']
+    assert 'draft_split_detail' not in review
+    facts = draft_metadata(base, owner)
+    partition = model_views.project(facts['partition'], model_views.partition)
+    assert partition['split_method'] == expected
+    assert not {'test_mask_hex', 'test_partition_sha256', 'split_strategy'} & facts['csv_selection'].keys()
+    return review
+
+
+def fit_reviewed(base, owner):
+    """Exercise the same review and confirmation path as an interactive managed run."""
+    record = base._read(owner)
+    assert record['document']['test'] == {'kind': 'reserved'}
+    assert base._config(record, training_only=True).test is None
+    review = base.presented(owner, str(uuid4()))
+    assert review['can_run'], review.get('issues')
+    base.run_confirmed(owner, '确认执行', str(uuid4()))
+    completed = base._read(owner)
+    assert completed['run_status'] == 'succeeded'
+    return completed['experiment_id']
+
+
+def evaluated(base, identifier, role):
+    """Check actual prepared inputs and original identities only after evaluation."""
+    folder = base.service.folder(identifier)
+    origins = json.loads((folder / f'{role}_origins.json').read_text(encoding='utf-8'))
+    with np.load(folder / f'{role}_prepared.npz', allow_pickle=False) as data:
+        assert len(origins) == len(data['y']) == len(data['X'])
+        return origins, tuple(data['y']), data['wavelengths_nm']
 
 
 @pytest.mark.parametrize('method',['numbers','stratified','row','test_table'])
@@ -84,6 +113,10 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
     params = {'numbers':dict(test_numbers=[2,4]),'stratified':dict(test_fraction=.33,seed=33),
               'row':dict(test_fraction=.25,seed=33)}.get(method)
     if method == 'test_table':
+        before = base._read(owner)
+        with pytest.raises(DataError, match='数据内容一致') as identical:
+            split_csv(base, worker.paths, owner, test_table_id=table)
+        assert identical.value.code == 'CSV_SPLIT_OVERLAP' and base._read(owner) == before
         params = dict(test_table_id=publish(csv_env,tmp_path,group=group,unit='um',seed=29))
     else:
         # Exercise the structured main-loop tool and its receipt at least once.
@@ -95,23 +128,38 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
         report = split_csv(base,worker.paths,owner,**params)
         assert (report['training_count'],report['test_count']) == (48,48)
         record = base._read(owner)
-        with pytest.raises(DataError,match='数据内容一致'):
-            split_csv(base,worker.paths,owner,test_table_id=table)
-    train, y_train, _ = covered(record,'train')
-    test, y_test, _ = covered(record,'test')
-    review = base.draft_presentation(owner, base.view(owner))
-    detail = review['draft_split_detail']
-    for role, labels in [('train',y_train),('test',y_test)]:
-        assert detail[role+'_total'] == len(labels)
-        assert detail[role+'_class_counts'] == {'PE':labels.count(1), 'PET':labels.count(2)}
-    assert '[训练]' in review['draft_images'] and '[测试]' in review['draft_images']
-    assert 'PE ' in review['draft_summary'] and str(tmp_path) not in str(detail)
-    assert not train & test and set(y_train)==set(y_test)=={1,2}
-    if method=='row':
-        assert len(y_test)==12 and '实物独立性未知' in record['document']['notes']
-    if method in ('stratified','row'):
-        split_csv(base,worker.paths,owner,**params)
-        assert covered(base._read(owner),'test')[:2] == (test,y_test)
+    selection = record['document']['csv_selection']
+    strategy = {'numbers': ('specified_groups', '同表指定分组留出'), 'test_table': ('external_table', '另一张表')}
+    review = check_split_review(base, owner, *strategy.get(method, ('stratified', '同表分层随机留出')))
+    assert 'PE ' in review['draft_summary'] and str(tmp_path) not in review['draft_summary']
+    assert 'test_mask_hex' not in selection
+    # A sealed partition must not be reopened, even with the original parameters.
+    with pytest.raises(DataError) as frozen:
+        split_csv(base, worker.paths, owner, **params)
+    assert frozen.value.code == 'MANAGED_HOLDOUT' and base._read(owner) == record
+
+    identifier = fit_reviewed(base, owner)
+    train, y_train, train_axis = evaluated(base, identifier, 'train')
+    test, y_test, test_axis = evaluated(base, identifier, 'test')
+    for axis in (train_axis, test_axis):
+        np.testing.assert_allclose(axis, AXIS, rtol=0, atol=1e-9)
+    assert selection['split_counts'] == {'train': len(y_train), 'test': len(y_test)}
+    assert len(train) + len(test) == (96 if method == 'test_table' else 48)
+    assert set(y_train) == set(y_test) == {1, 2}
+    assert selection['class_counts'] == {'PE': y_train.count(1), 'PET': y_train.count(2)}
+    assert len({row['row_id'] for row in train + test}) == len(train) + len(test)
+    if group:
+        key = {'sample': 'sample_id', 'source': 'source', 'batch': 'batch'}[group]
+        left, right = ({row[key] for row in records} for records in (train, test))
+        assert None not in left | right and left.isdisjoint(right)
+        assert (len(left), len(right)) == ((6, 6) if method == 'test_table' else (4, 2))
+        if method == 'numbers':
+            assert right == {'1', '3'}
+    else:
+        assert len(y_test) == 12 and y_test.count(1) == y_test.count(2) == 6
+        assert '实物独立性未知' in record['document']['notes']
+    if method in ('stratified', 'row'):
+        assert selection['split_seed'] == 33 and selection['test_fraction'] == params['test_fraction']
 
 
 def test_project_csv_tail_per_class_split(csv_env, tmp_path):
@@ -124,14 +172,22 @@ def test_project_csv_tail_per_class_split(csv_env, tmp_path):
     report = split_csv(base, worker.paths, owner, test_tail_per_class=2)
     assert (report['training_count'], report['test_count']) == (44, 4)
     record = base._read(owner)
-    _, y_train, _ = covered(record, 'train')
-    _, y_test, _ = covered(record, 'test')
+    review = check_split_review(base, owner, 'class_tail', '同表按类尾部留出')
+    assert '按各类别原表末尾留出 2 行（非随机）' in review['draft_summary']
+    assert 'split_seed' not in record['document']['csv_selection']
+    identifier = fit_reviewed(base, owner)
+    _, y_train, _ = evaluated(base, identifier, 'train')
+    _, y_test, _ = evaluated(base, identifier, 'test')
     assert len(y_train) == 44 and list(y_test) == [1, 2, 1, 2]
     assert set(y_train) == set(y_test) == {1, 2}
-    detail = base.draft_presentation(owner, base.view(owner))['draft_split_detail']
-    assert detail['strategy'] == '按各类别原表末尾留出 2 行（非随机）' and 'seed' not in detail
     assert '末尾' in record['document']['notes'] and '实物独立性未知' in record['document']['notes']
-    grouped = publish(csv_env, tmp_path, group='batch', unit='um')
+    # Changing metadata alone cannot make copies of reserved observations a new dataset.
+    duplicate = publish(csv_env, tmp_path, group='batch', unit='um')
+    before = base._read(owner)
+    with pytest.raises(DataError) as overlap:
+        prepare_from_csv(base, worker.paths, owner, duplicate)
+    assert overlap.value.code == 'CSV_PREVIEW_SCOPE' and base._read(owner) == before
+    grouped = publish(csv_env, tmp_path, group='batch', unit='um', seed=29)
     prepare_from_csv(base, worker.paths, owner, grouped)
     with pytest.raises(DataError, match='无分组字段'):
         split_csv(base, worker.paths, owner, test_tail_per_class=2)
@@ -284,16 +340,20 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
         dict(op='savgol',window=7,polyorder=2,derivative=1),dict(op='band_select',method='vip',top_k=10)]))
     assert result['can_review'] and result['auto_delta_nm']==5.
     record = base._read(owner)
-    target = covered(record,'train')[2]
-    assert (target[0],target[-1])==(1210.,1675.)
-    assert np.array_equal(covered(record,'test')[2],target)
-    test_path = Path(record['sources'][record['document']['test']['source_refs'][0]])
-    original_load = np.load
-    def without_holdout(file,*args,**kwargs):
-        assert not isinstance(file,(str,Path)) or Path(file)!=test_path, 'Study opened holdout'
-        return original_load(file,*args,**kwargs)
+    from spectrumagent.sample_set import SnapshotStore
+    target = np.asarray(base._config(record, training_only=True).wavelengths_nm)
+    np.testing.assert_array_equal(target, AXIS[(AXIS >= 1210.) & (AXIS <= 1675.)])
+    assert record['document']['test'] == {'kind': 'reserved'}
+    read_snapshot = SnapshotStore.read
+    reads = []
+
+    def without_holdout(store, receipt):
+        reads.append(receipt.identity.role)
+        assert receipt.identity.role != 'test', 'Study opened holdout'
+        return read_snapshot(store, receipt)
+
     with monkeypatch.context() as patch:
-        patch.setattr(np,'load',without_holdout)
+        patch.setattr(SnapshotStore, 'read', without_holdout)
         preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['raw'],normalizations=['none'],
             components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
         assert preview['study_sampling'] == '沿用项目 CSV 光谱（已冻结快照）'
@@ -303,7 +363,9 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
         assert state['status']=='succeeded',state
         result = base.study.result(owner,task['study_id'])
         assert result['grouping']=='npz_group'
-        with original_load(base.study.folder(task['study_id'])/'training_cache.npz') as cache:
+        assert 'train' in reads and 'test' not in reads
+        with np.load(base.study.folder(task['study_id'])/'training_cache.npz', allow_pickle=False) as cache:
+            assert cache['X'].shape == (32, len(target)) and len(set(cache['groups'])) == 4
             assert all(len(set(cache['fold_assignment'][cache['groups']==group]))==1 for group in set(cache['groups']))
     revision = base._read(owner)['revision']
     base.update(owner,DraftUpdate(expected_revision=revision,preprocessing=[dict(op='absorbance'),
@@ -315,6 +377,10 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
     assert state['status']=='succeeded',state
     model_id = state['experiment_id']
     assert base.service.get(model_id)['wavelength_importance']['method']=='plsda_vip'
+    for role, size in [('train', 32), ('test', 16)]:
+        _, y, axis = evaluated(base, model_id, role)
+        assert len(y) == size
+        np.testing.assert_array_equal(axis, target)
     card = step(actions(app,owner,ui_action={'kind':'inference_from_csv','table_id':unlabelled}), 'experiments.inference_presentation')
     presentation = json.loads(card['inference_card_json'])
     assert presentation['ready'] and not presentation['envi'] and 'CSV 光谱表' in card['inference_card_json']
@@ -357,14 +423,12 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
         with pytest.raises(DataError) as caught:
             inference.inspect(invalid)
         assert caught.value.code==error
-    prepare_from_csv(base,worker.paths,owner,table)
-    split_csv(base,worker.paths,owner,test_numbers=[5,6])
-    assert base._read(owner)['document']['test_usage']=='independent_test'
-    split_csv(base,worker.paths,owner,test_numbers=[2,3])
-    after = base._read(owner)
-    assert after['document']['test_usage']=='development_regression'
-    with pytest.raises(DataError,match='已参与此前'):
-        base.update(owner,DraftUpdate(expected_revision=after['revision'],test_usage='independent_test'))
+    # Re-importing the original mixed table would expose the reserved rows to development.
+    before = base._read(owner)
+    with pytest.raises(DataError) as locked:
+        prepare_from_csv(base, worker.paths, owner, table)
+    assert locked.value.code == 'MANAGED_HOLDOUT' and base._read(owner) == before
+    assert before['document']['test_usage'] == 'independent_test'
 
 
 @pytest.mark.parametrize(('target','bad','code'),[
@@ -476,6 +540,32 @@ def test_release_smoke_uses_unified_csv_endpoints(csv_env, tmp_path):
         verify_csv_workflow(request, lambda session, body: chat_message(read_response, session, body), tmp_path)
 
 
+def test_csv_draft_group_preview_finishes_once_before_split(csv_env, tmp_path):
+    app, _, caller = csv_env
+    owner = caller.session_id
+    base = app.state.agent_tools.experiment_dialogue
+    app.state.agent_sessions.activate(owner)
+    config = mapping(target='classification')
+    config.update(feature_columns=['a','b','c'], source_column='source')
+    config['axis'].update(axis_kind='wavelength', feature_count=3, wavelength_unit='nm',
+                          wavelengths=[1100., 1150., 1200.])
+    raw = 'a,b,c,y,source\n' + ''.join(f'0.{i},0.3,0.4,{i % 2},source-{i}\n' for i in range(1, 7))
+    table = commit(csv_env, external(csv_env, tmp_path, raw=raw.encode(), config=config))['dataset']['id']
+    answer = '已列出分组，尚未划分。'
+    model = ScriptedModel(tool('experiments.csv_training_prepare', {'table_id':table}),
+                          ChatResult(content=answer, finish_reason='stop'))
+    text = '用这张表创建分类训练草稿，请把分组给我预览，暂时不划分、不寻优、不训练。'
+    events = run_dialogue(app, owner, text, model)
+    assert events[-1][0] == 'done' and answer in events[-1][1]['content'], events
+    cards = [v['result_summary'] for k,v in events if k=='step' and v['tool']=='experiments.draft_presentation']
+    assert len(cards) == 1 and len(model.requests) == 2
+    assert cards[0]['needs_test'] and len(cards[0]['csv_group_guide']['items']) == 6
+    receipt = json.loads(model.requests[-1][0][-1]['content'])
+    assert receipt['group_kind'] == 'source' and receipt['train_groups'] == 6
+    assert 'csv_group_guide' not in receipt and 'source-1' not in str(receipt)
+    assert not base._read(owner)['document'].get('test') and not base.tasks.latest(owner)
+
+
 def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tmp_path):
     from spectrumagent.projects import Projects
     from spectrumagent.agent.state import AgentStore
@@ -483,24 +573,29 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
     owner = caller.session_id
     base = app.state.agent_tools.experiment_dialogue
     table = publish(csv_env, tmp_path, group='source')
+    rows = []
+
     def prepare(messages):
-        rows = json.loads(json.loads(messages[-1]['content'])['tables_json'])
-        assert len(rows) == 1
-        row = rows[0]
-        assert set(row) == {'table_id','name','spectrum_rows','n_bands','stage','has_target','target_kind',
-                            'storage_kind','wavelength_range_nm','sample_grouped','group_kind','created_at',
-                            'unit','quantity','processing','fit_scope','origin','class_count','target_field',
-                            'source_count','missing_targets'}
-        assert row['target_field'] == 'y' and row['class_count'] == 2 and row['source_count'] == 6
-        assert row['group_kind'] == 'source' and row['sample_grouped'] is False
-        assert row['table_id'] == table and row['target_kind'] == 'classification'
-        assert row['wavelength_range_nm'] == [1200, 1685] and row['spectrum_rows'] == 48
-        assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
-        return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
+        rows.extend(json.loads(json.loads(messages[-1]['content'])['tables_json']))
+        return tool('experiments.csv_training_prepare', {'table_id': rows[0]['table_id']})
+
     model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare,
                           ChatResult(content='已保存。', finish_reason='stop'))
     app.state.agent_sessions.activate(owner)
     events = run_dialogue(app, owner, '用项目光谱表建立训练方案', model)
+    assert len(rows) == 1
+    row = rows[0]
+    # The model receives typed metadata only. Names and user-defined column titles stay local.
+    assert set(row) == {'table_id','spectrum_rows','n_bands','stage','has_target','target_kind',
+                        'storage_kind','wavelength_range_nm','sample_grouped','group_kind',
+                        'quantity','processing','fit_scope','origin','class_count',
+                        'source_count','missing_targets'}
+    assert row['has_target'] and row['class_count'] == 2 and row['source_count'] == 6
+    assert row['n_bands'] == len(AXIS) and row['missing_targets'] == 0
+    assert row['group_kind'] == 'source' and row['sample_grouped'] is False
+    assert row['table_id'] == table and row['target_kind'] == 'classification'
+    assert row['wavelength_range_nm'] == [1200, 1685] and row['spectrum_rows'] == 48
+    assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
     assert step(events,'experiments.draft_presentation')['csv_selection']
     assert base._read(owner)['document']['csv_selection']['table_id'] == table
     assert not base.tasks.latest(owner)
@@ -550,8 +645,12 @@ def test_regression_study_retains_input_and_target_units(csv_env,tmp_path):
     base.study.adopt(owner,sid,result['recommended'])
     cfg = base._config(base._read(owner))
     assert cfg.train.spectrum.quantity=='reflectance' and cfg.train.spectrum.wavelength_unit=='um'
-    assert cfg.target_unit=='g' and cfg.train.wavelength_unit=='nm'
-    model = base.service.run(cfg)['model_id']
+    check_split_review(base, owner, 'random', '同表随机留出')
+    assert cfg.target_unit == cfg.train.target_unit == 'g'
+    np.testing.assert_allclose(cfg.wavelengths_nm, AXIS, rtol=0, atol=1e-9)
+    model = fit_reviewed(base, owner)
+    for role in ('train', 'test'):
+        np.testing.assert_allclose(evaluated(base, model, role)[2], AXIS, rtol=0, atol=1e-9)
     metadata = base.service.archive.model_metadata(model)
     assert metadata['spectrum']['quantity']=='reflectance' and metadata['target_unit']=='g'
     html = base.service.artifact(model,'report.html').read_text(encoding='utf-8')

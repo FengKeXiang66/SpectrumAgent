@@ -100,6 +100,9 @@ class SingleLoop:
     def correction_hint(error):
         from .model_views import error_view, uid
         from .llm import _json
+        if error.code == 'TOOL_ARGS_INVALID' and error.payload.context.get('reason_code') == 'result_topic_mismatch':
+            from .experiment_arguments import RESULT_TOPIC_HINT
+            return '查询未执行。' + RESULT_TOPIC_HINT
         summary = error_view(safe_error(error))
         verified = uid(getattr(error, 'verified_experiment_id', None))
         if verified and summary.get('reason_code') == 'task_not_experiment':

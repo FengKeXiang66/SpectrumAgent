@@ -18762,6 +18762,7 @@
                 "study_cancel": "#/components/schemas/StudyCancel",
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
+                "study_model_preview": "#/components/schemas/DataProfileAdvice",
                 "study_profile_preview": "#/components/schemas/DataProfileAdvice",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
                 "task_reconcile_confirm": "#/components/schemas/TaskConfirmation",
@@ -23991,7 +23992,8 @@
             "type": "string",
             "enum": [
               "data_profile_advice",
-              "study_profile_preview"
+              "study_profile_preview",
+              "study_model_preview"
             ],
             "title": "Kind"
           },
