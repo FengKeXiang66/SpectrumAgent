@@ -3,7 +3,7 @@ import type {SessionObject} from './api';
 import {insertObject,occurrences,pinsFor,resolveMentions,withoutObject} from './object-refs';
 import { displayName as recordName } from '../datasets/types';
 import { composeOutgoingMessage, type Attachment } from './chat-drop';
-import type { ChatScope } from './chat-annotation';
+import {canvasReceipt, type CanvasControl, type ChatScope} from './chat-annotation';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
 import { canPrepareCsv, liveTask } from './workflow-actions';
@@ -162,6 +162,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const [active, setActive] = useState<SessionDetail | null>(null);
   const [trainingPicker,setTrainingPicker]=useState(false);
   const [annotationLocked,setAnnotationLocked]=useState(false);
+  const canvasControl=useRef<CanvasControl|null>(null);
   const [chatScope,setChatScope] = useState<ChatScope>();
   const openChatScope = (scope?:ChatScope) => {
     setAnnotationLocked(false);
@@ -797,7 +798,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return request({ui_action});
   };
   const request = async (body: MessageBody, options: { fromComposer?: boolean; newTraining?:boolean } = {}) => {
-    if (annotationLocked) {setSyncError('请先完成或取消画布中的操作。');return;}
+    const canvasBinding=canvasControl.current?.binding;
+    if (annotationLocked && !('content' in body && options.fromComposer && canvasControl.current?.canDiscuss)) {
+      setSyncError('请先完成或取消画布中的操作。');return;
+    }
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
     const local = 'content' in body && localCommandPattern.test(body.content.trim());
@@ -977,11 +981,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       // catalog reload first so that it cannot be replaced by that narrow read.
       await catalogRefresh;
       if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
-      // Only the manual annotation action can open a canvas for this exact intake.
+      // The button is bound to its intake. Agent navigation is checked against live state below.
       const intakeId = 'ui_action' in body && body.ui_action.kind === 'intake_enter_annotation'
         ? body.ui_action.intake_id : undefined;
       const annotationEntry = intakeId ? result.events.filter(event => event.event === 'done'
         && event.data.data_intake?.id === intakeId && !!event.data.annotation_target_cube_ids?.length).at(-1) : undefined;
+      let manualTargets=annotationEntry?.event==='done'?annotationEntry.data.annotation_target_cube_ids:undefined;
       for (const event of result.events) if (event.event === 'workspace') validateWorkspaceEvent(event.data);
       dispatch({ type: 'events', events: buffered, requestId, at:Date.now() });
       for (const event of result.events) if(event.event==='step'&&event.data.status==='ok') {
@@ -1048,8 +1053,29 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           // Only a live, completed chat can move focus. Hydration and recovery never replay navigation.
           if ('content' in body && detail.request?.request_id===requestId && detail.request.status==='completed'
               && !detail.pending && !pending.stopped && !stopRequested.current) {
-            if(chatScope && detail.workflow_state?.sampling==='review' && result.events.some(event=>
-              event.event==='step' && event.data.status==='ok' && event.data.tool==='experiments.sampling_presentation')){
+            const canvas=canvasControl.current;
+            const command=canvasReceipt(result.events);
+            if(command && !detail.annotation_card){
+              if(chatScope){
+                if(!canvas||canvas.binding!==canvasBinding||!canvas.canDiscuss)
+                  setSyncError('画布状态已变化，未执行本次画布操作。');
+                else canvas.run(command.action==='open'?{action:'focus'}:command);
+              }else if(command.action==='open'&&!canvas){
+                const intake=detail.current_intake;
+                if(command.intake_id && (command.intake_id!==intake?.id||intake.stage!=='imported'
+                    ||command.targets?.length!==intake.imported_count))
+                  setSyncError('当前导入批次已变化，请重新打开标注。');
+                else {
+                  manualTargets=command.targets??records.map(r=>r.id);
+                  if(!manualTargets.length)setSyncError('当前没有可标注的图片，请先导入数据。');
+                }
+              }
+            }
+            if(chatScope && !annotationLocked && canvas && canvas.binding===canvasBinding && result.events.some(event=>
+              event.event==='step' && event.data.status==='ok' && (
+                detail.workflow_state?.sampling==='review' && event.data.tool==='experiments.sampling_presentation'
+                || detail.annotation_card?.kind==='automatic' && event.data.tool==='automatic.plan'
+                   && event.data.result_summary.stage==='preview'))){
               openChatScope();
             }
             const link=result.events.filter(event=>event.event==='step' && event.data.status==='ok'
@@ -1083,8 +1109,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           setSyncError('本次响应已保留，但会话状态刷新失败：'+requestError(error)+'。请核对会话状态，未自动重发。');
         }
       }
-      if (annotationEntry?.event === 'done' && currentTicket(requestEpoch)) {
-        const targets = annotationEntry.data.annotation_target_cube_ids!;
+      if (manualTargets?.length && currentTicket(requestEpoch) && sessionId.current===requestSessionId) {
+        const targets = manualTargets;
         if (targets.some(cube => !recordIndex.has(cube))) {
           setSyncError('本次标注范围的数据列表尚未读全，请刷新数据列表后重试。');
         } else {
@@ -1292,7 +1318,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     continueRequest:()=>recoveryId && request({recover_request_id:recoveryId}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
-    readAutomatic, openAnnotationOverview:onAnnotationOverview, chatScope, openChatScope, annotationLocked, setAnnotationLocked,
+    readAutomatic, openAnnotationOverview:onAnnotationOverview, chatScope, openChatScope, canvasControl, annotationLocked, setAnnotationLocked,
     annotationChanged:(ids:string[])=>{onDataChanged?.(ids);},
     annotationSaved:async (ids:string[])=>{
       onDataChanged?.(ids);

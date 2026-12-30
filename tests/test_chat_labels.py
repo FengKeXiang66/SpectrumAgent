@@ -171,7 +171,8 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         endpoint = f'/api/v1/agent/sessions/{sid}/messages'
 
         def post(content):
-            response = client.post(endpoint, json={'content': content, 'request_id': str(uuid4())})
+            body = dict(ui_action=content) if isinstance(content, dict) else dict(content=content)
+            response = client.post(endpoint, json={**body, 'request_id': str(uuid4())})
             assert response.status_code == 200, response.text
             events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
             return events[-1]
@@ -204,9 +205,9 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         assert len(application.state.dataset_registry.catalog()['datasets']) == 11
         assert result['data_intake']['ready_count'] == 0
         assert result['data_intake']['imported_count'] - result['data_intake']['ready_count'] == 11
-        assert '预览自动标注方案' in result['content'] and '手动标注' in result['content']
+        assert '按文件夹绑定类别' in result['content'] and '再预览自动标注' in result['content']
         # The entry resolves the exact scope without starting segmentation.
-        selected = post(f'进入人工标注 {card["id"]}')
+        selected = post(dict(kind='intake_enter_annotation', intake_id=card['id']))
         targets = selected['annotation_target_cube_ids']
         assert targets == context['last_imported_cube_ids']
         assert '11 张图片' in selected['content'] and '预览自动标注方案' in selected['content']
@@ -266,7 +267,7 @@ def test_manual_saved_annotations_refresh_intake_count_and_path_detour_can_retur
     assert refreshed['data_intake']['ready_count'] == 1
     detour, _ = send(f'调整标注路径 {intake_id}')
     assert detour['data_intake']['stage'] == 'need_annotations'
-    returned, events = send(f'进入人工标注 {intake_id}')
+    returned, events = send(dict(kind='intake_enter_annotation', intake_id=intake_id))
     assert returned['data_intake']['stage'] == 'imported'
     assert len(returned['annotation_target_cube_ids']) == 2
     assert not any(kind == 'workspace' for kind, _ in events)

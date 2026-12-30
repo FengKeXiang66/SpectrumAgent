@@ -12701,6 +12701,82 @@
         },
         "x-agent-tools": {
           "annotation.guide": {
+            "$defs": {
+              "CanvasCommand": {
+                "additionalProperties": false,
+                "description": "Navigation and review only. The client owns the image and all confirmations.",
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "next",
+                      "prev",
+                      "goto",
+                      "move",
+                      "brush",
+                      "polygon",
+                      "erase",
+                      "remove",
+                      "radius",
+                      "label",
+                      "original",
+                      "overlay",
+                      "undo",
+                      "cancel",
+                      "check",
+                      "single",
+                      "batch",
+                      "close"
+                    ],
+                    "title": "Action",
+                    "type": "string"
+                  },
+                  "image_number": {
+                    "anyOf": [
+                      {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Image Number"
+                  },
+                  "radius": {
+                    "anyOf": [
+                      {
+                        "maximum": 32,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Radius"
+                  },
+                  "label": {
+                    "anyOf": [
+                      {
+                        "maxLength": 80,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Label"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "title": "CanvasCommand",
+                "type": "object"
+              }
+            },
             "additionalProperties": false,
             "properties": {
               "mode": {
@@ -12708,10 +12784,21 @@
                   "next",
                   "manual",
                   "clarify",
-                  "explain"
+                  "explain",
+                  "canvas"
                 ],
                 "title": "Mode",
                 "type": "string"
+              },
+              "canvas": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CanvasCommand"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "question": {
                 "default": "",

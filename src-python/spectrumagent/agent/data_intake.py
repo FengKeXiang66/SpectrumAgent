@@ -27,7 +27,7 @@ from . import intake_support as support
 
 
 IMPORT_PREVIEW = 50
-COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|进入人工标注|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
+COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
 UNLABELED = re.compile(r'未标注|尚未标注|没有标注|不带标注|不含标注|无标注|没有标签|不带标签')
 LABELED = re.compile(r'已有标注|带有标注|带标注|有标注|标注好|已标注|带标签|有标签')
 VIEW = re.compile(r'(?:请|帮我)?(?:查看|列出|显示)(?:全部|所有)?(?:已导入|已登记)(?:的)?(?:数据|数据集|样品)[。！!\s]*$')
@@ -212,9 +212,8 @@ class DatasetIntake:
             return self.generate(machine, content, 'list', state)
         if command:
             return self.generate(machine, content, command[1], state, command=command)
-        # Match the desktop's explicit manual entry even with a planner. Bind
-        # only the current intake, never a guessed selection from a paged catalog.
-        if (not paths and state and state['stage'] != 'cancelled' and state['imported_ids']
+        # Online manual entry is selected by the Agent. Buttons carry an intake_id via ui_actions.
+        if (local and not paths and state and state['stage'] != 'cancelled' and state['imported_ids']
                 and text in {'进入人工标注','开始人工标注','进入手动标注','开始手动标注','下一步进入人工标注','下一步：超像素人工标注'}):
             return self.generate(machine, content, '进入人工标注', state)
         if not local and (csv_request or not paths and state and state['stage'] in ('imported', 'cancelled', 'labels')):
@@ -247,7 +246,7 @@ class DatasetIntake:
                 or not (UNLABELED.fullmatch(text) or LABELED.fullmatch(text))):
             choice = None
         if state and state['imported_ids'] and not paths and (text == '开始预处理'
-                or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
+                or local and not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
             return None  # Let the main loop inspect the CSV.

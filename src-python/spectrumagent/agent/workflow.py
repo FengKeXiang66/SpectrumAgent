@@ -373,6 +373,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         status = reply_state(result)
         machine.state = State.DONE
         route_trace.planning('finished', status['reply_status'])
+        # Return resolved navigation only to the desktop, outside the model-facing tool summary.
+        if recorded and (command := getattr(planning, 'canvas_command', None)):
+            status['canvas_command'] = command
         yield 'done', dict(content=answer, step_count=turn_step_count(), request_status='finished', **status)
 
     def conflict():

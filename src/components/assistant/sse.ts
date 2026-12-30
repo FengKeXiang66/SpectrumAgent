@@ -21,6 +21,7 @@ export type AgentEvent = PreviewEvent
   | { event: 'done'; data: { content: string; step_count: number; task_result?: string; topic?:'sam_trial'|'preprocess_trial'|'foreground_trial'|'task_query'|'task_control';
       step_plan?:StepProgress; request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
       annotation_task_id?:string;annotation_flow_id?:string;annotation_mode?:'per_image'|'all';annotation_member_count?:number;
+      canvas_command?:import('./chat-annotation').CanvasReceipt;
       annotation_target_cube_ids?:string[]; data_intake?: DataIntake } }
   | { event: 'error'; data: { code: string; detail: string;step_plan?:StepProgress;annotation_target_cube_ids?:string[] } };
 

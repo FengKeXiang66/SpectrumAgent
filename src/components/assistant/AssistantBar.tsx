@@ -1,5 +1,4 @@
 import {CiteResult} from './ObjectPanel';
-import { manualRequest } from './chat-annotation';
 import {analysisGuide,reportPreview} from './analysis-guide';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -271,7 +270,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const input = composerRef ?? localInput;
   const pickerId = useId();
   const firstSend = useRef<{element: HTMLElement; before: DOMRect}[]>([]);
-  const canvasCommand=useRef<((text:string)=>boolean)|null>(null);
   const grouping=!(sampling?.card?.status==='review'&&!sampling.hidden)&&
     !!trainCard?.csv_group_guide&&trainCard.needs_test===true&&
     draftAccess(session.active?.workflow_state,{train:trainCard},session.active?.workflow_actions).current;
@@ -379,27 +377,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   }
   async function submit(){
     if(!session.canSend||state.busy||sampling?.busy)return;
-    if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
+    if(!pendingAttachments.length && !state.pending && canvas && session.canvasControl.current?.confirm(content)){
       setContent('');return;
     }
-    if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
-    if(!pendingAttachments.length && !state.pending && manualRequest.test(content.trim())){
-      if(canvas){scrollRoot.current?.querySelector('.chat-canvas')?.scrollIntoView({block:'nearest'});setContent('');return;}
-      if(session.active?.annotation_card){
-        setPickerError('请先完成或取消当前方案，再开始手动标注。');return;
-      }
-      const intake=session.active?.current_intake;
-      if(intake?.stage==='imported'){
-        return request({ui_action:{kind:'intake_enter_annotation',intake_id:intake.id}},{fromComposer:true});
-      }
-      if(records.length){
-        const draft=session.draft;
-        const opened=await session.openAnnotation(records.map(r=>r.id));
-        if(opened&&session.isCurrentEpoch(session.selectionEpoch)&&draft.text===content&&!draft.files.length)setContent('');
-        return;
-      }
-    }
-    if(canvas && !pendingAttachments.length && /^(?:开始|预览|帮我)?自动标注/.test(content.trim()))session.openChatScope();
     if (welcome && container.current) {
       const shared = container.current.querySelectorAll<HTMLElement>('.welcome-brand, #assistant-compose-form, .welcome-keys');
       firstSend.current = Array.from(shared, element => ({element, before: element.getBoundingClientRect()}));
@@ -1044,7 +1024,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             {liveIntake}</div></li>}
           {canvas && <li className="agent-msg agent-msg-ai chat-editor-entry" key={'annotation:'+editorOwner+':'+(canvas.saved?'saved:':'')+(canvas.batch??canvas.items[0].id)}>
             <Suspense fallback={<p>正在打开标注…</p>}>
-              <ChatCanvas session={session} scope={canvas} onSavedView={setSavedView} command={canvasCommand} sampling={sampling}/>
+              <ChatCanvas session={session} scope={canvas} onSavedView={setSavedView} sampling={sampling}/>
             </Suspense>
           </li>}
           {autoCard&&<li className="agent-msg agent-msg-ai"><div className="agent-bubble">
