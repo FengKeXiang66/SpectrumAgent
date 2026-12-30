@@ -100,6 +100,9 @@ class SingleLoop:
     def correction_hint(error):
         from .model_views import error_view
         from .llm import _json
+        if error.code == 'TOOL_ARGS_INVALID' and error.payload.context.get('reason_code') == 'result_topic_mismatch':
+            from .experiment_arguments import RESULT_TOPIC_HINT
+            return '查询未执行。' + RESULT_TOPIC_HINT
         summary = error_view(safe_error(error))
         detail = _json(summary)
         if not summary.get('retryable'):

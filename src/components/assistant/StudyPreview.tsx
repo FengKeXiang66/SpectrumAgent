@@ -39,11 +39,15 @@ export default function StudyPreview({study,original}:{study:Scalars;original:st
     <details className="draft-details"><summary>查看寻优配置与评价口径</summary><p>{original}</p></details>
   </>;
   if(reportPreview(study)){
-    const method=study.task_type==='regression'?'PLS 回归':'PLS-DA';
+    const search=study.analysis_search===true;
+    const method=search?grid.models.map(([name])=>name).join('、'):study.task_type==='regression'?'PLS 回归':'PLS-DA';
     const score=study.task_type==='regression'?'用 RMSE 比较预测误差，越低越好':grid.scoring.includes('实物')?'以实物宏平均 F1 排序':'以宏平均 F1 排序，各类同等重要';
     return <div className="study-preview profile-comparison">
-      <strong>原谱与 {String(study.analysis_variant)}，哪种更适合这批数据？</strong>
+      {search?<><strong>哪种模型更适合这批数据？</strong>
+        <p>用原谱和 {String(study.analysis_variant)} 分别建模，按相同分组验证。</p></>:
+        <strong>原谱与 {String(study.analysis_variant)}，哪种更适合这批数据？</strong>}
       <p>{method} · {grid.grouping.replace('项目 CSV ','')} · {grid.folds} 折验证 · 共 {grid.prepCount*grid.modelCount} 个候选</p>
+      {search&&typeof study.analysis_groups==='number'&&<p>沿用 {study.analysis_groups} 个训练组，不重新划分测试集。</p>}
       <p>{score}。只用训练集，正式训练需另行确认。</p>
       {advice}{grid.planNotice&&<p>{grid.planNotice}</p>}
       <details className="draft-details"><summary>查看参数与评分规则</summary>

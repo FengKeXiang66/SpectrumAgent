@@ -112,7 +112,10 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     mixed.tool_calls = tool('experiments.draft_update', {'expected_revision': before['revision'], 'name': '不应修改'}).tool_calls + mixed.tool_calls
     model = ScriptedModel(mixed)
     events = list(machine_for(application, owner, model).message(content='调整寻优，改为四折'))
-    assert events[-1][0] == 'error' and events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL', events
+    # The unified dialogue asks for separate requests before either write is executed.
+    assert events[-1][0] == 'clarify' and '本组未执行' in events[-1][1]['question'], events
+    assert not any(e == 'step' and v.get('tool') in ('experiments.draft_update','experiments.study_prepare')
+                   for e, v in events)
     assert dialogue._read(owner) == before
     assert dialogue.confirmation(owner) == before_confirmation
     assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
@@ -121,7 +124,9 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     events = list(machine_for(application, owner, model).message(content='调整寻优，步长保持不变，每类上限改成 30'))
     assert events[-1][0] == 'clarify' and '训练方案中修改' in events[-1][1]['question']
     assert len(model.requests) == 1
+    assert dialogue._read(owner) == before
     assert dialogue.confirmation(owner) == before_confirmation
+    assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
 
 
 def test_fallback_edit_upgrades_legacy_draft_and_failed_archive_change_keeps_confirmation(ready):

@@ -760,6 +760,9 @@ def study_prepare(dialogue, args):
 def study_candidate_summary(row, target, *, meta=None):
     summary = {key: row[key] for key in ('id', 'rank', 'sample_rank', 'name', 'model_kind', 'model_label', 'n_components')
                if key in row}
+    steps = row.get('preprocessing')
+    if isinstance(steps, list) and all(isinstance(step, dict) and isinstance(step.get('op'), str) for step in steps):
+        summary['preprocessing_ops'] = [step['op'] for step in steps]
     update_candidate(summary, row, meta or metadata(dict(evaluation_target=target)), archive=True)
     return summary
 
@@ -912,6 +915,8 @@ def register_experiments(registry, dialogue):
             summary.update(study_lineage(dialogue, owner, state['study_id'], result))
             meta = metadata(result)
             summary.update(meta)
+            if result.get('grouping') == 'npz_group' and type(result.get('group_count')) is int:
+                summary.update(grouping='npz_group', group_count=result['group_count'])
             summary.update({key: result.get(key) for key in ('best', 'recommended')})
             if result.get('goal'):
                 summary['goal'] = dialogue.redact(owner, result['goal'])

@@ -202,3 +202,29 @@ def test_result_is_unavailable_until_task_succeeds(application, tmp_path, monkey
     finally:
         release.set()
     assert wait_task(dialogue.tasks, session, task['task_id'])['status'] == 'succeeded'
+
+
+def test_managed_sampling_preserves_source_ids_and_evaluation_units():
+    import numpy as np
+    from spectrumagent.experiments.image_errors import _group, supported_roles
+    from spectrumagent.agent.experiment_flow import _classification_answer
+    spec = dict(kind='managed_v1', csv_group_kind='source', spectrum=dict(sampling=dict(method='patch_mean')))
+    config = dict(classes={'1': '甲', '2': '乙'}, train=spec, test=spec, test_usage='development_regression')
+    assert supported_roles(config) == ['train','test']
+    assert supported_roles(dict(config,test=dict(spec, csv_group_kind='batch'))) == ['train']
+    assert supported_roles(dict(config,test=dict(spec, spectrum={}))) == ['train']
+    score = dict(n=5, correct=3, evaluation_unit='spectrum', purpose='development_regression',
+                 accuracy=.6, macro_f1=.58, confusion_labels=[2,1], confusion=[[1,2],[0,2]],
+                 per_class=[dict(label=1,name='甲'), dict(label=2,name='乙')])
+    truth = np.array([1,1,2,2,2])
+    prediction = np.array([1,1,1,1,2])
+    origins = [dict(source=s) for s in ('A','A','B','B','b')]
+    data = _group(config, 'test', score, truth, prediction, origins, source_names={'B':'对应原图'})
+    assert len(data['rows']) == 3 and data['rows'][0]['wrong'] == 2
+    assert data['rows'][0]['name'] == '对应原图' and data['rows'][0]['index'] == 2
+    with pytest.raises(ValueError):
+        _group(config, 'test', score, truth, truth, origins)
+    result = dict(config=config,metrics=dict(test=score),experiment_id='example')
+    answer = _classification_answer(result, 'test')
+    assert '准确率 60.00%' in answer and '宏平均 F1 0.5800' in answer
+    assert '核对乙' in answer and '33.33%' in answer and '2 条被判为甲' in answer

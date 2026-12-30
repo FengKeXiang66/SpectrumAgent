@@ -139,6 +139,9 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
         refused = action(client, sid, 'study_profile_preview', revision=updated['draft_revision'], profile_id=pid)
         assert '复核项' in refused[-1].get('question', ''), str(refused)[-480:]
         assert not base.study.draft_summary(sid)
+        blocked_search = action(client, sid, 'study_model_preview', revision=updated['draft_revision'], profile_id=pid)
+        assert '复核项' in blocked_search[-1].get('question', '')
+        assert not base.study.draft_summary(sid)
         if not preset:
             from spectrumagent.agent import profile_advice
             from spectrumagent.agent.llm import ChatResult, OpenAICompatibleClient
@@ -379,6 +382,17 @@ def test_profile_comparison_preserves_pipeline_and_bounds_folds(variant, groups,
     assert options['model_kinds']==(['plsr'] if task=='regression' else ['plsda'])
     assert [p['steps'] for p in options['preparations']]==[[],current or [{'op':'snv'}]]
     assert options['components']==[1,2,3]
+    model_args = dict(args, kind='study_model_preview')
+    grid, search, verify = comparison_preview(base, 'owner', model_args)
+    assert verify is snap.verify_sources
+    assert search['analysis_search'] and search['analysis_groups']==groups
+    expanded = structured_options(grid, list(range(23)), current)
+    assert expanded['preparations']==options['preparations']
+    assert expanded['components']==[1,2,3,4,5,6]
+    assert expanded['folds']==options['folds'] and expanded['seed']==42
+    assert expanded['model_kinds']==(['plsr','rfr'] if task=='regression' else ['plsda','lda','rf'])
+    assert expanded['other_models'][-1]['max_depth']==8
+    assert expanded['other_models'][-1]['n_estimators']==80
     snap.initial_training['study'] = {'id':'another'}
     with pytest.raises(ValueError,match='待确认'):
         comparison_preview(base,'owner',args)

@@ -748,3 +748,17 @@
 .profile-comparison tr > :first-child { text-align:left; }
 .profile-comparison tr[aria-current=true] { color:#075972; background:#e7f6f7; }
 .profile-comparison details { margin-top:10px; }
+
+.assistant-bar .group-split-guide .split-presets button[aria-pressed=true] {
+  background:#def2f5; color:#075a6d; border-color:#5aabbc;
+}
+.group-split-guide p.split-validation { margin-top:9px; color:#3d6173; }
+.model-results caption { text-align:left; padding:4px 0 8px; color:#446577; }
+.model-results th small { display:block; font-size:.84em; font-weight:400; }
+.model-results .model-caution { color:#485f72; }
+.model-results .work-actions { margin:12px 0 6px; }
+.model-results .experiment-table { container-type:inline-size; }
+@container (max-width: 370px) {
+  .model-results .experiment-table :is(th,td) { padding:7px 4px; font-size:.875rem; }
+  .model-results .experiment-table th { white-space:normal; }
+}

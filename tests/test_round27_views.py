@@ -410,3 +410,23 @@ def test_unbound_and_modified_protocol_are_blocked(gateway, monkeypatch):
         client.chat([dict(role='assistant', content='普通正文')], [])
     assert caught.value.code == 'EGRESS_BLOCKED' and len(sent) == 1
 
+
+
+def test_result_view_keeps_counts_and_rejects_private_or_inconsistent_details():
+    from spectrumagent.agent.model_views import result_facts
+    matrix = dict(labels=[7, 2], rows=[dict(true_label=7, counts=[3, 1], note="private"),
+                                      dict(true_label=2, counts=[0, 2])])
+    raw = dict(split_check_text="private", classes={"7":"private"}, task_type="classification",
+               metrics=dict(test=dict(n=6, correct=5, confusion=matrix)),
+               split_checks=dict(status='completed', duplicate_count=0,
+                                 physical_sample_independence='unknown', conflicts=['private']))
+    result = result_facts(raw)
+    assert 'private' not in str(result)
+    assert "实物独立性未知" in result['split_check_text'] and '相同 0 条' in result['split_check_text']
+    assert result['metrics']['test']['confusion']['rows'][0] == dict(true_label=7, counts=[3,1])
+    assert result_facts(result) == result
+    from spectrumagent.agent.llm import _egress_blocked
+    assert not _egress_blocked(result)
+    for unsafe in ([1], [2, 4], [True, 3], [4, -1], ['private', 4]):
+        matrix['rows'][0]['counts'] = unsafe
+        assert 'confusion' not in result_facts(raw)['metrics']['test']

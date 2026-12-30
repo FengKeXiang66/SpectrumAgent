@@ -328,6 +328,18 @@ class ExperimentReceipts:
         if name == 'experiments.group_split_preview':
             card = {k: v for k, v in summary.items() if k != 'answer'}
             return 'experiments.group_split', card, '数据划分 · ' + summary['answer'], True
+        if name == 'experiments.explain_result' and summary.get('topic') == 'result' and summary.get('experiment_id'):
+            # A numerical review of a held-out classification result is a read-only receipt.
+            # The model chooses the tool, but counts and ratios come from the same archived matrix.
+            query = self.context.raw
+            if (any(term in query for term in ('测试', '留出', '模型评价', '评价'))
+                    and any(term in query for term in ('宏平均', '召回', '混淆', '错分', '准确率'))
+                    and not any(term in query for term in ('对比实验', '比较实验', '训练集', '训练准确率', '逐图', '哪张', '为什么'))):
+                result = self.dialogue.service.get(summary['experiment_id'])
+                if (result.get('status') == 'succeeded' and result['config']['train'].get('kind') == 'managed_v1'
+                        and 'confusion' in result['metrics'].get('test', {})):
+                    from .experiment_flow import _classification_answer
+                    return None, {}, _classification_answer(result, 'test', brief='混淆矩阵' not in query), False
         if name == 'experiments.explain_result' and summary.get('topic') in ('coefficients', 'errors'):
             return None, {}, summary['answer'], False
         if name == 'experiments.pairing_preview':

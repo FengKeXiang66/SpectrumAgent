@@ -827,8 +827,31 @@ def test_sampling_hashes_raw_once_per_locked_phase(saved,monkeypatch):
         with pytest.raises(ValueError):
             store.validate(replace(bundle,evidence=csv_store.json_bytes(changed)))
         assert len(verified)==3
-    with raw.open('r+b') as stream:
-        stream.write(b'changed')
+
+    decodes=[]
+    decode=csv_store.decode_csv
+    def track(content,doc):
+        decodes.append(len(content))
+        return decode(content,doc)
+    monkeypatch.setattr(csv_store,'decode_csv',track)
+    with csv_store.training_table_reads():
+        first=store.read(table,cache=False)
+        row_id=first.table.row_info[0]['row_id']
+        first.table.row_info[0]['row_id']='changed'
+        first.metadata.rows.row_ids[0]='changed'
+        second=store.read(table,cache=False)
+        assert second.table.row_info[0]['row_id']==second.metadata.rows.row_ids[0]==row_id
+        assert len(decodes)==1 and verified[-1]==table and len(verified)==4
+        with pytest.raises(ValueError,match='CSV_CONTENT_DIGEST_MISMATCH'):
+            store.validate(replace(bundle,csv=b'X'+bundle.csv[1:]))
+    with csv_store.training_table_reads():
+        store.read(table,cache=False)
+        assert len(decodes)==3
+        with raw.open('r+b') as stream:
+            stream.write(b'changed')
+        with pytest.raises(DataError) as live:
+            store.read(table,cache=False)
+        assert live.value.code=='CSV_SOURCE_CHANGED' and len(decodes)==3
     opens.clear()
     view=view_table(SpectralTables(app.state.experiments.paths),TableViewerRequest(mode='viewer',table_id=table))
     assert view['stats']['n_rows']==result['shape'][0]

@@ -12,9 +12,15 @@ from spectrumagent.storage import guard
 from .sample_evaluation import origin_rows
 
 
+def _sampled_images(spec):
+    # A generic CSV source or a batch identifier need not represent one image.
+    return (spec.get('kind') == 'managed_v1' and spec.get('csv_group_kind') == 'source'
+            and bool((spec.get('spectrum') or {}).get('sampling')))
+
+
 def supported_roles(config):
-    return [role for role in ('train', 'test')
-            if config.get('classes') and (config.get(role) or {}).get('kind') == 'roi_images']
+    return [role for role in ('train', 'test') if config.get('classes') and
+            ((config.get(role) or {}).get('kind') == 'roi_images' or _sampled_images(config.get(role) or {}))]
 
 
 def _images(config, role):
@@ -32,10 +38,11 @@ def _images(config, role):
     return images
 
 
-def _group(config, role, score, truth, predicted, origins):
+def _group(config, role, score, truth, predicted, origins, *, source_names=None):
     if truth.shape != (score['n'],) or predicted.shape != truth.shape:
         raise ValueError
-    images = _images(config, role)
+    sampled = _sampled_images(config[role])
+    images = {} if sampled else _images(config, role)
     labels = score['confusion_labels']
     known = set(labels)
     if known != {int(label) for label in config['classes']} or len(known) != len(labels):
@@ -44,8 +51,18 @@ def _group(config, role, score, truth, predicted, origins):
     sources = {}
     for actual, guess, origin in zip(truth, predicted, origins, strict=True):
         source = origin['source']
+        if not isinstance(source, str) or not source:
+            raise ValueError
         if source not in sources:
-            sources[source] = os.path.normcase(source)
+            if sampled:
+                # IDs in archived origins are opaque. Never normalize them as paths,
+                # open original files, or merge different IDs with the same display name.
+                index = len(images) + 1
+                images[source] = dict(index=index, number=None,
+                                      name=(source_names or {}).get(source, f'来源 {index}'))
+                sources[source] = source
+            else:
+                sources[source] = os.path.normcase(source)
         key = sources[source]
         if key not in images or actual not in known or guess not in known:
             raise ValueError
@@ -83,7 +100,13 @@ def image_errors(service, record, role):
         score = json.loads(artifact('metrics.json').read_text('utf-8'))[role]
         with np.load(artifact(role + '_predictions.npz'), allow_pickle=False) as saved:
             truth, prediction = saved['truth'], saved['prediction']
+        names = None
+        if _sampled_images(config[role]):
+            from backend.database import connect_database
+            from spectrumagent.api.registry import DatasetRegistry, display_names
+            with connect_database(service.paths.database) as db:
+                names = display_names(DatasetRegistry._labels(db))
         return _group(config, role, score, truth, prediction,
-                      origin_rows(artifact(role + '_origins.json')))
+                      origin_rows(artifact(role + '_origins.json')), source_names=names)
     except (ValueError, KeyError, TypeError, OSError, BadZipFile, EOFError) as exc:
         raise DataError('EXPERIMENT_ARTIFACT_CHANGED', '归档来源、预测与混淆矩阵无法核对，未生成逐图统计。') from exc

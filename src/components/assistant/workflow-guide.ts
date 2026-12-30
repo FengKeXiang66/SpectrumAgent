@@ -1,4 +1,5 @@
 import type { AnnotationBrief, WorkflowActions, WorkflowState } from './api';
+import {analysisGuide,reportPreview} from './analysis-guide.ts';
 import {liveTask,objectFor,showInteraction} from './workflow-actions.ts';
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
@@ -323,6 +324,17 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
   const auth=snapshot.active_confirmation;
   const trainingReady=auth?.kind==='experiment' && train?.active && train.ready && train.run_status==='idle'
     && auth.revision===train.revision && !!auth.review_token && auth.review_token===train.review_token;
+  if (study&&train?.active&&train.run_status==='idle'&&
+      (stage==='study_preview'||(stage==='training_draft_incomplete'&&study.status==='succeeded'&&!train.needs_test))) {
+    const fromReport=entries.some(e=>e.event==='step'&&e.data.status==='ok'&&e.data.tool==='experiments.study_preview'&&
+      e.data.result_summary.study_preview_id===study.study_id&&e.data.result_summary.training_revision===train.revision&&
+      reportPreview(e.data.result_summary));
+    if(fromReport&&stage==='study_preview'&&study.preview_pending&&auth?.kind==='study'&&
+       auth.review_token===study.study_id&&auth.revision===train.revision)
+      return guide(stage,3,'核对分组和候选方案，确认后只用训练集验证。',link('study','查看寻优方案'));
+    if(fromReport&&stage==='training_draft_incomplete'&&!study.preview_pending&&guideCards(entries).latestTrainingDraft<0)
+      return guide('archived_result',3,'对比已完成。查看推荐结果，采用后再确认训练。',link('result','查询寻优结果'));
+  }
   switch (stage) {
     case 'sampling_review':
       return guide('intake_active',2,'核对采样预览。可以说“改成 13×13”，合适后点“确认采样”。');
@@ -371,12 +383,26 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
         return guide(stage, 2, '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案后再确认训练。', ...actions);
       }
       // Keep revision-specific wavelength and fold suggestions when their card is still visible.
-      const entry = entries[guideCards(entries).latestTrainingDraft];
+      const latest = guideCards(entries).latestTrainingDraft;
+      const entry = entries[latest];
       if (entry?.event === 'step' && entry.data.tool === 'experiments.draft_presentation' &&
           train?.active && train.run_status==='idle' && entry.data.result_summary.draft_active!==false &&
           entry.data.result_summary.draft_revision === train.revision && entry.data.result_summary.draft_ready === train.ready &&
           (!train.ready || (!!train.review_token && entry.data.result_summary.draft_review_token===train.review_token)))
+      {
+        const card=entry.data.result_summary;
+        if(trainingReady&&card.adopted_study_id&&!card.draft_unapplied)
+          return guide(stage,3,'已采用方案。核对数据划分和参数后再确认训练。',link('training','查看训练方案'));
+        if(card.csv_selection===true&&!card.study_preview_retained&&!study?.preview_pending&&(!train.ready||trainingReady)){
+          if(train.needs_test&&card.needs_test===true&&card.csv_group_guide)
+            return guide(stage,2,'先按来源分组，留出测试集。',action('推荐划分'),action('按 8:2 划分'));
+          const report=card.needs_test===false&&!train.needs_test&&analysisGuide(entries,latest,train.revision);
+          if(report)return report.folds
+            ?guide(stage,2,'已留出测试集。接下来用训练集比较模型。',action('预览建模与寻优方案'),action('只对比预处理'))
+            :guide(stage,2,'先核对 A 报告中的数据和分组提示。',link('training','查看训练方案'));
+        }
         return deriveLegacyStage(records, phase, [entry], {}, !!trainingReady);
+      }
       if (stage==='training_draft_ready' && trainingReady)
         return guide(stage,2,'请在当前对话核对训练方案。',link('training','查看训练方案'),backToTraining);
       if (stage === 'training_draft_ready')

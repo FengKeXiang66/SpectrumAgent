@@ -355,8 +355,15 @@ split_preview = dict(plan_ref=pattern('P[a-f0-9]{12}'), can_apply=boolean, param
                      preview_mode=mode, discarded=boolean, combined=boolean, issue_code=issue_code, issue_field=location,
                      **fields(count, 'revision proposed_test proposed_train change_count matched candidate_trees issue_count'),
                      coverage=number, expired=boolean)
-study_row = dict(**fields(count, 'id rank sample_rank n_components'), model_kind=models)
-study = dict(archive_check_partial=boolean, adopted_candidates_json=encoded(many(count, 32)),
+def study_pipeline(steps):
+    # Never silently project a partially unknown pipeline as raw or as a shorter pipeline.
+    if isinstance(steps, list) and len(steps) <= 16 and all(operator(step) is not None for step in steps):
+        return list(steps)
+
+
+study_row = dict(**fields(count, 'id rank sample_rank n_components'), model_kind=models,
+                 preprocessing_ops=study_pipeline)
+study = dict(grouping=enum('npz_group'), group_count=count, archive_check_partial=boolean, adopted_candidates_json=encoded(many(count, 32)),
              lineage_json=encoded(many(obj(dict(candidate_id=count, draft_revision=count, draft_active=boolean,
                          training_revision=count, experiment_id=uid, successful_inferences=count)), 21)), study_id=uid, status=status, training_revision=count, candidate_count=count, best=count,
              recommended=count, show_card=boolean, evaluation_target=enum('pixel sample'))
@@ -451,6 +458,61 @@ inspect_inference = dict(source_ref=either(ref, uid), archive_format=input_kind,
                          csv_has_metadata=boolean, restart_requested=boolean)
 facts = dict(experiment_id=uid, model_id=uid, task_type=task, test_usage=usage, archived_partition=obj(partition),
              model=obj(model), preprocessing=pipeline, metrics=obj(dict(train=obj(metric), test=obj(metric))))
+def _matrix(value, score):
+    """Project a complete, reconciled matrix or omit it. Never truncate one axis."""
+    if not isinstance(value, dict):
+        return None
+    labels, rows = value.get('labels'), value.get('rows')
+    if (not isinstance(labels, list) or not 1 <= len(labels) <= 64
+            or not all(type(label) is int and abs(label) <= 10**15 for label in labels)
+            or len(set(labels)) != len(labels) or not isinstance(rows, list) or len(rows) != len(labels)):
+        return None
+    clean = []
+    total = correct = 0
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or type(row.get('true_label')) is not int or row['true_label'] != labels[i]:
+            return None
+        counts = row.get('counts')
+        if not isinstance(counts, list) or len(counts) != len(labels) or any(count(c) is None for c in counts):
+            return None
+        clean.append(dict(true_label=labels[i], counts=counts))
+        total += sum(counts)
+        correct += counts[i]
+    if total == score.get('n') and correct == score.get('correct'):
+        return dict(labels=labels, rows=clean)
+
+
+def result_facts(data):
+    """Only typed facts leave the local result. Rebuild text instead of accepting archive prose."""
+    if not (out := project(data, facts)):
+        return None
+    for role, score in out.get('metrics', {}).items():
+        matrix = _matrix(data['metrics'][role].get('confusion'), score)
+        if matrix is not None:
+            score['confusion'] = matrix
+    checks = project(data.get('split_checks'), dict(
+        status=enum('completed no_test unavailable skipped'), conflict_count=count,
+        duplicate_count=count, region_holdout=boolean,
+        physical_sample_independence=enum('unknown known_ids_disjoint declared_one_image_one_sample overlap')))
+    out['split_checks'] = checks
+    note = '未记录完整核验，实物独立性未知。'
+    if checks.get('status') == 'no_test':
+        note = '未设留出集，仅有训练拟合成绩。'
+    elif checks.get('status') == 'completed':
+        n = out.get('metrics', {}).get('test', {}).get('n')
+        duplicate = checks.get('duplicate_count')
+        if n is not None and duplicate is not None and duplicate <= n:
+            note = f'测试光谱 {n} 条，与训练集精确相同 {duplicate} 条。'
+            if checks.get('conflict_count'):
+                note += '发现划分冲突。'
+            note += ('同图分区留出，仅作探索。' if checks.get('region_holdout') else
+                     {'known_ids_disjoint': '已知实物编号无交叉。', 'overlap': '原图或实物可能重复。',
+                      'declared_one_image_one_sample': '按用户声明一图一物。'}.get(
+                          checks.get('physical_sample_independence'), '实物独立性未知。'))
+    out['split_check_text'] = '划分核验：' + note
+    return out
+
+
 origin_config = dict(train=obj(dict(kind=enum('roi_images npz managed_v1'), **extraction)),
                      model=obj(model), preprocessing=pipeline)
 origin = dict(**origin_config, model_id=uid, run_id=uid, study_id=uid, candidate_id=count,
@@ -629,7 +691,7 @@ VIEWS = {
     'experiments.workspace_split': write,
     'experiments.workspace_training_prepare': write,
     'experiments.explain_result': dict(archived_experiment_id=uid, experiment_id=uid, topic=topic,
-                                       facts_json=encoded(obj(facts)), origin_json=encoded(obj(origin))),
+                                       facts_json=encoded(result_facts), origin_json=encoded(obj(origin))),
     'experiments.history_compare': dict(first=uid, second=uid, comparable=boolean,
                                         **{p + k: v for p in ('first_', 'second_') for k, v in metrics.items()}),
     'experiments.history_select': dict(**archive, archived_experiment_id=uid),

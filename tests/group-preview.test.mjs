@@ -8,7 +8,7 @@ test('group preview stays local and the active draft shows the applicable split'
   const server=await createServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'custom'});
   t.after(()=>server.close());
   const root='/src/components/assistant/';
-  const {readGroupGuide,groupPreview,groupRequest,recommended}=await server.ssrLoadModule(root+'group-preview.ts');
+  const {readGroupGuide,groupPreview,groupRequest,recommended,splitConsent}=await server.ssrLoadModule(root+'group-preview.ts');
   const labels=['甲','乙','丙'];
   const items=Array.from({length:18},(_,i)=>({number:i+1,label:labels[i%3],rows:i+1}));
   const guide={items,kind:'source',table_id:'table',exploratory:true};
@@ -27,6 +27,17 @@ test('group preview stays local and the active draft shows the applicable split'
   }
   assert.deepEqual(preview('每类最后1组用于测试').testNumbers,[16,17,18]);
   assert.equal(preview('留出 20%').testNumbers.length,3);
+  for(const phrase of ['按 8:2 划分','训练集和测试集按8:2划分','八二分','训练 80%，测试 20%','80：20']){
+    assert.deepEqual(preview(phrase).testNumbers,preview('留出20%').testNumbers,phrase);
+    assert.equal(preview(phrase).folds,3);
+  }
+  assert.deepEqual(preview('按七三分').testNumbers,preview('留出30%').testNumbers);
+  assert.equal(preview('每类留四组').folds,2);
+  assert.equal(preview('每类留五组').folds,0);
+  assert.equal(preview('每类留6组').folds,0);
+  assert.equal(choice('测试集和训练集按8:2划分'),undefined);
+  assert.equal(splitConsent('确认划分。'),true);
+  for(const phrase of ['确认划分？','不要确认划分','确认划分后训练','七三分'])assert.equal(splitConsent(phrase),false);
   assert.equal(preview('按 20% 划分测试集').testNumbers.length,3);
   assert.deepEqual(preview('第 3、1、2 组做测试').testNumbers,[1,2,3]);
   assert.deepEqual(preview('测试组：1，２，3').testNumbers,[1,2,3]);

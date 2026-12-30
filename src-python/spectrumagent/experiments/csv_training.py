@@ -11,7 +11,7 @@ import numpy as np
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.api.registry import display_names, safe_name
-from spectrumagent.csv_store.store import CsvStore
+from spectrumagent.csv_store.store import CsvStore, training_table_reads
 from spectrumagent.data import DataError
 from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.storage import guard
@@ -659,6 +659,7 @@ def _managed_freeze(store, data, document, saved=None):
     return pending
 
 
+@training_table_reads()
 def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None, preset=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
@@ -817,6 +818,7 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
     return splits
 
 
+@training_table_reads()
 def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
               test_tail_per_class=None, expected_source=None, verify=None, request_id=None):
     _ensure_idle(dialogue, owner)

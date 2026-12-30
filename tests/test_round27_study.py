@@ -353,3 +353,24 @@ def test_replayed_failure_and_pending_states():
         assert not {'best','recommended','candidates_json'} & out.keys()
     legacy = model_views.study_view(dict(candidates_json='[{"id":1,"cv_f1":0,"rank":1}]', best=1))
     assert rows(legacy)[0]['cv_f1'] == 0 and legacy['best'] == 1
+
+
+def test_study_exact_processing_and_verified_read_fallback(query):
+    from spectrumagent.agent.study_receipt import verified_recommendation
+    raw = query(dict(evaluation_target='pixel', evaluation_unit='spectrum', protocol='study_pixel_fold_v1',
+                     scoring='fold_mean_macro_f1', recommendation_rule='best_cv_f1', folds=3,
+                     grouping='npz_group', group_count=12, ranking_status='ready',
+                     best=1, recommended=1, candidates=[
+                         dict(id=1, rank=1, model_kind='lda', cv_f1=.62, cv_f1_sd=.18, cv_accuracy=.70,
+                              preprocessing=[dict(op='snv', file='private')]),
+                         dict(id=2, rank=2, model_kind='rf', cv_f1=.53, preprocessing=[]),
+                         dict(id=3, rank=3, model_kind='lda', cv_f1=.52, preprocessing=[dict(op='private')])]))
+    view = model_views.study_view(raw)
+    assert view['group_count'] == 12 and view['grouping'] == 'npz_group'
+    assert rows(view)[0]['preprocessing_ops'] == ['snv'] and rows(view)[1]['preprocessing_ops'] == []
+    assert 'preprocessing_ops' not in rows(view)[2] and 'private' not in str(view)
+    assert rows(model_views.study_view(view)) == rows(view)
+    answer = verified_recommendation(view)
+    assert '收缩 LDA · SNV' in answer and '62.00%' in answer and '0.180' in answer
+    assert not verified_recommendation(dict(view,status='failed'))
+    assert not verified_recommendation(dict(view,ranking_status='sample_metric_undefined'))

@@ -110,6 +110,22 @@ def sampling_publication():
         _verified_support.reset(token)
 
 
+_training_table = ContextVar('training_table_decode', default=None)
+
+
+@contextmanager
+def training_table_reads():
+    """Share one immutable numeric decode during one draft operation, never across turns."""
+    cache = {}
+    token = _training_table.set(cache)
+    try:
+        with sampling_publication():
+            yield
+    finally:
+        cache.clear()
+        _training_table.reset(token)
+
+
 class CsvStore:
     def __init__(self, paths, *, fault=None):
         self.paths,self.database=paths,paths.database
@@ -179,7 +195,19 @@ class CsvStore:
             actual_project=projects.require_project(db,projects.current(db))
         if document.identity.project_id!=(project or actual_project) or actual_project!=(project or actual_project):
             fail('CSV 数据集不属于当前可信项目','CSV_SCOPE_MISMATCH')
-        return document, decode_csv(bundle.csv,document)
+        # Managed snapshots independently read the same published table a second
+        # time. Reuse only the pure parse, never project checks, evidence or live files.
+        cache = _training_table.get()
+        if cache is None:
+            return document, decode_csv(bundle.csv, document)
+        key = sha(bundle.metadata), sha(bundle.csv)
+        table = cache.get(key)
+        if table is None:
+            cache.clear()
+            table = decode_csv(bundle.csv, document)
+            cache[key] = table
+        # X and y are tuples of scalars. The per-row dictionaries are mutable.
+        return document, CsvTable(table.X, table.y, tuple(row.copy() for row in table.row_info))
 
     def _support_evidence(self, bundle, document):
         verified = _verified_support.get() if document.extraction is not None else None

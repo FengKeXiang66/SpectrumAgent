@@ -105,8 +105,19 @@ def image_error_answer(service, result, role):
     if not config.get(role):
         return '这份归档没有留出测试集，可查看训练集拟合的逐图统计。'
     if role not in supported_roles(config):
+        score = result['metrics'].get(role)
+        if score and 'confusion' in score:
+            return _classification_answer(result, role) + '\n这份归档仅支持按类别核对，不能定位到单张原图。'
         return '逐图错分统计仅适用于原图与标注区域的分类实验。这份结果不支持逐图统计。'
     data = image_errors(service, result, role)
+    if config[role].get('kind') == 'managed_v1':
+        text = _classification_answer(result, role, brief=True)
+        worst = next((row for row in data['rows'] if row['wrong']), None)
+        if worst:
+            text += (f"\n按原图和类别统计，第 {worst['index']} 个输入的"
+                     f"{config['classes'][str(worst['label'])]}错分最多，{worst['n']} 条中错分 {worst['wrong']} 条。"
+                     "可在实验结果中点「查看全部原图」核对。")
+        return text
     unit = EVALUATION_UNITS.get(data['evaluation_unit'], '观测')
     title = '训练集拟合' if role == 'train' else evaluation_label(result)
     lines = [f"实验 {result['experiment_id'][:8]} · {title} · 按{unit}统计。"
@@ -196,11 +207,32 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
     score = result['metrics']['test'] if has_test else result['metrics']['train']
     if 'rmse' in score:
         return regression_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
+    return _classification_answer(result, 'test' if has_test else 'train')
+
+
+def _classification_answer(result, role, *, brief=False):
+    score = result['metrics'][role]
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
     unit = EVALUATION_UNITS.get(score['evaluation_unit'], score['evaluation_unit'])
-    title = '已归档' + evaluation_label(result) + '结果' if has_test else '已归档训练拟合结果（无留出测试集）'
-    lines = [f"{title} {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
+    title = '已归档' + evaluation_label(result) + '结果' if role == 'test' else '已归档训练拟合结果'
+    if 'test' not in result['metrics']:
+        title += '（无留出测试集）'
+    lines = [f"{title} {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"
+             f"准确率 {score['accuracy']:.2%}，宏平均 F1 {score['macro_f1']:.4f}。"]
+    if role == 'test' and score.get('purpose') == 'development_regression':
+        lines.append('本次留出用于复核已有数据，不能代表新实物的识别效果。')
+    recalls = [(row[i] / sum(row), i) for i, row in enumerate(matrix) if sum(row)]
+    if len(labels) > 1 and recalls and min(recalls)[0] < 1:
+        low, i = min(recalls)
+        j = max((j for j in range(len(labels)) if j != i), key=matrix[i].__getitem__)
+        lines.append(f"建议先核对{names[labels[i]]}，召回率 {low:.2%}（{matrix[i][i]}/{sum(matrix[i])}），"
+                     f"共错分 {sum(matrix[i])-matrix[i][i]} 条，其中 {matrix[i][j]} 条被判为{names[labels[j]]}。"
+                     "先检查标签和同类样本的来源差异。")
+    if brief:
+        if role == 'test' and (result.get('split_checks') or {}).get('physical_sample_independence') == 'unknown':
+            lines.append('实物独立性尚未确认。用于新批次前，请用未参与建模的新批次复测。')
+        return '\n'.join(lines)
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
     for index in range(len(labels)):
         actual, correct = matrix[index], matrix[index][index]
@@ -448,7 +480,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     state = manager.submit(session, row['turn_id'], text, confirmation=confirmation)
                 elif ui_action:
                     verify = guide = None
-                    if kind == 'study_profile_preview':
+                    if kind in ('study_profile_preview', 'study_model_preview'):
                         from .profile_advice import comparison_preview
                         yield 'progress', {'phase':'tool', 'tool':'experiments.study_prepare'}
                         spec, guide, verify = comparison_preview(dialogue, session, ui_action)

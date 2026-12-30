@@ -74,7 +74,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   if(c.study&&s.study&&access.current){
     if(c.rolesPending)return dock('寻优方案 · 图片用途待应用或重置');
     if(access.confirm)
-      buttons.push({label:c.study.analysis_profile_id?'确认运行对比':s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
+      buttons.push({label:c.study.analysis_search?'确认寻优':c.study.analysis_profile_id?'确认运行对比':s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
     return dock('寻优方案 · '+(access.row?.note??'待确认'));
   }
   if(s.csv_import&&c.csv?.source_ref===s.csv_import.source_ref){

@@ -114,6 +114,15 @@ def archived_result_facts(result):
         metrics['test']['csv_group_kind'] = group
         if group == 'row':
             metrics['test']['independence_note'] = '训练侧未分组，不能据此认定测试来源或实物独立。'
+    checks = result.get('split_checks') or {}
+    split = {key: checks[key] for key in ('status', 'physical_sample_independence', 'region_holdout')
+             if key in checks}
+    split['conflict_count'] = len(checks.get('conflicts') or [])
+    # Retain only the aggregate count if it describes this exact evaluated cohort.
+    duplicates = checks.get('duplicate_test_spectra')
+    if (type(duplicates) is int and 'test' in metrics and checks.get('test_spectra') == metrics['test']['n']
+            and 0 <= duplicates <= metrics['test']['n']):
+        split['duplicate_count'] = duplicates
     classes = config['classes']
     if (config.get('train') or {}).get('csv_group_kind'):
         classes = {key: f'类别{key}' for key in classes}
@@ -122,7 +131,7 @@ def archived_result_facts(result):
             'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': classes,
             **{k: config[k] for k in ('target_name', 'target_unit') if config.get(k)},
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
-            'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
+            'split_checks': split, 'split_check_text': split_check_text(checks, show_conflicts=False)}
 
 
 def register_tools(registry, dialogue):
@@ -295,5 +304,5 @@ def register_tools(registry, dialogue):
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
                       '训练或测试成绩、过拟合与可靠性用 topic=result，指定实验时传 experiment_id。关键波段用 topic=coefficients。'
-                      '定位哪几张原图错分、某类别召回低或错分去向用 topic=errors，返回本地逐图统计。'
+                      '类别召回和错分方向用 topic=result 的混淆矩阵。只有定位具体原图时才用 topic=errors。'
                       '推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)

@@ -196,3 +196,25 @@ def candidate_metrics(row, meta, *, archive=False):
         if 'cv_accuracy' in out:
             out['metrics'] += f"，准确率 {out['cv_accuracy']:.2%}"
     return out
+
+
+def verified_recommendation(view):
+    """Summarize only the validated current-turn observation, without another task lookup."""
+    import json
+    if not view or view.get('status') != 'succeeded' or view.get('ranking_status') != 'ready':
+        return ''
+    pick = view.get('recommended') or view.get('best')
+    if not pick:
+        return ''
+    matches = [c for c in json.loads(view.get('candidates_json', '[]')) if c.get('id') == pick]
+    if len(matches) != 1 or matches[0].get('score_status') != 'available' or not matches[0].get('metrics'):
+        return ''
+    row = matches[0]
+    model = {'lda': '收缩 LDA', 'rf': '随机森林', 'plsda': 'PLS-DA', 'plsr': 'PLS 回归',
+             'rfr': '随机森林回归'}.get(row.get('model_kind'), row.get('model_kind', ''))
+    steps = row.get('preprocessing_ops')
+    prep = '' if steps is None else ' · ' + (' → '.join(op.upper() for op in steps) or '原谱')
+    spread = row.get('cv_f1_sd')
+    risk = f"宏平均 F1 的折间标准差为 {spread:.3f}。" if spread is not None else ''
+    return (f"本轮已核实候选 {pick}，{model}{prep}。{row['metrics']}。{risk}"
+            "这是训练集内部验证成绩，尚不能据此判断新样本表现。")

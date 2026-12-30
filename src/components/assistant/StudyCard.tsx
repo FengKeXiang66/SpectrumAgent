@@ -1,5 +1,6 @@
+import ModelSearchResult,{recommendation} from './ModelSearchResult';
 import type { SendAction } from './ui-actions';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
 import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
 import { accuracyGap, compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
@@ -106,7 +107,9 @@ export function ReportComparison({result,variant,send,enabled,onView}:{result:St
   </div>;
 }
 
-export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true,comparison}:{comparison?:string;sessionId:string;id:string;enabled:boolean;canResume?:boolean;
+export type StudyPick=RefObject<{id:string;candidate:number}|null>;
+export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true,comparison,search,pickRef,onExpand}:{
+  comparison?:string;search?:boolean;pickRef?:StudyPick;onExpand?:()=>void;sessionId:string;id:string;enabled:boolean;canResume?:boolean;
   revisionToResume?:number;canAdopt?:boolean;
   send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
@@ -137,10 +140,19 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
     setError('');void poll();
     return()=>{active=false;clearTimeout(timer);};
   },[sessionId,id,enabled,revision,onStatus]);
+  const pick=result&&id===result.study_id&&state?.status==='succeeded'&&enabled&&canAdopt?recommendation(result):undefined;
+  useLayoutEffect(()=>{
+    if(!pickRef||!pick)return;
+    const current={id,candidate:pick.id};
+    pickRef.current=current;
+    return ()=>{if(pickRef.current===current)pickRef.current=null;};
+  },[pickRef,id,pick]);
   const resume=canResume&&state&&!['queued','running'].includes(state.status)&&<>
     <p>原训练方案已停用。恢复原方案或采用有效候选后，请核对输入与划分，再单独确认训练。</p>
     <button disabled={!enabled} onClick={()=>send({kind:'experiment_resume',revision:revisionToResume})}>恢复编辑原训练方案</button>
   </>;
+  if(result&&search&&comparison)return <ModelSearchResult result={result} variant={comparison} enabled={enabled&&canAdopt}
+    send={send} onView={()=>onView(result)}/>;
   if(result?.task_type==='regression')return <section className="experiment-task-card">
     {resume}
     <RegressionRanking result={result} enabled={enabled&&canAdopt} send={send} limit={10}/>
@@ -148,6 +160,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
   if(result&&comparison&&result.evaluation_target!=='sample'&&result.scoring==='fold_mean_macro_f1')
     return <section className="experiment-task-card" aria-label="预处理对比结果">
       <ReportComparison result={result} variant={comparison} send={send} enabled={enabled&&canAdopt} onView={()=>onView(result)}/>
+      {onExpand&&<button type="button" disabled={!enabled} onClick={onExpand}>比较更多模型</button>}
       {resume&&<details className="draft-details"><summary>保留原训练方案</summary>{resume}</details>}
     </section>;
   const candidates=result?compatibleCandidates(result):[];
@@ -156,7 +169,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
   const ranked=candidates.filter(plsCandidate);
   const curve=ranked.filter(row=>row.name===choice);
   return <section className="experiment-task-card" aria-label="训练集寻优">
-    <h3>训练集寻优 · {state?labels[state.status]:'正在查询'}</h3>
+    <h3>{search?'建模与寻优':'训练集寻优'} · {state?labels[state.status]:'正在查询'}</h3>
     {resume}
     {state?.started_at!=null&&<small>已用时 {Math.max(0,Math.floor((state.finished_at??Date.now()/1000)-state.started_at))} 秒</small>}
     {state?.status==='running'&&state.phase==='preparing'&&<p role="status">准备训练侧光谱

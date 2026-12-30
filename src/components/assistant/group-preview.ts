@@ -16,6 +16,16 @@ export function groupRequest(text:string,kind:Guide['kind']):Selection|undefined
   const s=text.normalize('NFKC').trim().replace(/\s+/g,'').replace(/[。!]+$/,'')
     .replace(/^(?:请)?(?:帮我|给我|我想)?(?:先)?(?:预览|试试|改成|改为|换成)?/,'');
   if(/^(?:推荐划分|恢复推荐划分|按推荐划分|划分测试集|划分训练集和测试集|划分方案)$/.test(s))return recommended;
+  // Ratios name the training side first. Never infer the order from a reversed phrase.
+  const split=s.match(/^(?:(?:训练集?|训练)(?:和|与|及|\/)?测试集?)?(?:按|比例|为|占)?(\d{1,2})[:比](\d{1,2})(?:划分|分配|分|划分数据集?)?$/);
+  if(split&&Number(split[1])+Number(split[2])>0){
+    const percent=100*Number(split[2])/(Number(split[1])+Number(split[2]));
+    return {percent:Number(percent.toFixed(2))};
+  }
+  const words=s.match(/^(?:按)?(九一|八二|七三|六四)(?:分|划分|分配)$/);
+  if(words)return {percent:({九一:10,八二:20,七三:30,六四:40} as Record<string,number>)[words[1]]};
+  const named=s.match(/^训练集?(?:占)?(\d{1,3})%[,、]?测试集?(?:占)?(\d{1,3})%$/);
+  if(named&&Number(named[1])+Number(named[2])===100)return {percent:Number(named[2])};
   const per=s.match(/^每(?:个)?(?:类别?|品种)(?:留出?|选|取)?(最后|后)?(\d{1,4}|一|两|二|三|四|五)(组|张)(?:(?:用作|作为|用于|当作|做|作|来)?测试(?:集)?)?$/);
   if(per){
     if(per[3]==='张'&&kind!=='source')return;
@@ -72,5 +82,11 @@ export function groupPreview(guide:Guide,selection:Selection){
     return {label,items,test,train:items.length-test};
   });
   const testNumbers=[...chosen].sort((a,b)=>a-b);
-  return {classes,testNumbers,trainRows,testRows,error};
+  const minimum=Math.min(...classes.map(c=>c.train));
+  const folds=error||minimum<2?0:Math.min(3,minimum);
+  return {classes,testNumbers,trainRows,testRows,error,folds};
+}
+
+export function splitConsent(text:string){
+  return /^(?:确认划分|确认数据集划分|确认按当前方案划分|就按这个划分)[。！!]*$/.test(text.trim());
 }
