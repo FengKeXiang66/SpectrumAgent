@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent.agent.workflow_rules import training_editable, training_reviewable
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import DiagnosticValueError
 from .confirmation import command as confirmation_command
 from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
@@ -87,13 +88,15 @@ def edit_preprocessing(document, edits, *, clear_nulls=False):
             continue
         index = edit['index'] - 1
         if index > len(steps) or action != 'insert' and index == len(steps):
-            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '预处理步骤序号超出当前清单，请先核对草稿。')
+            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '预处理步骤序号超出当前清单，请先核对草稿。',
+                            reason_code='step_index_out_of_range')
         if action == 'remove':
             steps.pop(index)
         elif action == 'move':
             to_index = edit['to_index'] - 1
             if to_index < 0 or to_index >= len(steps):
-                raise DataError('EXPERIMENT_STEP_NOT_FOUND', '目标预处理步骤序号超出当前清单，请先核对草稿。')
+                raise DataError('EXPERIMENT_STEP_NOT_FOUND', '目标预处理步骤序号超出当前清单，请先核对草稿。',
+                                reason_code='step_index_out_of_range')
             steps.insert(to_index, steps.pop(index))
         elif action == 'insert':
             steps.insert(index, edit['step'])
@@ -117,13 +120,15 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
             continue
         neighborhood = spec.get('neighborhood')
         if strict and spec.get('non_overlapping') and neighborhood == 1:
-            raise DataError('EXPERIMENT_SAMPLING_INVALID', '无重叠邻域要求 neighborhood 为大于 1 的奇数。')
+            raise DataError('EXPERIMENT_SAMPLING_INVALID', '无重叠邻域要求 neighborhood 为大于 1 的奇数。',
+                            reason_code='non_overlapping_requires_odd_gt1')
         if spec.get('region_method'):
             if spec.get('sampling_stride') is None:
                 spec['sampling_stride'] = 1
             if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
                     or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
-                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。',
+                                reason_code='region_conflicts_pixel_sampling')
             spec.update(neighborhood=1, sampling_stride=1, non_overlapping=False, evaluation_unit='region')
         elif neighborhood is not None or 'region_method' in spec:
             spec.update(region_method=None, evaluation_unit='center_pixel')
@@ -146,7 +151,8 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
             for field in ('max_per_class', 'sampling_seed'):
                 if field in spec:
                     if role != 'train':
-                        raise DataError('EXPERIMENT_SAMPLING_INVALID', '类别抽样只用于训练侧')
+                        raise DataError('EXPERIMENT_SAMPLING_INVALID', '类别抽样只用于训练侧',
+                                        reason_code='max_per_class_train_only')
                     sampling[field] = spec.pop(field)
             if set(spec) == {'kind'}:
                 continue
@@ -196,23 +202,27 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
             continue
         if spec.get('region_method') != 'eroded_mean':
             if (patch.get(role) or {}).get('erosion_radius') is not None:
-                raise DataError('EXPERIMENT_SAMPLING_INVALID', '仅腐蚀后均值可设置腐蚀半径。')
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '仅腐蚀后均值可设置腐蚀半径。',
+                                reason_code='erosion_requires_eroded_mean')
             spec.pop('erosion_radius', None)
         if spec.get('region_method'):
             if strict and (patch.get(role) or {}).get('sampling_seed') is not None:
-                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能同时指定像元抽样种子。')
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能同时指定像元抽样种子。',
+                                reason_code='region_conflicts_sampling_seed')
             if ((strict and spec.get('max_per_class') is not None) or any(m.get('centers_ref') for m in spec.get('members', [])) or
                     (patch.get(role) or {}).get('max_per_class') or spec.get('sampling_stride', 1) != 1):
-                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能叠加像元上限、稀疏步长或中心坐标清单。')
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能叠加像元上限、稀疏步长或中心坐标清单。',
+                                reason_code='region_conflicts_pixel_limits')
             spec.pop('max_per_class', None)
     regression = document.get('task_type', 'classification') == 'regression'
     kind = (document.get('model') or {}).get('kind')
     if document.get('csv_selection') and document.get('task_type', 'classification') != base.get('task_type', 'classification'):
-        raise DataError('EXPERIMENT_CONFIG_INVALID', '项目 CSV 的任务类型由导入时确认的目标列决定')
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '项目 CSV 的任务类型由导入时确认的目标列决定', reason_code='csv_task_type_fixed')
     if regression and any((document.get(role) or {}).get('kind') == 'roi_images' for role in ('train', 'test')):
-        raise DataError('EXPERIMENT_CONFIG_INVALID', '回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT',
+                        reason_code='regression_requires_table')
     if kind and regression != (kind in ('plsr', 'svr', 'rfr')):
-        raise DataError('EXPERIMENT_CONFIG_INVALID', '分类与回归模型不可混用')
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '分类与回归模型不可混用', reason_code='task_model_mismatch')
     if document.get('split_preview') and not document.get('csv_selection'):
         if any(document.get(key) != base.get(key) for key in ('train', 'test', 'classes')):
             document.pop('split_preview')
@@ -287,7 +297,7 @@ def _validate_explicit_values(document, patch, edits):
         try:
             grid_intervals(patch['axis'])
         except DraftIssue as error:
-            raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='axis') from None
+            raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='axis', reason_code='grid_unaligned') from None
     if edits or 'preprocessing' in patch:
         for index, step in enumerate(document.get('preprocessing') or [], 1):
             op = step.get('op')
@@ -295,33 +305,34 @@ def _validate_explicit_values(document, patch, edits):
                 w, p, d, delta = step.get('window'), step.get('polyorder'), step.get('derivative'), step.get('delta_nm')
                 def invalid_sg(field, detail):
                     return DataError('EXPERIMENT_CONFIG_INVALID', detail, sg_field=field, window=w,
-                                     polyorder=p, derivative=d)
+                                     polyorder=p, derivative=d, reason_code='sg_param_invalid')
                 if w is not None and (type(w) is not int or w < 3 or w > 513 or w % 2 == 0):
-                    raise invalid_sg('window', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}），本轮修改未保存。')
+                    raise invalid_sg('window', f'预处理第 {index} 步 SG 的窗口须为 3 至 513 之间的奇数（当前 {w}）。')
                 if p is not None and (type(p) is not int or p < 0 or p > 32):
-                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数须为 0 至 32 的整数（当前 {p}）。')
                 if w is not None and p is not None and p >= w:
-                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}），本轮修改未保存。')
+                    raise invalid_sg('polyorder', f'预处理第 {index} 步 SG 的多项式阶数（{p}）须小于窗口长度（{w}）。')
                 if d is not None and (type(d) is not int or d not in (0, 1, 2)):
-                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数须为 0、1 或 2（当前 {d}）。')
                 if d is not None and p is not None and d > p:
-                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}），本轮修改未保存。')
+                    raise invalid_sg('derivative', f'预处理第 {index} 步 SG 的导数阶数（{d}）不能大于多项式阶数（{p}）。')
                 if delta is not None and delta <= 0:
-                    raise invalid_sg('delta_nm', f'预处理第 {index} 步 SG 的波长间距须大于 0，本轮修改未保存。')
+                    raise invalid_sg('delta_nm', f'预处理第 {index} 步 SG 的波长间距须大于 0。')
             elif op == 'pca':
                 n = step.get('n_components')
                 if n is not None and (type(n) is not int or n < 1):
-                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 PCA 的主成分数须为正整数，本轮修改未保存。')
+                    raise DataError('EXPERIMENT_CONFIG_INVALID', f'预处理第 {index} 步 PCA 的主成分数须为正整数。',
+                                    reason_code='pca_components_invalid')
     if model := patch.get('model'):
         n_comp = model.get('n_components')
         if n_comp is not None and (type(n_comp) is not int or n_comp < 1):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '模型潜变量数须为正整数，本轮修改未保存。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '模型潜变量数须为正整数。', reason_code='model_param_invalid')
         max_iter = model.get('max_iter')
         if max_iter is not None and (type(max_iter) is not int or max_iter < 1):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '最大迭代次数须为正整数，本轮修改未保存。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '最大迭代次数须为正整数。', reason_code='model_param_invalid')
         tol = model.get('tol')
         if tol is not None and tol <= 0:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '收敛容差须大于 0，本轮修改未保存。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '收敛容差须大于 0。', reason_code='model_param_invalid')
 
 
 def draft_changes(previous, current):
@@ -1010,7 +1021,7 @@ class ExperimentDialogue:
         except DataError as error:
             return {'source_ref': source_ref, 'available': False, 'detail': error.payload.detail}
         except (ValueError, OSError, KeyError, TypeError) as error:
-            detail = str(error) if str(error).startswith(('目录内同时', 'MAT ')) else '输入不可读或不是受支持的 NPZ 或 MAT；请核对文件、目录及输入类型'
+            detail = str(error) if isinstance(error, DiagnosticValueError) else '输入不可读或不是受支持的 NPZ 或 MAT；请核对文件、目录及输入类型'
             return {'source_ref': source_ref, 'available': False, 'detail': detail}
 
     def source_summary(self, session_id, *, sources=None):
@@ -1592,14 +1603,16 @@ class ExperimentDialogue:
         current = self._read(session_id, db)
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。',
-                            latest_revision=current['revision'] if current else 0)
+                            latest_revision=current['revision'] if current else 0,
+                            reason_code='draft_revision_changed')
         doc = record['document']
         if doc.get('workspace_selection') and doc.get('test_usage') == 'independent_test':
             from .workspace_evidence import history
             fresh = history(db, doc)
             expected = doc.get('workspace_audit', {}).get('use_binding')
             if fresh.binding != expected and fresh.tuned:
-                raise DataError('INVALID_SPLIT', '恢复期间波段使用或分组已变化，请重新打开并核对测试用途。')
+                raise DataError('INVALID_SPLIT', '恢复期间波段使用或分组已变化，请重新打开并核对测试用途。',
+                                reason_code='test_eligibility_changed')
         if previous and record['revision'] == previous['revision']:
             db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?',
                        (record['base_experiment_id'], session_id))
@@ -1626,7 +1639,8 @@ class ExperimentDialogue:
         state = self._training_state(session_id)
         previous, claimed, preview, _ = state
         if on_copy and (not archive_id or any(state)):
-            raise DataError('EXPERIMENT_DRAFT_CONFLICT','会话已有训练方案或待办，请保留原方案并另建会话')
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT','会话已有训练方案或待办，请保留原方案并另建会话',
+                            reason_code='draft_session_occupied')
         if expected_revision is not None and (not previous or previous['revision'] != expected_revision):
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练修订已变化，请核对当前方案。')
         record = self._resumed_training(session_id, previous, archive_id=archive_id,
@@ -2176,7 +2190,7 @@ class ExperimentDialogue:
     def _check_update_revision(record, revision):
         if record is None or revision != record['revision']:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿已更新，请读取最新修订后合并',
-                            latest_revision=record['revision'] if record else 0)
+                            latest_revision=record['revision'] if record else 0, reason_code='draft_revision_changed')
         if record['run_status'] == 'running':
             raise DataError('EXPERIMENT_BUSY', '本次实验正在运行，不能修改其配置')
 
@@ -2264,22 +2278,24 @@ class ExperimentDialogue:
     def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None, checkpoint=None,
                      preflight=None):
         if not training_editable(original):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前训练草稿不可编辑，无法撤销上一步修改。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前训练草稿不可编辑，无法撤销上一步修改。',
+                            reason_code='draft_undo_unavailable')
         if (original.get('document') or {}).get('resume_pending_revision') == original['revision']:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '原实验恢复后尚未修改，没有可撤销的草稿变更。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '原实验恢复后尚未修改，没有可撤销的草稿变更。',
+                            reason_code='draft_undo_unavailable')
         raw_previous = original.get('previous_document_json')
         if not raw_previous:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。', reason_code='draft_undo_unavailable')
         try:
             restored = json.loads(raw_previous)
         except (TypeError, ValueError):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿记录不可读，无法撤销。') from None
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿记录不可读，无法撤销。', reason_code='draft_undo_unavailable') from None
         if not isinstance(restored, dict) or not restored:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。', reason_code='draft_undo_unavailable')
         current_doc = original['document']
         sources = original['sources']
         if not self.can_undo_draft(original):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿引用已不可用，无法直接撤销。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿引用已不可用，无法直接撤销。', reason_code='draft_undo_unavailable')
         if restored.get('csv_snapshot') != current_doc.get('csv_snapshot'):
             from .csv_training import snapshot_sources
             sources, _ = snapshot_sources(self, restored, restored['csv_snapshot'])
@@ -2305,7 +2321,7 @@ class ExperimentDialogue:
             self._check_update_revision(current, revision)
             if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active', 'previous_document_json')):
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案',
-                                latest_revision=current['revision'])
+                                latest_revision=current['revision'], reason_code='draft_revision_changed')
             if restored.get('csv_selection'):
                 from .csv_usage import check_experiment
                 check_experiment(db, self, dict(document=restored, sources=sources))
@@ -2314,7 +2330,7 @@ class ExperimentDialogue:
                 check_versions(db, restored)
                 before = restored['workspace_audit']['use_binding']
                 if recheck(db, restored)['use_binding'] != before:
-                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
+                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。', reason_code='test_eligibility_changed')
             invalidated_study = self.persist_edit(db, session_id, current, restored, sources=sources,
                                                    checkpoint=checkpoint)
         view = (preflight or TrainingPreflight(self, session_id)).inspect(
@@ -2375,16 +2391,17 @@ class ExperimentDialogue:
         grid = patch.get('axis') or {}
         if not reset and (record['document'].get('train') or {}).get('kind') == 'managed_v1':
             if 'target_unit' in patch and patch['target_unit'] != record['document'].get('target_unit'):
-                raise DataError('CSV_TRAINING_INPUT_FIXED', '目标单位须与受管来源一致。')
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '目标单位须与受管来源一致。', reason_code='managed_target_unit_fixed')
             if record['document'].get('test') and patch.get('test_usage') == 'none':
-                raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能删除测试用途。')
+                raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能删除测试用途。', reason_code='managed_holdout_no_drop_test')
             if not record['document'].get('csv_selection') and {'train','test','classes','axis'} & patch.keys():
-                raise DataError('CSV_TRAINING_INPUT_FIXED', '受管内存来源不能替换输入或目标。')
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '受管内存来源不能替换输入或目标。', reason_code='managed_input_fixed')
         if not reset and record['document'].get('csv_selection'):
             if grid.get('kind') == 'grid':
                 csv_grid = patch.pop('axis')
             if {'train','test','classes','axis'} & patch.keys():
-                raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定来源和目标。请用 CSV 划分工具指定测试集，可裁剪或重采样波段。')
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定来源和目标。请用 CSV 划分工具指定测试集，可裁剪或重采样波段。',
+                                reason_code='csv_input_fixed')
         elif 'method' in grid:
             raise DataError('TOOL_ARGS_INVALID', '只有项目 CSV 训练方案支持指定网格重采样方法。')
         if not reset and patch.get('test_usage') == 'independent_test':
@@ -2394,11 +2411,12 @@ class ExperimentDialogue:
                 with connect_database(self.database) as db:
                     check_experiment(db, self, record, independent=True)
             if region_holdout(record['document']):
-                raise DataError('INVALID_SPLIT', '图内留出共用原图，不能改称独立测试，请按独立图片重新划分。')
+                raise DataError('INVALID_SPLIT', '图内留出共用原图，不能改称独立测试，请按独立图片重新划分。',
+                                reason_code='region_holdout_not_independent')
         if (not reset and patch.get('test_usage') == 'independent_test' and
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP
-            raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
+            raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。', reason_code='study_overlap_test_table')
         base = deepcopy({} if reset else record['document'])
         split_files = None
         if inference_numbers is not None:
@@ -2427,7 +2445,7 @@ class ExperimentDialogue:
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + details['audit']['summary']
                                 + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
-                                split_reason='not_independent')
+                                reason_code='test_previously_used')
             if (source_doc.get('test_usage') == 'independent_test'
                     and details['audit']['band_tuned']
                     and patch.get('test_usage') != 'development_regression'
@@ -2450,10 +2468,11 @@ class ExperimentDialogue:
         elif not reset and patch.get('test') and 'test_usage' not in patch and base.get('test_usage') == 'none':
             base['test_usage'] = 'development_regression'
         if base.get('workspace_selection'):
-            from .workspace_audit import refresh
+            from .workspace_audit import isolation_reason, refresh
             from .workspace_evidence import history
             if 'sample_evaluation' in patch and (patch.get('sample_evaluation') or {}).get('mode') in ('IMAGE', 'MAPPED'):
-                raise DataError('INVALID_SPLIT', '工作台实物定义须先在分组映射卡预览并确认。')
+                raise DataError('INVALID_SPLIT', '工作台实物定义须先在分组映射卡预览并确认。',
+                                reason_code='workspace_mapping_preview_required')
             if 'test_usage' in patch and patch['test_usage'] != 'none':
                 base['development_only'] = patch['test_usage'] == 'development_regression'
             with connect_database(self.database) as db:
@@ -2461,13 +2480,14 @@ class ExperimentDialogue:
             if ('test_usage' not in patch and test_numbers is None and inference_numbers is None
                     and base.get('test_usage') != record['document'].get('test_usage')
                     and base.get('test')):
-                raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'])
+                raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'],
+                                reason_code='test_eligibility_changed')
             if patch.get('test_usage') == 'independent_test' and not report['eligible']:
                 raise DataError('INVALID_SPLIT',
                                 '当前划分不符合独立测试（independent_test）条件，未修改方案：'
                                 + report['summary']
                                 + '如按开发验证划分，请省略 test_usage 或设为 development_regression。',
-                                split_reason='not_independent')
+                                reason_code=isolation_reason(report))
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)
@@ -2504,14 +2524,16 @@ class ExperimentDialogue:
                 try:
                     masked_axis(waves, document['excluded_ranges_nm'])
                 except ValueError as error:
-                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='excluded_ranges_nm') from None
+                    raise DataError('EXPERIMENT_AXIS_INVALID', str(error), field='excluded_ranges_nm',
+                                    reason_code='excluded_ranges_invalid') from None
         if (edits or 'preprocessing' in patch) and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
             steps = document.get('preprocessing') or []
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
             before = [step for step in steps[:first_aggregate] if step['op'] != 'savgol']
             if len(before) < first_aggregate:
                 if verify:
-                    raise DataError('TOOL_ARGS_INVALID', '当前波长轴非等距，无法应用 SG。本轮预处理未写入，请核对网格。')
+                    raise DataError('TOOL_ARGS_INVALID', '当前波长轴非等距，无法应用 SG。本轮预处理未写入，请核对网格。',
+                                    reason_code='native_axis_nonuniform')
                 document['preprocessing'] = before + steps[first_aggregate:]
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
@@ -2540,7 +2562,7 @@ class ExperimentDialogue:
             self._check_update_revision(current, revision)
             if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active')):
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案',
-                                latest_revision=current['revision'])
+                                latest_revision=current['revision'], reason_code='draft_revision_changed')
             if record is not original:
                 self._save_resumed_training(db, session_id, original, record)
                 revision = record['revision']
@@ -2554,7 +2576,7 @@ class ExperimentDialogue:
                         raise DataError('EXPERIMENT_INPUT_CHANGED', '原图或标注文件已变化，请重新核对方案。')
                 before = document['workspace_audit']['use_binding']
                 if recheck(db, document)['use_binding'] != before:
-                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
+                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。', reason_code='test_eligibility_changed')
             if changed:
                 invalidated_study = self.persist_edit(db, session_id, current, document, sources=sources,
                                                        reset=reset, checkpoint=checkpoint)
@@ -2614,7 +2636,7 @@ class ExperimentDialogue:
             if view['can_review'] and config.workspace_evidence:
                 from .workspace_evidence import recheck
                 if recheck(db, deepcopy(record['document'])) != sources['workspace_review']:
-                    raise DataError('INVALID_SPLIT', '用途证据变化，请重新审阅。')
+                    raise DataError('INVALID_SPLIT', '用途证据变化，请重新审阅。', reason_code='test_eligibility_changed')
             if view['can_review']:
                 db.execute('UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?',
                            (view['revision'], turn, json.dumps(sources, ensure_ascii=False), session_id))
@@ -2707,7 +2729,7 @@ class ExperimentDialogue:
             if config.workspace_evidence:
                 from .workspace_evidence import recheck
                 if recheck(db, deepcopy(record['document'])) != config.workspace_evidence['audit']:
-                    raise DataError('INVALID_SPLIT', '用途依据变化，请重新审阅。')
+                    raise DataError('INVALID_SPLIT', '用途依据变化，请重新审阅。', reason_code='test_eligibility_changed')
             if claim is not None:
                 if self.confirmation(session_id, 'experiment', db) != claim:
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')

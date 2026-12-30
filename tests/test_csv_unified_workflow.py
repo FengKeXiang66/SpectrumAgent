@@ -34,7 +34,7 @@ def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=Non
     features = [f'b{i}' for i in range(len(axis))]
     config = mapping(target=kind)
     config.update(feature_columns=features, sample_column='id' if group=='sample' else None,
-                  source_column='id' if group=='source' else None, batch_column='id' if group=='batch' else None)
+                  source_column='id' if group in ('source', 'single_source') else None, batch_column='id' if group=='batch' else None)
     config['values'].update(stage=quantity,quantity=quantity)
     if target_unit:
         config['target_unit'] = target_unit
@@ -50,7 +50,7 @@ def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=Non
         label = labels[i%2] if kind == 'classification' else i if kind == 'regression' else ''
         if i == 0 and bad == 'missing':
             label = ''
-        writer.writerow([*row,label,str(i//8) if group=='sample' else f'{seed}-{i//8}'])
+        writer.writerow([*row,label,str(i%2) if group=='single_source' else str(i//8) if group=='sample' else f'{seed}-{i//8}'])
     body = external(env,tmp_path,raw=stream.getvalue().encode(),config=config)
     return commit(env,body)['dataset']['id']
 
@@ -581,3 +581,30 @@ def test_choose_regression_study_by_ids(csv_env, tmp_path, ranking):
     saved = base._read(owner)
     assert saved['document']['study_selection']['candidate_id']==selected['candidate_id']
     assert saved['revision']==before['revision']+1 and not base.tasks.latest(owner)
+
+
+def test_grouped_csv_rejection_is_actionable_and_replayed(csv_env, tmp_path):
+    from spectrumagent.agent.conversation import journal_messages
+    from test_single_loop_agent import Model, enable, send
+
+    app, worker, caller = csv_env
+    base, sid = app.state.agent_tools.experiment_dialogue, caller.session_id
+    app.state.agent_sessions.activate(sid)
+    table = publish(csv_env, tmp_path, group='single_source')
+    prepare_from_csv(base, worker.paths, sid, table)
+    original = base._read(sid)
+    for params, reason, hint in [
+        (dict(test_tail_per_class=2), 'csv_tail_requires_ungrouped', '无分组字段'),
+        (dict(test_fraction=.3), 'group_fraction_needs_two_groups', '调整比例无法解决'),
+    ]:
+        model = Model(enable('experiment', 'inputs'), tool('experiments.csv_split', params))
+        events = send(app, sid, '调整该表的测试集划分', model)
+        assert any(k == 'step' and v['tool'] == 'experiments.csv_split' for k, v in events), events[-3:]
+        result = step(events, 'experiments.csv_split')
+        assert result.get('reason_code') == reason, result
+        assert result['committed'] is False and base._read(sid) == original
+        assert events[-1][0] == 'clarify', events[-1]
+        text = events[-1][1]['question']
+        assert hint in text and '独立测试表' in text and '原方案未改动' in text, text
+        history = journal_messages(base.database, sid)
+        assert any(reason in msg['content'] and hint in msg['content'] for msg in history), history[-2:]

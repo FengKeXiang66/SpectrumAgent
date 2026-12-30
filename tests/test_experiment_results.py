@@ -15,6 +15,59 @@ from spectrumagent.experiments.results import ExperimentResults, FILES, OPTIONAL
 from spectrumagent.experiments.service import ExperimentModel, write_json
 
 
+def test_image_errors_reconcile_each_role_and_require_verified_origins(application, tmp_path):
+    from test_project_results import client, current
+    from test_sample_evaluation import roi_config
+
+    service = application.state.experiments
+    config = roi_config(tmp_path)
+    # Exchange just the test labels, so every test observation has a known error destination.
+    first, second = config.test.members
+    first.roi_path, second.roi_path = second.roi_path, first.roi_path
+    identifier = service.run(config)['experiment_id']
+    session = AgentStore(service.paths.database).create_session()['id']
+    base = f'/api/v1/agent/sessions/{session}/experiment-history/{identifier}'
+    project = f'/api/v1/agent/projects/{current(application)}/results/experiment/{identifier}'
+    with client(application) as c:
+        assert c.get(base + '/result').json()['image_error_roles'] == ['train', 'test']
+        response = c.get(base + '/image-errors/test')
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert c.get(project + '/image-errors/test').json() == data
+        assert data['correct'] == 0 and data['n'] == 288 and data['evaluation_unit'] == 'center_pixel'
+        assert str(tmp_path) not in response.text and 'header_path' not in response.text
+        assert [(r['name'], r['label'], r['wrong'], r['destinations']) for r in data['rows']] == [
+            ('test-1', 2, 144, [{'label': 1, 'count': 144}]),
+            ('test-2', 1, 144, [{'label': 2, 'count': 144}])]
+        assert c.get(base + '/image-errors/train').json()['correct'] == 288
+        assert c.get(base + '/image-errors/other').status_code >= 400
+        (service.folder(identifier) / 'test_origins.json').write_text('[]', encoding='utf-8')
+        assert c.get(base + '/image-errors/test').json()['error'] == 'EXPERIMENT_ARTIFACT_CHANGED'
+        assert c.get(base + '/image-errors/train').json()['correct'] == 288
+
+
+def test_region_error_groups_keep_original_numbers_and_reject_misaligned_rows():
+    import numpy as np
+    from spectrumagent.experiments.image_errors import _group, supported_roles
+    from spectrumagent.experiments.report import metrics
+
+    paths = ['dir1/duplicate.hdr', 'dir2/duplicate.hdr']
+    config = dict(classes={2: 'A', 7: 'B'}, train=dict(kind='roi_images', members=[dict(header_path=p) for p in paths]),
+                  workspace_evidence=dict(sides=dict(train=['S9', 'S4']),
+                                          selection=[dict(roi_ref='S4', number=1), dict(roi_ref='S9', number=8)]))
+    actual, guesses = np.array([7, 2, 7, 7]), np.array([2, 2, 2, 7])
+    origins = [dict(source=paths[i]) for i in (0, 0, 1, 0)]
+    score = dict(metrics(actual, guesses, config['classes'], []), purpose='training_fit', evaluation_unit='region')
+    assert supported_roles(config) == ['train']
+    result = _group(config, 'train', score, actual, guesses, iter(origins))
+    assert [(row['number'], row['label'], row['n'], row['wrong']) for row in result['rows']] == [
+        (8, 7, 2, 1), (1, 7, 1, 1), (8, 2, 1, 0)]
+    with pytest.raises(ValueError):
+        _group(config, 'train', score, actual, guesses, iter(origins[:-1]))
+    with pytest.raises(ValueError):
+        _group(config, 'train', score, actual, actual, iter(origins))
+
+
 def test_report_labels_follow_matrix_order_and_parameters_are_visible():
     from spectrumagent.experiments.report import confusion_table, configuration_html
     matrix = confusion_table(dict(confusion_labels=[1,2], confusion=[[51,0],[6,45]]),

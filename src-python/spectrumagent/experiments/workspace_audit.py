@@ -7,6 +7,19 @@ from uuid import UUID, uuid5
 ROLES = ('train', 'test')
 
 
+def isolation_reason(report):
+    """Describe the blocking condition without disclosing group members."""
+    if report.get('protected'):
+        return 'sealed'
+    if report.get('shared_objects'):
+        return 'shared_objects'
+    if report.get('unknown'):
+        return 'missing_object_ids'
+    if report.get('band_tuned') or report.get('exposed'):
+        return 'test_previously_used'
+    return 'not_independent'
+
+
 def members(document):
     return {m['roi_ref']: m for role in ROLES for m in (document.get(role) or {}).get('members', [])}
 

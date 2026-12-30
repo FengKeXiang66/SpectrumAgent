@@ -28,7 +28,7 @@ class SpectralPipeline:
             if skip_degenerate:
                 std[(std <= 1e-12) | ~np.isfinite(std)] = np.nan
             elif np.any(std <= 1e-12):
-                raise DataError("EXPERIMENT_DEGENERATE", "SNV包含零方差光谱")
+                raise DataError("EXPERIMENT_DEGENERATE", "SNV包含零方差光谱", reason_code='snv_zero_variance')
             X = (X-X.mean(axis=1, keepdims=True))/std
         elif step.op == "absorbance":
             if step.clip:
@@ -36,7 +36,7 @@ class SpectralPipeline:
             elif skip_degenerate:
                 X = np.where(X > 0, X, np.nan)
             elif np.any(X <= 0):
-                raise DataError("EXPERIMENT_DEGENERATE", "吸光度变换要求反射率严格为正")
+                raise DataError("EXPERIMENT_DEGENERATE", "吸光度变换要求反射率严格为正", reason_code='absorbance_non_positive')
             X = -np.log10(X)
         elif step.op == "msc":
             reference = X.mean(axis=0) if fitted is None else fitted
@@ -44,7 +44,8 @@ class SpectralPipeline:
             centered = reference - reference_mean
             denominator = float(np.dot(centered, centered))
             if not np.isfinite(denominator) or denominator <= step.epsilon:
-                raise DataError("EXPERIMENT_DEGENERATE", "MSC 参考谱包含非有限值或波段间变化过小")
+                raise DataError("EXPERIMENT_DEGENERATE", "MSC 参考谱包含非有限值或波段间变化过小",
+                                reason_code='msc_reference_degenerate')
             if fitted is None:
                 fitted = reference.copy()
             means = X.mean(axis=1, keepdims=True)
@@ -52,7 +53,7 @@ class SpectralPipeline:
             if skip_degenerate:
                 slopes[(np.abs(slopes) <= step.epsilon) | ~np.isfinite(slopes)] = np.nan
             elif np.any(np.abs(slopes) <= step.epsilon):
-                raise DataError("EXPERIMENT_DEGENERATE", "MSC 回归斜率为零或过小")
+                raise DataError("EXPERIMENT_DEGENERATE", "MSC 回归斜率为零或过小", reason_code='msc_degenerate')
             intercepts = means - slopes * reference_mean
             X = (X - intercepts) / slopes
         elif step.op == "band_select":
@@ -72,7 +73,7 @@ class SpectralPipeline:
                     if skip_degenerate:
                         output[index] = np.nan
                         continue
-                    raise DataError("EXPERIMENT_DEGENERATE", "连续统包络线包含零值或过小值")
+                    raise DataError("EXPERIMENT_DEGENERATE", "连续统包络线包含零值或过小值", reason_code='continuum_zero')
                 output[index] = row / baseline
             X = output
         else:
@@ -84,7 +85,7 @@ class SpectralPipeline:
                 fitted.fit(X)
             X = fitted.transform(X)
         if not skip_degenerate and not np.isfinite(X).all():
-            raise DataError("EXPERIMENT_DEGENERATE", "预处理产生非有限数值", op=step.op)
+            raise DataError("EXPERIMENT_DEGENERATE", "预处理产生非有限数值", op=step.op, reason_code='preprocessing_nonfinite')
         return X, fitted
 
     def fit_transform(self, X, y=None, *, default_components=None, wavelengths_nm=None):
@@ -106,11 +107,12 @@ class SpectralPipeline:
                 current_axis = None
             elif step.op == "band_aggregate":
                 if current_axis is None or current_axis.shape != (X.shape[1],):
-                    raise DataError("EXPERIMENT_AXIS_INVALID", "波段聚合需要与输入波段对应的物理波长轴")
+                    raise DataError("EXPERIMENT_AXIS_INVALID", "波段聚合需要与输入波段对应的物理波长轴",
+                                    reason_code='aggregate_requires_physical_axis')
                 try:
                     groups, centers = aggregate_bins(current_axis, step)
                 except ValueError as error:
-                    raise DataError("EXPERIMENT_AXIS_INVALID", str(error)) from error
+                    raise DataError("EXPERIMENT_AXIS_INVALID", str(error), reason_code='aggregate_axis_invalid') from error
                 fitted = {"groups": groups, "centers_nm": centers}
                 current_axis = np.asarray(centers, dtype=np.float64)
             X, fitted = self._step(X, step, fitted)
@@ -119,7 +121,7 @@ class SpectralPipeline:
 
     def transform(self, X, *, skip_degenerate=False):
         if self.fitted is None or len(self.fitted) != len(self.steps):
-            raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
+            raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合", reason_code='pipeline_not_fitted')
         X = np.asarray(X, dtype=np.float64)
         if skip_degenerate:
             valid = np.isfinite(X).all(axis=1)
@@ -127,7 +129,8 @@ class SpectralPipeline:
                 X = X[valid]
         for step, fitted in zip(self.steps, self.fitted):
             if step.op in {'center','standard_scale','pca','msc','band_select','band_aggregate'} and fitted is None:
-                raise DataError('EXPERIMENT_MODEL_INVALID', '归档预处理缺少训练时拟合参数，拒绝在推理数据上重新拟合')
+                raise DataError('EXPERIMENT_MODEL_INVALID', '归档预处理缺少训练时拟合参数，拒绝在推理数据上重新拟合',
+                                reason_code='archive_missing_fitted_preprocess')
             if not skip_degenerate:
                 X, _ = self._step(X, step, fitted)
             elif len(X):
@@ -142,17 +145,19 @@ class SpectralPipeline:
 
     def output_wavelengths(self, wavelengths_nm):
         if self.fitted is None or len(self.fitted) != len(self.steps):
-            raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
+            raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合", reason_code='pipeline_not_fitted')
         axis = np.asarray(wavelengths_nm, dtype=np.float64)
         for step, fitted in zip(self.steps, self.fitted):
             if step.op == "pca":
                 return None
             if step.op == "band_select":
                 if fitted is None:
-                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段索引")
+                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段索引",
+                                    reason_code='archive_missing_band_indices')
                 axis = axis[fitted]
             elif step.op == "band_aggregate":
                 if fitted is None:
-                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段箱")
+                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段箱",
+                                    reason_code='archive_missing_band_bins')
                 axis = np.asarray(fitted["centers_nm"], dtype=np.float64)
         return axis.tolist()

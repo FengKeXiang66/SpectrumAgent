@@ -509,7 +509,7 @@ def update_csv_import(machine, content, action):
 
 
 def run_data_profile(machine, content, action):
-    from spectrumagent.data.validation import safe_error
+    from spectrumagent.data.validation import local_error
 
     owner = machine.session_id
     row = machine.store.new_round(owner, content, [], 'running')
@@ -527,7 +527,8 @@ def run_data_profile(machine, content, action):
                 result = service.run(owner, action.source_kind, action.table_id, check=check)
         except DataError as error:
             machine.store.cancel_running(row['id'])
-            yield 'error', {'code': error.code, 'detail': safe_error(error).get('detail', '无法读取所选数据。')}
+            yield 'error', {'code': error.code, 'detail': local_error(
+                error, {}, lambda text: machine.tools.experiment_dialogue.redact(owner, text))}
             return
         if result['status'] == 'succeeded':
             from .draft_actions import profile_card

@@ -28,14 +28,14 @@ def initialize(db):
         accessed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project_id,operation))""")
 
 
-def require(condition, reason=CHANGED):
+def require(condition, reason=CHANGED, *, reason_code=None):
     if not condition:
-        raise DataError('CSV_PREVIEW_SCOPE', reason)
+        raise DataError('CSV_PREVIEW_SCOPE', reason, reason_code=reason_code)
 
 
 def metadata(store, identifier, depth=0, *, pins=None, remaining=MAX_SCOPE_BYTES):
     """Never call Store.read/_parents here. Only immutable metadata is needed for admission."""
-    require(depth < 8, LIMIT)
+    require(depth < 8, LIMIT, reason_code='csv_scope_limit')
     record = store.record(identifier)
     require(record.get('storage_kind') == 'csv_v3', '历史 NPZ 没有可核验的 V3 行范围，仅支持原只读入口。')
     plan = store.plan(identifier)
@@ -43,7 +43,7 @@ def metadata(store, identifier, depth=0, *, pins=None, remaining=MAX_SCOPE_BYTES
     entry = plan['files']['metadata.json']
     size = entry['bytes']
     require(0 < size <= min(MAX_TABLE_BYTES, remaining)
-            and 0 < record['n_samples'] <= MAX_SCOPE_ROWS, LIMIT)
+            and 0 < record['n_samples'] <= MAX_SCOPE_ROWS, LIMIT, reason_code='csv_scope_limit')
     root = store.root()
     path = safe_path(root, record['metadata_relative'])
     if pins is not None:
@@ -178,7 +178,8 @@ def guard_managed(db, table, *, accessed=None, binding=None, store=None):
             if evidence and binding == key and accessed == evidence['scope']:
                 own = held
                 continue
-            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。')
+            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。',
+                            reason_code='managed_source_reserved')
     for _, _, held in facts:
         if held is own:
             continue
@@ -207,7 +208,7 @@ def guard_parent(db, store, table):
              (json_extract(d.document_json,'$.csv_selection.table_id')=? AND
               json_extract(d.document_json,'$.csv_selection.test_partition_sha256') IS NOT NULL)) LIMIT 1""",
             (projects.current(db), table, table)).fetchone():
-        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。')
+        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。', reason_code='managed_source_reserved')
     guard_managed(db, table, store=store)
 
 

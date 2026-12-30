@@ -425,6 +425,10 @@
 .experiment-task-card ol { padding-left: 24px; }
 .experiment-task-card li { margin: 6px 0; }
 .experiment-results { margin-top: 16px; }
+.image-errors { padding: 12px; border: 1px solid #b7d7e4; border-radius: 8px; background: #f5fbfd; }
+.image-errors > div:first-child { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.image-errors .experiment-table td:last-child { text-align: left; white-space: normal; min-width: 9em; }
+.image-errors .experiment-table { margin-bottom: 0; }
 .prediction-tables { max-height: min(32vh, 280px); overflow-y: auto; }
 .prediction-tables button { text-align: left; overflow-wrap: anywhere; max-width: 100%; }
 .experiment-results button { margin: 4px; }

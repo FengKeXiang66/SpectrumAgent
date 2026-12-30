@@ -450,7 +450,8 @@ def configuration(paths, record, training_only):
         SnapshotStore(paths).verify_bytes(receipt)
         if document.get('test') and not training_only:
             if not (evidence.get('holdout') or evidence.get('external')):
-                raise DataError('MANAGED_HOLDOUT', '旧划分缺少已冻结的测试快照，仅可在训练侧开发，不能直接外测。')
+                raise DataError('MANAGED_HOLDOUT', '旧划分缺少已冻结的测试快照，仅可在训练侧开发，不能直接外测。',
+                                reason_code='managed_test_snapshot_missing')
             require(evidence['reserved_digest'] and document['test'] == {'kind':'reserved'})
         return spec.model_dump()
     except DataError:
@@ -641,4 +642,4 @@ def guard_images(paths, *files, cube=None):
                 if 'cube:'+sid in blocked:
                     denied.update(endpoints)
         if wanted & denied or (cube and 'cube:'+cube in blocked):
-            raise DataError('MANAGED_HOLDOUT', '该影像已留出，不能作为开发或推理输入。')
+            raise DataError('MANAGED_HOLDOUT', '该影像已留出，不能作为开发或推理输入。', reason_code='managed_source_reserved')

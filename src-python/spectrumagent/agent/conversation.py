@@ -150,6 +150,8 @@ def _older_exchange(messages):
                 'revision','state','run_status','error','topic','status','submitted','committed',
                 'operation','preflight','write_status','next_action','retryable','adopted_candidate_id',
                 'training_revision','draft_changed','task_type','method','images','regions','target_kind'}}
+            if item.get('error'):
+                item.update(views.error_view(value))
             summary.append(dict(tool=name, **item))
         elif msg['role'] == 'system':
             # Re-project the legacy unpaired envelope as well. No free-form

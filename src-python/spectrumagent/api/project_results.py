@@ -40,6 +40,12 @@ def make_router(service):
         with projects.activity(service.database, str(project_id)):
             return service.detail(str(project_id), kind, str(identifier))
 
+    @router.get('/experiment/{identifier}/image-errors/{role}')
+    def image_errors(project_id: UUID, identifier: UUID, role: Literal['train', 'test']):
+        service.require(str(project_id))
+        with projects.activity(service.database, str(project_id)):
+            return service.image_errors(str(project_id), str(identifier), role)
+
     @router.get('/{kind}/{identifier}/plots/{name}')
     def plot(project_id: UUID, kind: Literal['experiment','inference'], identifier: UUID, name: str):
         service.require(str(project_id))

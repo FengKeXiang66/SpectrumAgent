@@ -5,7 +5,8 @@ import sqlite3
 from time import perf_counter_ns
 
 from spectrumagent.data import DataError
-from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
+from spectrumagent.data.error_catalog import SYSTEM_ERRORS
+from spectrumagent.data.validation import local_error, PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
 from . import context as memory, observations, route_trace, step_plan
 from .llm import ABSOLUTE_FRAGMENT, _mask_drive_paths, validate_tool_response
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
@@ -437,12 +438,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def parameter_reply(error):
         # Reserved for hard boundaries and local, read-only previews.
-        if error.payload.detail == '续改请引用当前候选。':
-            answer = '未能关联当前预检卡。请重新预检，或先放弃旧预览。训练草稿未因此修改。'
-        elif error.payload.detail.startswith('当前草稿已有 '):
-            answer = error.payload.detail.rstrip('。') + '。此前完成项已保留。'
-        else:
-            answer = parameter_answer(error).rstrip('。') + '。此前完成项已保留。'
+        answer = parameter_answer(error).rstrip('。') + '。'
+        if any(step['status'] == 'ok' and step['tool'] != ENABLE_KIT
+               for batch in store.turn_rounds(session_id, turn_id) for step in store.steps(session_id, batch['id'])):
+            answer += '此前完成项已保留。'
         if observing:
             route_trace.observation('finished', reason='arguments', conclusion='needs_input')
         store.save_answer(row['id'], answer)
@@ -1032,7 +1031,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raise
                         correction_used = True
                         edit_target = error.payload.context.get('step', edit_target)
-                        correction = error.payload.detail
+                        correction = safe_error(error)['reason']
                         continue
                     if result['action'] == 'together':
                         interactive = False
@@ -1329,7 +1328,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         if single and single.context.image_read_only and (
                                 call.name not in IMAGE_READS or write_attempted or
                                 IMAGE_PREVIEW in names and len(names) != 1):
-                            raise DataError('TOOL_ARGS_INVALID', '本轮仅可读取草稿或单独预检工作台训练方案。')
+                            raise DataError('TOOL_ARGS_INVALID', '本轮仅可读取草稿或单独预检工作台训练方案。',
+                                            reason_code='read_only_preview')
                         if index >= MAX_TOOL_CALLS or step_count + index >= MAX_WORKFLOW_STEPS:
                             raise DataError("TOOL_SEQUENCE_LIMIT", "工具序列超限")
                         if call.name not in offer.names:
@@ -1444,7 +1444,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             summary.setdefault('detail', '本项未执行，请核对当前对象及操作权限。')
                             yield machine._step_event(store.add_step(row, name, args, 'rejected', summary, 0,
                                                                      tool_call_id=item['id']))
-                            failures.append(f'{index} {name} 未执行，核对字段和版本。')
+                            failures.append(f"{index} {name} 未执行。{summary['detail']}")
                             if name == edits.CSV_PREPARE:
                                 break
                             continue
@@ -1457,7 +1457,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         edit, single.context.edit = single.context.edit, None
                         if error:
                             record_rejection(reply.tool_calls[index-1], error)
-                            failures.append(f'{index} {name} 失败，核对回执。')
+                            if error.code in SYSTEM_ERRORS or result.get('write_status') == 'unknown':
+                                raise error
+                            failures.append(f'{index} {name} ' + local_error(error, result, single.context.redact))
                             if name == edits.CSV_PREPARE:
                                 break
                             continue
@@ -1669,17 +1671,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     # allow one structural correction for extra_forbidden fields or wrong spatial tool.
                     param_fields = retryable_parameter.payload.context.get('fields') or []
                     extra_only = bool(param_fields) and all(
-                        isinstance(f, dict) and f.get('rule') == 'extra_forbidden' for f in param_fields)
+                        isinstance(f, dict) and f.get('rule') in ('extra_forbidden', 'wrong_spatial_tool') for f in param_fields)
                     wrong_spatial_tool = extra_only and any(
-                        '改用 experiments.workspace_split' in f.get('message', '') for f in param_fields)
+                        f.get('rule') == 'wrong_spatial_tool' for f in param_fields)
                     if IMAGE_PREVIEW in names and not extra_only and not (
-                            len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。'):
+                            len(names) == 1 and retryable_parameter.payload.context.get('reason_code') == 'plan_reference_required'):
                         yield from parameter_reply(retryable_parameter)
                         return
                     if ((correction_used or write_attempted) and (
                             observing or continuation or single and single.context.image_read_only)) or any(
                             err.code != 'TOOL_ARGS_INVALID'
-                            or err.payload.detail == '模型不得提供服务端操作身份或授权上下文'
+                            or err.payload.context.get('reason_code') == 'operation_context_forbidden'
                             for _, _, err, _ in rejected):
                         yield from parameter_reply(retryable_parameter)
                         return
@@ -1786,6 +1788,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break
                 if result is None:
                     continue
+                if error and (error.code in SYSTEM_ERRORS or result.get('write_status') == 'unknown'):
+                    raise error
                 if error and (call['name'] == IMAGE_PREVIEW or
                               call['name'] == 'experiments.draft_get' and call['arguments'].get('query')):
                     yield from parameter_reply(error)
@@ -1793,6 +1797,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if error and single and single.context.edit:
                     if (yield from present(single.after_tool(call, result, error, last=True,
                                           turn=turn_id, note='', check=check_request))):
+                        single.context.edit = None
                         return
                     raise error
                 if error and error.code in REVISION_CONFLICTS:
@@ -1839,7 +1844,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 'OPERATION_NOT_AUTHORIZED', 'SESSION_SCOPE_MISMATCH'):
             route_trace.decision('permission_denied')
         if (reads.answers and not write_attempted and row and not continuation
-                and getattr(exc, 'code', None) != 'EGRESS_BLOCKED'):
+                and getattr(exc, 'code', None) not in SYSTEM_ERRORS):
             if isinstance(exc, DataError):
                 detail = single.context.redact(exc.payload.detail) if single else exc.payload.detail
                 note = ABSOLUTE_FRAGMENT.sub('本地来源', detail)

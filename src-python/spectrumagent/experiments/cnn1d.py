@@ -2,9 +2,9 @@
 import numpy as np
 
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import CODE_DIAGNOSTICS
 
-
-RUNTIME_UNAVAILABLE = '当前环境未安装或无法加载 PyTorch（1D-CNN 复用 SAM 深度学习运行时）；请先运行 scripts/install_sam.ps1 或安装 torch。'
+RUNTIME_UNAVAILABLE = CODE_DIAGNOSTICS['CNN1D_RUNTIME_UNAVAILABLE'].reason
 NO_LINEAR_WEIGHTS = '1D-CNN 属于非线性深度学习分类器，无直接对应单个原始波长的线性权重。'
 
 
@@ -22,7 +22,8 @@ def resolve_device(torch, device):
     if torch.cuda.is_available():
         return 'cuda'
     if device == 'cuda':
-        raise DataError('EXPERIMENT_INPUT_INVALID', '当前环境未检测到可用 CUDA GPU，请改用 cpu 或 auto。')
+        raise DataError('EXPERIMENT_INPUT_INVALID', '当前环境未检测到可用 CUDA GPU，请改用 cpu 或 auto。',
+                        reason_code='cuda_unavailable')
     return 'cpu'
 
 
@@ -57,31 +58,33 @@ class SpectralCNN1DClassifier:
     def _features(X):
         X = np.asarray(X)
         if X.ndim != 2 or X.shape[1] < 4:
-            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 至少需要 4 个输入波段或特征。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 至少需要 4 个输入波段或特征。', reason_code='cnn1d_min_bands_4')
         if X.dtype.kind not in 'iuf' or not np.isfinite(X).all():
-            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 需要有限的二维实数光谱。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 需要有限的二维实数光谱。', reason_code='cnn1d_invalid_input')
         return X.astype(np.float64, copy=False)
 
     def _standardize(self, X):
         values = ((X - self.x_mean_) / self.x_std_).astype(np.float32)
         if not np.isfinite(values).all():
-            raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 标准化产生非有限值，请检查光谱数值范围。')
+            raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 标准化产生非有限值，请检查光谱数值范围。',
+                            reason_code='cnn1d_scale_nonfinite')
         return values[:, None, :]
 
     def fit(self, X, y, *, classes=None, check=None):
         X = self._features(X)
         if len(X) < 2:
-            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 至少需要两条训练光谱。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 至少需要两条训练光谱。', reason_code='cnn1d_min_rows')
         y = np.asarray(y)
         labels = np.unique(y)
         self.classes_ = labels if classes is None else np.asarray(classes)
         if y.shape != (len(X),) or len(labels) < 2 or not np.array_equal(labels, np.sort(self.classes_)):
-            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 训练集必须包含与模型类别一致的有效标签。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 训练集必须包含与模型类别一致的有效标签。',
+                            reason_code='cnn1d_missing_classes')
         indices = (y[:, None] == self.classes_).argmax(axis=1)
         self.x_mean_ = X.mean(axis=0)
         std = X.std(axis=0)
         if not np.isfinite(self.x_mean_).all() or not np.isfinite(std).all():
-            raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 无法计算有限的训练集标准化参数。')
+            raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 无法计算有限的训练集标准化参数。', reason_code='cnn1d_nonfinite_fit')
         self.x_std_ = np.where(std > 1e-12, std, 1.)
         self._network = None
         self.__dict__.pop('weights_', None)
@@ -117,7 +120,8 @@ class SpectralCNN1DClassifier:
                     optimizer.zero_grad()
                     loss = criterion(network(batch.to(self.training_device_)), target.to(self.training_device_))
                     if not torch.isfinite(loss).item():
-                        raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 训练损失出现非有限值，请降低学习率或先添加 SNV／标准化预处理。')
+                        raise DataError('EXPERIMENT_DEGENERATE', '1D-CNN 训练损失出现非有限值，请降低学习率或先添加 SNV／标准化预处理。',
+                                        reason_code='cnn1d_nonfinite_loss')
                     loss.backward()
                     optimizer.step()
                 if check:
@@ -133,7 +137,8 @@ class SpectralCNN1DClassifier:
     def decision_function(self, X):
         X = self._features(X)
         if not hasattr(self, 'weights_') or X.shape[1] != len(self.x_mean_):
-            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 推理特征数必须与已训练模型一致。')
+            raise DataError('EXPERIMENT_INPUT_INVALID', '1D-CNN 推理特征数必须与已训练模型一致。',
+                            reason_code='cnn1d_feature_mismatch')
         torch = require_torch()
         if self._network is None:
             # Both freshly trained and reloaded models predict through the same CPU path.
