@@ -6,7 +6,6 @@ import './ui/tokens.css';
 import './ui/components.css';
 import './screen-styles';
 import { datasets } from './components/datasets/api';
-import Composer from './components/assistant/Composer';
 import useSession from './components/assistant/useSession';
 import S02 from './screens/S02';
 import TrainingTaskDock from './components/modeling/TrainingTaskDock';
@@ -88,9 +87,8 @@ export default function App() {
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
   const [screen, setScreen] = useState<Screen>('s01');
   const [assistantCanvas,setAssistantCanvas]=useState<string>();
-  const [focusDatasetSearch, setFocusDatasetSearch] = useState(false);
-  const clearDatasetSearchFocus = useCallback(() => setFocusDatasetSearch(false), []);
   const [assistantTab, setAssistantTab] = useState<'guide' | 'tables' | 'recipe'>('guide');
+  const [assistantReset, setAssistantReset] = useState(0);
   const [workbenchProject,setWorkbenchProject]=useState<string|null>(null);
   const [openingProject,setOpeningProject]=useState<string|null>(null);
   const workbenchOpening=useRef(false);
@@ -110,7 +108,6 @@ export default function App() {
     setWorkspace(current => selectWorkspace(current, next)); setNavigation(null); setWorkspaceName(localDisplay.current.display_name ?? '');
     setSelected(current => current?.id === next.cube_id ? current : null);
   }, [catalogController]);
-  const composerInput = useRef<HTMLTextAreaElement>(null);
   const session = useSession({ enabled: status.phase === 'Ready', generation: status.generation_id, bootId: status.boot_id,
     workspace: selected?.id === workspace.cube_id && canvasAttached
       ? workspace : { ...workspace, band_canvas: undefined },
@@ -269,7 +266,7 @@ export default function App() {
     setWorkspace({}); setRecords([]); setRefreshVersions({}); setOverviewVersions({}); setNavigation(null); setWorkspaceName(''); setPreviewCandidates({});
     localDisplay.current = {};
     annotationBatchRef.current = null; setAnnotationBatch(null);
-    setScreen('s01'); setFocusDatasetSearch(false); setSelected(null); setNavigationError(''); setResultSelection(null);
+    setScreen('s01'); setSelected(null); setNavigationError(''); setResultSelection(null);
     workbenchTicket.current++;setWorkbenchProject(null);
     openingTicket.current++; setOpening(false); catalogController.reset(status.generation_id);
   }, [status.generation_id, catalogController]);
@@ -309,16 +306,6 @@ export default function App() {
     }
     void openDataset(navigation.cube_id, 's05');
   }, [navigation, openDataset]);
-  useEffect(() => {
-    const shortcut = (event: KeyboardEvent) => {
-      if (screen === 's01' || !event.ctrlKey || status.phase !== 'Ready') return;
-      if (event.target instanceof Element && event.target.closest('.composer')) return;
-      if (event.key.toLowerCase() === 'k') { event.preventDefault(); composerInput.current?.focus(); }
-      if (event.key === 'Enter') { event.preventDefault(); void session.submitComposer(session.content); }
-    };
-    window.addEventListener('keydown', shortcut);
-    return () => window.removeEventListener('keydown', shortcut);
-  });
   useEffect(() => {
     if (!session.annotationLocked) {
       setNavigationError(current => current === '请先在对话中确认或取消当前标注操作。' ? '' : current);
@@ -379,7 +366,7 @@ export default function App() {
     if (session.annotationLocked) { setNavigationError('请先在对话中确认或取消当前标注操作。'); return; }
     if (session.bandApplying) { setNavigationError('请等待波段操作回执。'); return; }
     if (next==='s01' && screen==='s05' && selected && workspace.band_canvas && !workspace.band_canvas.unfinished) {
-      setAssistantCanvas(selected.id); setAssistantTab(tab); setNavigationError(''); setScreen(next); return;
+      setAssistantCanvas(selected.id); setAssistantTab(tab); setAssistantReset(n=>n+1); setNavigationError(''); setScreen(next); return;
     }
     if (screen==='s01' && canvasAttached && next==='s05' && !record) {
       setScreen('s05');setAssistantCanvas(undefined);setNavigationError('');return;
@@ -393,10 +380,8 @@ export default function App() {
     openingTicket.current++; setOpening(false);
     workbenchTicket.current++;
     if(next==='s02')setWorkbenchProject(null);
-    if(next==='s01')setAssistantTab(tab);
+    if(next==='s01'){setAssistantTab(tab);setAssistantReset(n=>n+1);}
     setNavigation(null); setNavigationError('');
-    setFocusDatasetSearch(next === 's10');
-    if (next === 's10') { setScreen('s03'); return; }
     if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); }
     if (next === 's05') {
       setAutoSetup(false);setAnnotationMethod('automatic');
@@ -413,7 +398,7 @@ export default function App() {
   };
   const renderScreen = (destination=screen) => {
     switch (destination) {
-      case 's01': return <S01 session={session} initialTab={assistantTab} onPage={next=>openScreen(next)}
+      case 's01': return <S01 session={session} initialTab={assistantTab} resetEpoch={assistantReset} onPage={next=>openScreen(next)}
         onData={()=>openScreen('s03')} onResult={openProjectResult} onResults={run=>openScreen('s08',undefined,run)} />;
       case 's03': return <>
         {!session.projectId ? <section className="model-panel" aria-label="项目数据">
@@ -422,7 +407,6 @@ export default function App() {
         </section> :
         <DatasetPanel key={`${status.generation_id}:${session.projectId}`} api={datasets} projectId={session.projectId}
           records={records} phase={catalog.phase} error={catalog.error}
-          focusSearch={focusDatasetSearch} onSearchFocused={clearDatasetSearchFocus}
           onOpenTables={() => openScreen('s01', undefined, undefined, 'tables')}
           onReload={() => { if (datasetScopeCurrent()) void catalogController.load(status.generation_id); }} onImported={async rows => {
             if (datasetScopeCurrent()) await catalogController.imported(rows);
@@ -537,14 +521,14 @@ export default function App() {
   };
   return <div className="app" data-phase={status.phase}>
     <AppShell screen={screen} bodyKey={canvasAttached?'s05':screen} onNavigate={next => openScreen(next)} topActions={<>
-      <span aria-label="产品版本">版本 {__SPECTRUM_PRODUCT_VERSION__}</span>
       <TrainingTaskDock ready={status.phase === 'Ready'} bootId={status.boot_id} projectId={session.projectId}
         generation={status.generation_id} onResult={result => {
           if (annotationNavigationBlocked.current) { setNavigationError('请先确认或清除选区，并等待标注提交完成。'); return; }
           openProjectResult(result);
         }} onOpenResults={id => openScreen('s08', undefined, id)} />
-      <button onClick={() => openScreen('s11')}>设置</button>
-    </>} assistant={screen === 's01' ? null : <Composer session={session} screen={screen} inputRef={composerInput} onExpand={() => openScreen('s01')} />}>
+      <button type="button" className="studio-settings" aria-label="设置与出域记录" title="设置与出域记录" onClick={() => openScreen('s11')}>
+        <span aria-hidden="true">⚙</span>设置</button>
+    </>}>
       {(navigationError || shellError) && <pre role="alert">{navigationError || shellError}</pre>}
       {opening && <p role="status">正在核验源文件并读取数据详情…</p>}
       <Suspense fallback={<p role="status">正在加载{SCREEN_TITLE[screen]}…</p>}>

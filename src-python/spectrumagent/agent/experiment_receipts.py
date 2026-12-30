@@ -3,6 +3,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from spectrumagent.data import DataError
 from spectrumagent.data.error_catalog import CODE_DIAGNOSTICS, SYSTEM_ERRORS
 from spectrumagent.data.validation import local_error
 from .draft_actions import profile_card, retained_study, training_receipt
@@ -214,6 +215,19 @@ class ExperimentReceipts:
         if receipt is None:
             return
         tool, summary, answer, clarify = receipt
+        if (name == 'experiments.csv_split' and tool == 'experiments.draft_presentation'
+                and summary.get('csv_selection') and not summary.get('needs_test')
+                and type(result.get('revision')) is int and result['revision'] == summary.get('draft_revision')):
+            # The split is committed already. A failed optional report must not undo it or suppress the draft.
+            try:
+                report = self.dialogue.data_profiles.split_profile(self.owner, result['revision'], check)
+                if report and report.get('status') == 'succeeded':
+                    yield DisplayStep('experiments.data_profile_presentation', profile_card(report))
+                    summary['analysis_profile_id'] = report['profile_id']
+                elif report:
+                    summary['analysis_warning'] = '划分已保存。暂未生成 A 报告，请核对训练集后重试。'
+            except (DataError, OSError, ValueError, TypeError, KeyError, ArithmeticError):
+                summary['analysis_warning'] = '划分已保存。暂未生成 A 报告，请核对训练集后重试。'
         if tool:
             if summary.get('foreground_probe'):
                 yield DisplayStep('experiments.foreground_probe', {'foreground_probe': True,

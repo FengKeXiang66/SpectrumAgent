@@ -48,7 +48,7 @@ export default function MessageInput({ id, session, inputRef, attached, placehol
       onCompositionStart={()=>set(undefined)} onCompositionEnd={e=>suggest(e.currentTarget)}
       onChange={event=>{editComposer(event.target.value);remember(event.currentTarget);
         if(!(event.nativeEvent as InputEvent).isComposing)suggest(event.currentTarget);}}
-      placeholder={session.interrupting ? '插话提问，或说明科研目标的变化' : state.pending ? '可输入批准／拒绝，或直接自由提问' : (placeholder ?? '输入需要编排的任务')+' · @ 引用对象'}
+      placeholder={state.pending ? '可输入批准／拒绝，或直接自由提问' : (placeholder ?? '输入需要编排的任务')+' · @ 引用对象'}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)return;
         if(menu&&['Escape','ArrowDown','ArrowUp','Enter'].includes(event.key)&&!event.shiftKey){
@@ -68,7 +68,7 @@ export default function MessageInput({ id, session, inputRef, attached, placehol
         }
         if (event.key !== 'Enter' || event.shiftKey) return;
         event.preventDefault();
-        if (!event.repeat && (session.interrupting ? session.interruptReady : session.canSend && !state.busy) && (content.trim() || attached)) event.currentTarget.form?.requestSubmit();
+        if (!event.repeat && session.canSend && !state.busy && (content.trim() || attached)) event.currentTarget.form?.requestSubmit();
       }} />
   </div>;
 }

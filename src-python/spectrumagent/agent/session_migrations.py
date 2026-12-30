@@ -64,14 +64,6 @@ CREATE TABLE IF NOT EXISTS agent_goal_task (
  task_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL, flow TEXT NOT NULL,
  goal_id TEXT, goal_version INTEGER NOT NULL, request_id TEXT, state TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS agent_instruction (
- seq INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_session(id), project_id TEXT NOT NULL,
- request_id TEXT NOT NULL, payload_hash TEXT NOT NULL, expected INTEGER NOT NULL, goal_id TEXT,
- mode TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, boot_id TEXT NOT NULL,
- result_version INTEGER, answer TEXT, created_at TEXT NOT NULL, active_request TEXT, UNIQUE(session_id,request_id)
-);
-CREATE INDEX IF NOT EXISTS agent_instruction_tip ON agent_instruction(session_id,seq);
-CREATE UNIQUE INDEX IF NOT EXISTS agent_instruction_processing ON agent_instruction(session_id) WHERE status='pending';
 CREATE TABLE IF NOT EXISTS agent_request_progress (
  session_id TEXT NOT NULL, request_id TEXT NOT NULL, root TEXT NOT NULL, scope_hash TEXT NOT NULL,
  phase TEXT NOT NULL DEFAULT 'admitted', stopped INTEGER NOT NULL DEFAULT 0,
@@ -155,8 +147,6 @@ def migrate(db):
     columns = {row[1] for row in db.execute("PRAGMA table_info(agent_request_read)")}
     if columns and 'bindings_json' not in columns:
         db.execute("ALTER TABLE agent_request_read ADD COLUMN bindings_json TEXT NOT NULL DEFAULT '{}'")
-    if 'active_request' not in {row[1] for row in db.execute("PRAGMA table_info(agent_instruction)")}:
-        db.execute("ALTER TABLE agent_instruction ADD COLUMN active_request TEXT")
     for table in ('agent_inference_binding', 'agent_object_alias', 'agent_message_object', 'agent_goal', 'agent_goal_binding', 'agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
                   'preprocess_adoption', 'foreground_adoption', 'agent_task_control', 'agent_request_read'):
         for action in ('UPDATE', 'DELETE'):

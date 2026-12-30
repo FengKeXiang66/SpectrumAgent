@@ -1,6 +1,6 @@
 import {CiteResult} from './ObjectPanel';
-import GoalPanel from './GoalPanel';
 import { manualRequest } from './chat-annotation';
+import {analysisGuide,analysisCommand,reportPreview} from './analysis-guide';
 import { draftFacts } from './draft-receipt';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
@@ -103,11 +103,13 @@ function UserText({value}:{value:string}){
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
 }
 
-function DraftOptions({folded,children}:{folded:boolean;children:React.ReactNode}){
-  return folded?<details className="draft-details"><summary>查看方案与更多操作</summary>{children}</details>:<>{children}</>;
+function DraftOptions({folded,children,selected}:{folded:boolean;children:React.ReactNode;selected?:boolean}){
+  return folded?<details className="draft-details"><summary>{selected?'核对完整方案与训练设置':'查看方案与更多操作'}</summary>{children}</details>:<>{children}</>;
 }
 
-export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,groupCommand}:{
+export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,groupCommand,hasReport,fromComparison}:{
+  fromComparison?:boolean;
+  hasReport?:boolean;
   groupCommand?:GroupPreviewCommand;
   roles:RoleChanges;onRoles:(changes:RoleChanges)=>void;
   canConfirm:boolean;note?:string;
@@ -134,7 +136,10 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
   const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
   const guide=active&&!card.draft_awaiting_edit&&card.needs_test===true&&card.csv_selection===true&&
     typeof revision==='number'&&!card.draft_ready&&!card.study_preview_retained?readGroupGuide(card.csv_group_guide):undefined;
-  const tableStep=active&&!guide&&card.csv_selection===true&&!card.draft_awaiting_edit&&(
+  const analyzed=hasReport||typeof card.analysis_profile_id==='string';
+  const selected=active&&!!fromComparison&&card.draft_ready===true&&canConfirm&&!hasReport&&!card.draft_unapplied;
+  const compact=active&&(hasReport||selected)&&card.draft_ready===true;
+  const tableStep=active&&!guide&&!analyzed&&!selected&&card.csv_selection===true&&!card.draft_awaiting_edit&&(
     card.needs_test===true
       ?card.csv_grouped===true?'先展开分组清单，确认同一实物的图片在同一侧。可以直接告诉我哪些组用于测试。'
         :'当前表缺少可用分组。优先准备独立测试表，避免同一实物的光谱拆到两侧。'
@@ -150,7 +155,7 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
     {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
   </>;
   return <section className="draft-review" aria-label="训练方案">
-    {!guide&&<strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
+    {!guide&&!compact&&<strong>{card.task_type==='regression'?'连续目标回归 · R² / RMSE / MAE / RPD / Bias':'分类'}
       {active&&canConfirm?' · 预检通过，尚未提交':''}</strong>}
     {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
       <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
@@ -160,12 +165,22 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
       {guide.exploratory&&<p className="draft-advice">光谱物理量或数值阶段未声明，本次结果仅用于探索。</p>}
       <GroupSplitGuide key={guide.table_id+':'+revision} guide={guide} revision={revision}
         disabled={!useDraft} send={send} command={groupCommand}/>
-    </>:<p className="draft-todo">{active
+    </>:!compact&&<p className="draft-todo">{active
       ? canConfirm||card.draft_ready===true?note??todo:todo
       : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
     {tableStep&&<p className="draft-advice">{tableStep}</p>}
+    {active&&typeof card.analysis_warning==='string'&&<p role="status" className="draft-warning">{card.analysis_warning}</p>}
+    {active&&analyzed&&!hasReport&&<p className="draft-advice">展开训练方案，点击“分析训练集”获取最新建议。</p>}
     {guide&&notices}
-    <DraftOptions folded={!!guide}>
+    {selected&&<>
+      <strong>已采用对比结果，尚未训练。</strong>
+      <p>{summaryLines.filter(line=>/^(训练表：|测试：|测试用途：|不设测试集|PLS-DA：|PLSR：|预处理：)/.test(line))
+        .map(line=>line.replace(/ · [a-f0-9]{8}$/i,'').replace('不附加步骤','原谱')).join('\n')}</p>
+      {warnings.map(item=><p key={item} className="draft-warning">{item}</p>)}
+      {independenceDetail&&<p>请核对同一实物的光谱是否都在同一侧。</p>}
+      <p>请核对下方方案，确认后再开始训练。</p>
+    </>}
+    <DraftOptions selected={selected} folded={!!guide||analyzed||selected}>
       <DraftChanges changes={changes.map((change,index)=><li key={index}>{change}</li>)}/>
       {summary&&<p className="draft-summary">{summary}</p>}
       {active&&typeof revision==='number'&&typeof card.csv_table_id==='string'&&typeof card.csv_test_table_id==='string'&&
@@ -177,9 +192,9 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
           onClick={()=>send({kind:'wavelength_adopt',revision})}>
           <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
         {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
-        {active&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
+        {active&&!guide&&typeof card.input_kind==='string'&&<button disabled={!useDraft}
           onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
-          {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
+          {card.csv_selection===true&&card.needs_test===false?'分析训练集':card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布'}</button>}
         {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!useDraft}
           onClick={()=>send({kind:'study_auto_start',revision,folds})}>
           <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
@@ -230,6 +245,16 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const [roleEdit,setRoleEdit]=useState<{key:string; changes:RoleChanges}>();
   const {latestIntake,latestTrainingDraft,latestInferenceDraft,latestStudyPreview}=guideCards(state.entries);
+  const comparisons=new Map<string,string>();
+  for(const e of state.entries){
+    if(e.event!=='step'||e.data.status!=='ok'||e.data.tool!=='experiments.study_preview')continue;
+    const preview=e.data.result_summary;
+    if(reportPreview(preview)&&typeof preview.study_preview_id==='string')
+      comparisons.set(preview.study_preview_id,String(preview.analysis_variant));
+  }
+  const lastStudy=state.entries[latestStudyPreview];
+  const preview=lastStudy?.event==='step'?lastStudy.data.result_summary:undefined;
+  const comparisonAccess=reportPreview(preview)?draftAccess(session.active?.workflow_state,{study:preview},session.active?.workflow_actions):null;
   const latestTrain=state.entries[latestTrainingDraft];
   const trainCard=latestTrain?.event==='step'?latestTrain.data.result_summary:undefined;
   const roleKey=JSON.stringify([editorOwner,session.active?.id,trainCard?.draft_revision,trainCard?.draft_review_token]);
@@ -247,6 +272,14 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const grouping=!(sampling?.card?.status==='review'&&!sampling.hidden)&&
     !!trainCard?.csv_group_guide&&trainCard.needs_test===true&&
     draftAccess(session.active?.workflow_state,{train:trainCard},session.active?.workflow_actions).current;
+  const reportAccess=draftAccess(session.active?.workflow_state,{train:trainCard},session.active?.workflow_actions);
+  const report=reportAccess.current&&trainCard?.csv_selection===true&&trainCard.needs_test===false&&
+    !trainCard.draft_awaiting_edit&&!trainCard.study_preview_retained&&!rolesPending&&
+    !session.active?.workflow_state?.study?.preview_pending&&!session.active?.workflow_state?.training_draft?.awaiting_edit
+      ?analysisGuide(state.entries,latestTrainingDraft,trainCard.draft_revision):undefined;
+  const guideTarget=useRef<HTMLElement>(null);
+  const showReportGuide=!!report&&!grouping&&editorOpen!==roleKey&&!session.chatScope&&
+    !(sampling?.card?.status==='review'&&!sampling.hidden);
   const [savedView,setSavedView]=useState(false);
   const canvas=session.chatScope;
   const welcome = !canvas && !session.loading && !state.entries.length && session.historyBefore == null &&
@@ -321,8 +354,21 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     samplingTarget.focus({preventScroll:true});
     samplingTarget.scrollIntoView({block:'start'});
   },[active,samplingTarget,sampling?.location]);
+  function locatePanel(panel:HTMLElement|null){
+    if(!panel)return;
+    pinned.current=false;
+    panel.focus({preventScroll:true});
+    panel.scrollIntoView({block:'center'});
+  }
+  function reviewTraining(){
+    const panel=scrollRoot.current?.querySelector<HTMLDetailsElement>('[data-current="training"] .draft-review > details.draft-details');
+    if(panel){panel.open=true;locatePanel(panel.querySelector('summary'));}
+  }
+  function adjustTraining(){
+    pinned.current=false;
+    setEditorOpen(roleKey);
+  }
   async function submit(){
-    if(session.interrupting)return session.sendInstruction('message');
     if(!session.canSend||state.busy||sampling?.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
@@ -330,6 +376,29 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
     if(grouping&&!canvas&&!pendingAttachments.length&&!state.pending&&groupCommand.current?.(content)){
       setContent('');return;
+    }
+    if(comparisonAccess?.current&&typeof preview?.study_preview_id==='string'&&!canvas&&!pendingAttachments.length&&
+        !state.pending&&!session.loading&&!rolesPending&&!(sampling?.card?.status==='review'&&!sampling.hidden)){
+      const task=content.trim().replace(/[。！!]+$/,'');
+      if(task==='返回训练方案'||task==='取消对比'||task==='确认运行对比'&&comparisonAccess.confirm){
+        pinned.current=true;
+        return request({ui_action:{kind:task==='确认运行对比'?'study_confirm':'study_cancel',
+          study_preview_id:preview.study_preview_id}},{fromComposer:true});
+      }
+    }
+    if(showReportGuide&&report&&!pendingAttachments.length&&!state.pending&&!session.loading){
+      const cmd=analysisCommand(content,report);
+      if(cmd){
+        if(cmd==='advice'||cmd==='compare'&&report.folds>0){
+          pinned.current=true;
+          return request({ui_action:{kind:cmd==='advice'?'data_profile_advice':'study_profile_preview',
+            profile_id:report.profileId,revision:report.revision}},{fromComposer:true});
+        }
+        if(cmd==='edit')adjustTraining();
+        else if(cmd==='review')reviewTraining();
+        else locatePanel(guideTarget.current);
+        setContent('');return;
+      }
     }
     if(!pendingAttachments.length && !state.pending && manualRequest.test(content.trim())){
       if(canvas){scrollRoot.current?.querySelector('.chat-canvas')?.scrollIntoView({block:'nearest'});setContent('');return;}
@@ -398,7 +467,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     };
   }, [active, enabled, session.projectId, attach]);
   const sendAction:SendAction=action=>{
-    if(action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training'||action.kind==='csv_group_split')pinned.current=true;
+    if(action.kind==='study_profile_preview'||action.kind==='data_profile_advice'||action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training'||action.kind==='csv_group_split')pinned.current=true;
     return session.sendAction(action);
   };
   const view=session.active?.workflow_actions;
@@ -722,6 +791,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
+                    fromComparison={typeof card.adopted_study_id==='string'&&comparisons.has(card.adopted_study_id)}
+                    hasReport={currentDraft&&!!report}
                     groupCommand={currentDraft&&access.current&&!awaitingEdit&&editorOpen!==editorKey?groupCommand:undefined}
                     roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
                     onSelectTraining={()=>setTrainingPicker(true)}
@@ -733,8 +804,10 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                       kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
                       onClose={()=>setEditorOpen(null)}/>}
                 </> : null;
+            const showNext=showReportGuide&&report?.replyIndex===index;
+            const comparing=reportPreview(study);
             const candidate=visible&&reply?deriveActiveDock(workflow,{
-              train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
+              train:currentDraft&&card&&report?{...card,analysis_profile_id:report.profileId}:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
               rolesPending,
               study:studyActive?study:undefined,
               csv:csvView&&csvView.index===latestCsvBySource.get(csvView.card.source_ref)?csvView.card:undefined,
@@ -749,13 +822,13 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             <SpeakerName speakers={speakers} user={entry.event==='user'}/>
             <WorkTrace trace={traces.replies.get(index)}/>
             <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
-              {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
+              {entry.event !== 'user' && !(currentDraft&&card&&report) && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
                 ? draftTitle+(inference?' · 修订 '+String(revision):card?.turn_draft_changed||card?.draft_changed?' · 已保存至第 '+String(revision)+' 版':'')+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : inference?.probe_id?' · 待选择前景':access.confirm?' · 待确认':' · 待核对')
-                :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
+                :comparing?(studyActive?'预处理对比 · 待确认':'预处理对比 · 历史记录'):study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
                 {(reply || entry.event === 'error') && draftFacts(state.entries,index).map(fact =>
                   <p key={fact} className="assistant-hint">{fact}</p>)}
-                {draftContent&&session.active&&typeof revision==='number'&&<CiteResult session={session} input={input}
+                {draftContent&&!(currentDraft&&card&&report)&&session.active&&typeof revision==='number'&&<CiteResult session={session} input={input}
                   kind={inference?'prediction':'training'} id={session.active.id} revision={revision}/>}
                 {retainedDraft && <p role="alert" className="agent-error">{actualText}</p>}
                 {card?.preflight === 'rechecked' && <small>本次已重新预检</small>}
@@ -767,12 +840,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                     : study ? <section className="draft-review">
                       <StudyPreview study={study} original={readableText(actualText,choices,records)}/>
 
-                      {studyActive&&row&&<p>{row.note}</p>}
+                      {studyActive&&row&&(!comparing||!access.confirm)&&<p>{row.note}</p>}
                       {studyActive&&<div className="work-actions">
                         {access.confirm&&<button className="draft-primary" disabled={!draftEnabled||rolesPending||typeof study.study_preview_id!=='string'}
-                          onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>}
-                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>关闭寻优方案</button>
-                        {study.task_type!=='regression'&&<>
+                          onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{comparing?'确认运行对比':String(study.study_confirm)}</button>}
+                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>{comparing?'返回训练方案':'关闭寻优方案'}</button>
+                        {!comparing&&study.task_type!=='regression'&&<>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
                         </>}
@@ -785,6 +858,18 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
+              {showNext&&report&&<section className="analysis-next" tabIndex={-1} ref={guideTarget} aria-label="数据分析后的下一步">
+                {report.folds?<><strong>想看看 {report.variant} 能否改善{trainCard?.task_type==='regression'?'预测':'分类'}效果吗？</strong>
+                  <p>原谱和 {report.variant} 用相同的训练分组做 {report.folds} 折验证。先预览，确认后再运行。</p></>:
+                  <strong>先处理报告里的复核项，再比较方案。</strong>}
+                <div className="work-actions">
+                  {report.folds?<button type="button" className="draft-primary" disabled={!actionsEnabled||!draftEnabled}
+                    onClick={()=>sendAction({kind:'study_profile_preview',profile_id:report.profileId,revision:report.revision})}>预览对比方案</button>:
+                    <button type="button" onClick={()=>locatePanel(scrollRoot.current?.querySelector<HTMLElement>('[data-report-index="'+report.profileIndex+'"]')??null)}>查看复核项</button>}
+                  <button type="button" disabled={!actionsEnabled||!draftEnabled} onClick={adjustTraining}>调整预处理</button>
+                  {report.replyIndex>latestTrainingDraft+1&&<button type="button" onClick={reviewTraining}>查看训练方案</button>}
+                </div>
+              </section>}
               {restorePrompt && index===state.entries.length-1 && <div className="work-actions">
                 <button type="button" disabled={nextDisabled} onClick={()=>editDraft(restorePrompt)}>重新填入建稿要求</button>
                 <span>核对后再发送，训练需另行确认。</span>
@@ -880,9 +965,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                 disabled={!session.canSend||!!state.pending} send={sendAction}/>
             </li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.data_profile_presentation'&&
-              typeof entry.data.result_summary.profile_id==='string'&&session.active&&
-              <li key={'profile:'+entry.data.result_summary.profile_id} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <DataProfileCard onAction={sendAction} bandsDisabled={!session.canSend||!!state.pending} sessionId={session.active.id} profileId={entry.data.result_summary.profile_id} enabled={enabled}/>
+              entry.data.result_summary.advice_only!==true&&typeof entry.data.result_summary.profile_id==='string'&&session.active&&
+              <li data-report-index={index} tabIndex={-1} key={'profile:'+entry.data.result_summary.profile_id+':'+index} className="agent-msg agent-msg-ai"><div className="agent-bubble">
+                <DataProfileCard onAction={sendAction} bandsDisabled={!session.canSend||!!state.pending} sessionId={session.active.id}
+                  adviceInChat={report?.profileIndex===index&&report.hasAdviceReply}
+                  activeRevision={reportAccess.current&&(!report||report.profileIndex===index)?workflow?.training_draft?.revision:undefined}
+                  profileId={entry.data.result_summary.profile_id} enabled={enabled}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
@@ -905,7 +993,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                   old.event==='step'&&old.data.status==='ok'&&old.data.tool==='experiments.study'&&
                   old.data.result_summary.study_id===entry.data.result_summary.study_id)))&&
               <li key={`study:${index}:${entry.data.result_summary.study_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&(!state.pending||!!view)}
+                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} comparison={comparisons.get(entry.data.result_summary.study_id)} enabled={enabled&&!state.busy&&(!state.pending||!!view)}
                   revisionToResume={workflow?.training_draft?.revision}
                   canAdopt={!view||showInteraction(objectFor(view,'study','task',undefined,entry.data.result_summary.study_id),'adopt')}
                   canResume={(!view||showInteraction(objectFor(view,'training','draft',workflow?.training_draft?.revision),'resume'))
@@ -1012,7 +1100,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {!canvas && <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>}
     </>}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {session.goals&&<GoalPanel session={session}/>}
       <label htmlFor="assistant-message">对话</label>
       {session.unsent&&<button type="button" onClick={session.restoreUnsent}>切换未发送草稿（保留当前内容）</button>}
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
@@ -1022,6 +1109,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
           sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&
             !session.active?.workflow_state?.training_draft?.active?'可以说“保留原谱”或“试试 SNV”':
+          comparisonAccess?.confirm?'可以说“确认运行对比”或“返回训练方案”':
+          showReportGuide?(report?.folds?'可以说“预览对比方案”或“调整预处理”':'可以说“查看训练方案”或“调整预处理”'):
           grouping?'可以说“每类留 1 组测试”或“留出 20%”':
           imported?.stage==='imported'&&imported.ready_count>0&&imported.ready_count===imported.imported_count&&
             (!sampling?.status||otherBatch)&&!session.active?.workflow_state?.training_draft?.active?'可以说“按区域采样”或“分块采样”':
@@ -1032,12 +1121,8 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         <button type="button" className="welcome-add" disabled={welcome ? !session.canSend : !enabled} popoverTarget={pickerId}>
           <SidebarIcon name="plus"/>添加数据</button>
         <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
-      {session.goals?.state&&<button type="button" disabled={!session.interruptReady||!content.trim()}
-        title="直接记录输入内容，旧计划失效，不授予计算权限" onClick={()=>void session.sendInstruction('revise')}>改目标</button>}
       {session.replying&&<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>}
-      {session.interrupting?<button type="submit" disabled={!session.interruptReady||!content.trim()}>
-        {session.goals.sending?'提交中…':'发送插话'}</button>
-        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !!sampling?.busy || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
+      {!session.replying&&<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !!sampling?.busy || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>
     {welcome && <p className="welcome-keys">Enter 发送<span>·</span>Shift + Enter 换行</p>}

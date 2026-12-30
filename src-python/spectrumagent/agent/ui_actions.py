@@ -374,6 +374,12 @@ class InferenceFromCsvAction(ToolInput):
     model_id: Uuid | None = None
 
 
+class DataProfileAdvice(ToolInput):
+    kind: Literal['data_profile_advice', 'study_profile_preview']
+    profile_id: Uuid
+    revision: Positive
+
+
 class DataProfileRunAction(DataProfileQuery):
     kind: Literal['data_profile_run']
     source_kind: SourceKind
@@ -387,7 +393,7 @@ UiAction = Annotated[
     WorkspaceRepreview | WorkspaceImageRoles | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | CsvGroupSplit | InferenceFromCsvAction |
-    InferenceFromFilesAction | InferenceFromHoldoutAction | DataProfileRunAction,
+    InferenceFromFilesAction | InferenceFromHoldoutAction | DataProfileRunAction | DataProfileAdvice,
     Field(discriminator='kind'),
 ]
 
@@ -410,11 +416,13 @@ LABELS = {
     **INTAKE_COMMANDS, 'intake_retry_failed': '重试登记失败项', 'intake_resume': '继续上次导入',
     'intake_create_labels': '创建标签', 'experiment_confirm': '确认执行训练',
     'wavelength_adopt': '采用波长建议', 'experiment_explain': '解释实验结果',
+    'study_profile_preview': '预览 A 报告建议的对比方案',
     'study_auto_start': '训练集内自动寻优', 'study_from_archive': '基于归档实验数据寻优',
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
     'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布',
+    'data_profile_advice': '请 AI 解读 A 报告，给我建模建议',
     'csv_import_confirm': '确认导入 CSV', 'inference_from_csv': '用已归档模型预测此表',
 }
 
@@ -509,8 +517,14 @@ def run_data_profile(machine, content, action):
     try:
         yield 'progress', {'phase': 'tool', 'tool': 'experiments.data_profile'}
         try:
-            result = machine.tools.experiment_dialogue.data_profiles.run(
-                owner, action.source_kind, action.table_id, check=control.check if control else lambda: None)
+            service = machine.tools.experiment_dialogue.data_profiles
+            check = control.check if control else lambda: None
+            scope = service.report_scope(owner) if action.source_kind == 'active_draft' else None
+            doc = ((scope.initial_training.get('record') or {}).get('document') or {}) if scope else {}
+            if doc.get('csv_selection') and (doc.get('train') or {}).get('kind') == 'managed_v1':
+                result = service.training_profile(owner, scope, 'active_draft', check=check)
+            else:
+                result = service.run(owner, action.source_kind, action.table_id, check=check)
         except DataError as error:
             machine.store.cancel_running(row['id'])
             yield 'error', {'code': error.code, 'detail': local_error(
@@ -520,10 +534,10 @@ def run_data_profile(machine, content, action):
             from .draft_actions import profile_card
             card = profile_card(result)
             yield machine._step_event(machine.store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', card, 0))
-            answer = '数据体检已完成，请查看分布、质量与差异分析。'
+            answer = '训练集体检已完成。可查看 A 报告或请 AI 解读。' if result.get('revision') else '数据体检已完成，请查看分布、质量与差异分析。'
             event, payload = 'done', {'content':answer, 'step_count':1}
         else:
-            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布」。'
+            answer = result.get('reason') or result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布」。'
             event, payload = 'clarify', {'question':answer, 'step_count':0}
         machine.store.save_answer(row['id'], answer)
         machine.store.round_status(row['id'], 'done')
@@ -602,6 +616,13 @@ def dispatch(machine, action):
         args = dict(expected_revision=action['revision'], test_numbers=action['test_numbers'],
                     inference_numbers=action['inference_numbers'])
         return generate(machine, content=content, edit_action=(UPDATE, args))
+    if kind == 'study_profile_preview' and getattr(machine.tools, 'work', False):
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局对话预览对比方案。')
+    if kind == 'data_profile_advice':
+        if getattr(machine.tools, 'work', False):
+            raise DataError('SESSION_SCOPE_MISMATCH', '请在本项目的全局对话解读报告。')
+        from .profile_advice import generate
+        return generate(machine, content, action)
     if kind == 'data_profile_run':
         if getattr(machine.tools, 'work', False):
             raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')
@@ -659,7 +680,7 @@ def dispatch(machine, action):
         return confirmation_route(machine, machine.tools.experiment_dialogue, content,
                                   kind.removesuffix('_confirm'), action=action)
     if kind in {'experiment_cancel', 'experiment_resume', 'inference_cancel', 'study_cancel',
-                'study_switch_target', 'study_auto_start', 'study_adopt'}:
+                'study_switch_target', 'study_auto_start', 'study_profile_preview', 'study_adopt'}:
         from .session_facts import machine_facts
         from .workflow_rules import decide, subjects
         from .workflow_display import describe
@@ -667,7 +688,7 @@ def dispatch(machine, action):
         facts = machine_facts(machine)
         domain = 'training' if kind.startswith('experiment') else kind.split('_')[0]
         category, operation = 'draft', 'close'
-        if kind == 'study_auto_start':
+        if kind in ('study_auto_start', 'study_profile_preview'):
             category, operation = 'entry', 'prepare'
         elif kind == 'study_adopt':
             category, operation = 'task', 'adopt'

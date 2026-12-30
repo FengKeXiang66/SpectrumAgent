@@ -161,6 +161,12 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  analysis?:{
+    status:'review'|'explore';kind:'regression'|'classification';revision:number;
+    group_count:number|null;group_counts:Record<string,number>;labels?:Record<string,string>;findings:string;plan:string;cautions:string[];
+    pca?:{share:[number,number];points:[number,number,string][];count:number}|null;
+  };
+  ai_advice?:string;
   source_table_id?:string;
   target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;
@@ -195,12 +201,11 @@ export type DataProfileComparison = {available:false; pipeline_label:string; rea
   metrics:Record<DataProfileMetric,DataProfileComparisonMetric>;
   processed:Pick<DataProfile,'distances'|'distance_note'|'top_bands'|'high_score_ranges'|'band_note'|'quality'>;
 };
-import type { GoalState, Instruction } from './goal-state';
 export type ObjectQuery = {project_id:string;search?:string;offset?:number;browse?:boolean;bring?:string;group?:string;vote?:string;region?:number};
 export type SessionObject = {alias:string;id:string;prefix:string;version:string;kind:string;name:string;origin:string;
   source:string;status:string;time:string;revision?:number;parent?:string;frozen?:boolean;fingerprint?:string};
 export type ObjectPage = {session_id:string;project_id:string;items:SessionObject[];total:number;offset:number};
-export type AgentRequest = {op:'session_objects';id:string;body:ObjectQuery} | {op:'instructions';id:string} | ({op:'interrupt';id:string}&Instruction) | {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
+export type AgentRequest = {op:'session_objects';id:string;body:ObjectQuery} | {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
@@ -507,8 +512,6 @@ export function agentClient(send: InvokeAgent = invoke) {
     },
     objectCounts:(id:string,body:ObjectQuery)=>forward<{total:number;items:{region:number;counts:Record<string,number>}[]}>({op:'session_objects',id,body}),
     objects:(id:string,body:ObjectQuery)=>forward<ObjectPage>({op:'session_objects',id,body}),
-    instructions:(id:string)=>forward<GoalState>({op:'instructions',id}),
-    interrupt:(id:string,body:Instruction)=>forward<GoalState>({op:'interrupt',id,...body}),
     cancelRequest: (id:string, requestId:string) => forward<RequestState>({op:'cancel_request',id,request_id:requestId}),
     getRequest: (id:string, requestId:string) => forward<RequestState>({op:'get_request',id,request_id:requestId}),
     getSteps: (id: string) => forward<Steps>(requests.getSteps(id)),

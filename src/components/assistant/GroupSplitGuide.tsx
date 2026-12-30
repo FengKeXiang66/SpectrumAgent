@@ -69,10 +69,10 @@ export default function GroupSplitGuide({guide,revision,disabled,send,command}:P
         })}</div>
       </div>)}
     </details>
-    <small>确认后分组将锁定。训练前还会请你核对方案。</small>
+    <small>确认后锁定分组，用训练集生成 A 数据分析报告。训练需另行确认。</small>
     <div className="work-actions">
       <button type="button" className="draft-primary" disabled={busy||!!error} onClick={()=>void apply()}>
-        {sending?'正在保存…':'确认划分'}</button>
+        {sending?'正在划分并体检…':'确认划分'}</button>
       {!isDefault&&
         <button type="button" disabled={busy} onClick={()=>select(recommended)}>恢复推荐</button>}
     </div>

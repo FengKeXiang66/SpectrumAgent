@@ -30,7 +30,8 @@ type Card={selection_scope?:'batch'|'project'|'selected'|'external';preset?:Pres
   missing?:string;question?:string;exports?:{csv?:string;npz?:string};export_failed?:string[];
   target_rows?:{key:string;source_id:string;name:string;region:string;measurement_ref?:string}[];target_unit?:string|null;
   images:number;regions:number;classes:string[];external:boolean;error?:string;table_id?:string;
-  shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number};
+  shape?:number[];wavelengths?:number[];counts?:Record<string,number>;zero_removed?:number;
+  quality_check?:{sources:number|null;nonfinite:number;flat:number}};
 type SamplingAction={kind:'sampling_open';all_saved?:boolean}
   |({kind:'sampling_start';purpose:SamplingPurpose;images:number;sampling_stamp?:string}&SamplingChoice&({intake_id:string}|{cube_ids:string[]}))
   |{kind:'sampling_preset';review_token:string;table_id:string;preset:Preset;revision:number}
@@ -383,11 +384,18 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
   const change=(patch:Partial<Spec>)=>void act(changeSampling(card,patch));
   const canModel=regression||Object.keys(card.counts??{}).length>=2||(!card.counts&&card.classes.length>=2);
   const purpose=regression&&s.purpose==='classify'?'inspect':s.purpose??'inspect';
+  const audit=card.quality_check;
+  const analyze=purpose!=='export'&&canModel&&canTrain&&!card.preset&&!!table_id&&card.images>1;
   const targets=regression&&!check?.length?measuredTargets(card,values):null;
   const unitChecks=check?.filter(key=>values[key]?.trim())??[];
   const cubes=s.cube_ids;
   const imageDraft=canUseImages&&card.measurement_pending&&!regression&&!newChat&&!card.external&&canModel&&
     cubes&&cubes.length===card.images&&cubes.length<=1000;
+  const preprocessing=purpose!=='export'&&table_id&&card.status==='succeeded'&&
+      <SamplingPreprocess key={table_id+String(card.preset_revision??0)} sessionId={sessionId} tableId={table_id} token={review_token}
+        preset={card.preset} choose={preset=>void act({kind:'sampling_preset',review_token,
+          table_id,preset,revision:card.preset_revision??0})} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
+        pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>;
   const folderAction=sessionId&&(card.exports?.csv||card.exports?.npz)&&<button
     className={purpose==='export'?'draft-primary':undefined} onClick={()=>void showFolder()}>打开所在文件夹</button>;
   async function saveCopy(){
@@ -463,10 +471,20 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
     {card.status==='succeeded'&&table_id&&card.shape&&<>
       <p>{card.images} 张图共提取 <strong>{card.shape[0].toLocaleString('zh-CN')} 条光谱</strong>，每条 {card.shape[1]} 个波段。已保存到项目。</p>
       {!!card.export_failed?.length&&<p role="alert">{card.export_failed.join('、')} 导出失败。请在采样详情中另存，无需重新采样。</p>}
-      {purpose!=='export'&&<SamplingPreprocess key={table_id+String(card.preset_revision??0)} sessionId={sessionId} tableId={table_id} token={review_token}
-        preset={card.preset} choose={preset=>void act({kind:'sampling_preset',review_token,
-          table_id,preset,revision:card.preset_revision??0})} images={imageDraft?cubes:undefined} canTrain={canTrain} disabled={disabled}
-        pending={card.measurement_pending} newChat={newChat} canModel={canModel} send={send}/>}
+      {audit&&<p className="sample-check" role="status">
+        <strong>基础体检</strong> · {audit.sources!=null&&audit.sources+' 个来源 · '}
+        {audit.nonfinite||audit.flat?
+          `${audit.nonfinite} 条含无效数值，${audit.flat} 条光谱没有变化。请先核对原图和标注。`:
+          '未发现无效数值或恒定光谱。'}
+      </p>}
+      {analyze?<><p>先留出测试数据，再用训练集生成 A 数据分析报告。</p>
+        <div className="work-actions">
+          <button type="button" className="draft-primary" disabled={disabled}
+            onClick={()=>void send({kind:'csv_start_training',table_id,preset:'raw'})}>
+            划分数据{newChat?'（新对话）':''}</button>
+        </div>
+        <details className="sampling-options"><summary>选择预处理</summary>{preprocessing}</details>
+      </>:preprocessing}
       {purpose==='export'&&folderAction}
       <details className="sampling-options">
         <summary>采样详情与导出</summary>
@@ -476,10 +494,11 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
         {!!card.zero_removed&&<p>已剔除 {card.zero_removed} 个零范数像元。</p>}
         <div className="work-actions">
           {onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看光谱表</button>}
-          <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布</button>
+          <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布（整表）</button>
           {purpose!=='export'&&folderAction}
           <button disabled={saving} onClick={()=>void saveCopy()}>{saving?'正在另存…':'另存文件'}</button>
         </div>
+        <small>查看整表会把全部来源记为开发数据。如需独立测试，请先划分。</small>
         {Object.values(card.exports??{}).map(path=><p className="sampling-path" key={path}><span>{path}</span></p>)}
       </details>
     </>}

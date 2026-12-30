@@ -81,7 +81,32 @@ export function StudyHighlights({result,enabled=false,send}:{result:StudyResult;
   </section>;
 }
 
-export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true}:{sessionId:string;id:string;enabled:boolean;canResume?:boolean;
+export function ReportComparison({result,variant,send,enabled,onView}:{result:StudyResult;variant:string;send:SendAction;enabled:boolean;onView:()=>void}){
+  const best=compatibleCandidates(result).find(row=>row.id===result.best);
+  const valid=compatibleCandidates(result).filter(r=>!r.error&&!r.error_code&&Number.isFinite(r.cv_f1)&&r.model_kind==='plsda');
+  const rows=[false,true].map(processed=>valid.filter(r=>!!r.preprocessing.length===processed)
+    .sort((a,b)=>b.cv_f1!-a.cv_f1!||Number(b.id===result.best)-Number(a.id===result.best)||a.id-b.id)[0]);
+  const label=(row:StudyCandidate)=>row.preprocessing.length?variant:'原谱';
+  if(!best||!rows.includes(best)||!rows.every(r=>r!==undefined))return <><p>两种处理方式未能全部完成验证，请检查候选详情。</p>
+    <button onClick={onView}>查看对比详情</button></>;
+  const different=rows.some(r=>r.cv_accuracy!=null&&best.cv_accuracy!=null&&r.cv_accuracy>best.cv_accuracy);
+  return <div className="profile-comparison">
+    <strong>建议先试{label(best)} · PLS-DA · {best.n_components} 个潜变量</strong>
+    <p>按宏平均 F1 选择，各类同等重要。{different?'另一方案的准确率更高，建议再核对各类召回率。':''}</p>
+    <div className="experiment-table"><table><thead><tr><th>方案</th><th>潜变量</th><th>宏平均 F1</th><th>准确率</th></tr></thead>
+      <tbody>{rows.map(r=><tr key={r.id} aria-current={r.id===best.id}>
+        <th scope="row">{label(r)}</th><td>{r.n_components}</td><td>{r.cv_f1!.toFixed(3)}</td><td>{pct(r.cv_accuracy)}</td>
+      </tr>)}</tbody></table></div>
+    <p>每种方案展示得分最高的参数。以上为训练集 {result.folds} 折验证结果，未使用测试集。</p>
+    {result.component_upper_reached&&<p>最高分出现在本次潜变量上限，可扩大范围再比较。</p>}
+    <div className="work-actions">
+      <button className="draft-primary" disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用并核对训练方案</button>
+      <button onClick={onView}>查看全部候选</button>
+    </div>
+  </div>;
+}
+
+export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true,comparison}:{comparison?:string;sessionId:string;id:string;enabled:boolean;canResume?:boolean;
   revisionToResume?:number;canAdopt?:boolean;
   send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
@@ -120,6 +145,11 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
     {resume}
     <RegressionRanking result={result} enabled={enabled&&canAdopt} send={send} limit={10}/>
     <button onClick={()=>onView(result)}>完整候选排行榜</button></section>;
+  if(result&&comparison&&result.evaluation_target!=='sample'&&result.scoring==='fold_mean_macro_f1')
+    return <section className="experiment-task-card" aria-label="预处理对比结果">
+      <ReportComparison result={result} variant={comparison} send={send} enabled={enabled&&canAdopt} onView={()=>onView(result)}/>
+      {resume&&<details className="draft-details"><summary>保留原训练方案</summary>{resume}</details>}
+    </section>;
   const candidates=result?compatibleCandidates(result):[];
   const available=hasPrecisionRecall(candidates);
   const sortKey=available?sort:'balanced';

@@ -248,6 +248,56 @@ def _render_annotations(summary: dict, annotation_images: dict[str, bytes]) -> s
     return ''.join(parts)
 
 
+def _analysis_section(summary):
+    data = summary['analysis']
+    groups = data['group_count']
+    overview = [f'训练集 · {summary["total_count"]:,} 条光谱', f'{summary["feature_count"]} 个波段']
+    if groups:
+        overview.append(f'{groups} 个训练组')
+    if data['kind'] == 'classification':
+        overview.append(f'{len(summary["classes"])} 类')
+    parts = ['<section class="brief"><div class="eyebrow">训练集分析　·　方案第 '
+             + str(data['revision']) + ' 版</div>',
+             '<h2>' + ('建模前需要复核' if data['status'] == 'review' else '可以开始探索性建模') + '</h2>',
+             '<p>' + '　·　'.join(overview) + '</p>',
+             '<p>' + escape(data['findings']) + '</p>',
+             '<p><b>建模建议　</b>' + escape(data['plan']) + '</p>']
+    if text := summary.get('ai_advice'):
+        parts.append('<p class="notice"><b>AI 解读　</b>' + escape(text) + '</p>')
+    parts.extend('<p class="caution">' + escape(item) + '</p>' for item in data['cautions'] if item != data['plan'])
+    parts.append('<small>只分析训练侧。建议未经训练验证，未用留出数据挑选波段或模型。</small></section>')
+    if data['kind'] == 'classification' and data['group_counts']:
+        parts.append('<section><h2>训练组与光谱数量</h2>')
+        max_rows = max((c['count'] for c in summary['classes']), default=1)
+        for c in summary['classes']:
+            count = data['group_counts'].get(c['name'], 0)
+            label = data.get('labels', {}).get(c['name'], c['name'])
+            if label != c['name']:
+                label = c['name'] + ' · ' + label
+            parts.append(f'<div class="class-bar"><b>{escape(label)}</b>'
+                         f'<div><span style="width:{100*c["count"]/max_rows:.2f}%"></span></div>'
+                         f'<span>{count} 组 · {c["count"]:,} 条</span></div>')
+        parts.append('<small>分组按实际训练来源统计。同一组可能含多类，光谱条数不等于独立样品数。</small></section>')
+    if pca := data['pca']:
+        colors = ['#007c87','#cc6a27','#565cbd','#9a4377','#59942a','#355c77',
+                  '#ad8d12','#964738','#006dd4','#62369a','#477763','#474851']
+        palette = dict(zip((c['name'] for c in summary['classes']), colors))
+        x, y = pca['share']
+        parts.append(f'<section><h2>光谱分布 · PCA</h2><p>主成分 1 解释 {x:.1%} 的方差，主成分 2 解释 {y:.1%}。</p>'
+                     '<svg viewBox="0 0 740 330" role="img" aria-label="训练集前两个主成分的得分散点图">'
+                     '<rect x="25" y="8" width="704" height="290" fill="#f5f9fb" rx="10"/>'
+                     '<path d="M26 153 H729 M377 9 V298" stroke="#b7cdd4"/>'
+                     '<text x="350" y="320">PC1</text><text x="2" y="158" font-size="11">PC2</text>')
+        for vx, vy, name in pca['points']:
+            parts.append(f'<circle cx="{377+337*vx:.1f}" cy="{153-136*vy:.1f}" r="3.4" '
+                         f'fill="{palette[name]}" fill-opacity=".65"/>')
+        parts.append('</svg>' + ''.join(f'<span style="color:{color}">● {escape(label)}　</span>'
+                                          for label, color in palette.items()))
+        parts.append(f'<p class="muted">对输入光谱按波段中心化，使用 {pca["count"]:,} 条训练光谱拟合，'
+                     f'图示 {len(pca["points"])} 条。随机种子 42。散点仅展示变化趋势，不能据此判断分类准确率。</p></section>')
+    return ''.join(parts)
+
+
 def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images: dict[str, bytes]) -> str:
     """Build a complete self-contained offline HTML report for a data profile."""
     source_name = summary.get('source_name') or '数据体检'
@@ -259,12 +309,20 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
                '波长轴或波段数暂不满足直接做 SG 的条件。')
     quality = summary.get('quality') or {}
 
+    title = 'A 数据分析报告' if summary.get('analysis') else '数据分布与差异体检报告'
+    if summary.get('analysis'):
+        subtitle = '分类' if summary['analysis']['kind'] == 'classification' else '回归'
+        source_name = f'{subtitle} · {range_text}'
+    header = f'<header><h1>{title} · {escape(source_name)}</h1>'
+    if not summary.get('analysis'):
+        header += (
+            f'<p><strong>来源类型：</strong>{escape(source_label)} · '
+            f'<strong>体检编号：</strong><code>{escape(summary.get("profile_id", ""))}</code></p>'
+            f'<p>{escape(summary.get("source_note") or "")}</p>'
+            f'<p class="notice">{escape(summary.get("notice") or "")}。</p>')
     parts = [
-        f'<header><h1>数据分布与差异体检报告 · {escape(source_name)}</h1>',
-        f'<p><strong>来源类型：</strong>{escape(source_label)} · '
-        f'<strong>体检编号：</strong><code>{escape(summary.get("profile_id", ""))}</code></p>',
-        f'<p>{escape(summary.get("source_note") or "")}</p>',
-        f'<p class="notice">{escape(summary.get("notice") or "")}。</p></header>',
+        header + '</header>',
+        _analysis_section(summary) if summary.get('analysis') else '',
         '<section><h2>样本概览与质量统计</h2>',
         '<div class="kpi-grid">'
         f'<div class="kpi"><span>有效／总观测数</span><strong>{summary.get("valid_count", 0):,} / {summary.get("total_count", 0):,}</strong></div>'
@@ -326,8 +384,8 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
         )
     parts.append('</section>')
 
-    # Annotation screenshots right after overview so users immediately see the annotated samples!
-    parts.append(_render_annotations(summary, annotation_images))
+    if not summary.get('analysis') or annotation_images:
+        parts.append(_render_annotations(summary, annotation_images))
 
     # Plots (mean curves & ANOVA-F)
     plots_html = []
@@ -368,6 +426,9 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
             heading='Top 差异波段／分量（预处理后）',
         ))
 
+    if summary.get('analysis'):
+        parts.append('<footer><p class="muted">报告编号　' + escape(summary.get('profile_id', '')) +
+                     '　·　' + escape(summary.get('source_note') or '') + '</p></footer>')
     css = (
         '*{box-sizing:border-box}'
         'body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;'
@@ -405,11 +466,19 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
         '.anno-card{margin:0;border:1px solid #dbe5ee;border-radius:8px;padding:12px;background:#fbfdff;break-inside:avoid}'
         '.anno-card img{display:block;width:100%;max-height:520px;object-fit:contain;background:#0e1720;border-radius:6px}'
         '.anno-card figcaption{margin-top:8px;font-size:13px}'
-        '@media print{body{background:#fff;padding:0}main{box-shadow:none;padding:0}}'
+        '.brief h2{font-size:21px;border:0;margin:6px 0;padding:0}.brief .notice{background:#fff;border-color:#087f82}'
+        '.brief{padding:20px 24px;border-radius:15px;background:#eff9f9;border:1px solid #c0e2e5}'
+        '.eyebrow{font-weight:600;color:#006f7d;margin-bottom:8px}.brief p{margin:9px 0}'
+        '.caution{color:#84420c}.class-bar{display:grid;grid-template-columns:minmax(50px,1fr) 3fr auto;'
+        'align-items:center;gap:12px;margin:10px 0;font-variant-numeric:tabular-nums}'
+        '.class-bar div{background:#ebf3f6}.class-bar div span{display:block;background:#0d8392;height:12px;border-radius:4px}'
+        'section svg{display:block;width:100%;max-width:840px}small{color:#526877}'
+        '@media(max-width:600px){body{padding:0}main,.brief{padding:14px}h1{font-size:20px}.class-bar{gap:5px;font-size:13px}}'
+        '@media print{body{background:#fff;padding:0}main{box-shadow:none;padding:0}.brief,svg{break-inside:avoid}}'
     )
     return (
         '<!doctype html><html lang="zh"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>数据分布与差异体检报告 · {escape(source_name)}</title>'
+        f'<title>{title} · {escape(source_name)}</title>'
         f'<style>{css}</style></head><body><main>{"".join(parts)}</main></body></html>'
     )

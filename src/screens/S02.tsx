@@ -5,7 +5,6 @@ import type {ProjectResultState} from '../components/project-results/useProjectR
 import type {OverviewState} from '../components/project-results/useProjectsOverview';
 import {categoryNames,statusNames,resultTime,type ResultRef} from '../components/project-results/api';
 import ProjectCreateForm from '../components/assistant/ProjectCreateForm';
-import SmokePanel from '../components/settings/SmokePanel';
 import '../components/modeling/modeling.css';
 import './light-screens.css';
 import '../components/project-results/project-results.css';
@@ -79,10 +78,6 @@ export default function S02({ records, catalogPhase, catalogError, results, proj
           title="只更改本机工作台显示，项目及文件不会被移动或删除" onClick={() => toggleArchive(project.id)}>
           {archived.includes(project.id) ? '已归档 · 恢复显示' : '归档到本机列表'}</button>
       </article>)}</div> : null}
-    <details className="workbench-local-check">
-      <summary>试读内置 ENVI 示例</summary>
-      <SmokePanel />
-    </details>
     {disabled&&!openingProject&&<p role="status">当前操作完成后可进入其他项目。</p>}
   </section>;
   return <section className="model-panel project-workbench" aria-label="项目工作台详情">

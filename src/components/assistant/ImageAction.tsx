@@ -14,7 +14,7 @@ const states={accepted:'已受理',running:'运行中',succeeded:'成功',failed
 const errors:Record<string,string>={
   ACTION_EXPIRED:'核对已过期',ACTION_STALE:'输入或修订已变化',ACTION_SCOPE_MISMATCH:'不属于当前项目会话',
   ACTION_REQUIREMENT_UNMET:'请核对已保存标注、波段数、零方差及步骤组合',ACTION_INVALID:'步骤或参数不合法',
-  ACTION_OUTPUT_UNAVAILABLE:'请检查项目保存位置',GOAL_CHANGED:'对话目标已变化',GOAL_PENDING:'插话待核对',
+  ACTION_OUTPUT_UNAVAILABLE:'请检查项目保存位置',GOAL_CHANGED:'对话目标已变化',
   DATA_PROFILE_INPUT_INVALID:'包含留出或预留图片',BAND_SELECTION:'影像已封存'
 };
 function reason(e:unknown){

@@ -68,7 +68,6 @@ def test_catalog(actions, configured):
 
 
 from spectrumagent.agent.session_history import SessionHistory
-from spectrumagent.agent import instructions
 from spectrumagent.experiments.vote_archive import RegionVotes
 from test_single_loop_agent import Model, tool, say, machine_for
 
@@ -151,15 +150,6 @@ def test_binding_and_instruction(actions, configured, monkeypatch):
     for private in [sid,cube,first['model_id'],second['model_id'],'b'*64,'合成分类','.hdr']:
         assert private not in outbound
     print('selected B',second['model_id'],'draft A',receipt,'tasks delta=0','outbound',outbound[:370])
-    queue=SessionHistory(app.state.agent_sessions)
-    payload=dict(body,mode='message',project_id=configured,goal_id=None,goal_version=0,request_id=str(uuid4()))
-    assert instructions.accept(queue,sid,payload)==('accepted',True)
-    answer=Model(say('仅核对引用'))
-    instructions.drain(queue,sid,lambda _:answer,lambda:app.state.agent_tools)
-    assert instructions.describe(queue,sid)['instructions'][-1]['status']=='processed'
-    assert first['model_id'] not in json.dumps(answer.requests)
-    assert instructions.accept(queue,sid,payload)==('processed',False)
-    print('queue + duplicate',len(answer.requests),'call')
     assert base.inference.read(sid)==row
 
 

@@ -104,8 +104,7 @@ def test_ordinary_then_cited(cited):
 def test_wire_and_queue(cited, monkeypatch):
     import httpx
     from fastapi.testclient import TestClient
-    from spectrumagent.agent import llm, instructions
-    from spectrumagent.agent.session_history import SessionHistory
+    from spectrumagent.agent import llm
     service,sid,app,base,first,alias,group,cube = cited
     calls = []
     rid = str(uuid4())
@@ -142,26 +141,8 @@ def test_wire_and_queue(cited, monkeypatch):
         assert resp.is_success and 'event: done' in resp.text and '99.99' not in resp.text,resp.text
         assert 'ephemeral-probe' not in resp.text
     assert len(calls)==2
-    queue=SessionHistory(app.state.agent_sessions)
     with connect_database(service.database) as db:
-        project=db.execute('SELECT project_id FROM agent_session WHERE id=?',(sid,)).fetchone()[0]
         assert not db.execute("SELECT 1 FROM agent_session_event WHERE payload_json LIKE '%ephemeral-probe%'").fetchone()
-    payload=dict(body,mode='message',project_id=project,goal_id=None,goal_version=0,request_id=str(uuid4()))
-    from test_session_objects import machine_for
-    active=str(uuid4())
-    def create(request):
-        return machine_for(app,sid,Model(say('等待插话')))
-    pending=queue.execute(sid,dict(content='正在核对 @'+alias),create,active)
-    try:
-        assert instructions.accept(queue,sid,payload)==('accepted',True)
-        with connect_database(service.database) as db:
-            assert db.execute('SELECT active_request FROM agent_instruction WHERE request_id=?',
-                              (payload['request_id'],)).fetchone()==(active,)
-        instructions.drain(queue,sid,lambda _:Model(say('99.99%')),lambda:app.state.agent_tools)
-    finally:
-        pending.close()
-    item=instructions.describe(queue,sid)['instructions'][-1]
-    assert item['status']=='processed' and '99.99' not in item['answer']
 
 
 def test_reopened_binding_and_approval_boundary(cited,monkeypatch):

@@ -6,22 +6,37 @@
 }
 .app-main :focus-visible {outline:2px solid #1583a2;outline-offset:2px}
 .app-main .p-top {min-height:58px;padding:9px 18px;gap:10px;background:var(--paper);border-bottom:1px solid var(--line);font-size:15px}
-.p-top>[aria-label="产品版本"] {display:none}
-.app-main .p-top>button,.studio-menu button,.app-main .studio-subhead button {
+.app-main .p-top>button {
   background:none;border:0;color:var(--ink-soft);padding:7px 10px;line-height:1.5;border-radius:10px;
   font:inherit;display:inline-flex;align-items:center;gap:8px;cursor:pointer;
 }
-.app-main .p-top>button:hover,.studio-menu button:hover,.studio-subhead button:hover {background:var(--side);color:var(--ink)}
-.app-main .p-top .studio-brand {font-weight:650;font-size:18px;color:var(--brand);letter-spacing:-.45px}
-.studio-brand svg {color:var(--brand)}
-.studio-brand span {font-weight:400;font-size:16px;align-self:start;color:var(--ink-soft)}
-.p-top .studio-toggle[aria-expanded=true] {background:var(--side);color:var(--ink)}
-.studio-menu {position:fixed;inset:54px auto auto 18px;padding:8px;margin:0;width:232px;
-  background:var(--paper);border:1px solid var(--line);box-shadow:0 12px 42px #0c32451a;border-radius:16px}
-.studio-menu button {width:100%;margin:0;font-size:15px}
-.studio-menu button[aria-current] {color:var(--brand);background:var(--brand-soft)}
-.studio-menu button span {width:24px}
-.studio-menu small {display:block;padding:8px 12px 2px;font-size:12px;color:var(--ink-muted)}
+.app-main .p-top>button:hover {background:var(--side);color:var(--ink)}
+.app-main .p-top .studio-settings {color:var(--ink);border:1px solid var(--line);background:var(--paper);padding:6px 12px}
+.app-main .p-top .studio-settings:hover {border-color:var(--brand-line);background:var(--brand-soft);color:var(--brand)}
+.app-main .p-top .studio-settings span {font-size:16px;line-height:1}
+
+/* Global navigation sits in the top bar; workspace views stay inside the assistant page. */
+.app-main .p-top .studio-brand {display:inline-flex;align-items:center;gap:8px;flex:none;color:var(--brand);font-weight:650;font-size:17px;letter-spacing:-.35px;padding-right:6px}
+.app-main .p-top .studio-brand svg {color:var(--brand);flex:none}
+.studio-topnav {display:flex;align-items:center;gap:2px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
+.studio-topnav::-webkit-scrollbar {display:none}
+.app-main .p-top .studio-topnav button {
+  flex:none;margin:0;padding:7px 11px;border:0;border-radius:10px;background:transparent;
+  color:var(--ink-soft);font:inherit;font-size:14.5px;line-height:1.45;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;
+}
+.app-main .p-top .studio-topnav button span {font-size:14px;opacity:.85}
+.app-main .p-top .studio-topnav button:hover {background:var(--side);color:var(--ink)}
+.app-main .p-top .studio-topnav button[aria-current=page] {background:var(--brand-soft);color:var(--brand);font-weight:600}
+
+/* Workspace views sit above the current conversation instead of inside the project sidebar. */
+.studio-workbar {display:flex;align-items:center;gap:10px;flex:none;padding:9px 14px;background:var(--paper);border-bottom:1px solid var(--line)}
+.studio-worktabs {display:flex;align-items:center;flex-wrap:wrap;gap:2px;flex:1;min-width:0}
+.app-main .studio-workbar .studio-worktabs button {
+  flex:none;margin:0;padding:6px 10px;border:1px solid transparent;border-radius:9px;background:transparent;
+  color:var(--ink-soft);font:inherit;font-size:14px;line-height:1.45;cursor:pointer;white-space:nowrap;
+}
+.app-main .studio-workbar .studio-worktabs button:hover {background:var(--side);color:var(--ink)}
+.app-main .studio-workbar .studio-worktabs button[aria-pressed=true] {background:var(--brand-soft);color:var(--brand);font-weight:600}
 .app-main[data-current-screen=s01] .p-body {padding:0;overflow:hidden;display:flex;flex-direction:column}
 .app-main[data-current-screen=s01] .p-body>pre {margin:0;max-height:15vh;overflow:auto}
 .app-main .assistant-s01 {
@@ -57,13 +72,6 @@
 .app-main .assistant-s01 .agent-session-item[data-active=true] {background:#eaf5f8;border-radius:12px}
 .app-main .assistant-s01 .agent-session-item .agent-session-open {background:transparent;border:0;box-shadow:none}
 .app-main .assistant-s01 :is(.side-heading svg,.project-scope svg,.side-empty svg,.project-data-count b,.project-help summary) {color:var(--ink-soft)}
-.studio-tools {font-size:15px;flex:none;color:var(--ink-soft);border-block:1px solid var(--line);padding:9px 4px}
-.studio-tools summary {cursor:pointer;list-style:none;display:flex;justify-content:space-between}
-.studio-tools summary::after {content:'＋'}
-.studio-tools[open] summary::after {content:'−'}
-.app-main .studio-tools nav {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.app-main .assistant-s01 .studio-tools button {font-size:14px;background:transparent;border:0;padding:4px 6px;color:var(--ink)}
-.app-main .assistant-s01 .studio-tools button[aria-pressed=true] {color:var(--brand);background:var(--brand-soft)}
 .app-main .assistant-s01 :is(.workflow-guide,.guide-note,.guide-priority,.guide-actions,.guide-operators,.guide-operators summary,.workflow-guide p) {
   font-size:15px;line-height:1.7;color:var(--ink-soft);background:transparent;border-color:var(--line)
 }
@@ -123,9 +131,12 @@
   .app-main .assistant-s01-left,.app-main .assistant-sidebar-frame {position:absolute;z-index:5;inset:0 auto 0 0;width:min(84vw,300px);box-shadow:8px 0 28px #0c324512;}
   .app-main .assistant-sidebar-frame {inset:0 0 0 auto}
 }
+@media (max-width:1100px) {
+  .app-main .p-top .studio-brand span {display:none}
+  .app-main .p-top .studio-topnav button {padding:7px 8px;font-size:14px}
+}
 @media (max-width:780px) {
   .app-main .p-top {gap:3px;padding-inline:5px;font-size:14px}
-  .app-main .p-top .studio-brand {font-size:15px}
 }
 @media(max-height:800px){
   .app-main .assistant-s01 .assistant-conversation:not([data-welcome])>form {margin-bottom:8px;padding:10px 14px}

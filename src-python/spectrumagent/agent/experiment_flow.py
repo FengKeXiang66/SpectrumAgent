@@ -447,7 +447,12 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
                     state = manager.submit(session, row['turn_id'], text, confirmation=confirmation)
                 elif ui_action:
-                    if kind == 'study_auto_start':
+                    verify = guide = None
+                    if kind == 'study_profile_preview':
+                        from .profile_advice import comparison_preview
+                        yield 'progress', {'phase':'tool', 'tool':'experiments.study_prepare'}
+                        spec, guide, verify = comparison_preview(dialogue, session, ui_action)
+                    elif kind == 'study_auto_start':
                         record = dialogue._read(session)
                         if not training_editable(record) or record['revision'] != ui_action['revision']:
                             yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
@@ -462,7 +467,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                             return
                         spec = {'edit': True, 'evaluation_target': ui_action['evaluation_target']}
                     reply, card = manager.prepare_structured(session, row['turn_id'], spec, structured=True,
-                        expected_preview=ui_action.get('study_preview_id'), expected_revision=ui_action.get('revision'))
+                        expected_preview=ui_action.get('study_preview_id'), expected_revision=ui_action.get('revision'),
+                        verify=verify)
+                    if guide:
+                        card.update(guide, analysis_profile_id=ui_action['profile_id'])
                     step = store.add_step(row,'experiments.study_preview',{},'ok',card,0)
                     yield machine._step_event(step)
                     yield from finish(reply,clarify=True)
@@ -480,7 +488,11 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                              if result['best'] is not None else '本次所有候选的实物指标均无定义，没有可采用方案；请查看各折排除原因。')
                     if result.get('component_upper_reached'):
                         reply += '\n' + UPPER_BOUND_HINT
-                reply += '\n原训练方案已停用。寻优结束后可回复“恢复原训练方案”，或采用有效候选。核对方案后仍需单独确认训练。'
+                current = dialogue._read(session) or {}
+                if ((current.get('document') or {}).get('train') or {}).get('kind') == 'managed_v1':
+                    reply += '\n完成后可采用候选方案。正式训练需另行确认。'
+                else:
+                    reply += '\n原训练方案已停用。寻优结束后可回复“恢复原训练方案”，或采用有效候选。核对方案后仍需单独确认训练。'
                 yield from finish(reply, outcome=receipt_outcome(state['status']))
             except (ValueError,OSError,KeyError,TypeError,DataError) as error:
                 if isinstance(error, DataError) and error.code == 'PLAN_STEP_BOUNDARY':

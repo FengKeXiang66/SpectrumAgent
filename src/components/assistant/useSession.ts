@@ -1,8 +1,6 @@
 import type {RefObject as ObjectInputRef} from 'react';
 import type {SessionObject} from './api';
 import {insertObject,occurrences,pinsFor,resolveMentions,withoutObject} from './object-refs';
-import { useGoals } from './useGoals';
-import { canInterrupt, type Mode } from './goal-state';
 import { displayName as recordName } from '../datasets/types';
 import { composeOutgoingMessage, type Attachment } from './chat-drop';
 import type { ChatScope } from './chat-annotation';
@@ -1211,13 +1209,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     }
   };
   const replying=state.busy || active?.request?.status==='running';
-  // The first streamed message has a server session before its detail page is loaded.
-  const goalOwner=sessionId.current??undefined;
-  const goals=useGoals(goalOwner,projectId,enabled&&!loading,replying,generation,active?.request?.request_id);
-  const interrupting=replying || !!goals.state?.paused || !!goals.state?.tasks.length
-    || !!active?.workflow_state?.stage.endsWith('_running');
-  const interruptReady=canInterrupt(!!goals.state && enabled && !loading && !archivingSessionId && !recoveryFailed,
-    !!annotationLocked,!!pendingAttachments.length,!!state.pending,goals.sending);
   const mentionRequest=useRef(0);
   const pendingMentions=useRef<MessageDraft|null>(null);
   async function resolveDraft(target:MessageDraft,text:string,interactive:boolean){
@@ -1251,18 +1242,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const timer=setTimeout(()=>{void resolveDraft(draft,content,false);},250);
     return ()=>clearTimeout(timer);
   },[draft,content,active?.id,projectId,generation]);
-  const sendInstruction=async(mode:Mode)=>{
-    if(!interruptReady || sessionOperation.current || sessionId.current!==goals.state?.session_id)return;
-    const text=draft.text;
-    if(mode!=='keep'&&occurrences(text).length&&!pinsFor(text,draft.objects)
-      &&!await resolveDraft(draft,text,true))return;
-    const accepted=await goals.submit(mode,mode==='keep'?'保持原目标，解除暂停':text,mode==='keep'?undefined:pinsFor(text,draft.objects));
-    if(accepted && mode!=='keep' && composer.current.draft===draft && draft.text===text)setContent('');
-    if(accepted && !inFlight.current && !replying)void refreshSession();
-  };
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
-    replying||goals.state?.paused?'当前仅可发送文字插话。请保留附件并先核对未确认操作。':null;
+    replying?'正在回复中，请等待回复完成或先停止回复。':null;
   const currentId=active?.request?.request_id;
   const recoveryInput=historyRows.current.find(row=>row.request_id===currentId && row.payload.recover_request_id)?.payload.recover_request_id;
   const recoveryId=typeof recoveryInput==='string'?recoveryInput:currentId;
@@ -1285,7 +1267,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     else delete next[editKey];
     return next;
   });
-  return { goals, interrupting, interruptReady, sendInstruction, replying, trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
+  return { replying, trainingPicker,setTrainingPicker,reloadCatalog:()=>onCatalogChanged?.(), generation, draft, unsent, restoreUnsent, disarm, pendingAttachments, attachmentsRef, replaceAttachments, inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction, choices, selected, selectedChoice, startNew,
     toggleObject,prepareSelection, editComposer, submitComposer: async (text: string) => {
       const target=composer.current.draft;
       const content=composeOutgoingMessage(text,target.files);

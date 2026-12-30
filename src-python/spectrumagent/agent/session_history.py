@@ -28,11 +28,6 @@ class SessionHistory:
         self.service.scope(sid)
         with connect_database(self.database) as db:
             rows = _rows(db, 'SELECT request_id,status,events_complete,boot_id FROM agent_session_request WHERE session_id=? AND request_id=?', (sid, request))
-            if not rows:
-                rows = _rows(db, """SELECT request_id,boot_id,0 AS events_complete,
-                    CASE status WHEN 'pending' THEN 'running' WHEN 'interrupted' THEN 'interrupted'
-                    ELSE 'completed' END AS status FROM agent_instruction WHERE session_id=? AND request_id=?""",
-                    (sid,request))
         if not rows:
             raise _failure('REQUEST_NOT_FOUND', '请求不存在', 404)
         with self.lock:
@@ -94,13 +89,6 @@ class SessionHistory:
                 WHERE r.status='running' AND r.boot_id<>?
                 AND (? IS NULL OR (r.session_id=? AND r.request_id=?))""",
                 (self.boot_id, sid, sid, request)).fetchall()
-            pending = db.execute("""SELECT i.seq,e.executor FROM agent_instruction i
-                JOIN engine_instance e ON i.boot_id=e.boot_id WHERE i.status IN ('pending','accepted')
-                AND i.boot_id<>?""", (self.boot_id,)).fetchall()
-            for seq, executor in pending:
-                if executor and not may_be_active(executor):
-                    db.execute("""UPDATE agent_instruction SET status='interrupted'
-                        WHERE seq=? AND status IN ('pending','accepted')""", (seq,))
         for session_id, request_id, executor in rows:
             if executor and not may_be_active(executor):
                 self.finish(session_id, request_id, 'interrupted', False)
@@ -112,8 +100,6 @@ class SessionHistory:
             return
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            from .instructions import recover
-            recover(db, self.boot_id)
             db.execute("UPDATE agent_session_request SET status='interrupted',finished_at=?,events_complete=0 WHERE status='running' AND boot_id<>?",(_now(),self.boot_id))
             db.execute("""UPDATE agent_round SET status='error' WHERE status='running' AND NOT EXISTS
                        (SELECT 1 FROM agent_session_request r WHERE r.session_id=agent_round.session_id
@@ -242,8 +228,6 @@ class SessionHistory:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (sid,)).fetchone():
                 raise _failure('SESSION_ARCHIVED','会话已从列表移除',404)
-            if db.execute('SELECT 1 FROM agent_instruction WHERE session_id=? AND request_id=?', (sid,request)).fetchone():
-                raise _failure('REQUEST_ID_CONFLICT','请求号已用于插话。',409)
             old=_rows(db,'SELECT * FROM agent_session_request WHERE session_id=? AND request_id=?',(sid,request))
             if old:
                 row=old[0]
@@ -457,7 +441,7 @@ class SessionHistory:
                 kind = 'decision'
                 shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
             # Persist admission before the first generator advance: disconnects
-            # during setup must not erase the user's interrupted instruction.
+            # during setup must not erase the user's request.
             self.append(sid,kind,shown,request,request+':input')
             machine=make_machine(request)
             machine.control = control
@@ -546,7 +530,7 @@ class SessionHistory:
                     yield event,payload
                 complete=True
             except goals.Obsolete:
-                payload = dict(code='GOAL_CHANGED', detail='目标已更新或插话待核对。旧计划已中断，已提交操作保留。')
+                payload = dict(code='GOAL_CHANGED', detail='目标已更新。旧计划已中断，已提交操作保留。')
                 self.append(sid,'error',payload,request,request+':obsolete')
                 yield 'error', payload
             except RequestCancelled:

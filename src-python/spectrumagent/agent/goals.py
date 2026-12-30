@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-from threading import Event
 from typing import Literal
 from uuid import uuid4
 
@@ -46,11 +45,6 @@ def latest(db, sid):
     return (row[0], row[1], json.loads(row[2])) if row else (None, 0, {})
 
 
-def pending(db, sid):
-    return db.execute("""SELECT status FROM agent_instruction WHERE session_id=?
-        AND status IN ('accepted','pending','clarify','interrupted') ORDER BY seq LIMIT 1""", (sid,)).fetchone()
-
-
 def owned(db, sid, project):
     return db.execute("""SELECT 1 FROM agent_session s JOIN desktop_project d ON d.singleton=1
         AND d.project_id=s.project_id WHERE s.id=? AND s.project_id=?
@@ -82,7 +76,7 @@ class Binding:
         return bool(session_bound) and latest(db, self.sid)[:2] == (self.gid, self.version)
 
     def verify(self, db):
-        if not self.current(db) or pending(db, self.sid):
+        if not self.current(db):
             raise Obsolete()
 
     def check(self):
@@ -103,8 +97,6 @@ def admit(db, sid, rid, root):
     from .state import _failure
     project = db.execute('SELECT project_id FROM agent_session WHERE id=?', (sid,)).fetchone()[0]
     gid, version, _ = latest(db, sid)
-    if pending(db, sid):
-        raise _failure('GOAL_PENDING', '插话待处理，请先核对目标。', 409)
     if root != rid:
         original = db.execute("""SELECT goal_id,goal_version FROM agent_goal_binding
             WHERE session_id=? AND request_id=?""", (sid, root)).fetchone()
@@ -131,44 +123,12 @@ def safe_text(text):
     return value
 
 
-def interrupted_input(db, sid, instruction):
-    """Only the exact live input pinned at admission, never a nearby chat turn."""
-    row = db.execute("""SELECT json_extract(e.payload_json,'$.content'),
-        (p.phase='draft' AND p.revision IS NOT NULL) OR EXISTS (
-            SELECT 1 FROM agent_goal_task t WHERE t.session_id=i.session_id AND t.project_id=i.project_id
-            AND t.request_id=i.active_request AND t.goal_id IS i.goal_id AND t.goal_version=i.expected
-            AND t.state IN ('queued','claimed','started'))
-        FROM agent_instruction i JOIN agent_session_event e
-        ON e.session_id=i.session_id AND e.request_id=i.active_request
-        JOIN agent_request_progress p ON p.session_id=e.session_id AND p.request_id=e.request_id
-        WHERE i.session_id=? AND i.request_id=? AND e.kind='user' AND e.origin='live'
-        AND e.source_key=i.active_request||':input' AND p.stopped=0 AND p.root=i.active_request
-        AND NOT EXISTS (SELECT 1 FROM agent_session_event x WHERE x.session_id=e.session_id
-            AND x.request_id=e.request_id AND x.kind='error' AND json_extract(x.payload_json,'$.code')='EGRESS_BLOCKED')
-        """, (sid, instruction)).fetchone()
-    if row and row[0]:
-        return safe_text(row[0]), bool(row[1])
-
-
-def background(text):
-    # Keep the interruption channel's existing bound. Never treat a prefix
-    # as the full request when a trailing correction may be missing.
-    note = '下一条为插话时的请求，仅供核对上下文，不代表已确认目标或授权。范围不明时先澄清。'
-    if len(text) > 2048:
-        note += '原文过长，仅展示开头，涉及未展示的范围或限制请先澄清。'
-    return [dict(role='system', content=note), dict(role='user', content=text[:2048])]
-
-
 def context(db, sid):
     _, version, doc = latest(db, sid)
     if not version:
         return []
     # No internal ids, budget references, credentials or arbitrary stored fields.
     items = []
-    if doc.get('background_from'):
-        prior = interrupted_input(db, sid, doc['background_from'])
-        if prior:
-            items.extend(background(prior[0]))
     items.append(dict(role='system', content=f'科研目标 v{version}，以下为历次用户目标及约束，后文更正优先。'
                       '目标不提供执行许可，历史动作与旧卡片不可复用。'))
     for text in [doc['objective'], *doc['constraints']]:
@@ -214,18 +174,13 @@ def revise(db, sid, project, rid, text, source):
     from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
     budget = dict(policy='open_access', calls=MAX_TOOL_CALLS, batches=MAX_WORKFLOW_BATCHES,
                   steps=MAX_WORKFLOW_STEPS)
-    prior = interrupted_input(db, sid, rid) if not version and source == 'instruction' else None
     # A live message alone proves authorship, not scientific intent. Keep
     # only its reference unless the server bound a draft or task to it.
-    objective = prior[0] if prior and prior[1] else old.get('objective')
+    objective = old.get('objective')
     doc = dict(object=obj, objective=objective or text,
                constraints=[*old.get('constraints', []), text] if objective else [],
                evidence=evidence, authorization_ref=auth[0] if auth else None,
                budget_ref=budget)
-    if prior and not prior[1]:
-        doc['background_from'] = rid
-    elif old.get('background_from'):
-        doc['background_from'] = old['background_from']
     if len(json.dumps(doc, ensure_ascii=False)) > 16384:
         raise DataError('GOAL_LIMIT', '累计目标过长，请新建会话。')
     invalidate(db, sid)
@@ -274,22 +229,17 @@ def start_task(binding, task, *, claim=False, cancelled=None):
     if not binding:
         return
     before, after = ('queued','claimed') if claim else ('claimed','started')
-    # A question must not consume the reservation. Wait without a SQLite or service lock.
     with guarded_by(None):
-        while True:
-            with connect_database(binding.database) as db:
-                db.execute('BEGIN IMMEDIATE')
-                saved = db.execute("""SELECT session_id,project_id,goal_id,goal_version,request_id,state,flow
-                    FROM agent_goal_task WHERE task_id=?""", (task,)).fetchone()
-                if not saved or saved[:6] != (binding.sid, binding.project, binding.gid, binding.version, binding.request, before):
-                    raise DataError('GOAL_TASK_CONFLICT', '任务领取记录不匹配。')
-                if cancelled and (cancelled() if callable(cancelled) else cancelled.is_set()):
-                    raise DataError(saved[6].upper()+'_CANCELLED', '任务已取消。')
-                stale = not binding.current(db)
-                if stale or not pending(db, binding.sid):
-                    db.execute('UPDATE agent_goal_task SET state=? WHERE task_id=?',
-                               ('obsolete' if stale else after, task))
-                    break
-            Event().wait(.1)
+        with connect_database(binding.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            saved = db.execute("""SELECT session_id,project_id,goal_id,goal_version,request_id,state,flow
+                FROM agent_goal_task WHERE task_id=?""", (task,)).fetchone()
+            if not saved or saved[:6] != (binding.sid, binding.project, binding.gid, binding.version, binding.request, before):
+                raise DataError('GOAL_TASK_CONFLICT', '任务领取记录不匹配。')
+            if cancelled and (cancelled() if callable(cancelled) else cancelled.is_set()):
+                raise DataError(saved[6].upper()+'_CANCELLED', '任务已取消。')
+            stale = not binding.current(db)
+            db.execute('UPDATE agent_goal_task SET state=? WHERE task_id=?',
+                       ('obsolete' if stale else after, task))
     if stale:
         raise DataError('GOAL_CHANGED', '科研目标已更新，旧任务未执行。')

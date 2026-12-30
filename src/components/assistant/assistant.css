@@ -260,26 +260,15 @@
 .assistant-bar button, .assistant-s01-left button, .assistant-s01-right button { margin: 0; padding: 7px 12px; border: 1px solid #e2e7ed; border-radius: 8px; background: #fff; color: #455260; font: inherit; font-size: 11.5px; cursor: pointer; }
 .assistant-bar button:hover:not(:disabled), .assistant-s01-left button:hover:not(:disabled), .assistant-s01-right button:hover:not(:disabled) { border-color: #b9dbe6; background: #e7f3f7; color: #0a5670; }
 .assistant-bar button:disabled, .assistant-s01-left button:disabled, .assistant-s01-right button:disabled { opacity: .5; cursor: default; }
-.assistant-bar button[type="submit"], .assistant-s01-left .agent-primary, .agent-check button:first-of-type, .composer button[type="submit"] { background: #0e6e8c; border-color: #0e6e8c; color: #fff; font-weight: 600; }
-.assistant-bar button[type="submit"]:hover:not(:disabled), .assistant-s01-left .agent-primary:hover:not(:disabled), .agent-check button:first-of-type:hover:not(:disabled), .composer button[type="submit"]:hover:not(:disabled) { background: #0a5670; border-color: #0a5670; color: #fff; }
+.assistant-bar button[type="submit"], .assistant-s01-left .agent-primary, .agent-check button:first-of-type { background: #0e6e8c; border-color: #0e6e8c; color: #fff; font-weight: 600; }
+.assistant-bar button[type="submit"]:hover:not(:disabled), .assistant-s01-left .agent-primary:hover:not(:disabled), .agent-check button:first-of-type:hover:not(:disabled) { background: #0a5670; border-color: #0a5670; color: #fff; }
 
 .assistant-bar > form { flex: none; padding: 12px 14px; gap: 9px; align-items: center; border-top: 1px solid #e2e7ed; background: #fff; }
-.assistant-bar > form label, .composer label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.assistant-bar > form input, .composer input { flex: 1; min-width: 0; padding: 10px 13px; border: 1px solid #e2e7ed; border-radius: 9px; background: #fbfcfd; color: #16202a; font: inherit; font-size: 12.5px; outline: none; }
-.assistant-bar > form input:focus, .composer input:focus { border-color: #b9dbe6; background: #fff; box-shadow: 0 0 0 3px #0e6e8c14; }
-.assistant-bar > form input::placeholder, .composer input::placeholder { color: #a3adb8; }
+.assistant-bar > form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.assistant-bar > form input { flex: 1; min-width: 0; padding: 10px 13px; border: 1px solid #e2e7ed; border-radius: 9px; background: #fbfcfd; color: #16202a; font: inherit; font-size: 12.5px; outline: none; }
+.assistant-bar > form input:focus { border-color: #b9dbe6; background: #fff; box-shadow: 0 0 0 3px #0e6e8c14; }
+.assistant-bar > form input::placeholder { color: #a3adb8; }
 .assistant-bar > form button[type="submit"] { flex: none; padding: 10px 20px; border-radius: 9px; }
-
-.composer { flex: none; padding: 10px 18px; border-top: 1px solid #e2e7ed; background: #fff; }
-.composer form { flex-wrap: nowrap; min-width: 0; gap: 9px; align-items: center; }
-.composer label, .composer button { flex: none; white-space: nowrap; }
-.composer-context { flex: 0 1 300px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #7b8794; }
-.composer button { margin: 0; padding: 8px 12px; border: 1px solid #e2e7ed; border-radius: 8px; background: #fff; color: #455260; font: inherit; font-size: 11.5px; }
-.composer button:hover:not(:disabled) { border-color: #b9dbe6; background: #e7f3f7; color: #0a5670; }
-.composer button:disabled { opacity: .5; }
-.composer button[type="submit"] { padding: 9px 18px; }
-.agent-composer-icon { flex: 0 0 28px; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 1px solid #b9dbe6; border-radius: 8px; background: #e7f3f7; color: #0a5670; font-size: 14px; }
-.agent-composer-kb { flex: none; white-space: nowrap; font-family: Consolas, 'Liberation Mono', monospace; font-size: 10.5px; color: #a3adb8; }
 /* TASK45: result cards use the existing assistant surface and controls. */
 .batch-prepare-card { border: 1px solid #d9e2e8; border-radius: 8px; padding: 12px; margin: 12px 0; }
 .batch-prepare-card h3 { margin: 0 0 8px; font-size: 14px; }
@@ -291,9 +280,9 @@
 .session-row { display: flex; align-items: stretch; gap: 4px; margin: 2px 0; }
 .session-row > button:first-child { flex: 1 1 auto; min-width: 0; text-align: left; }
 .session-row > button:not(:first-child) { flex: 0 0 auto; font-size: 11px; padding: 4px 8px; }
-.composer .agent-stop, .assistant-bar .agent-stop { background: #fff1ee; color: #a93624; border-color: #e9ad9e; }
-.assistant-bar > form, .composer form { display: flex; flex-wrap: wrap; min-width: 0; }
-.assistant-bar > form textarea, .composer textarea {
+.assistant-bar .agent-stop { background: #fff1ee; color: #a93624; border-color: #e9ad9e; }
+.assistant-bar > form { display: flex; flex-wrap: wrap; min-width: 0; }
+.assistant-bar > form textarea {
   flex: 1 1 100%; box-sizing: border-box; width: 100%; min-width: 0;
   field-sizing: content; min-height: 3.5em; max-height: 10em; overflow: auto; overflow-x: hidden;
   white-space: pre-wrap; overflow-wrap: anywhere; resize: vertical;
@@ -419,7 +408,6 @@
   .welcome-project { order: -1; width: 100%; }
 }
 .agent-interrupted { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; border: 1px solid #e0c88b; border-radius: 8px; background: #fffaf0; }
-.composer > .agent-busy, .composer > .agent-error, .composer > .agent-interrupted { margin: 4px 12px; font-size: 12px; }
 .experiment-task-card { padding: 12px; border: 1px solid #b7c8d8; border-radius: 8px; }
 .experiment-task-card h3 { margin: 0 0 8px; }
 .experiment-task-card ol { padding-left: 24px; }
@@ -536,6 +524,14 @@
 .assistant-main-view .spectral-tables { margin: 0; }
 
 .data-profile { min-width: 0; font-variant-numeric: tabular-nums; }
+.analysis-brief { display:grid; gap:9px; margin:6px 0 12px; line-height:1.65; }
+.assistant-bar .analysis-brief p, .assistant-bar .profile-pca { margin:0; }
+.analysis-brief .analysis-scope, .sampling-card .sample-check { color:#08657b; font-size:.94em; }
+.analysis-brief .analysis-plan { padding:11px 14px; border-radius:12px; background:#ebf7f9; }
+.analysis-brief small, .profile-pca small, .data-profile .work-actions small { color:#496278; font-size:.87em; }
+.profile-pca svg { display:block; width:100%; max-width:580px; background:#f5fafc; margin:10px auto; border-radius:10px; }
+.profile-pca figcaption { margin-top:10px; font-weight:600; }
+.data-profile .work-actions { align-items:center; }
 .data-profile h3, .data-profile h4 { margin: 8px 0; }
 .data-profile caption { text-align: left; font-weight: 600; margin-bottom: 4px; }
 .data-profile .spectral-preview { margin: 8px 0; }
@@ -728,3 +724,15 @@
 }
 .assistant-bar .group-split-class button small { font-size:.85em; }
 .assistant-bar .group-split-class button[aria-pressed=true] { color:#075a6d; border-color:#4396a7; background:#daf1f5; }
+
+.profile-cautions summary { cursor:pointer; font-size:.92em; color:#406277; }
+.profile-cautions small { display:block; margin-top:5px; }
+.analysis-next { margin-top:12px; line-height:1.6; }
+.analysis-next p, .profile-comparison p { margin:4px 0 9px; }
+.analysis-next .work-actions { margin-top:10px; }
+.analysis-next:focus-visible { outline:2px solid #3396a9; outline-offset:5px; }
+.profile-comparison .experiment-table { margin:10px 0; }
+.profile-comparison table { width:100%; text-align:right; font-variant-numeric:tabular-nums; }
+.profile-comparison tr > :first-child { text-align:left; }
+.profile-comparison tr[aria-current=true] { color:#075972; background:#e7f6f7; }
+.profile-comparison details { margin-top:10px; }

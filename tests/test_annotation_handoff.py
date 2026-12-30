@@ -47,6 +47,7 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
             break
         time.sleep(.05)
     assert result['status']=='succeeded', result.get('error')
+    assert result['quality_check']['sources'] == 4
     assert result['shape']==[review['estimated_rows'],6]
     assert set(result['exports'])=={'csv'}
     # A successful extraction does not establish reflectance. The managed
@@ -90,6 +91,9 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
         assert 'workspace_selection' not in doc
         card = step(events, 'experiments.draft_presentation')
         guide = card['csv_group_guide']
+        before_split = action(client, sid, 'data_profile_run', source_kind='active_draft')
+        assert '先确认测试集划分' in before_split[-1].get('question', '')
+        assert not any(e.get('tool') == 'experiments.data_profile_presentation' for e in before_split)
         assert guide['kind'] == 'source' and guide['table_id'] == result['table_id']
         assert guide['exploratory']
         assert len(guide['items']) == 4 and all(set(g) == {'number', 'label', 'rows'} for g in guide['items'])
@@ -122,6 +126,47 @@ def test_saved_intake_sampling_preserves_measurement_review_and_workspace_draft(
         assert doc['csv_selection']['split_counts']['test'] == sum(
             item['rows'] for item in guide['items'] if item['number'] in numbers)
         assert doc['csv_selection']['split_group_counts']['train'] == 2
+        pid = step(events, 'experiments.data_profile_presentation')['profile_id']
+        assert updated['analysis_profile_id'] == pid
+        profile = base.data_profiles.summary(sid, pid)
+        assert profile['total_count'] == doc['csv_selection']['split_counts']['train']
+        assert profile['analysis']['group_count'] == 2
+        assert profile['analysis']['status'] == 'review'
+        assert base.data_profiles.matches_report(profile, base._read(sid))
+        assert base.data_profiles.summary(sid, pid).get('ai_advice') is None
+        receipt = step(events, 'experiments.data_profile_presentation')
+        assert receipt['analysis_folds'] == 0 and receipt['analysis_revision'] == updated['draft_revision']
+        refused = action(client, sid, 'study_profile_preview', revision=updated['draft_revision'], profile_id=pid)
+        assert '复核项' in refused[-1].get('question', ''), str(refused)[-480:]
+        assert not base.study.draft_summary(sid)
+        if not preset:
+            from spectrumagent.agent import profile_advice
+            from spectrumagent.agent.llm import ChatResult, OpenAICompatibleClient
+            calls = []
+
+            def answer(self, messages, tools, *args, **kwargs):
+                assert not tools
+                calls.append(messages)
+                return ChatResult(content='每类的独立来源不足，先补充分组再进行验证。', finish_reason='stop')
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(OpenAICompatibleClient, 'chat', answer)
+                advise = lambda rev: action(client, sid, 'data_profile_advice', profile_id=pid, revision=rev)
+                assert '不一致' in advise(params['revision'])[-1]['content']
+                patch.setattr(profile_advice, 'offline_reason', lambda _: 'egress_disabled')
+                assert '未启用外发' in advise(updated['draft_revision'])[-1]['content']
+                patch.setattr(profile_advice, 'offline_reason', lambda _: None)
+                assert not calls
+                for _ in range(2):
+                    response = advise(updated['draft_revision'])
+                    reply = step(response, 'experiments.data_profile_presentation')
+                    assert reply['advice_only'] and reply['profile_id'] == pid
+                    assert '先补充' in response[-1].get('content',''), str(response)[-420:]
+                assert len(calls) == 1
+                outgoing = json.dumps(calls, ensure_ascii=False)
+                assert pid not in outgoing and guide['table_id'] not in outgoing and 'profile_id' not in outgoing
+                assert '先补充' in base.data_profiles.summary(sid, pid)['ai_advice']
+                assert '先补充' in base.data_profiles.export_report(sid, pid).decode('utf-8')
         action(client, sid, 'csv_group_split', **params)
         assert base._read(sid)['document'] == doc
     else:
@@ -305,3 +350,78 @@ def test_table_split_failure_has_a_safe_explanation():
         public = safe_error(DataError(code, 'private-file.csv'))
         assert public['detail'] and 'private-file' not in public['detail']
         assert public['retryable'] is False
+
+@pytest.mark.parametrize('variant,groups,task', [(None,4,'classification'), ('SNV',3,'classification'),
+                                                ('MSC',2,'regression')])
+def test_profile_comparison_preserves_pipeline_and_bounds_folds(variant, groups, task):
+    from types import SimpleNamespace
+    from spectrumagent.agent.profile_advice import comparison_preview
+    from spectrumagent.experiments.data_profile import DataProfiles, encode, content_sha256
+    from spectrumagent.experiments.study import structured_options
+    from spectrumagent.data import DataError
+
+    current = [{'op':variant.lower()}] if variant else []
+    document = dict(preprocessing=current,train=dict(binding='hash',csv_group_kind='source'))
+    rec = dict(revision=7, active=True, run_status='idle', document=document)
+    stamp = content_sha256(encode([7,document,['hash'],20000]).encode()).hexdigest()
+    report = dict(purpose='training_profile', revision=7, training_binding=stamp, cap_per_class=20000,
+                  feature_count=23, preprocessing_comparison=dict(pipeline_label=variant,available=True) if variant else None,
+                  analysis=dict(status='explore',kind=task,revision=7,group_count=groups,group_counts={'a':groups}))
+    snap = SimpleNamespace(initial_training=dict(record=rec,study=None,claimed=False), verify_sources=object())
+    service = SimpleNamespace(report_scope=lambda sid:snap,summary=lambda sid,pid:report,
+                              matches_report=DataProfiles.matches_report)
+    base = SimpleNamespace(data_profiles=service)
+    args = dict(profile_id='id', revision=7)
+    spec, guide, verify = comparison_preview(base, 'owner', args)
+    assert verify is snap.verify_sources and spec['folds']==min(groups,3)
+    assert guide['analysis_variant']==('当前预处理' if variant=='MSC' else 'SNV')
+    options = structured_options(spec, list(range(23)), current)
+    assert options['model_kinds']==(['plsr'] if task=='regression' else ['plsda'])
+    assert [p['steps'] for p in options['preparations']]==[[],current or [{'op':'snv'}]]
+    assert options['components']==[1,2,3]
+    snap.initial_training['study'] = {'id':'another'}
+    with pytest.raises(ValueError,match='待确认'):
+        comparison_preview(base,'owner',args)
+    document['train']['binding']='changed'
+    with pytest.raises(DataError,match='不一致'):
+        comparison_preview(base,'owner',args)
+
+
+def test_study_status_read_cannot_straddle_publication(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from threading import Event, RLock, Thread
+    from types import SimpleNamespace
+    from spectrumagent.experiments import study
+    from spectrumagent.data import DataError
+
+    lock, start, ready, done = RLock(), Event(), Event(), Event()
+    service = SimpleNamespace(lock=lock, dialogue=SimpleNamespace(database='db'), folder=lambda _:tmp_path)
+    state = dict(session_id='s', status='running', started_at=1, revision=1)
+    db_status = ['running']
+    monkeypatch.setattr(study, 'read_json', lambda _:dict(state))
+
+    def publish():
+        start.wait(3)
+        ready.set()
+        with lock:
+            state['status'] = db_status[0] = 'succeeded'
+        done.set()
+
+    @contextmanager
+    def connection(_):
+        start.set()
+        assert ready.wait(3)
+        # A reader that drops the lock after reading the file can now see a newer SQLite row.
+        done.wait(.1)
+        yield SimpleNamespace(execute=lambda *a:SimpleNamespace(fetchone=lambda:(db_status[0],False)))
+
+    monkeypatch.setattr(study,'connect_database',connection)
+    worker=Thread(target=publish)
+    worker.start()
+    assert study.StudyService.status(service,'s','id')['status']=='running'
+    worker.join(3)
+    assert done.is_set()
+    assert study.StudyService.status(service,'s','id')['status']=='succeeded'
+    db_status[0]='interrupted'
+    with pytest.raises(DataError,match='记录不一致'):
+        study.StudyService.status(service,'s','id')
