@@ -30,7 +30,7 @@ IMAGE_HINT = ('图片引用无效，指定图片请使用当前 datasets.list �
 
 def validate_result_topic(topic, experiment_id):
     if topic == 'inference' and experiment_id:
-        raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT)
+        raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT, reason_code='result_topic_mismatch')
 
 
 def bind_revision(context, call, *, inherit_grid=True):
@@ -79,7 +79,7 @@ def validate_arguments(context, name, arguments, raw):
         if pending.get('plan_ref') and not arguments.get('based_on') and arguments.get('mode') != 'audit':
             if arguments.get('mode') == 'mapping':
                 raise DataError('WORKSPACE_PLAN_REFERENCE_REQUIRED', '当前还有划分候选，请先处理后再预览映射。')
-            raise DataError('TOOL_ARGS_INVALID', '续改请引用当前候选。')
+            raise DataError('TOOL_ARGS_INVALID', '续改请引用当前候选。', reason_code='plan_reference_required')
         if arguments.get('mode') == 'discard' and not arguments.get('based_on'):
             raise DataError('WORKSPACE_PLAN_REFERENCE_REQUIRED', '请指定当前预览。')
     identifiers = [arguments.get(key) for key in ('experiment_id', 'base_experiment_id') if arguments.get(key)]
@@ -97,10 +97,11 @@ def validate_arguments(context, name, arguments, raw):
                         detail += f'对应的 experiment_id 为 {task[1]}，解读当前实验也可省略 experiment_id。'
                     else:
                         detail += '请通过 experiments.history_list 核对已归档实验。'
-                    raise DataError('TOOL_ARGS_INVALID', detail)
+                    raise DataError('TOOL_ARGS_INVALID', detail, reason_code='task_not_experiment')
     packed = _json(arguments)
     if context.scrub_json(packed) != packed:
-        raise DataError('TOOL_ARGS_INVALID', '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。')
+        raise DataError('TOOL_ARGS_INVALID', '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。',
+                        reason_code='local_reference_required')
     if name == 'experiments.inference_update':
         from spectrumagent.experiments.inference_dialogue import READ_ONLY
         draft = context.inference.read(context.owner)
@@ -111,14 +112,14 @@ def validate_arguments(context, name, arguments, raw):
         elif draft and (draft['run_id'] or not draft['active']):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
         if arguments.get('model_id') and not context.inference.archived_model(context.owner, arguments['model_id']):
-            raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)
+            raise DataError('TOOL_ARGS_INVALID', MODEL_HINT, reason_code='invalid_model_reference')
         if table_ids := (arguments.get('input') or {}).get('table_ids'):
             with connect_database(context.dialogue.database) as db:
                 projects.require(db, 'session', context.owner)
                 project = projects.current(db)
                 if any(not db.execute('SELECT 1 FROM spectral_table WHERE project_id=? AND id=?',
                                       (project, identifier)).fetchone() for identifier in table_ids):
-                    raise DataError('TOOL_ARGS_INVALID', TABLE_HINT)
+                    raise DataError('TOOL_ARGS_INVALID', TABLE_HINT, reason_code='invalid_table_reference')
     if (name == 'experiments.draft_update' and 'preprocessing' in arguments
             and not arguments.get('reset') and not arguments.get('replace_preprocessing')):
         document = ((context.initial_training or {}).get('record') or {}).get('document') or {}
@@ -129,4 +130,5 @@ def validate_arguments(context, name, arguments, raw):
                 'TOOL_ARGS_INVALID',
                 f'当前草稿已有 {len(existing)} 步预处理（{steps_text}）。局部修改、新增、移除或调整顺序请用 '
                 'preprocessing_edits 保留其他步骤；仅在明确替换完整处理链或清空预处理时传 replace_preprocessing=true。',
+                reason_code='replace_preprocessing_required',
             )

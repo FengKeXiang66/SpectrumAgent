@@ -32,7 +32,8 @@ def _sample_diagnostic(display_name):
         yield
     except DataError as error:
         detail = ABSOLUTE_FRAGMENT.sub('本地输入源', error.payload.detail)
-        raise DataError(error.code, f'样品“{display_name}”：{detail}', workspace_sample_error=True) from error
+        raise DataError(error.code, f'样品“{display_name}”：{detail}', workspace_sample_error=True,
+                        reason_code=error.payload.context.get('reason_code', 'workspace_sample_invalid')) from error
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise DataError('INVALID_LABEL_MAP', f'样品“{display_name}”：已保存标注无法读取，请重新保存标注。',
                         workspace_sample_error=True) from error
@@ -276,7 +277,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         reserve_images(document, inference_numbers, test_numbers)
     if test_numbers:
         if fit_only:
-            raise DataError('INVALID_SPLIT', '仅训练定型不能同时指定测试图片。')
+            raise DataError('INVALID_SPLIT', '仅训练定型不能同时指定测试图片。', reason_code='train_only_with_test')
         if test_usage == 'development_regression':
             document['development_only'] = True
         used = workspace_evidence.history_for_goal(dialogue.database, document, None)
@@ -284,7 +285,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         if reason:
             raise image_split_error(reason, details)
         if test_usage == 'independent_test' and not details['audit']['eligible']:
-            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '未满足独立测试条件，未建稿。')
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '未满足独立测试条件，未建稿。',
+                            reason_code=workspace_audit.isolation_reason(details['audit']))
     if refresh:
         # Rebuild the saved pixel masks, never the user's model or preprocessing.
         old = refresh['document'].copy()
@@ -340,7 +342,7 @@ def read_snapshot(path, digest):
             raise DataError('REGION_SNAPSHOT_REQUIRED', '旧方案未保存标注区域编号，请用当前已保存标注重新建立训练方案。')
         regions = archive['annotation_regions']
         if not np.array_equal(regions > 0, archive['label_map'] > 0):
-            raise DataError('INVALID_SPLIT', '标注区域与已保存像元不一致，请重新核对标注。')
+            raise DataError('INVALID_SPLIT', '标注区域与已保存像元不一致，请重新核对标注。', reason_code='region_snapshot_stale')
     return regions
 
 
@@ -367,28 +369,30 @@ def region_holdout(document):
     if document.get('test_usage') == 'none' and not test:
         if (not train or len({m['header_ref'] for m in train}) != len(train)
                 or any(not m.get('region_split') or m['region_split']['role'] != 'train' for m in train)):
-            raise DataError('INVALID_SPLIT', '图内留出训练侧清单无效，请重新划分。')
+            raise DataError('INVALID_SPLIT', '图内留出训练侧清单无效，请重新划分。', reason_code='region_training_list_invalid')
         return True
     if (not train or len(train) != len(test) or len({m['header_ref'] for m in train}) != len(train)
             or document.get('test_usage') != 'development_regression'
             or any(not m.get('region_split') or m['region_split']['role'] != 'train'
                    or {**m, 'region_split': {**m['region_split'], 'role': 'test'}} != other
                    for m, other in zip(train, test))):
-        raise DataError('INVALID_SPLIT', '图内留出须使用配套的训练与测试区域清单，不能声明为独立测试。')
+        raise DataError('INVALID_SPLIT', '图内留出须使用配套的训练与测试区域清单，不能声明为独立测试。',
+                        reason_code='region_holdout_not_independent')
     return True
 
 
 def reserve_images(document, numbers, test_numbers):
     """Remove reserved whole images from the working set before any file checks or training."""
     if region_holdout(document):
-        raise DataError('INVALID_SPLIT', '当前为图内区域划分，请先切换到整图划分再指定仅推理图片。')
+        raise DataError('INVALID_SPLIT', '当前为图内区域划分，请先切换到整图划分再指定仅推理图片。',
+                        reason_code='region_split_switch_to_image_first')
     reserved = set(numbers)
     old = {r['number']: r for r in document.get('inference_reserve', [])}
     rows = {r['number']: r for r in document['workspace_selection']}
     if len(reserved) != len(numbers) or not reserved <= rows.keys() | old.keys():
-        raise DataError('INVALID_SPLIT', '仅推理图片编号重复或超出当前方案范围。')
+        raise DataError('INVALID_SPLIT', '仅推理图片编号重复或超出当前方案范围。', reason_code='inference_numbers_invalid')
     if reserved.intersection(test_numbers or []):
-        raise DataError('INVALID_SPLIT', '同一张图片不能同时用于测试和仅推理。')
+        raise DataError('INVALID_SPLIT', '同一张图片不能同时用于测试和仅推理。', reason_code='reserve_test_overlap')
     if reserved == old.keys() and (test_numbers != [] or not document.get('test')):
         return
     members = workspace_audit.members(document)
@@ -396,22 +400,25 @@ def reserve_images(document, numbers, test_numbers):
     for number in old.keys() - reserved:
         row = old.pop(number)
         if 'member' not in row:
-            raise DataError('INVALID_SPLIT', '归档仅保留推理清单，需另选图片建新方案才能把原留出图片用于训练。')
+            raise DataError('INVALID_SPLIT', '归档仅保留推理清单，需另选图片建新方案才能把原留出图片用于训练。',
+                            reason_code='reserve_archive_readonly')
         members[row['roi_ref']] = row.pop('member')
         rows[number] = row
     for number in reserved - old.keys():
         row = rows.pop(number)
         if not all(row.get(k) for k in ('header_hash', 'source_hash', 'registry_version')):
-            raise DataError('INVALID_SPLIT', '旧方案缺少原图校验信息，请另选图片建新方案再预留推理图片。')
+            raise DataError('INVALID_SPLIT', '旧方案缺少原图校验信息，请另选图片建新方案再预留推理图片。',
+                            reason_code='reserve_missing_provenance')
         old[number] = dict(row, member=members[row['roi_ref']])
     active = [rows[n] for n in sorted(rows)]
     tests = set(test_numbers) if test_numbers is not None else {
         r['number'] for r in active if r['roi_ref'] in test_refs}
     if not active or not rows.keys() - tests:
-        raise DataError('INVALID_SPLIT', '请至少保留一张训练图片。')
+        raise DataError('INVALID_SPLIT', '请至少保留一张训练图片。', reason_code='training_images_required')
     labels = {name for r in active if r['number'] not in tests for name in r['counts']}
     if missing := {c['name'] for c in document['classes']} - labels:
-        raise DataError('INVALID_SPLIT', '训练集缺少类别：' + '、'.join(sorted(missing)) + '。请保留对应训练图片。')
+        raise DataError('INVALID_SPLIT', '训练集缺少类别：' + '、'.join(sorted(missing)) + '。请保留对应训练图片。',
+                        reason_code='split_class_coverage_missing')
     document['workspace_selection'] = active
     if old:
         document['inference_reserve'] = [old[n] for n in sorted(old)]
@@ -433,12 +440,13 @@ def reserve_images(document, numbers, test_numbers):
 
 def image_split_error(reason, details):
     """Identify audit failures without exposing the local report to the model."""
-    audit = details.get('audit', {})
-    if audit.get('protected'):
-        return DataError('INVALID_SPLIT', reason, split_reason='sealed')
-    if audit.get('shared_objects'):
-        return DataError('INVALID_SPLIT', reason, split_reason='shared_objects')
-    return DataError('INVALID_SPLIT', reason)
+    if not details['requested'] or not set(details['requested']) < set(details['available']):
+        key = 'image_selection_invalid'
+    elif details.get('missing', {}).get('train'):
+        key = 'split_class_coverage_missing'
+    else:
+        key = workspace_audit.isolation_reason(details['audit'])
+    return DataError('INVALID_SPLIT', reason, reason_code=key)
 
 
 def image_plan(document, test_numbers, *, goal=None, exposed=()):
@@ -451,11 +459,11 @@ def image_plan(document, test_numbers, *, goal=None, exposed=()):
         current = {role: [refs[m['roi_ref']] for m in (document.get(role) or {}).get('members', [])]
                    for role in ('train', 'test')}
     except KeyError:
-        raise DataError('INVALID_SPLIT', '草稿中有清单外的图片，请重新接入已保存标注。') from None
+        raise DataError('INVALID_SPLIT', '草稿中有清单外的图片，请重新接入已保存标注。', reason_code='workspace_members_changed') from None
     members = current['train'] + current['test']
     if (len(numbers) != len(rows) or len(refs) != len(rows) or set(members) != numbers
             or len(members) != len(rows) * (2 if shared and current['test'] else 1)):
-        raise DataError('INVALID_SPLIT', '图片清单与训练来源不一致，请重新接入已保存标注。')
+        raise DataError('INVALID_SPLIT', '图片清单与训练来源不一致，请重新接入已保存标注。', reason_code='workspace_members_changed')
     selected = set(test_numbers)
     classes = {c['name'] for c in document['classes']}
     details = dict(available=sorted(numbers), current=current, shared=shared,
@@ -538,7 +546,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     if record is not original and not record['document'].get('workspace_selection'):
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
     if not training_editable(record) or not record['document'].get('workspace_selection'):
-        raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
+        raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。', reason_code='workspace_images_required')
     selected = set(test_numbers or [])
     files = workspace_evidence.check_files(record)
     source_doc = workspace_evidence.legacy_sources(record['document'], record['sources'], files)
@@ -547,13 +555,13 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     if spatial_id:
         from .spatial_split import latest, partition
         if record is not original or not record['active']:
-            raise DataError('INVALID_SPLIT', '训练方案已切换，请重新预览。')
+            raise DataError('INVALID_SPLIT', '训练方案已切换，请重新预览。', reason_code='spatial_preview_stale')
         card = latest(dialogue, owner, record['revision'], spatial_id)
         settings = json.loads(card['spatial_json'])
         for item in rows:
             plan, _ = partition(record, item, settings)
             if not 0 < len(plan['test_ids']) < plan['total']:
-                raise DataError('INVALID_SPLIT', '每幅图须同时有训练和测试区域。')
+                raise DataError('INVALID_SPLIT', '每幅图须同时有训练和测试区域。', reason_code='spatial_empty_side')
             plans[item['roi_ref']] = plan
     elif region_test_fraction is not None:
         plans = _region_plan(record, rows, region_test_fraction, seed)
@@ -562,7 +570,8 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         covered = {name for item in rows for name in item['counts']}
         missing = {item['name'] for item in record['document']['classes']} - covered
         if missing:
-            raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。')
+            raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。',
+                            reason_code='split_class_coverage_missing')
         document = _partition(source_doc, set(), plans, no_test=no_test)
         for row in document['workspace_selection']:
             row['touching_edges'] = _touching_edges(snapshot_regions(record, row), plans[row['roi_ref']]['test_ids'])
@@ -583,7 +592,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     if (record['document'].get('resume_pending_revision') == record['revision']
             and all(document.get(k) == source_doc.get(k) for k in ('train', 'test'))
             and document.get('isolation_goal', 'object') == source_doc.get('isolation_goal', 'object')):
-        raise DataError('INVALID_SPLIT', '划分未变化，原方案已保留。请调整分界线或测试集。')
+        raise DataError('INVALID_SPLIT', '划分未变化，请调整分界线或测试集。', reason_code='spatial_unchanged')
 
     def verify(db):
         if authorize:
@@ -622,9 +631,10 @@ def save_split(dialogue, owner, original, record, document, *, verify=None, chec
                 expected.get('use_binding') and expected['use_binding'] != report['use_binding']
                 and document.get('mapping_version') == record['document'].get('mapping_version')
                 and not report['shared']):
-            raise DataError('INVALID_SPLIT', '用途或分组已变化，原方案未修改，请重新预览。' + report['summary'])
+            raise DataError('INVALID_SPLIT', '用途或分组已变化，请重新预览。' + report['summary'],
+                            reason_code='test_eligibility_changed')
         if report['blocked'] and document.get('mapping_version') == record['document'].get('mapping_version'):
-            raise DataError('INVALID_SPLIT', report['summary'])
+            raise DataError('INVALID_SPLIT', report['summary'], reason_code=workspace_audit.isolation_reason(report))
         if record is original and document == original['document']:
             return original
         document.pop('resume_pending_revision', None)

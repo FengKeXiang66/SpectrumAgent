@@ -297,16 +297,14 @@ const ERROR_MESSAGES: Record<string, string> = {
   REQUEST_NOT_SENT: '请求已停止，尚未提交执行。',
 };
 
-// These details are curated by the local backend, not provider response bodies.
-// Preserve their actionable distinction (e.g. HTTP 401 versus a bad response).
-const DETAILED_ERRORS = new Set(['LLM_HTTP', 'http_error', 'LLM_OUTPUT_TRUNCATED',
-  'AGENT_NO_PROGRESS', 'AGENT_BUDGET_EXCEEDED']);
+const SYSTEM_ERRORS = new Set(['INTERNAL_ERROR', 'STORAGE_SELF_CHECK_FAILED', 'EGRESS_BLOCKED',
+  'SENSITIVE_RESPONSE', 'ENGINE_NOT_READY', 'TRANSPORT', 'AGENT_STORAGE', 'AGENT_FAILED', 'TOOL_FAILED',
+  'http_error', 'transport_error']);
 
 export function friendlyError(code: string, detail: string): string {
-  if (DETAILED_ERRORS.has(code) && detail && detail !== code && !/^[A-Z][A-Z0-9_]+$/.test(detail)) return detail;
-  if (ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
-  return detail && detail !== code && !/^[A-Z][A-Z0-9_]+$/.test(detail)
-    ? detail : '请求未完成，已保留当前结果。请重试或查看执行日志。';
+  const system = SYSTEM_ERRORS.has(code) || code.startsWith('LLM_') || code.startsWith('ASSISTANT_');
+  if (!system && typeof detail === 'string' && /[\u3400-\u9fff]/.test(detail)) return detail;
+  return Object.hasOwn(ERROR_MESSAGES, code) ? ERROR_MESSAGES[code] : '请求未完成，已保留当前结果。请重试或查看执行日志。';
 }
 
 export function requestError(error: unknown): string {

@@ -96,7 +96,7 @@ class ExperimentModel:
 
     def decision_function(self, X, wavelengths_nm):
         if not np.array_equal(wavelengths_nm, self.config.wavelengths_nm):
-            raise DataError("EXPERIMENT_AXIS_INVALID", "预测波长与训练波长不一致")
+            raise DataError("EXPERIMENT_AXIS_INVALID", "预测波长与训练波长不一致", reason_code='predict_axis_mismatch')
         X = np.asarray(X)
         if X.ndim != 2 or X.shape[1] != len(wavelengths_nm) or not np.isfinite(X).all():
             raise DataError("EXPERIMENT_INPUT_INVALID", "预测需有限且维度匹配的数值光谱")
@@ -109,7 +109,7 @@ class ExperimentModel:
     def predict_pixels(self, X, wavelengths_nm):
         """ENVI classification only. Preserve the input row mapping for exclusion masks."""
         if not np.array_equal(wavelengths_nm, self.config.wavelengths_nm):
-            raise DataError("EXPERIMENT_AXIS_INVALID", "预测波长与训练波长不一致")
+            raise DataError("EXPERIMENT_AXIS_INVALID", "预测波长与训练波长不一致", reason_code='predict_axis_mismatch')
         features, valid = self.pipeline.transform(X, skip_degenerate=True)
         if not len(features):
             return self.classes_[:0], valid
@@ -287,7 +287,7 @@ class ExperimentService:
             spec = getattr(config, role)
             if spec.kind == 'managed_v1':
                 if role != 'train' or not source_claim or expected_sources is None:
-                    raise DataError('INVALID_SPLIT', '受管训练须通过当前已审阅的草稿提交。')
+                    raise DataError('INVALID_SPLIT', '受管训练须通过当前已审阅的草稿提交。', reason_code='reviewed_submission_required')
                 return load_input(spec, config.wavelengths_nm, config.classes, local=self.paths, claim=source_claim,
                                   **config.mask_options)
             if on_detail:
@@ -313,7 +313,7 @@ class ExperimentService:
         workspace = any(Path(m.roi_path).resolve().parent.parent == managed
                         for spec in specs for m in getattr(spec, 'members', []))
         if (workspace or config.workspace_evidence) and not (workspace and config.workspace_evidence and source_claim):
-            raise DataError('INVALID_SPLIT', '工作台标注训练须通过已审阅的工作台草稿提交。')
+            raise DataError('INVALID_SPLIT', '工作台标注训练须通过已审阅的工作台草稿提交。', reason_code='reviewed_submission_required')
         accesses = []
         if workspace:
             from .workspace_evidence import record_access, validate_config

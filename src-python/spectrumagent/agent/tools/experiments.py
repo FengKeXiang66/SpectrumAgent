@@ -746,15 +746,12 @@ def study_prepare(dialogue, args):
     try:
         reply, card = dialogue.study.prepare_structured(owner, turn, args, structured=True, verify=_edit().verify)
     except ValidationError:
-        raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。') from None
-    except DataError as error:
-        if error.code == 'STUDY_PREPARE_INVALID':
-            raise
-        raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, error.payload.detail)) from None
+        raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。', reason_code='study_input_invalid') from None
     except ValueError as error:
-        raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None
+        raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error)),
+                        reason_code=getattr(error, 'reason_code', 'study_input_invalid')) from None
     except (OSError, KeyError, TypeError):
-        raise DataError('STUDY_PREPARE_INVALID', '寻优来源无法读取，请核对训练草稿或归档实验。') from None
+        raise DataError('STUDY_PREPARE_INVALID', '寻优来源无法读取，请核对训练草稿或归档实验。', reason_code='study_source_unreadable') from None
     if args.advice:
         card['study_advice'] = dialogue.redact(owner, args.advice)
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
@@ -786,7 +783,7 @@ def register_experiments(registry, dialogue):
         if args.model_id:
             if not dialogue.inference.archived_model(owner_session.get(), args.model_id):
                 from ..experiment_arguments import MODEL_HINT
-                raise DataError('TOOL_ARGS_INVALID', MODEL_HINT)
+                raise DataError('TOOL_ARGS_INVALID', MODEL_HINT, reason_code='invalid_model_reference')
             model = dialogue.service.archive.model_metadata(args.model_id, check=control.check if control else None)
 
         with connect_database(dialogue.database) as db:
@@ -1009,12 +1006,13 @@ def register_experiments(registry, dialogue):
         if not row or not row['active'] or not row['document']:
             detail = ('当前没有活动训练方案。项目表用 csv_training_prepare 建稿，已关闭方案可用 draft_resume 恢复。'
                       if flow == 'training' else '当前没有活动推理方案。请用 inference_update 配置模型和输入。')
-            raise DataError('EXPERIMENT_CONFIG_INVALID', detail)
+            raise DataError('EXPERIMENT_CONFIG_INVALID', detail, reason_code='active_draft_required')
         revision = row['revision']
         context = experiment_inputs.get()
         bound = context.infer if flow == 'inference' else context.initial_training['record']
         if row != bound or getattr(args, 'expected_revision', revision) != revision:
-            raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision)
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', f'方案已更新，当前修订为 {revision}。', latest_revision=revision,
+                            reason_code='draft_revision_changed')
         result = dict(revision=revision, flow=flow, submitted=False)
         if flow == 'training':
             from spectrumagent.experiments.conversation import TrainingPreflight

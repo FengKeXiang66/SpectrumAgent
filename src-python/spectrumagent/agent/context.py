@@ -648,7 +648,7 @@ def resolve_arguments(state, name, arguments):
         from .experiment_arguments import IMAGE_HINT
         ids = arguments['cube_ids']
         if not isinstance(ids, list) or any(not isinstance(cube, str) or not _UUID.fullmatch(cube) for cube in ids):
-            raise DataError('TOOL_ARGS_INVALID', IMAGE_HINT)
+            raise DataError('TOOL_ARGS_INVALID', IMAGE_HINT, reason_code='invalid_image_reference')
     targets = {"annotations.apply_candidate": ("candidate", "candidate_ref"),
                "annotations.reject_candidate": ("candidate", "candidate_ref"),
                "preprocess.run_default": ("recipe", "recipe_version_id"),

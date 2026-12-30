@@ -39,7 +39,8 @@ def parameters(original, previous, changes):
     if edits := changes.get('preprocessing_edits'):
         pipeline = result.get('preprocessing', original.get('preprocessing', []))
         if previous and any(e['action'] in ('insert', 'append') and e['step'] in pipeline for e in edits):
-            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '候选已有相同步骤。请按序号修改现有步骤，避免重复追加。')
+            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '候选已有相同步骤。请按序号修改现有步骤，避免重复追加。',
+                            reason_code='duplicate_step_exists')
         origins = specified.setdefault('preprocessing', [{} for _ in pipeline])
         original_steps = result.setdefault('original_steps', list(range(1, len(pipeline)+1)))
         for edit in edits:
@@ -89,7 +90,7 @@ def _compose(document, params):
         patch['model'] = params['model']
     if extraction := params.get('extraction'):
         if any(k not in SAMPLING for k in extraction):
-            raise DataError('EXPERIMENT_SAMPLING_INVALID', '只允许修改取谱和采样参数。')
+            raise DataError('EXPERIMENT_SAMPLING_INVALID', '只允许修改取谱和采样参数。', reason_code='sampling_fields_only')
         patch['train'] = dict(kind='roi_images', **extraction)
     return apply_draft_patch(base, patch, [], strict=True)
 

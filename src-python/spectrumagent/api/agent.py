@@ -1012,6 +1012,10 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def archived_experiment_result(session_id: UUIDText, experiment_id: UUIDText):
         return experiment_archive(session_id).summary(session_id, experiment_id=experiment_id)
 
+    @router.get('/sessions/{session_id}/experiment-history/{experiment_id}/image-errors/{role}')
+    def archived_image_errors(session_id: UUIDText, experiment_id: UUIDText, role: Literal['train', 'test']):
+        return experiment_archive(session_id).image_errors(session_id, experiment_id, role)
+
     @router.get('/sessions/{session_id}/experiment-history/{experiment_id}/plots/{name}')
     def archived_experiment_plot(session_id: UUIDText, experiment_id: UUIDText, name: str):
         return experiment_archive(session_id).plot(session_id, None, name, experiment_id=experiment_id)

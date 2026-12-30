@@ -51,7 +51,7 @@ def latest(db, owner, preview_id=None):
             card = current
             break
     if preview_id and card.get('split_preview_id') != preview_id:
-        raise DataError('INVALID_SPLIT', STALE)
+        raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')
     return card
 
 
@@ -312,14 +312,14 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
                 raise DataError('WORKSPACE_PLAN_EXPIRED', STALE)
             prior = json.loads(previous['split_details_json'])['request']
             if based_on and prior['mode'] not in ('images', 'keep', 'group'):
-                raise DataError('INVALID_SPLIT', '映射与审计不能作为参数修改的基础，请先核对正式草稿。')
+                raise DataError('INVALID_SPLIT', '映射与审计不能作为参数修改的基础，请先核对正式草稿。', reason_code='preview_mode_conflict')
             if 'params' in prior and mode in ('audit', 'mapping'):
-                raise DataError('INVALID_SPLIT', '请先结束训练方案预览，再单独操作映射。')
+                raise DataError('INVALID_SPLIT', '请先结束训练方案预览，再单独操作映射。', reason_code='preview_mode_conflict')
         if csv_text is not None:
             try:
                 rows = _csv_rows(record, csv_text)
             except ValueError as error:
-                raise DataError('INVALID_SPLIT', str(error)) from None
+                raise DataError('INVALID_SPLIT', str(error), reason_code='mapping_preview_invalid') from None
         if based_on and mode is None and test_numbers is None:
             mode, test_numbers = prior['mode'], prior.get('test_numbers')
             fraction, seed, goal = prior['fraction'], prior['seed'], prior.get('goal')
@@ -330,7 +330,7 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
                        declaration=declaration, rows=rows or [], replace=replace, same_numbers=same_numbers)
         if changes or 'params' in prior or mode == 'keep':
             if mode not in ('images', 'group', 'keep'):
-                raise DataError('INVALID_SPLIT', '请将身份映射和方案修改分开预览。')
+                raise DataError('INVALID_SPLIT', '请将身份映射和方案修改分开预览。', reason_code='preview_mode_conflict')
             request['params'] = workspace_plan.parameters(record['document'], prior.get('params', {}), changes or {})
         _, details, reason, _ = _calculate(dialogue, record, request, card['split_preview_id'], files)
         if mode in ('images', 'group', 'keep'):
@@ -400,7 +400,7 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
 def _valid(card, record):
     if (not card.get('can_apply') or card['split_revision'] != record['revision']
             or time() >= card['expires_at']):
-        raise DataError('INVALID_SPLIT', STALE)
+        raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')
 
 
 def apply(dialogue, owner, preview_id, check=None):
@@ -418,7 +418,7 @@ def apply(dialogue, owner, preview_id, check=None):
         files = _inputs(record, check)
         document, details, reason, used = _calculate(dialogue, record, request, preview_id, files)
         if reason or not document or details != shown or card.get('no_change'):
-            raise DataError('INVALID_SPLIT', STALE)
+            raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')
         if _binding(state, files, details) != card['split_binding']:
             raise DataError('EXPERIMENT_INPUT_CHANGED', STALE)
 
@@ -430,10 +430,10 @@ def apply(dialogue, owner, preview_id, check=None):
             if 'params' in request:
                 evidence.recheck(db, document)
                 if not details['changes'] or workspace_plan.digest(document) != shown['candidate_digest']:
-                    raise DataError('INVALID_SPLIT', STALE)
+                    raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')
             fresh = evidence.history(db, {**document, 'isolation_goal': details['audit']['goal']})
             if fresh != used or fresh.binding != used.binding or fresh.holds != used.holds:
-                raise DataError('INVALID_SPLIT', STALE)
+                raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')
 
         if request['mode'] == 'mapping':
             document['mapping_receipt'] = dict(confirmed_at=evidence.now(), preview_id=preview_id,

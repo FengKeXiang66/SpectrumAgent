@@ -409,7 +409,7 @@ def describe(document, original, params, query):
                 steps.append(dict(op=query.op))
             index = matches[0] if matches else len(steps)
         if index > len(steps) or query.op and steps[index-1]['op'] != query.op:
-            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '请核对当前步骤。')
+            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '请核对当前步骤。', reason_code='step_index_out_of_range')
         prefix = f'preprocessing[{index}]'
     elif prefix == 'model' and query.model and (document.get('model') or {}).get('kind', 'plsda') != query.model:
         hypothetical = True

@@ -3,6 +3,8 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from spectrumagent.data.error_catalog import CODE_DIAGNOSTICS, SYSTEM_ERRORS
+from spectrumagent.data.validation import local_error
 from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
@@ -137,13 +139,20 @@ class ExperimentReceipts:
 
     def after_tool(self, call, result, error, *, last, turn, note, check, display_only=False) -> Iterator[DisplayStep | Reply]:
         name = call['name']
-        if name == 'experiments.inference_inspect' and result.get('restart_requested'):
+        if not error and name == 'experiments.inference_inspect' and result.get('restart_requested'):
             yield from self.restart(turn, check)
             return
-        if name == 'experiments.workspace_split_preview':
-            if error:
-                yield Reply(result.get('detail') or '无法核对图片清单，请重新查看当前训练草稿。', True)
+        if error:
+            if (error.code in SYSTEM_ERRORS or error.code not in CODE_DIAGNOSTICS
+                    or result.get('write_status') == 'unknown'):
                 return
+            detail = local_error(error, result, self.context.redact)
+            if name == 'experiments.study_prepare' or error.code == 'STUDY_PREPARE_INVALID':
+                yield from self.study_rejected(detail)
+            else:
+                yield Reply(detail, True)
+            return
+        if name == 'experiments.workspace_split_preview':
             if result.get('discarded'):
                 yield Reply('已放弃本次预览，训练草稿和原确认均未修改。', False)
                 return
@@ -178,37 +187,11 @@ class ExperimentReceipts:
                           + result['independence'] + "可继续调整，或点击「应用此划分」。")
             yield Reply(self.context.redact('仅预览，训练草稿尚未修改。' + answer), True)
             return
-        if error:
-            if name == 'experiments.workspace_split' and error.code in {
-                    'INVALID_SPLIT', 'EXPERIMENT_INPUT_CHANGED', 'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
-                yield Reply(self.context.redact(result['detail']), True)
-            elif error.code == 'STUDY_PREPARE_INVALID':
-                detail = '\n\n'.join(dict.fromkeys(filter(None,
-                    (error.payload.detail, call['arguments'].get('advice'), note))))
-                yield from self.study_rejected(detail)
-            elif name == 'experiments.draft_update' and error.code in {
-                    'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID',
-                    'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
-                    'EXPERIMENT_AXIS_INVALID', 'CSV_TRAINING_INPUT_FIXED', 'MANAGED_HOLDOUT',
-                    'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
-                yield Reply(self.context.redact(detail), True)
-            elif name == 'experiments.inference_update' and error.code in {
-                    'INFERENCE_INPUT_INVALID', 'INFERENCE_SOURCE_CHANGED', 'INFERENCE_REGION_INVALID',
-                    'INFERENCE_STAGE_MISMATCH', 'INFERENCE_FOREGROUND_INVALID'} and (
-                    detail := result.get('detail') or error.payload.detail):
-                yield Reply(self.context.redact(detail), True)
-            elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
-                          'experiments.workspace_training_prepare',
-                          'experiments.study_cancel', 'experiments.inference_cancel',
-                          'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
-                          'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
-                yield Reply(self.context.redact(result['detail']), True)
-            return
         if name == 'experiments.workspace_split' and result.get('spatial_id'):
             from spectrumagent.experiments.spatial_split import answer
             yield Reply(answer(result), True)
             return
-        if name == 'experiments.explain_result' and result.get('topic') == 'coefficients':
+        if name == 'experiments.explain_result' and result.get('topic') in ('coefficients', 'errors'):
             self.explanation = result['answer']
         if name == 'experiments.data_profile' and result.get('status') == 'succeeded':
             yield DisplayStep('experiments.data_profile_presentation', profile_card(result))
@@ -325,7 +308,7 @@ class ExperimentReceipts:
         if name == 'experiments.group_split_preview':
             card = {k: v for k, v in summary.items() if k != 'answer'}
             return 'experiments.group_split', card, '数据划分 · ' + summary['answer'], True
-        if name == 'experiments.explain_result' and summary.get('topic') == 'coefficients':
+        if name == 'experiments.explain_result' and summary.get('topic') in ('coefficients', 'errors'):
             return None, {}, summary['answer'], False
         if name == 'experiments.pairing_preview':
             return None, {}, summary['answer'], True

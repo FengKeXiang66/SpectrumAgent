@@ -238,6 +238,11 @@ class ProjectResults:
         except (DataError,ValueError,TypeError,KeyError,sqlite3.OperationalError):
             return unavailable()
 
+    def image_errors(self, project, identifier, role):
+        from .experiments.results import ExperimentResults
+        self.find(project, 'experiment', identifier)
+        return ExperimentResults(self.dialogue).image_errors(None, identifier, role)
+
     def plot(self, project, kind, identifier, name):
         row = self.find(project, kind, identifier)
         if kind == 'experiment':

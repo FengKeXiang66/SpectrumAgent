@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 
 from spectrumagent.data import DataError
+from spectrumagent.data.validation import safe_error
 from . import observations as obs, route_trace
 from .effects import decide_group
 from .experiment_receipts import observation_reply
@@ -216,7 +217,6 @@ class ReadPlan:
                 code = getattr(error, 'code', 'TOOL_ARGS_INVALID')
                 if isinstance(error, DataError):
                     from .argument_debug import record_rejection
-                    from spectrumagent.data.validation import safe_error
                     record_rejection(raw, error)
                     self.diagnostics[raw.id] = safe_error(error)
                 if isinstance(error, DataError) and error.payload.detail == obs.CHANGED:
@@ -283,9 +283,10 @@ class ReadPlan:
                 failed.add(name)
                 if q == 'TOOL_ARGS_INVALID':
                     self.argument_errors.add(name)
-                step = machine.store.add_step(row,name,{},'rejected',self.diagnostics.pop(cid, {'error':q}),0,tool_call_id=cid)
+                diagnostic = self.diagnostics.pop(cid, None) or safe_error(DataError(q, q))
+                step = machine.store.add_step(row,name,{},'rejected',diagnostic,0,tool_call_id=cid)
                 route_trace.observation('denied',tool=name,reason='arguments' if q=='TOOL_ARGS_INVALID' else 'target')
-                self.issues[name] = LABELS[name]+('的查询条件不完整。' if q=='TOOL_ARGS_INVALID' else '的对象或可用范围需重新核对。')
+                self.issues[name] = LABELS[name] + '：' + diagnostic['reason']
                 yield machine._step_event(step)
                 continue
             try:
@@ -307,7 +308,7 @@ class ReadPlan:
                 step,error = execute(call, query=q)
             if error:
                 failed.add(name)
-                self.issues[name] = LABELS[name]+'未核实，请检查原对象及可用范围。'
+                self.issues[name] = LABELS[name] + '：' + safe_error(error)['reason']
                 route_trace.observation('error',tool=name,reason='execution')
             else:
                 result = json.loads(step['result_summary'])

@@ -95,6 +95,52 @@ def comparison_answer(summary):
     return '\n'.join(lines)
 
 
+def image_error_answer(service, result, role):
+    """Local text only. No filenames, label text or member lists in the model view."""
+    from collections import Counter, defaultdict
+    from spectrumagent.experiments.image_errors import image_errors, supported_roles
+
+    config = result['config']
+    role = role or ('test' if config.get('test') else 'train')
+    if not config.get(role):
+        return '这份归档没有留出测试集，可查看训练集拟合的逐图统计。'
+    if role not in supported_roles(config):
+        return '逐图错分统计仅适用于原图与标注区域的分类实验。这份结果不支持逐图统计。'
+    data = image_errors(service, result, role)
+    unit = EVALUATION_UNITS.get(data['evaluation_unit'], '观测')
+    title = '训练集拟合' if role == 'train' else evaluation_label(result)
+    lines = [f"实验 {result['experiment_id'][:8]} · {title} · 按{unit}统计。"
+             f"共 {data['n']} 条，判对 {data['correct']} 条，错分 {data['n'] - data['correct']} 条。"]
+    groups = defaultdict(list)
+    predicted = Counter()
+    for row in data['rows']:
+        groups[row['label']].append(row)
+        predicted[row['label']] += row['correct']
+        for item in row['destinations']:
+            predicted[item['label']] += item['count']
+
+    def name(label):
+        text = str(config['classes'][str(label)])
+        return ' '.join(text.split()).replace('|', '｜').replace('`', '｀')
+
+    for label, rows in sorted(groups.items(), key=lambda pair: -sum(r['wrong'] for r in pair[1]))[:10]:
+        total = sum(row['n'] for row in rows)
+        correct = sum(row['correct'] for row in rows)
+        note = '没有任何观测被预测为该类，精确率未定义。' if not predicted[label] else ''
+        lines.append(f"**{name(label)}** · 判对 {correct}/{total}，召回率 {correct/total:.2%}，错分 {total-correct} 条。{note}")
+        if correct == total:
+            continue
+        details = ['| 原图 | 判对 / 真值 | 召回率 | 错分数 | 错分去向 |', '|---|---:|---:|---:|---|']
+        for row in rows[:5]:
+            image = f"#{row['number']}" if row['number'] is not None else f"第 {row['index']} 个输入"
+            wrong = '、'.join(f"{name(d['label'])} {d['count']}" for d in row['destinations']) or '—'
+            details.append(f"| {image} | {row['correct']}/{row['n']} | {row['correct']/row['n']:.2%} | {row['wrong']} | {wrong} |")
+        lines.append('\n'.join(details))
+    if len(groups) > 10 or any(len(rows) > 5 for rows in groups.values()):
+        lines.append('按错分数降序列出前 10 类、每类前 5 张图。完整明细见实验结果的「查看全部原图」。')
+    return '\n\n'.join(lines)
+
+
 def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False, public=None):
     focus = ('experiment', experiment_id, None) if experiment_id else dialogue.focus(session)
     if not focus or (inference_only and focus[0] != 'inference'):
@@ -165,7 +211,6 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         lines.append(f'{name} 混淆矩阵摘要。真值 {sum(actual)} 条，判对 {correct} 条' +
                      (f'，错分到 {wrong}' if wrong else '') + f'。预测为 {name} 共 {sum(predicted)} 条' +
                      (f'，其中其他真值为 {false_positives}' if false_positives else '') + '。')
-    lines.append('这些计数定位了混淆类别。确认原因还需查看相关样本、标注与采集条件。')
     return '\n'.join(lines)
 
 

@@ -4,6 +4,7 @@ from math import ceil
 from typing import Annotated, Literal, Union
 
 import numpy as np
+from spectrumagent.data.error_catalog import DiagnosticValueError
 from typing_extensions import TypedDict
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
@@ -247,11 +248,11 @@ class SG(InputModel):
 
     def check_axis(self, axis, excluded=()):
         if axis is None or not np.allclose(segment_steps(axis, excluded), self.delta_nm, rtol=1e-8, atol=1e-10):
-            raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
+            raise DiagnosticValueError('sg_requires_uniform_axis', "SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
         if excluded and self.window > min(np.diff(segment_edges(axis, excluded))):
-            raise ValueError("SG窗口不能超过屏蔽后最短连续区间的波段数，请缩小窗口或调整屏蔽区间。")
+            raise DiagnosticValueError('sg_window_exceeds_bands', "SG窗口不能超过屏蔽后最短连续区间的波段数，请缩小窗口或调整屏蔽区间。")
         if self.window > len(axis):
-            raise ValueError("SG窗口不得大于输入波段数")
+            raise DiagnosticValueError('sg_window_exceeds_bands', "SG窗口不得大于输入波段数")
 
 
 class L2(InputModel):
@@ -703,11 +704,12 @@ class ExperimentConfig(InputModel):
                 from .evaluation_definition import definition_for
                 definition_for(self, training_only=True)
         if regression and any(d.kind=='roi_images' for d in sides):
-            raise DataError('EXPERIMENT_CONFIG_INVALID','回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
+            raise DataError('EXPERIMENT_CONFIG_INVALID','回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT',
+                            reason_code='regression_requires_table')
         if regression != (self.model.kind in ('plsr','svr','rfr')):
-            raise DataError('EXPERIMENT_CONFIG_INVALID','分类与回归模型不可混用')
+            raise DataError('EXPERIMENT_CONFIG_INVALID','分类与回归模型不可混用', reason_code='task_model_mismatch')
         if regression and (self.classes or self.additional_metrics or self.sample_evaluation or self.training_sampling):
-            raise DataError('EXPERIMENT_CONFIG_INVALID','回归不支持分类标签、分类指标或实物投票')
+            raise DataError('EXPERIMENT_CONFIG_INVALID','回归不支持分类标签、分类指标或实物投票', reason_code='task_model_mismatch')
         if set(self.class_colors) - set(self.classes):
             raise ValueError('颜色须对应已声明的类别编号')
         if self.test is not None and self.test.kind == 'roi_images' and self.test.max_per_class is not None:

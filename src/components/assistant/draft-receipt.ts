@@ -18,13 +18,15 @@ export function draftFacts(entries: ChatEntry[], end: number): string[] {
     if (s.operation !== 'read' && s.operation !== 'write') continue;
     const last = facts.get(key);
     if (!last || (last.operation === 'read' && s.operation === 'write') ||
-        (s.committed && !last.committed && !last.write_status && !last.error)) facts.set(key, s);
+        (s.committed && !last.committed && !last.write_status)) facts.set(key, s);
   }
   const result: string[] = [];
   for (const [key, s] of facts) {
     const title = key === 'training' ? '训练方案' : '新训练方案';
     if (s.write_status === 'unknown') result.push(title + '提交结果待核对，请按请求号查询，勿重复提交。');
-    else if (s.error || s.unapplied_notes) result.push(title + '有未生效的修改，请核对操作记录。');
+    else if (s.committed && s.unapplied_notes)
+      result.push(title + '已保存至第 ' + s.revision + ' 版，另有部分要求未生效，请核对说明。');
+    else if (s.error && !s.committed) continue;
     else if (cards.has(key)) continue;
     else if (s.committed) result.push(title + '已保存至第 ' + s.revision + ' 版。');
     else if (s.turn_draft_changed) result.push(title + '本轮已有修改保存。');

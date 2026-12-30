@@ -19,3 +19,29 @@ test('historical writes, no-op and unknown outcome remain distinct', () => {
   assert.match(show(step({operation:'write',previous_revision:3,revision:3})),/已符合/);
   assert.match(show(step({operation:'write',write_status:'unknown'}), read),/勿重复提交/);
 });
+
+test('rejection is explained inline, partial and unknown writes keep distinct notices', () => {
+  const refused = step({operation:'write', committed:false, error:'INVALID_SPLIT'});
+  assert.equal(show(refused), '');
+  assert.match(show(write, refused), /已保存至第 3 版/);
+  assert.match(show(step({operation:'write', committed:true, revision:4, unapplied_notes:'取谱未改'})), /第 4 版，另有部分/);
+  assert.match(show(step({operation:'write', write_status:'unknown', error:'TOOL_FAILED'})), /勿重复提交/);
+});
+
+test('work trace shows a bounded reason and system errors never echo opaque details', async () => {
+  const {createServer} = await import('vite');
+  const server = await createServer({server:{middlewareMode:true, watch:null, hmr:false}, appType:'custom'});
+  try {
+    const {workByReply} = await server.ssrLoadModule('/src/components/assistant/workTrace.ts');
+    const {friendlyError} = await server.ssrLoadModule('/src/components/assistant/sse.ts');
+    const entry = step({reason:'每类至少两个分组。'.repeat(10), detail:'INVALID_SPLIT'});
+    entry.data.status = 'error';
+    const item = workByReply([entry]).tail.items[0];
+    assert.match(item.note, /^每类至少两个分组/);
+    assert.ok(item.note.length <= 49);
+    assert.equal(friendlyError('INVALID_REQUEST', '请补充测试比例'), '请补充测试比例');
+    assert.equal(friendlyError('INVALID_REQUEST', 'INVALID_REQUEST'), '请求不合法');
+    for (const code of ['LLM_HTTP','ASSISTANT_ACTION_REJECTED','AGENT_STORAGE','EGRESS_BLOCKED'])
+      assert.doesNotMatch(friendlyError(code, '机密内容'), /机密内容/);
+  } finally { await server.close(); }
+});

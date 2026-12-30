@@ -9,6 +9,7 @@ from time import monotonic, time
 from uuid import UUID, uuid4
 
 import numpy as np
+from pydantic import ValidationError
 from threadpoolctl import threadpool_limits
 
 from backend.database import connect_database
@@ -16,6 +17,7 @@ from spectrumagent import projects
 from spectrumagent.agent.workflow_rules import review_issue, study_exploratory, training_editable, valid_study_candidate
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import DiagnosticValueError
 from spectrumagent.storage import guard
 from spectrumagent.agent.goals import worker_context
 from .admission import Submission, TaskClaim
@@ -57,7 +59,7 @@ def check_extraction_request(text):
         if (re.match(r'^\s*[：:=]?\s*(?:(?:(?:保持|维持)\s*)?不变|不改(?:动)?|沿用(?:原值|现有设置)?)', text[match.end():])
                 or re.search(r'(?:保留|沿用|保持|不改(?:动)?|不修改)\s*(?:当前|原有|原先)?\s*$', text[:match.start()])):
             continue
-        raise ValueError('采样步长、每类上限和抽样种子需要在训练方案中修改，寻优会继承这些设置。'
+        raise DiagnosticValueError('study_sampling_inherited', '采样步长、每类上限和抽样种子需要在训练方案中修改，寻优会继承这些设置。'
                          '如指波长网格步长，也请在训练方案中修改。本轮未应用改动。'
                          '修改后可发“调整寻优，折数 2”或重新发起寻优。')
 
@@ -69,10 +71,10 @@ def study_input(record, sampling):
     from .conversation import apply_draft_patch
     doc = record['document']
     if (doc.get('train') or {}).get('kind') != 'roi_images':
-        raise ValueError('仅原图与标注区域支持重新取谱，光谱表和矩阵只能沿用输入。')
+        raise DiagnosticValueError('study_sampling_requires_images', '仅原图与标注区域支持重新取谱，光谱表和矩阵只能沿用输入。')
     if any(m.get('centers_ref') for side in ('train', 'test')
            for m in (doc.get(side) or {}).get('members', [])):
-        raise ValueError('已指定中心清单，不能覆盖取谱方式。')
+        raise DiagnosticValueError('study_fixed_centers', '已指定中心清单，不能覆盖取谱方式。')
     size = {'pixel': 1, 'block_3x3': 3, 'block_5x5': 5}.get(sampling)
     shared = dict(kind='roi_images', region_method=None if size else sampling,
                   neighborhood=size or 1, non_overlapping=bool(size and size > 1), sampling_stride=1)
@@ -163,7 +165,7 @@ def classifier_spec(text, inherited_kinds=None):
     names = values('模型候选')
     if names is not None:
         if any(name not in MODEL_ALIASES for name in names):
-            raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）、1D-CNN')
+            raise DiagnosticValueError('study_model_unsupported', '模型候选可用 PLS-DA、SVM、RF（随机森林）、1D-CNN')
         spec['model_kinds'] = list(dict.fromkeys(MODEL_ALIASES[name] for name in names))
     kinds = spec.get('model_kinds', inherited_kinds or ['plsda'])
 
@@ -355,7 +357,7 @@ def legacy_spec(text, inherited_kinds=None):
             lookup = {name.casefold(): key for key, name in labels.items()}
             names = [item.strip().casefold() for item in re.split(r'[、,，/]', matches[-1]) if item.strip()]
             if not names or any(name not in lookup for name in names):
-                raise ValueError('候选取值可用 '+ '、'.join(labels.values()))
+                raise DiagnosticValueError('study_candidates_invalid', '候选取值可用 '+ '、'.join(labels.values()))
             spec[field] = [lookup[name] for name in names]
     if center := re.findall(r'不中心化|(?:启用|使用|加入|做|保留)中心化', text):
         spec['center'] = center[-1] != '不中心化'
@@ -381,20 +383,20 @@ def options(text, waves, current, default_target='pixel'):
 def structured_options(spec, waves, current, default_target='pixel', *, current_model=None, excluded_ranges_nm=()):
     folds = spec.get('folds', 3)
     if not 2 <= folds <= 10:
-        raise ValueError('折数须为 2 至 10')
+        raise DiagnosticValueError('study_fold_range', '折数须为 2 至 10')
     seed = spec.get('seed', 42)
     model_kinds, other_models = classifier_settings(spec, current_model=current_model)
     low = spec.get('components_min', 2)
     high = spec.get('components_max', min(16, len(waves)))
     if (any(k in model_kinds for k in ('plsda','plsr')) and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
-        raise ValueError('请指定合法的潜变量范围和 32 位非负随机种子')
+        raise DiagnosticValueError('study_component_range', '请指定合法的潜变量范围和 32 位非负随机种子')
     delta = segment_steps(waves, excluded_ranges_nm)
     shortest = int(min(np.diff(segment_edges(waves, excluded_ranges_nm))))
     uniform = len(delta) and np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
     if 'sg_windows' in spec:
         windows = list(dict.fromkeys(spec['sg_windows']))
         if any(window < 3 or window > shortest or window % 2 == 0 for window in windows):
-            raise ValueError(f'SG 窗口必须为奇数，至少 3，不能超过最短连续区间的 {shortest} 个波段')
+            raise DiagnosticValueError('study_sg_windows', f'SG 窗口必须为奇数，至少 3，不能超过最短连续区间的 {shortest} 个波段')
     else:
         windows = [9,15] if shortest >= 15 else [min(9, shortest if shortest % 2 else shortest-1)]
     variants = {'raw': []}
@@ -408,9 +410,9 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
              'standard_scale': [{'op':'standard_scale'}]}
     profiles = dict.fromkeys(spec.get('profiles', default_profiles))
     if excluded_ranges_nm and shortest < 3 and profiles.keys() & {'sg1', 'sg2'}:
-        raise ValueError('屏蔽后最短连续区间不足 3 个波段，无法使用 SG 候选。')
+        raise DiagnosticValueError('study_sg_windows', '屏蔽后最短连续区间不足 3 个波段，无法使用 SG 候选。')
     if profiles.keys() - variants.keys():
-        raise ValueError('候选取值可用 ' + '、'.join(PROFILES[key] for key in variants))
+        raise DiagnosticValueError('study_candidates_invalid', '候选取值可用 ' + '、'.join(PROFILES[key] for key in variants))
     default_norms = ['none', 'l2', 'snv', 'standard_scale'] if any(k in model_kinds for k in ('svm', 'svr')) else ['none', 'l2', 'snv']
     normalization = dict.fromkeys(spec.get('normalizations', default_norms))
     center = [{'op':'center'}] if spec.get('center', True) else []
@@ -467,19 +469,19 @@ def group_kind(config, settings):
     if spec.kind == 'roi_images' and any(m.region_split for m in spec.members):
         if (settings.get('evaluation_target') == 'sample' or settings['grouping'] != 'auto'
                 or definition and definition.mode != 'MIXED'):
-            raise ValueError('图内留出仅支持按训练区域分折的探索性观测评分，请使用自动分组。')
+            raise DiagnosticValueError('study_grouping_invalid', '图内留出仅支持按训练区域分折的探索性观测评分，请使用自动分组。')
         return 'region'
     if config.workspace_evidence:
         report = config.workspace_evidence['audit']
         if settings.get('evaluation_target') == 'sample' and (not definition or definition.mode != 'MAPPED'):
-            raise ValueError('实物投票需完整的一图一物映射，多实物图请按观测评分。')
+            raise DiagnosticValueError('study_grouping_invalid', '实物投票需完整的一图一物映射，多实物图请按观测评分。')
         if report['goal'] == 'batch' or settings['grouping'] == 'batch':
             if report['counts']['train']['no_batch']:
-                raise ValueError('请先补齐训练侧批次编号。')
+                raise DiagnosticValueError('study_grouping_invalid', '请先补齐训练侧批次编号。')
             return 'batch'
         if report['counts']['train']['unknown']:
             if settings['grouping'] == 'sample':
-                raise ValueError('实物编号不完整，请补录或使用自动探索分组。')
+                raise DiagnosticValueError('study_grouping_invalid', '实物编号不完整，请补录或使用自动探索分组。')
             if (settings['grouping'] == 'auto' and settings.get('evaluation_target') != 'sample'
                     and spec.kind == 'roi_images' and config.classes):
                 by_image = roi_group_support(config, None, 'image')
@@ -497,16 +499,16 @@ def group_kind(config, settings):
             from .evaluation_definition import definition_for
             definition_for(config, training_only=True)
         elif spec.kind!='roi_images':
-            raise ValueError('NPZ不能启用实物排序；groups字段语义不明')
-        if not definition or definition.mode=='MIXED': raise ValueError('实物排序需要明确IMAGE（一图一物）或MAPPED（完整sample_id表）；MIXED不适用')
+            raise DiagnosticValueError('study_grouping_invalid', 'NPZ不能启用实物排序；groups字段语义不明')
+        if not definition or definition.mode=='MIXED': raise DiagnosticValueError('study_grouping_invalid', '实物排序需要明确IMAGE（一图一物）或MAPPED（完整sample_id表）；MIXED不适用')
         kind='image' if definition.mode=='IMAGE' else 'sample'
-        if settings['grouping'] not in ('auto',kind): raise ValueError('实物排序的划分须沿用已声明的实物定义，不能改用批次或另一套分组')
+        if settings['grouping'] not in ('auto',kind): raise DiagnosticValueError('study_grouping_invalid', '实物排序的划分须沿用已声明的实物定义，不能改用批次或另一套分组')
         return kind
     if definition and definition.mode!='MIXED' and settings['grouping']=='auto':
         return 'image' if definition.mode=='IMAGE' else 'sample'
     if spec.kind == 'managed_v1':
         if settings['grouping'] != 'auto':
-            raise ValueError('受管样本沿用已核验的训练分组，请使用自动分组。')
+            raise DiagnosticValueError('study_grouping_invalid', '受管样本沿用已核验的训练分组，请使用自动分组。')
         return 'exploratory' if spec.csv_group_kind == 'row' else 'npz_group'
     if spec.kind == 'npz':
         return 'npz_group' if spec.groups_key else 'exploratory'
@@ -515,7 +517,7 @@ def group_kind(config, settings):
     unknown = any(not m.sample_id or m.sample_id == m.header_path for m in spec.members)
     if kind == 'sample' and unknown and not (manifest and manifest.one_image_one_sample):
         if settings['grouping']=='sample':
-            raise ValueError('缺少真实实物编号。请补充编号，或明确按原图分组作探索性寻优。')
+            raise DiagnosticValueError('study_grouping_invalid', '缺少真实实物编号。请补充编号，或明确按原图分组作探索性寻优。')
         return 'batch' if all(m.batch for m in spec.members) else 'image'
     return kind
 
@@ -556,10 +558,10 @@ def roi_group_support(config, rows, kind):
         elif kind == 'batch':
             group = member.batch
             if not group:
-                raise ValueError('缺少批次编号，请补充批次或更改分组方式。')
+                raise DiagnosticValueError('study_grouping_invalid', '缺少批次编号，请补充批次或更改分组方式。')
             if (member.sample_id and member.sample_id != member.header_path and
                     batch_by_sample.setdefault(member.sample_id,group) != group):
-                raise ValueError('同一实物跨批次，请改为按实物分组。')
+                raise DiagnosticValueError('study_grouping_invalid', '同一实物跨批次，请改为按实物分组。')
         elif kind == 'image':
             group = image_group(member.header_path, member.sample_id)
         else:
@@ -613,14 +615,14 @@ def check_group_support(support, folds):
     if support and (limit := min(support.values())) < folds:
         limited = '、'.join(f'{label} {count} 组' for label, count in support.items() if count<folds)
         suggestion = f'请将折数改为 {limit}（可发送“调整寻优，折数 {limit}”）或补充训练组。' if limit>=2 else '至少需要每类两个训练组，请补充数据。'
-        raise ValueError(f'拟用 {folds} 折，训练标注可用分组不足（{limited}）。'+suggestion)
+        raise DiagnosticValueError('study_insufficient_groups', f'拟用 {folds} 折，训练标注可用分组不足（{limited}）。'+suggestion)
 
 
 def managed_components(data, physical):
     groups = np.asarray([row['group_id'] for row in data.origins])
     seen = {}
     if any(not g or seen.setdefault(s, g) != g for s,g in zip(physical,groups)):
-        raise ValueError('受管不可拆分组与实物定义冲突')
+        raise DiagnosticValueError('study_grouping_invalid', '受管不可拆分组与实物定义冲突')
     return groups
 
 
@@ -647,16 +649,16 @@ def make_folds(data, kind, opts, config):
         groups = ([image_group(row['source'], row.get('sample_id')) for row in data.origins]
                   if kind=='image' else [row.get(key) for row in data.origins])
         if any(not value for value in groups):
-            raise ValueError('存在缺失的分组编号，请为训练图像补充已选的实物或批次分组')
+            raise DiagnosticValueError('study_grouping_invalid', '存在缺失的分组编号，请为训练图像补充已选的实物或批次分组')
         if kind == 'sample' and not (config.split_manifest and config.split_manifest.one_image_one_sample):
             if any(value == row['source'] for value,row in zip(groups,data.origins)):
-                raise ValueError('存在未知实物编号，请补充分组或明确每幅图是独立实物')
+                raise DiagnosticValueError('study_grouping_invalid', '存在未知实物编号，请补充分组或明确每幅图是独立实物')
         if kind == 'batch':
             batches = {}
             for group,row in zip(groups,data.origins):
                 item = row.get('sample_id')
                 if item and item != row['source'] and batches.setdefault(item,group) != group:
-                    raise ValueError('同一实物出现在多个批次，请改为按实物分组')
+                    raise DiagnosticValueError('study_grouping_invalid', '同一实物出现在多个批次，请改为按实物分组')
         groups = np.asarray(groups,dtype=str)
     n = opts['folds']
     if not config.classes:
@@ -670,7 +672,7 @@ def make_folds(data, kind, opts, config):
     support = {str(label):int(len(np.unique(groups[data.y == label])) if groups is not None
                               else np.count_nonzero(data.y == label)) for label in labels}
     if workspace and min(support.values()) < n:
-        raise ValueError('按不可拆分组计算，每个类别都须有足够的训练组，请补充数据或减少折数。')
+        raise DiagnosticValueError('study_insufficient_groups', '按不可拆分组计算，每个类别都须有足够的训练组，请补充数据或减少折数。')
     structural = None
     if opts.get('evaluation_target')=='sample':
         from .study_metrics import SampleScorer
@@ -678,8 +680,8 @@ def make_folds(data, kind, opts, config):
         support = structural.support(components=dict(zip(structural.groups, groups)))
     if min(support.values()) < n:
         if opts.get('evaluation_target')=='sample':
-            raise ValueError(f'折数 {n} 过多：实物评分需每类至少 {n} 个可评价实物；排除真值冲突和观测不足后数量 {support}。请补数据或明确修改折数，不会自动降折。')
-        raise ValueError(f'折数 {n} 过多。各类可用{"分组" if groups is not None else "样本"}数 {support}，请减少折数或补充数据')
+            raise DiagnosticValueError('study_insufficient_groups', f'折数 {n} 过多：实物评分需每类至少 {n} 个可评价实物；排除真值冲突和观测不足后数量 {support}。请补数据或明确修改折数，不会自动降折。')
+        raise DiagnosticValueError('study_insufficient_groups', f'折数 {n} 过多。各类可用{"分组" if groups is not None else "样本"}数 {support}，请减少折数或补充数据')
     for attempt in range(16 if groups is not None else 1):
         seed = (opts['seed']+attempt) % 2**32
         splitter = (StratifiedGroupKFold(n, shuffle=True, random_state=seed) if groups is not None
@@ -689,11 +691,11 @@ def make_folds(data, kind, opts, config):
                for train,validation in folds):
             continue
         if groups is not None and any(set(groups[train]) & set(groups[validation]) for train,validation in folds):
-            raise ValueError('发现同组跨折，已停止寻优')
+            raise DiagnosticValueError('study_grouping_invalid', '发现同组跨折，已停止寻优')
         if structural and any(min(structural.support(validation).values()) == 0 for _,validation in folds):
             continue
         return groups, folds, support, seed
-    raise ValueError('分组交叉验证未能使每折覆盖所有类别，请减少折数或修改随机种子')
+    raise DiagnosticValueError('study_insufficient_groups', '分组交叉验证未能使每折覆盖所有类别，请减少折数或修改随机种子')
 
 
 def check_managed_preparations(config, options):
@@ -855,7 +857,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         def complexity(row):
             return row['model_complexity'],len(row['preprocessing']),row['id']
         valid=sorted((r for r in rows if 'cv_rmse' in r),key=lambda r:(r['cv_rmse'],complexity(r)))
-        if not valid:raise ValueError('无有效回归候选：'+rows[0]['error'])
+        if not valid:raise DiagnosticValueError('study_candidates_invalid', '无有效回归候选：'+rows[0]['error'])
         for i,row in enumerate(valid,1):row['rank']=i
         best=valid[0]
         limit=best['cv_rmse']+best['cv_rmse_sd']/np.sqrt(len(folds))
@@ -872,7 +874,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         if target!='sample':
             warning = next((row['error'] for row in rows if row.get('error_code') == 'svm_not_converged'
                             or row['model_kind'] == 'cnn1d' and 'error_code' in row), '')
-            raise ValueError('没有能在全部折评测的候选，请调整范围' + ('。'+warning if warning else ''))
+            raise DiagnosticValueError('study_candidates_invalid', '没有能在全部折评测的候选，请调整范围' + ('。'+warning if warning else ''))
     ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
     best = ranked[0] if ranked else None
     pixel_ranked=sorted((row for row in rows if 'pixel_oof_f1' in row),key=lambda row:(-row['pixel_oof_f1'] if target=='sample' else -row['pixel_fold_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
@@ -1018,7 +1020,7 @@ class StudyService:
         if archive := re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', text):
             spec['archive_id'] = archive[0]
         if 'folds' in spec and not 2 <= spec['folds'] <= 10:
-            raise ValueError('折数须为 2 至 10')
+            raise DiagnosticValueError('study_fold_range', '折数须为 2 至 10')
         return self.prepare_structured(owner, turn, {**spec, 'edit': edit}, structured=structured)
 
     def prepare_structured(self, owner, turn, spec, *, structured=False, expected_preview=None, expected_revision=None, verify=None):
@@ -1037,7 +1039,7 @@ class StudyService:
         supplied = set(patch)
         if spec.reuse_study_id:
             if changing or spec.archive_id:
-                raise ValueError('复用历史寻优请单独指定任务，不同时编辑预览或切换归档。')
+                raise DiagnosticValueError('study_reuse_conflict', '复用历史寻优请单独指定任务，不同时编辑预览或切换归档。')
             source = spec.reuse_study_id
             state = self.status(owner, source)
             path = self.folder(source) / 'plan.json'
@@ -1056,7 +1058,7 @@ class StudyService:
         archive_id = patch.get('archive_id')
         if changing:
             if not previous:
-                raise ValueError('当前还没有可调整的寻优方案。请先发起寻优，例如“发起寻优，折数 2，潜变量 2-8”。')
+                raise DiagnosticValueError('study_preview_required', '当前还没有可调整的寻优方案。请先发起寻优，例如“发起寻优，折数 2，潜变量 2-8”。')
             patch = {**self._draft_spec(previous), **patch}
 
         resumed = bool(archive_id or not original or not original['document'] or original['run_status'] != 'idle')
@@ -1089,12 +1091,12 @@ class StudyService:
             if 'rf' in grid['models']:
                 patch['rf_n_estimators'] = [100]
         if patch.get('task_type',config.task_type)!=config.task_type:
-            raise ValueError('寻优任务类型须与训练草稿一致')
+            raise DiagnosticValueError('study_task_mismatch', '寻优任务类型须与训练草稿一致')
         if not config.classes:
             patch.setdefault('model_kinds',[model.get('kind','plsr')])
-            if patch.get('evaluation_target')=='sample' or patch.get('sample_mode') or patch.get('sample_minimum_valid'):raise ValueError('回归不使用分类投票')
+            if patch.get('evaluation_target')=='sample' or patch.get('sample_mode') or patch.get('sample_minimum_valid'):raise DiagnosticValueError('study_task_mismatch', '回归不使用分类投票')
         if any((k in ('plsr','svr','rfr'))!= (not config.classes) for k in patch.get('model_kinds',[])):
-            raise ValueError('回归与分类候选不可混用')
+            raise DiagnosticValueError('study_task_mismatch', '回归与分类候选不可混用')
         if not changing and explicit_models.isdisjoint(patch):
             # The training-only config uses a PLS placeholder. Read the actual model from the draft.
             if model.get('kind') == 'lda':
@@ -1132,7 +1134,7 @@ class StudyService:
             inherited = None
             if patch.get('sample_mode') and (not config.sample_evaluation or
                     config.sample_evaluation.mode != patch['sample_mode']):
-                raise ValueError('请先通过工作台映射卡确认实物定义，寻优不能重定义实物。')
+                raise DiagnosticValueError('study_grouping_invalid', '请先通过工作台映射卡确认实物定义，寻优不能重定义实物。')
         if inherited:
             config = config.model_copy(update={'sample_evaluation': SampleDefinition.model_validate(inherited)})
         prior = config.sample_evaluation
@@ -1143,7 +1145,7 @@ class StudyService:
             prior = SampleDefinition(mode=config.train.roster.mode)
         if 'sample_minimum_valid' in patch:
             if prior is None:
-                raise ValueError('请先明确IMAGE或MAPPED实物定义')
+                raise DiagnosticValueError('study_grouping_invalid', '请先明确IMAGE或MAPPED实物定义')
             prior = SampleDefinition.model_validate({**prior.model_dump(), 'minimum_valid': patch['sample_minimum_valid']})
         config = config.model_copy(update={'sample_evaluation': prior})
         sample_specification=config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None
@@ -1171,7 +1173,7 @@ class StudyService:
                 settings['preparations'] = preparations
             if spec.reuse_study_id and spec.model_fields_set <= {'reuse_study_id', 'edit', 'advice', 'sampling'}:
                 if settings != saved['options']:
-                    raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
+                    raise DiagnosticValueError('study_reuse_changed', '当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
             check_managed_preparations(config, settings)
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping, local=self.dialogue.service.paths,
@@ -1181,16 +1183,19 @@ class StudyService:
                 limited = '、'.join(name for name,count in support.items() if count==2)
                 fold_note = f'未指定折数，{limited} 仅有 2 个训练组，采用 2 折。'
             check_group_support(support,settings['folds'])
+        except ValidationError:
+            raise  # Keep validation inputs out of the local hint and model history.
         except ValueError as error:
             notes = [hint] if hint else []
             if grouping == 'image':
                 notes.append('缺少完整实物编号，按原图探索性分组，同图不跨折，实物独立性未知。')
-            raise ValueError('\n'.join([str(error),*notes])) from error
+            raise DiagnosticValueError(getattr(error, 'reason_code', 'study_input_invalid'),
+                                       '\n'.join([str(error), *notes])) from error
         if (changing and previous['revision']==record['revision'] and previous['options']==settings
                 and self._draft_spec(previous).get('sampling', 'inherit') == patch.get('sampling', 'inherit')
                 and previous['grouping']==grouping and previous['config'].get('sample_evaluation')==(
                     config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None)):
-            raise ValueError('设置与当前方案一致，未重发寻优方案。')
+            raise DiagnosticValueError('study_unchanged', '设置与当前方案一致，未重发寻优方案。')
         identifier = str(uuid4())
         config=config.model_copy(update={'study_selection':StudySelection(study_id=identifier,
             evaluation_target=settings['evaluation_target'],grouping=grouping,

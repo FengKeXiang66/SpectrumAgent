@@ -7,6 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from spectrumagent.data import DataError
 from .archive import holdout_summary
+from .image_errors import image_errors, supported_roles
 from .inputs import independent_duplicate_warning, split_check_text
 from .report import split_warning_banner
 
@@ -56,6 +57,10 @@ class ExperimentResults:
             raise DataError('EXPERIMENT_RESULT_TOO_LARGE', '该结果文件超过展示、报告导出上限')
         return self.service.artifact(record['experiment_id'], name).read_bytes()
 
+    def image_errors(self, owner, experiment_id, role):
+        record = self.record(owner, experiment_id=experiment_id)
+        return image_errors(self.service, record, role)
+
     def summary(self, owner, task_id=None, *, experiment_id=None):
         record = self.record(owner, task_id, experiment_id=experiment_id)
         scores = json.loads(self.read(record, 'metrics.json'))
@@ -75,6 +80,7 @@ class ExperimentResults:
                 'task_type': model['task_type'], 'experiment_id': record['experiment_id'], 'name': model['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
+                'image_error_roles': supported_roles(record['config']),
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',
                 'has_importance_plot': OPTIONAL_PLOTS[0] in (record.get('artifacts') or {}),
                 'score_definition': model['score_definition'],

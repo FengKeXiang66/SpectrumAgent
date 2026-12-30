@@ -243,27 +243,30 @@ def _axis_rule(axis, rule):
     if rule['kind'] == 'crop':
         columns = (axis >= start-1e-9) & (axis <= stop+1e-9)
         if np.count_nonzero(columns) < 2:
-            raise DataError('CSV_WAVELENGTH_MISMATCH', '裁剪范围内至少需要两个已有物理波段。')
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '裁剪范围内至少需要两个已有物理波段。',
+                            reason_code='csv_crop_insufficient_bands')
         return axis[columns], columns
 
     step, method = rule['step_nm'], rule['method']
     if not np.isfinite([start, stop, step]).all() or not start < stop or step <= 0 or method not in ('linear', 'spline'):
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样须提供递增的波长范围、正数步长以及 linear 或 spline 方法。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样须提供递增的波长范围、正数步长以及 linear 或 spline 方法。',
+                        reason_code='csv_resample_parameters')
     if start < axis[0]-1e-9 or stop > axis[-1]+1e-9:
-        raise DataError('CSV_WAVELENGTH_MISMATCH', f'重采样范围须在现有 {axis[0]:g}–{axis[-1]:g} nm 以内，禁止外推。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', f'重采样范围须在现有 {axis[0]:g}–{axis[-1]:g} nm 以内，禁止外推。',
+                        reason_code='no_extrapolation')
     start, stop = max(start, axis[0]), min(stop, axis[-1])
     intervals = (stop-start)/step
     if not 0 < intervals < 10_000:
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。', reason_code='csv_resample_grid')
     count = int(round(intervals)) if abs(intervals-round(intervals)) < 1e-9 else int(intervals)
     if not 1 <= count <= 9999:
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。', reason_code='csv_resample_grid')
     target = start + np.arange(count+1)*step
     if target[-1] > stop:
         target[-1] = stop  # Snap floating-point endpoint noise without extrapolating.
     from .schema import grid_hint
     if np.any(np.diff(target) <= 0) or grid_hint(target):
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '该步长无法生成有效的等距波长网格，请调整步长。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '该步长无法生成有效的等距波长网格，请调整步长。', reason_code='csv_resample_grid')
     return target, None
 
 
@@ -283,7 +286,8 @@ def check_native_pipeline(document, patch):
             missing = [label for key, label in [('window', '窗口'), ('polyorder', '多项式阶数')]
                        if step.get(key) is None]
             raise DataError('TOOL_ARGS_INVALID', '当前波长轴非等距，请补充' +
-                            '、'.join(['网格间隔（nm）', *missing]) + '。补齐后可在现有波长范围一起设置网格和全部预处理步骤。')
+                            '、'.join(['网格间隔（nm）', *missing]) + '。补齐后可在现有波长范围一起设置网格和全部预处理步骤。',
+                            reason_code='native_axis_nonuniform')
 
 
 def grid_method(document, grid):
@@ -331,15 +335,17 @@ def preview_grid_pipeline(document, patch):
     for step in _requested_steps(document, patch):
         if step['op'] == 'savgol':
             if axis is None or len(axis) < 2:
-                raise DataError('TOOL_ARGS_INVALID', 'SG 需要位于物理波长轴上，请检查步骤顺序。')
+                raise DataError('TOOL_ARGS_INVALID', 'SG 需要位于物理波长轴上，请检查步骤顺序。',
+                                reason_code='sg_physical_axis_required')
             delta = step.get('delta_nm')
             try:
                 sg = SG.model_validate(dict(step, delta_nm=float(axis[1]-axis[0]) if delta is None else delta))
                 sg.check_axis(axis)
             except ValidationError as exc:
-                raise DataError('TOOL_ARGS_INVALID', '请核对 SG 参数。窗口须为正奇数，导数阶数 ≤ 多项式阶数 < 窗口。') from exc
+                raise DataError('TOOL_ARGS_INVALID', '请核对 SG 参数。窗口须为正奇数，导数阶数 ≤ 多项式阶数 < 窗口。',
+                                reason_code='sg_invalid_window') from exc
             except ValueError as exc:
-                raise DataError('TOOL_ARGS_INVALID', str(exc)) from exc
+                raise DataError('TOOL_ARGS_INVALID', str(exc), reason_code=getattr(exc, 'reason_code', None)) from exc
         axis = step_output_axis(axis, step)
     return target.tolist(), rule
 
@@ -350,7 +356,7 @@ def _apply_rule(X, axis, target, columns, rule):
     from spectrumagent.preprocess.operators.resample import resample
     result, _ = resample(X, {'source': axis, 'target': target, 'method': rule['method']})
     if not np.isfinite(result).all():
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样产生了非有限值，请检查光谱或改用线性插值。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样产生了非有限值，请检查光谱或改用线性插值。', reason_code='csv_resample_nonfinite')
     return result
 
 
@@ -359,7 +365,8 @@ def _axis_replay(axis, expected, rules):
         # Older snapshots only saved the resulting subset axis.
         columns = np.isin(axis, expected)
         if not np.array_equal(axis[columns], expected):
-            raise DataError('CSV_WAVELENGTH_MISMATCH', '当前裁剪波长与项目 CSV 的原始波段不一致。')
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '当前裁剪波长与项目 CSV 的原始波段不一致。',
+                            reason_code='csv_crop_axis_mismatch')
         return [(axis, expected, columns, {})]
     operations = []
     for rule in rules:
@@ -521,20 +528,20 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
 
 def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
     if train.metadata.targets.kind!=test.metadata.targets.kind or train.metadata.targets.unit!=test.metadata.targets.unit:
-        raise DataError('EXPERIMENT_CONFIG_INVALID','训练和测试任务或目标单位不一致')
+        raise DataError('EXPERIMENT_CONFIG_INVALID','训练和测试任务或目标单位不一致', reason_code='train_test_task_mismatch')
     if train.record['sha256'] == test.record['sha256']:
-        raise DataError('CSV_SPLIT_OVERLAP', '训练与测试表的数据内容一致，请选择另一张表。')
+        raise DataError('CSV_SPLIT_OVERLAP', '训练与测试表的数据内容一致，请选择另一张表。', reason_code='csv_overlap_identical')
     if train_axis.shape != test_axis.shape or not np.allclose(train_axis, test_axis, rtol=0, atol=1e-6):
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。')
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。', reason_code='csv_dual_table_axis_mismatch')
     train_rows, test_rows = train.metadata.rows, test.metadata.rows
     if set(train_rows.row_ids) & set(test_rows.row_ids):
-        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的观测编号，请核对来源。')
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的观测编号，请核对来源。', reason_code='csv_overlap_observations')
     if train_rows.sample_mapping_status == test_rows.sample_mapping_status == 'user_confirmed' and (
             set(filter(None, train_rows.sample_ids)) & set(filter(None, test_rows.sample_ids))):
-        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的已确认实物编号。')
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的已确认实物编号。', reason_code='csv_overlap_samples')
     test_groups = None if kind == 'confirmed_sample' and not confirmed_samples(test_rows) else _groups(test_rows, kind)
     if train_groups is not None and test_groups is not None and np.intersect1d(train_groups, test_groups).size:
-        raise DataError('CSV_SPLIT_OVERLAP', '两张表的当前分组有交叉，请核对实物、来源或批次。')
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表的当前分组有交叉，请核对实物、来源或批次。', reason_code='csv_overlap_groups')
     return test.X, _encode(test, classes), test_groups
 
 
@@ -584,18 +591,20 @@ def _managed_freeze(store, data, document, saved=None):
         record, doc = meta[:2]
         held = csv_usage.scope(meta, side='test')
         if csv_usage.overlaps(scope['train'], held) or set(doc.rows.row_ids) & set(data.metadata.rows.row_ids):
-            raise DataError('CSV_SPLIT_OVERLAP', '训练表与外测表的来源、分组或观测有交叉。')
+            raise DataError('CSV_SPLIT_OVERLAP', '训练表与外测表的来源、分组或观测有交叉。', reason_code='csv_overlap_groups')
         if doc.targets.missing_count or doc.targets.kind != data.metadata.targets.kind or doc.targets.unit != data.metadata.targets.unit:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '训练表与外测表的任务或目标单位不一致，或外测表存在缺失标签。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '训练表与外测表的任务或目标单位不一致，或外测表存在缺失标签。',
+                            reason_code='train_test_task_mismatch')
         managed.check_values(doc)
         expected, actual = spectrum(data.metadata), spectrum(doc)
         if spectrum_conflict(expected, actual) or any(expected.get(k) != actual.get(k)
                                                       for k in ('quantity', 'stage', 'sampling')):
             raise DataError('INFERENCE_STAGE_MISMATCH',
-                            f'训练表（{spectrum_label(expected)}）与外测表（{spectrum_label(actual)}）不一致，请更换测试表。')
+                            f'训练表（{spectrum_label(expected)}）与外测表（{spectrum_label(actual)}）不一致，请更换测试表。',
+                            reason_code='csv_test_spectrum_mismatch')
         from spectrumagent.sample_set.samples import wavelengths as canonical_nm
         if not np.array_equal(parent.wavelengths_nm, canonical_nm(doc.axis)):
-            raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。')
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。', reason_code='csv_dual_table_axis_mismatch')
         scope['reserved'] = held
     pending = managed.prepare(store.paths, parent, document, saved=proof,
                               indices=np.flatnonzero(~selected) if selected is not None else None, scope=scope)
@@ -611,7 +620,7 @@ def _managed_freeze(store, data, document, saved=None):
 def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, test_fraction=None, seed=42, comparison=None, verify=None, request_id=None, new_owner=None, _saved=None, preset=None):
     """Validate and freeze the requested partition before publishing a single revision."""
     if test_fraction is not None and (test_table_id is not None or not 0 < test_fraction < 1):
-        raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。')
+        raise DataError('INVALID_SPLIT', '测试比例应在 0 与 1 之间，且不能同时指定独立测试表。', reason_code='invalid_fraction')
     _ensure_idle(dialogue, owner)
     previous = dialogue._read(owner)
     store = CsvStore(paths)
@@ -653,7 +662,7 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
         configure(document, preset)
     if comparison:
         if not classes:
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '分类候选不能用于回归表。')
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '分类候选不能用于回归表。', reason_code='task_model_mismatch')
         comparison.apply(document)
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
@@ -687,17 +696,19 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None, te
 def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None, *, development=False):
     if tail is not None:
         if groups is not None or y.dtype.kind == 'f':
-            raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
+            raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。', reason_code='csv_tail_requires_ungrouped')
         mask = np.zeros(len(y), dtype=bool)
         for label in np.unique(y):
             rows = np.flatnonzero(y == label)
             if len(rows) <= tail:
-                raise DataError('INVALID_SPLIT', '按类别末尾留出时每类至少保留一条训练观测，请减小末尾行数。')
+                raise DataError('INVALID_SPLIT', '按类别末尾留出时每类至少保留一条训练观测，请减小末尾行数。',
+                                reason_code='csv_tail_exceeds_class_size')
             mask[rows[-tail:]] = True
     elif numbers is not None:
         by_number = {row['number']: row['id'] for row in selection['groups']}
         if not numbers or not set(numbers) < set(by_number):
-            raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
+            raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。',
+                            reason_code='csv_split_select_partial_groups')
         mask = np.isin(groups, [by_number[number] for number in numbers])
         if development:
             # A fixed group assignment cannot depend on which labels occur only on the other side.
@@ -713,11 +724,11 @@ def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None, *, dev
         for group, label in zip(groups.tolist(), y.tolist()):
             grouped.setdefault(group, Counter())[label] += 1
         if min(sum(int(label in counts) for counts in grouped.values()) for label in np.unique(y)) < 2:
-            raise DataError('INVALID_SPLIT', '按比例划分要求每个类别至少出现在两个分组中。')
+            raise DataError('INVALID_SPLIT', '按比例划分要求每个类别至少出现在两个分组中。', reason_code='group_fraction_needs_two_groups')
         try:
             chosen = physical_test(grouped, np.unique(y), fraction, seed, aggregated=True)
         except ValueError as error:
-            raise DataError('INVALID_SPLIT', str(error)) from None
+            raise DataError('INVALID_SPLIT', str(error), reason_code='split_class_coverage_missing') from None
         mask = np.isin(groups, list(chosen))
     else:
         # Stratify within each class and reserve at least one row on each side.
@@ -726,11 +737,11 @@ def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None, *, dev
         for label in np.unique(y):
             rows = rng.permutation(np.flatnonzero(y == label))
             if len(rows) < 2:
-                raise DataError('INVALID_SPLIT', '按行分层划分要求每类至少有两条观测。')
+                raise DataError('INVALID_SPLIT', '按行分层划分要求每类至少有两条观测。', reason_code='row_stratify_needs_two_rows')
             mask[rows[:max(1, min(len(rows)-1, round(len(rows)*fraction)))]] = True
     if y.dtype.kind=="f" and mask.any() and not mask.all():return mask
     if not mask.any() or set(y[~mask]) != set(y) or (numbers is None and set(y[mask]) != set(y)):
-        raise DataError('INVALID_SPLIT', '该划分无法覆盖所需类别，请调整测试组或补充数据。')
+        raise DataError('INVALID_SPLIT', '该划分无法覆盖所需类别，请调整测试组或补充数据。', reason_code='split_class_coverage_missing')
     return mask
 
 
@@ -769,9 +780,10 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
-        raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。')
+        raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。', reason_code='csv_draft_required')
     if sum(value is not None for value in (test_numbers, test_fraction, test_table_id, test_tail_per_class)) != 1:
-        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例、另一张测试表或每类末尾行数中的一种划分方式。')
+        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例、另一张测试表或每类末尾行数中的一种划分方式。',
+                        reason_code='csv_split_select_one_mode')
     document = deepcopy(record['document'])
     selection, classes = document['csv_selection'], document['classes']
     if expected_source and expected_source != (record['revision'], selection['table_id']):
@@ -781,11 +793,12 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     if current:
         managed.configuration(paths, record, True)
         if document.get('test'):
-            raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能在开发阶段重读混合原表重新划分。')
+            raise DataError('MANAGED_HOLDOUT', '已绑定留出，不能在开发阶段重读混合原表重新划分。', reason_code='managed_holdout_no_resplit')
         with connect_database(dialogue.database) as db:
             evidence, _, _ = managed.registered(db, document['train']['binding'], record['revision'])
         if evidence.get('saved'):
-            raise DataError('INVALID_SPLIT', '请在本机取谱确认时按完整实物分组选择留出比例，不能改用表格行号重划。')
+            raise DataError('INVALID_SPLIT', '请在本机取谱确认时按完整实物分组选择留出比例，不能改用表格行号重划。',
+                            reason_code='csv_managed_requires_extraction_split')
         origin = evidence['source']
         manifest = dict(table_id=selection['table_id'], data_csv_sha256=origin['csv_sha256'],
                         metadata_sha256=origin['metadata_sha256'], axis_operations=selection.get('axis_operations', []))
@@ -817,7 +830,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     kind = selection['group_kind']
     groups = _groups(data.metadata.rows, kind)
     if test_tail_per_class is not None and (kind != 'row' or not classes):
-        raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
+        raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。', reason_code='csv_tail_requires_ungrouped')
     if current:
         labels = [str(label) for label in data.table.y]
         selection['groups'] = _selection(dialogue, data, kind, labels, groups)['groups']
@@ -845,7 +858,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
                                   development=current)
     if (document.get('resume_pending_revision') == record['revision']
             and test_table_id == previous_table and selection.get('test_partition_sha256') == previous_partition):
-        raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
+        raise DataError('INVALID_SPLIT', '测试集未变化。', reason_code='csv_split_unchanged')
     document.pop('resume_pending_revision', None)
     pending = None
     if current:

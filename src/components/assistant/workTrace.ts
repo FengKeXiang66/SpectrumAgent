@@ -24,7 +24,10 @@ function toolItem({tool,status,result_summary:s}:Extract<ChatEntry,{event:'step'
   const title = tool==='annotation.review' && domain ? '核对'+domain : Object.hasOwn(TOOL_PHASES, tool) ? TOOL_PHASES[tool].replace(/^正在/,'') :
     /^[a-z][a-z0-9_.]{1,60}$/.test(tool) ? tool : '本地操作';
   if (status !== 'ok') {
-    return {kind,title,attention:true,status:status==='rejected'?'未通过校验':status==='error'?'执行失败':
+    const reason = [s.reason, s.detail].find((value): value is string =>
+      typeof value === 'string' && value.length <= 1024 && /[\u3400-\u9fff]/.test(value));
+    const note = reason && (reason.length > 48 ? reason.slice(0, 48) + '…' : reason);
+    return {kind,title,attention:true,note,status:status==='rejected'?'未通过校验':status==='error'?'执行失败':
       status==='skipped'?'已跳过':status==='cancelled'?'已取消':'未完成'};
   }
   const item:WorkItem = {kind,title,status:'完成'};

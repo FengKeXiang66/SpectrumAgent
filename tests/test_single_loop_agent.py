@@ -147,6 +147,28 @@ def single_app(workspace):
     return create_app(workspace, EngineIdentity())
 
 
+def test_archived_image_error_answer_stays_local(single_app, tmp_path):
+    from spectrumagent.agent.conversation import journal_messages
+    from spectrumagent.agent.model_views import historical, receipt
+    sid = owner(single_app)
+    config = roi_config(tmp_path)
+    config.classes[1] = '仅限本地品种'
+    first, second = config.test.members
+    first.roi_path, second.roi_path = second.roi_path, first.roi_path
+    identifier = single_app.state.experiments.run(config)['experiment_id']
+    model = Model(enable('results'), tool('experiments.explain_result', {'topic':'errors', 'experiment_id':identifier}))
+    events = send(single_app, sid, '哪些图把这个品种认错了？', model)
+    answer = events[-1][1]['content']
+    assert identifier[:8] in answer and '第 1 个输入' in answer and '召回率 0.00%' in answer
+    assert '仅限本地品种' in answer and '采集条件' not in answer and 'test-1' not in answer
+    history = journal_messages(single_app.state.experiments.paths.database, sid)
+    assert history and '仅限本地品种' not in str(history)
+    summary = card(events, 'experiments.explain_result')
+    for project in (receipt, historical):
+        view = project('experiments.explain_result', json.dumps(summary))
+        assert view['topic'] == 'errors' and '仅限本地品种' not in str(view) and 'answer' not in view
+
+
 def test_silent_experiment_activation_binds_before_validation(single_app, tmp_path):
     sid = owner(single_app)
     config, patch = patch_for(tmp_path)

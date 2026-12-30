@@ -85,7 +85,8 @@ class ObservationSample:
     def __init__(self, cap_per_class=None):
         self.cap = CAP if cap_per_class is None else cap_per_class
         if type(self.cap) is not int or not 1 <= self.cap <= MAX_CAP:
-            raise DataError('DATA_PROFILE_INPUT_INVALID', f'体检每类上限须为 1 至 {MAX_CAP} 的整数。')
+            raise DataError('DATA_PROFILE_INPUT_INVALID', f'体检每类上限须为 1 至 {MAX_CAP} 的整数。',
+                            reason_code='profile_cap_invalid')
         self.rng = np.random.default_rng(SEED)
         self.counts = defaultdict(int)
         self.valid = defaultdict(int)
@@ -653,7 +654,8 @@ class DataProfiles:
                     raise DataError('DATA_PROFILE_AXIS_MISMATCH', '已标注原图的波长轴不一致，请先建立已对齐波长的训练方案。')
                 raster = snap.label_map
                 if raster.shape != data.shape[:2]:
-                    raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。')
+                    raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。',
+                                    reason_code='profile_annotation_size_mismatch')
                 indexed = {int(key): labels[value] for key, value in snap.label_index.items() if value in labels}
                 indices = list(indexed)
                 if indices:
@@ -672,7 +674,8 @@ class DataProfiles:
                                 raw_arr = None
                         if raw_arr is not None:
                             if np.iscomplexobj(raw_arr):
-                                raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                                raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。',
+                                                reason_code='profile_complex_input')
                             row_counts = keep_full.sum(axis=1)
                             max_pixels = max(4096, (64 * 1024 * 1024) // max(1, features * raw_arr.dtype.itemsize))
                             r0 = 0
@@ -709,7 +712,8 @@ class DataProfiles:
                                 if keep.any():
                                     raw_block = data.read_region(start, end, 0, data.shape[1])
                                     if np.iscomplexobj(raw_block):
-                                        raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                                        raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。',
+                                                        reason_code='profile_complex_input')
                                     yield raw_block[keep], lut[raster[start:end][keep]], scale
                 snapshots.check(self.sessions, snap)
                 if indices:
@@ -828,7 +832,7 @@ class DataProfiles:
                     return dict(status='needs_source', candidate_tables_json=encode(self.table_options(project)[:20]),
                                 message='上次体检未记录表编号，请指定要重新体检的光谱表。')
         if table_id is not None and source_kind not in (None, 'project_csv'):
-            raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
+            raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。', reason_code='profile_table_scope')
         kind = 'project_csv' if table_id else source_kind
         record = bound if training is not None else self.dialogue._read(owner)
         has_train = (record and training_inspectable(active=record['active'], status=record['run_status'])

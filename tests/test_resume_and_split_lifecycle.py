@@ -642,7 +642,9 @@ def test_issue3_development_regression_band_tuned_and_sealed_protections(single_
     assert '已声明实物' in q_cross and '划分无效或无法覆盖所需类别' not in q_cross, q_cross
 
     # 8. Sanitization check: safe_error preserves actionable INVALID_SPLIT detail while redacting local paths.
-    redacted = safe_error(DataError('INVALID_SPLIT', r'图片 6 冲突，位于 C:\Users\secret\sample.hdr，请调整。'))
+    detail = r'图片 6 冲突，位于 C:\Users\secret\sample.hdr，请调整。'
+    assert '图片 6' not in safe_error(DataError('INVALID_SPLIT', detail))['detail']
+    redacted = safe_error(DataError('INVALID_SPLIT', detail, image_ordinal=6))
     assert redacted['error'] == 'INVALID_SPLIT' and redacted['next_action'] == 'check_split'
     assert redacted['outcome'] == 'blocked' and redacted['retryable'] is False
     assert 'C:\\Users\\secret' not in redacted['detail'] and '本地输入源' in redacted['detail']

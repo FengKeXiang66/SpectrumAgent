@@ -309,7 +309,8 @@ class InferenceDialogue:
             return result
         except (OSError, ValueError, KeyError) as error:
             raise DataError('INFERENCE_INPUT_INVALID', '输入源引用不存在或不可读',
-                            available_refs='、'.join(key for key in sources if key != ref)) from error
+                            available_refs='、'.join(key for key in sources if key != ref),
+                            reason_code='inference_source_ref_invalid') from error
 
     def _inspect_source(self, owner, ref, path):
         if not path.is_absolute() or not path.exists():
@@ -455,11 +456,13 @@ class InferenceDialogue:
                                              and before['document'].get('input')):
             raise DataError('INFERENCE_DRAFT_CONFLICT', '请先完成或取消当前推理方案，再使用仅推理图片。')
         if not self.archived_model(owner, model_id):
-            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。')
+            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。',
+                            reason_code='inference_archived_model_required')
         config = self.base.service.get(model_id)['config']
         reserved = (config.get('workspace_evidence') or {}).get('inference_reserve', [])
         if not reserved:
-            raise DataError('INFERENCE_INPUT_INVALID', '此模型没有预留仅推理整图。')
+            raise DataError('INFERENCE_INPUT_INVALID', '此模型没有预留仅推理整图。',
+                            reason_code='inference_model_no_reserved_images')
         paths, stamps = [], {}
         def verify(db, item):
             projects.require(db, 'cube', item['cube_id'])
@@ -481,7 +484,7 @@ class InferenceDialogue:
                 paths.append(str(header))
         sources = source_aliases({}, paths, 'I')
         if len(sources) != len(reserved):
-            raise DataError('INFERENCE_INPUT_INVALID', '推理清单中存在重复图片。')
+            raise DataError('INFERENCE_INPUT_INVALID', '推理清单中存在重复图片。', reason_code='inference_duplicate_images')
         document = dict(model_id=model_id, input=dict(kind='envi', source_refs=list(sources)))
         with self.lock, connect_database(self.database) as db:
             from .inputs import file_snapshot
@@ -502,13 +505,15 @@ class InferenceDialogue:
         before = self.read(owner)
         if revision is not None and (before or {}).get('revision', 0) != revision:
             raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。',
-                            latest_revision=(before or {}).get('revision', 0))
+                            latest_revision=(before or {}).get('revision', 0),
+                            reason_code='inference_revision_changed')
         if self.service.has_active(owner):
             raise DataError('EXPERIMENT_BUSY', '推理正在运行，不能修改其方案')
         if before and (before['run_id'] or not before['active']) and not (new_plan or args and args.reset):
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
         if not self.archived_model(owner, model_id):
-            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。')
+            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。',
+                            reason_code='inference_archived_model_required')
         record = self.base.service.get(model_id)
         config = record['config']
         train = config.get('train') or {}
@@ -523,7 +528,8 @@ class InferenceDialogue:
         holdout = [(item, member) for item, member in paired
                    if isinstance(member, dict) and (member.get('region_split') or {}).get('spatial')]
         if not holdout:
-            raise DataError('INFERENCE_INPUT_INVALID', '此模型未记录图内空间分界线留出区，无法使用 model_holdout 自动绑定原图。')
+            raise DataError('INFERENCE_INPUT_INVALID', '此模型未记录图内空间分界线留出区，无法使用 model_holdout 自动绑定原图。',
+                            reason_code='inference_model_no_holdout')
         try:
             sources_json = read_json(self.base.service.artifact(model_id, 'sources.json', check=check))
         except (DataError, OSError, ValueError) as exc:
@@ -608,7 +614,7 @@ class InferenceDialogue:
         document = {'input': {'kind':'csv','table_ids':[table_id]}}
         if model_id:
             if archive.model_metadata(model_id, check=check)['model_id'] != model_id:
-                raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。')
+                raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。', reason_code='inference_model_not_matched')
         else:
             options, message = candidates(archive, data, axis, check)
             if len(options) == 1 and options[0]['verified']:
@@ -629,13 +635,13 @@ class InferenceDialogue:
             raise DataError('EXPERIMENT_BUSY', '推理正在运行，不能修改其方案')
         model = self.base.service.archive.model_metadata(model_id, check=check)
         if model['model_id'] != model_id:
-            raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。')
+            raise DataError('INFERENCE_INPUT_INVALID', '所选模型与归档记录不一致。', reason_code='inference_model_not_matched')
         sources = source_aliases({}, paths, 'I')
         formats = {'.csv': 'csv', '.hdr': 'envi', '.npz': 'npz', '.mat': 'npz'}
         kinds = set()
         for path in map(Path, paths):
             if not path.is_absolute() or not path.exists():
-                raise DataError('INFERENCE_INPUT_INVALID', '请选择可读取的本地文件或目录。')
+                raise DataError('INFERENCE_INPUT_INVALID', '请选择可读取的本地文件或目录。', reason_code='inference_select_input')
             if path.is_dir():
                 for entry in path.rglob('*'):
                     if check:
@@ -646,7 +652,8 @@ class InferenceDialogue:
                 suffix = path.suffix.lower()
                 kinds.add('envi' if suffix in DATA_EXTENSIONS else formats.get(suffix))
         if len(kinds) != 1 or None in kinds or len(sources) != len(paths):
-            raise DataError('INFERENCE_INPUT_INVALID', '请选择同一格式且不重复的 CSV、NPZ、MAT 或 ENVI 文件。')
+            raise DataError('INFERENCE_INPUT_INVALID', '请选择同一格式且不重复的 CSV、NPZ、MAT 或 ENVI 文件。',
+                            reason_code='inference_single_format')
         kind = kinds.pop()
         spec = {'kind': kind, 'path_refs' if kind == 'csv' else 'source_refs': list(sources)}
         if kind == 'npz':
@@ -655,7 +662,8 @@ class InferenceDialogue:
         if kind == 'envi' and model.get('spatial'):
             spec['foreground'] = {'mode':'none'}
         if kind == 'envi' and (model['task_type']=='regression' or not supports_envi_staining(model)):
-            raise DataError('INFERENCE_INPUT_INVALID', '该模型不支持整图预测，请先采样为 CSV 或选择光谱矩阵。')
+            raise DataError('INFERENCE_INPUT_INVALID', '该模型不支持整图预测，请先采样为 CSV 或选择光谱矩阵。',
+                            reason_code='inference_model_no_envi')
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self.replace_document(db, owner, before, {'model_id': model_id, 'input': spec}, sources=sources)
@@ -885,7 +893,7 @@ class InferenceDialogue:
             if row and (row['run_id'] or not row['active']):
                 raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
             if not row or row['document'].get('input',{}).get('kind')!='envi':
-                raise DataError('INFERENCE_PROBE_REQUIRED','请打开当前 ENVI 推理方案后再微调')
+                raise DataError('INFERENCE_PROBE_REQUIRED','请打开当前 ENVI 推理方案后再微调', reason_code='probe_input_required')
             try:
                 adjustment = (InlineInferenceAdjustment.model_validate_json(payload) if isinstance(payload, str)
                               else InlineInferenceAdjustment.model_validate(payload))
@@ -930,13 +938,15 @@ class InferenceDialogue:
                                  and args.model_id != existing_doc.get('model_id'))
             if not existing or args.reset or not existing_refs or model_changed:
                 if not effective_model:
-                    raise DataError('INFERENCE_INPUT_INVALID', '使用模型留出区域推理请先指定已归档的模型编号。')
+                    raise DataError('INFERENCE_INPUT_INVALID', '使用模型留出区域推理请先指定已归档的模型编号。',
+                                    reason_code='inference_holdout_requires_model_id')
                 return self.prepare_holdout(owner, effective_model, args, revision=args.expected_revision)
         with self.lock:
             row = self.read(owner)
             if not row or args.expected_revision != row['revision']:
                 raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请读取最新修订',
-                                latest_revision=row['revision'] if row else 0)
+                                latest_revision=row['revision'] if row else 0,
+                                reason_code='inference_revision_changed')
             if (row['run_id'] or not row['active']) and not args.reset:
                 raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
             if row['run_id'] and self.service.status(row['document']['model_id'],row['run_id'])['status'] in {'queued','running'}:
@@ -988,7 +998,7 @@ class InferenceDialogue:
                     if (fg and fg.get('mode')=='brightness_edges' and prior_mode!='brightness_edges'
                             and any('foreground' in item['loc'] for item in errors)):
                         raise DataError('INFERENCE_PROBE_REQUIRED','启用前景筛选缺少必要参数，请先点“重新探查前景”'
-                                        '后再微调，或补全前景字段。') from None
+                                        '后再微调，或补全前景字段。', reason_code='probe_missing_params') from None
             if doc != row['document'] or reset:
                 with connect_database(self.database) as db:
                     db.execute('BEGIN IMMEDIATE')
@@ -1118,14 +1128,14 @@ class InferenceDialogue:
                 or expected is not None and expected != row):
             raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请使用最新方案卡。')
         if not row or not row['active'] or row['run_id']:
-            raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型')
+            raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型', reason_code='probe_input_required')
         try:
             probe, source = legacy_probe(self, owner, row, sample, check)
         except DataError as exc:
             from . import csv_usage, source_use
             if exc.payload.detail in (csv_usage.HELD, source_use.RESERVED):
                 raise DataError('INFERENCE_PROBE_REQUIRED',
-                    '该来源或关联组已留作测试，禁止抽样调参。请明确使用固定参数或关闭前景筛选。') from None
+                    '该来源或关联组已留作测试，禁止抽样调参。请明确使用固定参数或关闭前景筛选。', reason_code='probe_blocked_on_holdout') from None
             raise
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1142,7 +1152,7 @@ class InferenceDialogue:
         with connect_database(self.database) as db:
             record = db.execute('SELECT revision,payload FROM inference_foreground_probe WHERE session_id=?',(owner,)).fetchone()
         if not record:
-            raise DataError('INFERENCE_PROBE_REQUIRED','当前会话没有前景探查记录')
+            raise DataError('INFERENCE_PROBE_REQUIRED','当前会话没有前景探查记录', reason_code='probe_absent')
         if row is None:
             row = self.read(owner)
         value = json.loads(record[1])
@@ -1176,11 +1186,11 @@ class InferenceDialogue:
         if revision is not None and (not row or row['revision'] != revision):
             raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请使用最新方案卡。')
         if not row or row['run_id'] or row['document'].get('input',{}).get('kind')!='envi':
-            raise DataError('INFERENCE_PROBE_REQUIRED','请先配置待审阅的 ENVI 推理')
+            raise DataError('INFERENCE_PROBE_REQUIRED','请先配置待审阅的 ENVI 推理', reason_code='probe_input_required')
         if enabled:
             probe = self.probe_result(owner)
             if not probe['current'] or probe.get('probe_id')!=probe_id:
-                raise DataError('INFERENCE_PROBE_REQUIRED','推理草稿已修改，请重新探查')
+                raise DataError('INFERENCE_PROBE_REQUIRED','推理草稿已修改，请重新探查', reason_code='probe_stale')
             foreground = probe['suggestion']
         else:
             foreground = {'mode':'none'}

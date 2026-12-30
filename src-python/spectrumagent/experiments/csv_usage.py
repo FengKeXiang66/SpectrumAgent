@@ -170,7 +170,8 @@ def guard_managed(db, table, *, accessed=None, binding=None, store=None):
             if evidence and binding == key and accessed == evidence['scope']:
                 own = held
                 continue
-            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。')
+            raise DataError('MANAGED_HOLDOUT', '该来源已有留出或留出证明不完整，请核对原划分，仅使用已授权训练侧。',
+                            reason_code='managed_source_reserved')
     for _, _, held in facts:
         if held is own:
             continue
@@ -199,7 +200,7 @@ def guard_parent(db, store, table):
              (json_extract(d.document_json,'$.csv_selection.table_id')=? AND
               json_extract(d.document_json,'$.csv_selection.test_partition_sha256') IS NOT NULL)) LIMIT 1""",
             (projects.current(db), table, table)).fetchone():
-        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。')
+        raise DataError('MANAGED_HOLDOUT', '该来源已有独立留出，请沿用已绑定的训练侧。', reason_code='managed_source_reserved')
     guard_managed(db, table, store=store)
 
 

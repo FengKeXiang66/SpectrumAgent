@@ -664,7 +664,8 @@ class ExperimentContext:
             if self.projected:
                 if name == 'experiments.inference_update' and arguments['expected_revision'] != self.projected['revision']:
                     raise DataError('INFERENCE_DRAFT_CONFLICT', '请核对推理输入绑定后的修订号。',
-                                    latest_revision=self.projected['revision'])
+                                    latest_revision=self.projected['revision'],
+                                    reason_code='inference_revision_changed')
                 self.inference.capture(self.owner, self.raw, expected=self.projected)
                 self.captured.add('inference')
             return

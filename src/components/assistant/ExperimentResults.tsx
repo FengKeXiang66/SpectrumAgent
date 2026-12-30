@@ -1,6 +1,7 @@
 import type { SendAction } from './ui-actions';
 import { createContext, useContext, useEffect, useState } from 'react';
 import PredictionPicker from './PredictionPicker';
+import ClassScores from './ClassScores';
 import type { ChatEntry } from './sse';
 import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
@@ -217,9 +218,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <tr><th>观测数／正确数</th><td>{score.n}／{score.correct}</td></tr><tr><th>准确率</th><td>{(score.accuracy*100).toFixed(2)}%</td></tr>
       {(['macro_precision','macro_recall','macro_f1','kappa','weighted_f1','balanced_accuracy'] as const).filter(key=>key in score).map(key=><tr key={key}><th>{{macro_precision:'宏平均精确率',macro_recall:'宏平均召回率',macro_f1:'宏平均 F1',kappa:'Kappa',weighted_f1:'加权 F1',balanced_accuracy:'平衡准确率'}[key]}</th><td>{number(score[key])}</td></tr>)}
     </tbody></table></div>
-    <div className="experiment-table"><table><caption>各类别指标</caption><thead><tr><th>类别</th><th>真值观测数</th><th>精确率</th><th>召回率</th><th>F1</th></tr></thead><tbody>
-      {score.per_class.map(row=><tr key={row.label}><th>{row.name}</th><td>{row.support}</td><td>{number(row.precision)}</td><td>{number(row.recall)}</td><td>{number(row.f1)}</td></tr>)}
-    </tbody></table></div>
+    <ClassScores key={`${projectId??sessionId}:${result.experiment_id}:${activeRole}`} sessionId={sessionId}
+      projectId={projectId} result={result} score={score} role={activeRole} unit={units[score.evaluation_unit]??score.evaluation_unit}/>
     <p>宏平均仅包括真值中出现的类别；无定义指标显示“未定义”。{scoreNotes[result.score_definition]??'模型分数未经概率校准。'}</p>
     <div className="experiment-table"><table><caption>混淆矩阵：行是真值，列是预测；单元格为计数</caption><thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{result.classes[String(id)]??id}</th>)}</tr></thead><tbody>
       {score.confusion.map((row,i)=><tr key={score.confusion_labels[i]}><th>{result.classes[String(score.confusion_labels[i])]}</th>{row.map((value,j)=><td key={j} style={{backgroundColor:`rgba(30,130,210,${.04+.5*value/max})`}}>{value}</td>)}</tr>)}
