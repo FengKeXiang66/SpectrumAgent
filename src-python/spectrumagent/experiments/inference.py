@@ -662,14 +662,15 @@ class InferenceService:
                 sidecar = path.with_name('metadata.json')
                 if sidecar.is_file():
                     record_source(sidecar, manifest, check)
-                counts = {}
+                counts, provenance = {}, {}
                 matrix, _, _, name, values, truth = csv_inference.values(
-                    self.experiments.paths, path, csv_entries[path], spec, metadata, check, applied=applied, counts=counts)
+                    self.experiments.paths, path, csv_entries[path], spec, metadata, check, applied=applied, counts=counts,
+                    provenance=provenance)
                 counts.update(spectrum_rows=len(matrix), matched_truth_rows=len(truth) if truth is not None else 0)
                 del matrix
                 csv_inputs.append(dict(name=name, spectrum=values, has_truth=truth is not None, row_counts=counts,
                                        conflict=csv_inference.spectrum_conflict(metadata.get('spectrum'), values)))
-                if note := csv_inference.input_note(metadata, csv_entries[path], values):
+                if note := csv_inference.input_note(metadata, csv_entries[path], values, **provenance):
                     csv_inputs[-1]['input_note'] = note
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'],
@@ -1016,7 +1017,9 @@ class InferenceService:
                     if (not result['artifacts'][name]['sha256'] or not storage.io_path(path).is_file()
                             or storage.io_path(path).stat().st_size != result['artifacts'][name]['bytes']):
                         raise ValueError()
-                summary.update(result_verified=True, file_count=len(rows), evaluated=(result.get('metrics') or {}).get('n',0),
+                from .inference_presentation import prediction_summary
+                summary.update(result_verified=True, prediction_summary=prediction_summary(result),
+                               file_count=len(rows), evaluated=(result.get('metrics') or {}).get('n',0),
                                predictions=sum(r['classified'] for r in rows),
                                excluded=sum(r['excluded'] for r in rows))
             except (DataError, OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1586,7 +1589,7 @@ class InferenceService:
             return {'ready':True, 'report_sha256':derived[name]['sha256']}
         return {'ready':True}
 
-    def export(self, model_id, run_id, *, output=None, owner=None):
+    def export(self, model_id, run_id, *, output=None, owner=None, model_report=None):
         folder = storage.resolved_path(self.folder(model_id,run_id))
         verified = {}
         result = self._saved_result(folder,model_id,run_id,verified)
@@ -1608,8 +1611,15 @@ class InferenceService:
             artifacts = {**artifacts, **report_items}
         target = output if output is not None else BytesIO()
         paths = inference_report.export_paths(folder,artifacts)
+        summary = None
+        if owner and model_report and result.get('kind') == 'csv':
+            if 'B-model-report.html' in artifacts:
+                raise DataError('INFERENCE_ARTIFACT_CHANGED', '预测文件与模型报告重名')
+            summary = model_report(result)
         with ZipFile(target,'w',compression=ZIP_DEFLATED) as archive, ThreadPoolExecutor(max_workers=8) as readers:
             archive.writestr('result.json',json.dumps(result,ensure_ascii=False,indent=2))
+            if summary:
+                archive.writestr('B-model-report.html', summary)
             # Read small files in bounded batches (at most 16 MiB). Large
             # members still stream into the ZIP even if their size is unknown.
             while batch := list(islice(paths,16)):

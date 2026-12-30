@@ -156,7 +156,12 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     application.state.agent_sessions.activate(owner)
     def chat(message, llm=None):
         return run_dialogue(application, owner, message, llm or ScriptedModel())
-    assert chat('确认执行')[-1][1]['task_result'] == 'working'
+    def confirm(kind):
+        # The workbench binds an explicit confirmation to the reviewed card.
+        _, revision, token = base.confirmation(owner, kind)
+        action = dict(kind=kind+'_confirm', revision=revision, review_token=token)
+        return list(session_for(application, owner, ScriptedModel()).message(ui_action=action))
+    assert confirm('inference')[-1][1]['task_result'] == 'working'
     run = base.inference.read(owner)['run_id']
     assert wait(base.inference.service,model,run)['status'] == 'succeeded'
     assert not base.inference.read(owner)['active']
@@ -173,15 +178,18 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     explain = lambda: ScriptedModel(enable_kit('results'), tool('experiments.explain_result', {}), answer_from_tool)
     reply = chat('为什么 PET 预测错这么多', explain())[-1][1]['content']
     assert '无真值推理' in reply and '已分类 27/27' in reply and 'PET' in reply
-    assert chat('确认执行')[-1][0] == 'clarify'
+    # An unbound text message must never resubmit a completed run.
+    assert chat('确认执行')[-1][1].get('task_result') != 'working'
+    assert len(base.inference.service.history(model)) == 1
     base.select(owner, model)
     reply = chat('为什么 PET 预测错这么多', explain())[-1][1]['content']
     assert 'PET 混淆矩阵摘要' in reply and '真值 9 条' in reply
     resume = ScriptedModel(tool('experiments.draft_resume', {}))
     clarify = chat('换个预处理再训一次', resume)
-    assert len(resume.requests) == 1 and 'experiments.draft_resume' in {
-        entry['function']['name'] for entry in resume.requests[0][1]}
-    assert clarify[-1][0] == 'clarify' and '修改预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None, clarify[-1]
+    # Count the write, not a provider's follow-up reads after resuming the draft.
+    assert [v['tool'] for k,v in clarify if k=='step' and v['tool']=='experiments.draft_resume'] == ['experiments.draft_resume']
+    resumed = next(v['result_summary'] for k,v in clarify if k=='step' and v['tool']=='experiments.draft_presentation')
+    assert resumed['draft_awaiting_edit'] and not resumed['draft_ready'] and base.confirmation(owner) is None
     def edit_with_explanation(messages):
         explanation = answer_from_tool(messages).content
         return tool('experiments.draft_update', {
@@ -196,9 +204,10 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     model_reply = ScriptedModel(tool('experiments.draft_update', {'expected_revision':base._read(owner)['revision'],
         'preprocessing_edit':{'action':'insert','index':2,'step':{'op':'l2'}}}))
     ready = chat('在第 2 步添加 L2 后再训一次', model_reply)
-    assert ready[-1][0] == 'clarify' and '回复“确认训练”' in ready[-1][1]['question'], ready
+    card = next(v['result_summary'] for k,v in ready if k=='step' and v['tool']=='experiments.draft_presentation')
+    assert card['draft_ready'] and base._read(owner)['document']['preprocessing'][1]['op'] == 'l2'
     assert base.confirmation(owner)[0] == 'experiment'
-    assert chat('确认训练')[-1][1]['task_result'] == 'working'
+    assert confirm('experiment')[-1][1]['task_result'] == 'working'
     task = wait_task(base.tasks, owner, base.tasks.latest(owner))
     assert task['status'] == 'succeeded' and task['experiment_id'] != model
     assert base.inference.read(owner)['run_id'] == run

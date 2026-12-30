@@ -105,6 +105,8 @@ class ExperimentResults:
         # Upgrade old reports in memory without rewriting signed archive files.
         from .report import class_metrics_table, configuration_html, confusion_table, spatial_html, partition_html
         config = record['config']
+        from .model_report import overview
+        report = report.replace('</h1>', '</h1>'+overview(self.dialogue, owner, record), 1)
         if 'data-csv-partition=' not in report and record.get('csv_partition'):
             report = report.replace('</h1>', '</h1>'+partition_html(record), 1)
         if 'data-experiment-config=' not in report:

@@ -149,7 +149,9 @@ def _inference(request, context):
     if 'experiments.inference_get' in names:
         add('inference.read', '查进度和结果摘要用 experiments.inference_get，query=current 查本次，latest 查最近提交。不打开报告。空参仅核对草稿，training_defaults 与 foreground_suggestion 不等于生效值。')
     if 'experiments.inference_inspect' in names:
-        add('inference.inspect', '只核对新输入或未查字段。draft_revision 为该次核对的修订。')
+        add('inference.inspect', '只核对新输入或未查字段。draft_revision 为该次核对的修订。'
+            '问预测下一步、能用哪些数据时，用已选或刚训练的 model_id 调 experiments.tables_list，不读原图、不 inspect、不改方案。'
+            '根据行数和取谱方式简要说明，提示选表或提供新数据，不让用户抄编号。')
         if context.paths and context.closed_inference:
             add('inference.restart', '旧推理只读。本轮新输入已关联 I 编号，新建请求无需逐个 inspect。')
     if 'experiments.inference_update' in names:
@@ -181,6 +183,8 @@ def rules(request, context, facts):
         add('history', 'experiments.history_list 分页核对归档真实编号。结合目标区分，无法区分再问。')
     if 'experiments.tables_list' in names:
         add('tables', '项目表用 tables_list，原图用 datasets.list。目标唯一且信息充分时直接办理。'
+            '预测筛选请传 model_id，先看 prediction_scope，仅 candidate 可继续。shared_images 或 archived_roles 有值时只作复核。'
+            '按输入行数区分同名表，明确选中时用 inference_update 绑定模型和 CSV table_ids，正式启动须另行确认。'
             'group_kind 为 confirmed_sample 样品编号、source 来源、batch 批次、row 行。均不证明实物独立。')
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')

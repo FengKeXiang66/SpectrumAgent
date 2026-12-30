@@ -173,6 +173,7 @@ class ReadPlan:
         self.stalls = 0
         self.primary_done = False
         self.local = False
+        self.prediction_read = None
         self.split = set()
         self.previous = {}
         self.target_changed = False
@@ -273,6 +274,7 @@ class ReadPlan:
     def run(self, row, calls, bindings, primary, execute, facts, *, on_expand=None):
         machine = self.machine
         before = len(self.cache)
+        self.prediction_read = None  # Only a receipt for this batch may close the question.
         failed = set()
         for call in calls:
             name, args, cid = call['name'], call['arguments'], call['id']
@@ -325,6 +327,9 @@ class ReadPlan:
             text, outcome, conclusion = LABELS[name] + '已核对。', 'succeeded', 'observed'
         else:
             text,outcome,conclusion = observation_reply(name,result)
+        if (name in (obs.INFERENCE, obs.TASKS) and result.get('query_domain') == 'inference'
+                and result.get('result_verified') and result.get('local_answer') and conclusion == 'succeeded'):
+            self.prediction_read = (text, outcome, conclusion)
         self.local |= bool(q.tool and q.topic not in ('workspace','draft','inference_draft','session'))
         self.answers[(name,q.topic,q.target,obs.digest(q.params),q.detail)] = (text,outcome)
         if corrected:

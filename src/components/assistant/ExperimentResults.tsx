@@ -143,9 +143,11 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     setSaving(true);setMessage('');
     try {
       const {save}=await import('@tauri-apps/plugin-dialog');
+      const date=new Date();
+      const suffix=[date.getMonth()+1,date.getDate()].map(n=>String(n).padStart(2,'0')).join('')+'01';
       const extension=kind==='report'?'html':'zip';
       const path=await save({title:kind==='report'?'保存可独立打开的HTML报告':'保存报告与指标包',
-        defaultPath:`experiment-${result.experiment_id.slice(0,8)}.${extension}`,filters:[{name:extension.toUpperCase(),extensions:[extension]}]});
+        defaultPath:(kind==='report'?'B训练模型报告-':'模型与指标-')+suffix+'.'+extension,filters:[{name:extension.toUpperCase(),extensions:[extension]}]});
       if(!path)return;
       const owner=ensureSession?await ensureSession():sessionId;
       const saved=await agent.archivedExperimentExport(owner,result.experiment_id,kind,path);
@@ -175,6 +177,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       regression?'结合测试集误差与残差图，检查哪些实测值范围预测偏差更大。':
       '先看测试集的混淆矩阵，找出容易混淆的类别，再结合各类样本数判断表现。'}</p>}
     <ArchiveScope result={result}/>
+    {predict&&!choosing&&<p className="experiment-note">可说“模型评价”查看表现，或说“预测新数据”核对输入。</p>}
     <div className="work-actions">
       {predict&&<button type="button" className="draft-primary" aria-expanded={choosing} disabled={!enabled||bandsDisabled}
         onClick={()=>setChoosing(open=>!open)}>用此模型预测新数据</button>}
@@ -183,7 +186,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
         用预留的 {result.reserved_image_count} 张图片建推理方案</button>}
       {predict&&result.model_holdout_available&&<button disabled={!enabled||bandsDisabled}
         onClick={()=>predict({kind:'inference_from_holdout',model_id:result.model.model_id})}>预测空间留出区域</button>}
-      <button disabled={!enabled||saving} onClick={()=>void save('report')}>导出 HTML 报告</button>
+      <button data-chat-step="report-b" data-chat-id={result.experiment_id} disabled={!enabled||saving} onClick={()=>void save('report')}>导出 B 报告（HTML）</button>
       <button disabled={!enabled||saving} onClick={()=>void save('bundle')} title="含报告、指标、曲线、配置和来源记录，不含模型、逐样本预测和原始数据">导出报告与指标包（ZIP）</button>
     </div>
     {message&&<p role="status">{message}</p>}
@@ -237,7 +240,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     </>}
     <WavelengthImportance onAction={onAction} bandsDisabled={bandsDisabled} sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
     {onAction&&<div role="group" aria-label="后续操作">
-      <button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
+      <button data-chat-step="evaluate" data-chat-id={result.experiment_id} disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
       <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button>
     </div>}
   </section>;

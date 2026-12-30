@@ -115,6 +115,15 @@ def direct(machine, dialogue, content):
     bare = text.strip(' 。！!')
     owner = machine.session_id
     local = not machine.tools.online
+    from .inference_flow import wants_inputs
+    if not getattr(machine.tools, 'work', False) and wants_inputs(text):
+        facts = machine_facts(machine, query=True).workflow
+        latest = facts.training.experiment_id if facts.training and facts.training.run_status == 'succeeded' else None
+        focused = facts.focus[1] if facts.focus else None
+        selected = latest if '刚' in text else focused or latest
+        if (selected and not (facts.inference_task and facts.inference_task.status in ('running', 'queued'))
+                and dialogue.inference.archived_model(owner, selected)):
+            return inference(machine, content, guide_model=selected)
     if local and re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
         from backend.database import connect_database
         from .rebuild import link

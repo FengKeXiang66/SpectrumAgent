@@ -46,7 +46,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     const cancel = <button onClick={()=>act('cancel_auto')}>取消</button>;
     const scope = <button onClick={()=>act('scope')}>修改范围</button>;
     const methods = <>
-      <button className={card.guide?'draft-primary':undefined} onClick={()=>act('screen')}>自动筛选单波段阈值</button>
+      <button className={card.guide?'draft-primary':undefined} data-chat-step={card.guide==='method'?'screen':undefined} onClick={()=>act('screen')}>自动筛选单波段阈值</button>
       <button onClick={()=>act('sam')}>SAM 自动选区</button>
       <button onClick={()=>act('interior')}>SAM + 内部提纯</button>
     </>;
@@ -94,7 +94,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
         <p>也可以说“整批标为 黄芪”或指定最小区域大小。</p>
       </details>
       <div className="work-actions">
-        {!card.blocked && <button className="draft-primary" onClick={()=>act(operation)}>{action}</button>}
+        {!card.blocked && <button className="draft-primary" data-chat-step={operation==='start'?'annotate':undefined} onClick={()=>act(operation)}>{action}</button>}
         {cancel}
       </div>
     </fieldset>;
@@ -114,7 +114,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
         {card.independent && !card.blocked && <label><input type="checkbox" checked={!!card.declared || declared}
           disabled={card.declared} onChange={e=>setDeclared(e.target.checked)}/>{declaration}</label>}
         <div className="work-actions">
-          {!card.blocked && <button className="draft-primary" disabled={card.independent && !declared && !card.declared}
+          {!card.blocked && <button className="draft-primary" data-chat-step={operation==='start'&&!card.independent?'annotate':undefined} disabled={card.independent && !declared && !card.declared}
             onClick={()=>act(operation,!!card.independent && !card.declared && declared)}>{action}</button>}
           {card.blocked && inspect}
           {card.operation!=='retry' && <details className="intake-more">

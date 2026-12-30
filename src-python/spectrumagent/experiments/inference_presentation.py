@@ -201,3 +201,57 @@ def change_list(before, after):
                 revised += '（参数明细已改）'
         changes.append({'label':label,'before':prior,'after':revised})
     return changes
+
+
+def recall_review(score):
+    """Only compare classes represented in the matched, labeled observations."""
+    rows = score.get('per_class') or []
+    if (not rows or any(type(row.get('support')) is not int or row['support'] < 0 for row in rows)
+            or sum(row['support'] for row in rows) != score.get('n')):
+        return ''
+    measured = [row for row in rows if row['support']]
+    if not measured or any(type(row.get('recall')) not in (int, float)
+                           or not 0 <= row['recall'] <= 1 for row in measured):
+        return ''
+    weak = min(measured, key=lambda row: row['recall'])
+    if weak['recall'] == 1:
+        return ''
+    correct = round(weak['support'] * weak['recall'])
+    return (f"建议先核对{str(weak.get('name') or weak.get('label'))[:48]}，"
+            f"实际 {weak['support']} 条，识别出 {correct} 条（召回率 {weak['recall']:.2%}）。")
+
+
+def prediction_summary(result):
+    """Local text from a checked archive. Counts refer to observations, never specimens."""
+    import math
+    files = result['files']
+    n = sum(row['classified'] for row in files)
+    excluded = sum(row['excluded'] for row in files)
+    unit = '个像元' if result.get('kind') == 'envi' else '条光谱'
+    line = f'共预测 {n} {unit}' + (f'，排除 {excluded} {unit}' if excluded else '') + '。'
+    if result.get('task_type') == 'regression':
+        dist = result.get('distribution') or {}
+        if all(type(dist.get(k)) in (int, float) and math.isfinite(dist[k]) for k in ('min', 'max', 'mean')):
+            line += f"预测范围 {dist['min']:.5g} 至 {dist['max']:.5g}，均值 {dist['mean']:.5g}{result.get('target_unit') or ''}。"
+    else:
+        classes = result.get('classes') or {}
+        counts = {k: sum(row.get('counts', {}).get(k, 0) for row in files) for k in classes}
+        if n and sum(counts.values()) == n and all(type(v) is int and v >= 0 for v in counts.values()):
+            ordered = sorted(counts, key=counts.get, reverse=True)
+            parts = [f"{str(classes[k])[:48]} {counts[k]}" for k in ordered[:5]]
+            if len(ordered)>5:
+                parts.append(f"其他类别合计 {sum(counts[k] for k in ordered[5:])}")
+            line += '按预测类别统计，' + '、'.join(parts) + '。'
+    score = result.get('metrics') or {}
+    matched = score.get('n', 0)
+    if type(matched) is int and 0 < matched <= n:
+        if type(score.get('correct')) is int and 0 <= score['correct'] <= matched:
+            line += f"与 {matched} 条已知标签对照，判对 {score['correct']} 条，准确率 {score['correct']/matched:.2%}。"
+            if result.get('kind') == 'csv':
+                line += recall_review(score)
+        elif type(score.get('rmse')) in (int, float):
+            line += f"对照 {matched} 条实测值，均方根误差 {score['rmse']:.4g}。"
+        line += '仅供复核，不能据此判断新批次表现。'
+    else:
+        line += '没有匹配的真实值，无法评价精度。'
+    return line

@@ -1178,6 +1178,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     # Provider reasoning can contain discarded actions and private selectors.
                     # Only the validated call/receipt pairs are returned to the planner.
                     yield from reads.run(row,batch,bindings,inquiry,execute,facts,on_expand=expand)
+                    if (reads.prediction_read and not prepared and not reads.issues and not reads.split
+                            and not reads.target_changed and batch and len(batch) == len(reply.tool_calls)
+                            and all(call['name'] in (observations.INFERENCE, observations.TASKS) for call in batch)):
+                        from .inference_flow import prediction_question
+                        if prediction_question(content):
+                            yield from finish_query(*reads.prediction_read)
+                            return
                     if (not prepared and not reads.issues and not reads.split and len(batch) == 1
                             and batch[0]['name'] == observations.TASKS
                             and batch[0]['arguments'].get('detail') in ('propose_stop', 'reconcile')):

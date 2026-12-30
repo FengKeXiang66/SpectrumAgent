@@ -767,94 +767,124 @@ def study_candidate_summary(row, target, *, meta=None):
     return summary
 
 
+def project_tables(dialogue, owner, model_id=None, control=None):
+    from ..llm import _json
+    import json
+    from backend.database import connect_database
+    from spectrumagent import projects
+    from spectrumagent.api.registry import safe_name
+    from spectrumagent.csv_store.store import safe_path, sha, bounded
+    from spectrumagent.contracts.schema_v3 import DataModelV3
+    from spectrumagent.experiments.csv_training import _group_kind, wavelengths, row_counts
+    from spectrumagent.experiments.csv_inference import metadata_match, guard_tables, source_overlap
+    from spectrumagent.experiments.csv_training import spectrum, sampling_label
+    from spectrumagent.experiments.csv_usage import HELD
+
+    model = None
+    if model_id:
+        if not dialogue.inference.archived_model(owner, model_id):
+            from ..experiment_arguments import MODEL_HINT
+            raise DataError('TOOL_ARGS_INVALID', MODEL_HINT, reason_code='invalid_model_reference')
+        model = dialogue.service.archive.model_metadata(model_id, check=control.check if control else None)
+
+    with connect_database(dialogue.database) as db:
+        projects.require(db, 'session', owner)
+        project = projects.require_project(db, projects.current(db))
+        rows = db.execute('SELECT id,document,created_at FROM spectral_table WHERE project_id=? ORDER BY created_at,id',
+                          (project,)).fetchall()
+    sources = {key.removesuffix('_source_table_id'): value for key, value in
+               (model or {}).get('csv_partition', {}).items() if key.endswith('_source_table_id')}
+    tables = []
+    source_cache = {}
+    root = None
+    for identifier, document, created in rows:
+        if control:
+            control.check()
+        record = json.loads(document)
+        item = {key: record.get(key) for key in ('n_bands', 'stage', 'has_target', 'sample_grouped')}
+        item['spectrum_rows'] = record['n_samples']
+        if model:
+            item['input_check'] = '元数据不可核实'
+            item['archived_roles'] = [role for role, table in sources.items() if table == identifier]
+        waves = record.get('wavelengths_nm')
+        storage = record.get('storage_kind', 'legacy_readonly')
+        target = record.get('target_kind')
+        group_kind = None
+        if storage == 'csv_v3' and record.get('metadata_sha256'):
+            try:
+                root = root or dialogue.data_profiles.csv_store.root()
+                raw = bounded(safe_path(root, f'spectra/{identifier}/metadata.json'))
+                if sha(raw) == record['metadata_sha256']:
+                    metadata = DataModelV3.model_validate_json(raw)
+                    target = metadata.targets.kind
+                    group_kind = _group_kind(metadata.rows)
+                    item.update(quantity=metadata.values.quantity, unit=metadata.values.unit,
+                                processing=metadata.processing.state, fit_scope=metadata.fitting.scope,
+                                origin='extraction' if metadata.extraction else 'project_csv',
+                                **row_counts(metadata.rows),
+                                missing_targets=metadata.targets.missing_count)
+                    if target == 'classification':
+                        item['class_count'] = len(metadata.targets.classes)
+                    if target == 'regression':
+                        item['target_unit'] = metadata.targets.unit
+                    try:
+                        axis = wavelengths(metadata.axis)
+                        waves = [float(axis[0]), float(axis[-1])]
+                        if model:
+                            match, issue = metadata_match(model, metadata, axis)
+                            item['input_check'] = issue or match
+                            sampling = spectrum(metadata).get('sampling') or {}
+                            if sampling:
+                                item['input_sampling'] = sampling_label({'sampling': sampling})
+                                item['sampling_method'] = sampling['method']
+                                if 'patch_size' in sampling:
+                                    item['patch_size'] = sampling['patch_size']
+                            if not issue:
+                                try:
+                                    guard_tables(dialogue.service.paths, [identifier])
+                                except DataError as exc:
+                                    item['prediction_scope'] = ('reserved' if exc.code == 'MANAGED_HOLDOUT'
+                                        or exc.payload.detail == HELD else 'unverified')
+                                else:
+                                    item['prediction_scope'] = 'candidate'
+                                    shared = source_overlap(dialogue.data_profiles.csv_store, model, identifier, metadata,
+                                                            cache=source_cache)
+                                    if shared:
+                                        item.update({key: n for key, n in shared.items() if n})
+                    except DataError:
+                        if model:
+                            item['input_check'] = '波长缺失或不匹配'
+                    if target != 'none' and record.get('evidence_sha256'):
+                        evidence = bounded(safe_path(root, f'spectra/{identifier}/evidence.json'))
+                        if sha(evidence) == record['evidence_sha256']:
+                            mapping = (json.loads(evidence).get('provenance') or {}).get('mapping') or {}
+                            if mapping.get('target_column'):
+                                item['target_field'] = safe_name(mapping['target_column'])
+            except (DataError, OSError, ValueError, KeyError, TypeError):
+                pass
+        tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
+                           storage_kind=storage, target_kind=target, group_kind=group_kind,
+                           wavelength_range_nm=[min(waves), max(waves)] if waves else None))
+    result = {'tables_json': _json(tables), 'group_kind_note': (
+        'spectrum_rows 为光谱行数，distinct_sample_ids 为不同样品编号数。sample_grouped 仅指导入时按编号分组。'
+        'source_count 统计来源 ID（可为文件）。独立实物数未知。')}
+    if model:
+        sampling = (model.get('spectrum') or {}).get('sampling') or {}
+        if sampling:
+            result.update(model_sampling=sampling['method'], sampling_label=sampling_label(model['spectrum']))
+            if 'patch_size' in sampling:
+                result['model_patch_size'] = sampling['patch_size']
+        result.update(checked_model_id=model['model_id'], expected_spectrum=model['spectrum_label'],
+                      model_bands=len(model['wavelengths_nm']), model_name=safe_name(model['name']),
+                      check_scope='仅核对波长与已声明的物理量、处理阶段。未知项未验证，未核对矩阵与真值。archived_roles 是该模型可追溯的表用途，空表示无记录。')
+    return result
+
 def register_experiments(registry, dialogue):
     from ..llm import _json
     from ..session_summary import session_summary
 
     def tables_list(args):
-        import json
-        from backend.database import connect_database
-        from spectrumagent import projects
-        from spectrumagent.api.registry import safe_name
-        from spectrumagent.csv_store.store import safe_path, sha, bounded
-        from spectrumagent.contracts.schema_v3 import DataModelV3
-        from spectrumagent.experiments.csv_training import _group_kind, wavelengths, row_counts
-        from spectrumagent.experiments.csv_inference import metadata_match
-
-        model = None
-        control = request_control.get()
-        if args.model_id:
-            if not dialogue.inference.archived_model(owner_session.get(), args.model_id):
-                from ..experiment_arguments import MODEL_HINT
-                raise DataError('TOOL_ARGS_INVALID', MODEL_HINT, reason_code='invalid_model_reference')
-            model = dialogue.service.archive.model_metadata(args.model_id, check=control.check if control else None)
-
-        with connect_database(dialogue.database) as db:
-            projects.require(db, 'session', owner_session.get())
-            project = projects.require_project(db, projects.current(db))
-            rows = db.execute('SELECT id,document,created_at FROM spectral_table WHERE project_id=? ORDER BY created_at,id',
-                              (project,)).fetchall()
-        sources = {key.removesuffix('_source_table_id'): value for key, value in
-                   (model or {}).get('csv_partition', {}).items() if key.endswith('_source_table_id')}
-        tables = []
-        root = None
-        for identifier, document, created in rows:
-            if control:
-                control.check()
-            record = json.loads(document)
-            item = {key: record.get(key) for key in ('n_bands', 'stage', 'has_target', 'sample_grouped')}
-            item['spectrum_rows'] = record['n_samples']
-            if model:
-                item['input_check'] = '元数据不可核实'
-                item['archived_roles'] = [role for role, table in sources.items() if table == identifier]
-            waves = record.get('wavelengths_nm')
-            storage = record.get('storage_kind', 'legacy_readonly')
-            target = record.get('target_kind')
-            group_kind = None
-            if storage == 'csv_v3' and record.get('metadata_sha256'):
-                try:
-                    root = root or dialogue.data_profiles.csv_store.root()
-                    raw = bounded(safe_path(root, f'spectra/{identifier}/metadata.json'))
-                    if sha(raw) == record['metadata_sha256']:
-                        metadata = DataModelV3.model_validate_json(raw)
-                        target = metadata.targets.kind
-                        group_kind = _group_kind(metadata.rows)
-                        item.update(quantity=metadata.values.quantity, unit=metadata.values.unit,
-                                    processing=metadata.processing.state, fit_scope=metadata.fitting.scope,
-                                    origin='extraction' if metadata.extraction else 'project_csv',
-                                    **row_counts(metadata.rows),
-                                    missing_targets=metadata.targets.missing_count)
-                        if target == 'classification':
-                            item['class_count'] = len(metadata.targets.classes)
-                        if target == 'regression':
-                            item['target_unit'] = metadata.targets.unit
-                        try:
-                            axis = wavelengths(metadata.axis)
-                            waves = [float(axis[0]), float(axis[-1])]
-                            if model:
-                                match, issue = metadata_match(model, metadata, axis)
-                                item['input_check'] = issue or match
-                        except DataError:
-                            if model:
-                                item['input_check'] = '波长缺失或不匹配'
-                        if target != 'none' and record.get('evidence_sha256'):
-                            evidence = bounded(safe_path(root, f'spectra/{identifier}/evidence.json'))
-                            if sha(evidence) == record['evidence_sha256']:
-                                mapping = (json.loads(evidence).get('provenance') or {}).get('mapping') or {}
-                                if mapping.get('target_column'):
-                                    item['target_field'] = safe_name(mapping['target_column'])
-                except (DataError, OSError, ValueError, KeyError, TypeError):
-                    pass
-            tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
-                               storage_kind=storage, target_kind=target, group_kind=group_kind,
-                               wavelength_range_nm=[min(waves), max(waves)] if waves else None))
-        result = {'tables_json': _json(tables), 'group_kind_note': (
-            'spectrum_rows 为光谱行数，distinct_sample_ids 为不同样品编号数。sample_grouped 仅指导入时按编号分组。'
-            'source_count 统计来源 ID（可为文件）。独立实物数未知。')}
-        if model:
-            result.update(checked_model_id=model['model_id'], expected_spectrum=model['spectrum_label'],
-                          check_scope='仅核对波长与已声明的物理量、处理阶段。未知项未验证，未核对矩阵与真值。archived_roles 是该模型可追溯的表用途，空表示无记录。')
-        return result
+        return project_tables(dialogue, owner_session.get(), args.model_id, request_control.get())
 
     def csv_training_prepare(args):
         from spectrumagent.experiments.csv_training import prepare_from_csv

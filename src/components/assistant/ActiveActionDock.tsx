@@ -68,7 +68,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   }
   if(c.infer&&i&&access.current){
     if(access.confirm)
-      buttons.push({label:'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:c.infer.review_token!}});
+      buttons.push({label:c.infer.csv_summary?'确认预测':'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:c.infer.review_token!}});
     return dock('推理方案 · 修订 '+i.revision+' · '+(c.infer.probe_id?'待选择前景':access.row?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.study&&s.study&&access.current){

@@ -1079,7 +1079,13 @@ class ExperimentDialogue:
                 spec = document.get(role) or {}
                 paths = [str(self._source(record, ref)) for ref in spec.get('source_refs', [])]
                 axis_inputs = {role: {**spec, 'paths': paths}}
-            step_axis = self._axis_wavelengths(axis_inputs, axis)
+            # A managed CSV already has a canonical nm grid at preparation.
+            # The training binding is only attached later by managed.register.
+            if (document.get('csv_selection') and axis['kind'] == 'saved_native'
+                    and axis.get('declared_unit') == 'nm' and axis['wavelengths'] == document.get('wavelengths_nm')):
+                step_axis = np.asarray(axis['wavelengths'], dtype=float)
+            else:
+                step_axis = self._axis_wavelengths(axis_inputs, axis)
         except (OSError, KeyError, ValueError, TypeError, AttributeError, DataError):
             return None
         excluded = document.get('excluded_ranges_nm', ())

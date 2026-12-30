@@ -72,7 +72,7 @@ export type InferenceResult = {metrics?:ExperimentScore;target_name?:string;targ
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
   evaluation_unit:string;note:string;training_unit_note?:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
-  files:{file_index:number;name:string;row_counts?:{spectrum_rows:number;distinct_sample_ids?:number;source_count?:number;batch_count?:number;region_count?:number;matched_truth_rows:number};relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
+  files:{file_index:number;name:string;input_note?:string;conflict?:string;row_counts?:{spectrum_rows:number;distinct_sample_ids?:number;source_count?:number;batch_count?:number;region_count?:number;matched_truth_rows:number};relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};region?:{mode:string;row_start:number;row_end:number;col_start:number;col_end:number;full_shape:number[];shape:number[];training_overlap_pixels?:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
 export type BandCanvas = {

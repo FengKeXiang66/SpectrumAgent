@@ -662,9 +662,14 @@ def preview(turn,args):
         if config['operation']=='start' and config['method'] in ('screen','sam','interior') and not config['use_reference']:
             # A failed change must not leave a previous executable plan on the screen.
             remember_range(turn,root,rows,{r['cube_id'] for r in rows},config,desc)
-            if report['skips'].get('已保存正式标注') == len(rows):
+            # A saved reference can be rejected by the protection check first.
+            # Changing the method cannot make any of these targets eligible.
+            if reasons and set(report['skips']) <= {'已保存正式标注', '参考或测试样本保护'}:
                 result = automatic_chat.prompt(turn,'scope',project)
-                result['message'] = f'这 {len(rows)} 张都已保存，不会重复标注。可换一个范围或取消。'
+                note = (f'这 {len(rows)} 张都已保存，不会重复标注。'
+                        if '参考或测试样本保护' not in report['skips'] else '，'.join(skips)+'，不会重复标注。')
+                result['message'] = note + '可换一个范围或取消。'
+                turn.state.card.update(note=result['message'], issues=skips)
                 return result
             result = automatic_chat.prompt(turn,'method',project,len(rows),desc)
             if any('缺少唯一图片类别' in reason for reason,_ in reasons):

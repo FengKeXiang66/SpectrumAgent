@@ -1006,8 +1006,12 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/export', response_class=Response,
                 responses={200: {'content': {'application/octet-stream': {'schema': {'type':'string','format':'binary'}}}}})
     def export_inference(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
-        service = inference_service(session_id)
-        return ZipDownload(lambda output: service.export(model_id, run_id, output=output, owner=session_id))
+        from spectrumagent.experiments.model_report import prediction_report
+        results = experiment_archive(session_id)
+        service = results.dialogue.inference.service
+        return ZipDownload(lambda output: service.export(
+            model_id, run_id, output=output, owner=session_id,
+            model_report=lambda prediction: prediction_report(results, session_id, prediction)))
 
     @router.get('/sessions/{session_id}/experiment-history')
     def experiment_history(session_id: UUIDText, request: Request,

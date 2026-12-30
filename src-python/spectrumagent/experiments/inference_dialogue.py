@@ -27,7 +27,7 @@ from .session_state import inference_receipt
 
 from .language import source_aliases
 QUERY = re.compile(r'(?:请)?(?:查询|查看|打开|展示)?(?:本次|上次|最近)?推理(?:结果|进度)[。！!\s]*')
-CONFIRM = confirmation_command(r'(?:确认(?:并)?(?:执行)?推理|开始推理|确认执行)')
+CONFIRM = confirmation_command(r'(?:确认(?:并)?(?:执行|开始)?(?:推理|预测)|开始推理|确认执行)')
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?推理[。！!\s]*')
 UUID = re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
 PROBE_ACTIONS = {'采用前景建议','关闭前景筛选'}
@@ -1116,6 +1116,16 @@ class InferenceDialogue:
                 view['plan'] += '\n' + value
             if fields and (card := view.get('presentation')):
                 card['groups'].append(dict(title='光谱含义核对', fields=fields))
+                inputs = reviewed['csv_inputs']
+                sizes = [info.get('row_counts', {}).get('spectrum_rows') for info in inputs]
+                if all(type(n) is int and n > 0 for n in sizes):
+                    truth = sum(n for n, info in zip(sizes, inputs) if info['has_truth'])
+                    warnings = list(dict.fromkeys(info['input_note'] for info in inputs if info.get('input_note')))
+                    warnings.extend(dict.fromkeys(f"输入与模型的{info['conflict']}不一致，未自动转换，请更换输入。"
+                                                  for info in inputs if info.get('conflict')))
+                    card['csv_summary'] = dict(rows=sum(sizes), matched=truth,
+                        names=[info['name'] for info in inputs[:3]], warnings=warnings,
+                        unknown=any((info.get('spectrum') or {}).get('quantity', 'unknown') == 'unknown' for info in inputs))
         excluded = reviewed.get('excluded_files', [])
         if excluded and for_tool:
             view['plan'] += f'\n按范围排除 {len(excluded)} 幅。'
@@ -1126,6 +1136,8 @@ class InferenceDialogue:
         if card := view.get('presentation'):
             card.update(ready=True, checked_files=count, review_token=turn, excluded_files=len(excluded),
                         todo='请核对方案，确认后开始推理。')
+            if card.get('csv_summary'):
+                card['todo'] = '核对后回复“确认预测”，或选择其他数据。'
 
     def presented(self, owner, turn, *, check=None, previous_document=None, expected_revision=None, expected_record=None):
         row = self.read(owner)
@@ -1200,6 +1212,11 @@ class InferenceDialogue:
             probe, proof = legacy_probe(self, owner, row, sample, check)
         except DataError as exc:
             from . import csv_usage, source_use
+            region = ((row['document'].get('input') or {}).get('region') or {}).get('mode')
+            if exc.code == 'DATA_PROFILE_INPUT_INVALID' and region == 'model_holdout':
+                raise DataError('INFERENCE_PROBE_REQUIRED',
+                    '图内留出区域不能用来试调前景。请沿用固定参数或关闭前景筛选，再确认预测。',
+                    reason_code='probe_blocked_on_holdout') from None
             if exc.payload.detail in (csv_usage.HELD, source_use.RESERVED):
                 raise DataError('INFERENCE_PROBE_REQUIRED',
                     '该来源或关联组已留作测试，禁止抽样调参。请明确使用固定参数或关闭前景筛选。', reason_code='probe_blocked_on_holdout') from None

@@ -458,7 +458,7 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
       </>}
       {!card.missing&&<small>采集批次未知，保存为普通项目光谱表和 CSV{s.export_npz?'、NPZ':''}。</small>}
       <div className="work-actions">
-        {!card.missing&&<button className="draft-primary" disabled={regression&&!targets||card.estimated_rows===0} onClick={()=>void act({kind:'sampling_confirm',review_token,
+        {!card.missing&&<button className="draft-primary" data-chat-step="sample" disabled={regression&&!targets||card.estimated_rows===0} onClick={()=>void act({kind:'sampling_confirm',review_token,
           ordinary_without_complete_batches:true,...(targets?{regression_targets:targets,target_unit:unit.trim()||null}:{})})}>确认采样</button>}
         {!card.missing&&(s.method==='patch_mean'?
           <button type="button" onClick={()=>change({method:'region_mean'})}>改按区域采样</button>:
@@ -477,10 +477,10 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
           `${audit.nonfinite} 条含无效数值，${audit.flat} 条光谱没有变化。请先核对原图和标注。`:
           '未发现无效数值或恒定光谱。'}
       </p>}
-      {analyze?<><p>先留出测试数据，再用训练集生成 A 数据分析报告。</p>
+      {analyze?<><p>回复“划分数据集”，预览分组。确认后只用训练集生成 A 数据分析报告。</p>
         <div className="work-actions">
           <button type="button" className="draft-primary" disabled={disabled}
-            onClick={()=>void send({kind:'csv_start_training',table_id,preset:'raw'})}>
+            data-chat-step="split" data-chat-id={table_id} onClick={()=>void send({kind:'csv_start_training',table_id,preset:'raw'})}>
             划分数据{newChat?'（新对话）':''}</button>
         </div>
         <details className="sampling-options"><summary>选择预处理</summary>{preprocessing}</details>

@@ -289,7 +289,7 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
     action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
     action('基于归档实验数据寻优', '基于此数据寻优 ' + cards.experimentId),
-    link('models','使用已归档模型推理', '使用模型 ' + cards.modelId + ' 进行推理，数据目录为 '));
+    action('预测新数据','预测新数据'));
   const receipt = intake?.event === 'done' ? intake.data.data_intake : undefined;
   if (receipt && ['choose_mode', 'need_images', 'need_annotations', 'review', 'labels'].includes(receipt.stage)) {
     const notes = {choose_mode:'请在对话卡中选择导入方式。', need_images:'请补充原图位置。',
@@ -339,7 +339,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'sampling_review':
       return guide('intake_active',2,'核对采样预览。可以说“改成 13×13”，合适后点“确认采样”。');
     case 'sampling_running':
-      return guide('intake_active',2,'正在从标注区域提取光谱，完成后可以选择预处理方式。');
+      return guide('intake_active',2,'正在提取光谱，完成后可查看基础体检和划分数据集。');
     case 'training_running':
     case 'study_running':
       return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');
@@ -359,7 +359,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
         action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
         action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
         action('基于归档实验数据寻优', '基于此数据寻优 ' + id),
-        link('models','使用已归档模型推理', '使用模型 ' + id + ' 进行推理，数据目录为 '));
+        action('预测新数据','预测新数据'));
     case 'inference_completed':
       return guide('archived_result', 4, '推理已完成，可查看结果或继续调整训练方案。',
         link('prediction','查看推理结果'), backToTraining);

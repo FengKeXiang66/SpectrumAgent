@@ -647,7 +647,7 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     with connect_database(dialogue.database) as db:
         db.execute('DELETE FROM inference_draft WHERE session_id=?', (owner,))
 
-    # 4. Foreground probe and official ENVI model_holdout inference work on region_mean models with transparent note.
+    # 4. Never tune foreground on a holdout. Fixed ENVI inference still works with the region_mean note.
     model = ScriptedModel(
         tool('experiments.inference_get', {}),
         enable_kit('inference'),
@@ -668,8 +668,10 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
                for e, d in events), str(events)[-800:]
     assert inf.read(owner)['run_id'] is None
     assert inf.read(owner)['document']['input']['region']['mode'] == 'model_holdout'
-    probe = inf.probe(owner)
-    assert probe['width'] == 12
+    snapshot = inf.read(owner)
+    with pytest.raises(DataError, match='图内留出') as error:
+        inf.probe(owner)
+    assert error.value.code == 'INFERENCE_PROBE_REQUIRED' and inf.read(owner) == snapshot
 
     view, review_turn = _run_official_envi_inference(
         dialogue, owner, model_id, header, region={'mode': 'model_holdout'},

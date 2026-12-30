@@ -9,7 +9,10 @@ import {canPrepareCsv,objectFor,showInteraction} from './workflow-actions';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
 import { extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
-import {ChangeTable} from './PredictionPicker';
+import {ChangeTable,PredictionChoices} from './PredictionPicker';
+import {asksForNext,flowHint,stepCommand,trainingConsent} from './conversation-path';
+import './conversation-path.css';
+import {currentPredictionOptions,predictionDecision} from './prediction-guide';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -242,6 +245,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex,voting)=>onViewer({kind:'inference',result,fileIndex,voting});
   const [pickerError,setPickerError] = useState('');
+  const [showHint,setShowHint]=useState(false);
+  const [evaluation,setEvaluation]=useState<{session:string;model:string}>();
+  useEffect(()=>{setShowHint(false);setEvaluation(undefined);},[session.activeSessionId,session.projectId]);
   useEffect(()=>{
     setPickerError(message=>message==='请先确认或取消当前标注操作。'||message==='请先完成或取消当前方案，再开始手动标注。'?'':message);
   },[session.annotationLocked,session.active?.annotation_card]);
@@ -250,6 +256,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const [roleEdit,setRoleEdit]=useState<{key:string; changes:RoleChanges}>();
   const {latestIntake,latestTrainingDraft,latestInferenceDraft,latestStudyPreview}=guideCards(state.entries);
+  const predictionOptions=useMemo(()=>currentPredictionOptions(state.entries),[state.entries]);
   const comparisons=new Map<string,Scalars>();
   for(const e of state.entries){
     if(e.event!=='step'||e.data.status!=='ok'||e.data.tool!=='experiments.study_preview')continue;
@@ -345,6 +352,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   useLayoutEffect(()=>{setTarget(dockElement.current);});
   useLayoutEffect(()=>{
     setPickerError('');
+    setShowHint(false);
     pinned.current=true;
     setAway(false);
   },[editorOwner]);
@@ -385,10 +393,20 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   }
   async function submit(){
     if(!session.canSend||state.busy||sampling?.busy)return;
+    setPickerError('');
+    const plain=!pendingAttachments.length&&!state.pending&&!session.loading;
+    if(plain&&asksForNext(content)){
+      setContent('');setShowHint(true);return;
+    }
+    setShowHint(false);
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
       setContent('');return;
     }
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
+    if(plain&&!canvas&&!rolesPending&&canUseCurrentSession){
+      const cmd=stepCommand(content);
+      if(cmd&&runStep(cmd))return;
+    }
     if(grouping&&!canvas&&!pendingAttachments.length&&!state.pending&&groupCommand.current?.(content)){
       setContent('');return;
     }
@@ -402,6 +420,17 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     }
     if(!canvas&&!pendingAttachments.length&&!state.pending&&!session.loading&&!rolesPending&&
         !(sampling?.card?.status==='review'&&!sampling.hidden)){
+      const last=state.entries[latestInferenceDraft];
+      const proposal=last?.event==='step'?inferenceDraft(last.data.result_summary):undefined;
+      if(!predictionOptions&&!session.inferenceEdit&&proposal&&session.active?.id===session.activeSessionId&&
+        session.active?.project_id===session.projectId){
+        const access=draftAccess(session.active?.workflow_state,{infer:proposal},session.active?.workflow_actions);
+        const decision=predictionDecision(content,proposal,access.confirm);
+        if(decision){
+          pinned.current=true;
+          return request({ui_action:decision},{fromComposer:true});
+        }
+      }
       const pick=studyPick.current;
       if(pick&&pick.id===activeStudy&&adoptRequest(content)){
         pinned.current=true;
@@ -412,7 +441,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         return request({ui_action:expandedSearch},{fromComposer:true});
       }
       if(adopted&&typeof trainCard?.draft_revision==='number'&&typeof trainCard.draft_review_token==='string'&&
-          /^(?:确认开始训练|确认正式训练)[。！!]*$/.test(content.trim())){
+          trainingConsent(content)){
         pinned.current=true;
         return request({ui_action:{kind:'experiment_confirm',revision:trainCard.draft_revision,
           review_token:trainCard.draft_review_token}},{fromComposer:true});
@@ -499,6 +528,9 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     };
   }, [active, enabled, session.projectId, attach]);
   const sendAction:SendAction=action=>{
+    if(action.kind==='experiment_explain'&&session.activeSessionId){
+      setEvaluation({session:session.activeSessionId,model:action.experiment_id});
+    }
     if(action.kind.startsWith('study_')||action.kind==='data_profile_advice'||action.kind.startsWith('inference_from_')||action.kind==='annotation_complete'||action.kind==='csv_start_training'||action.kind==='csv_group_split')pinned.current=true;
     return session.sendAction(action);
   };
@@ -507,6 +539,59 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const imported=session.active?.current_intake;
   const otherBatch=!!(sampling?.card?.status==='succeeded'&&intakeOrigin&&imported?.stage==='imported'&&
     (intakeOrigin.id!==imported.id||intakeOrigin.count!==imported.imported_count));
+  const canUseCurrentSession=!!session.active&&session.active.id===session.activeSessionId&&session.active.project_id===session.projectId;
+  const workflowSnapshot=canUseCurrentSession?session.active?.workflow_state:undefined;
+  const annotation=canUseCurrentSession?session.active?.annotation_card:undefined;
+  const progress=canUseCurrentSession?session.active?.automatic_task:undefined;
+  const liveSample=!otherBatch&&!sampling?.hidden?sampling?.card:undefined;
+  const sampled=liveSample?.status==='succeeded'&&!!liveSample.table_id&&!liveSample.preset&&
+    liveSample.spec.purpose!=='export'&&!workflowSnapshot?.training_draft?.active&&!workflowSnapshot?.inference?.active;
+  const hint=flowHint({project:session.projectId,workflow:workflowSnapshot,brief:session.active?.annotation_brief,annotation,
+    canvas:!!canvas,saved:savedView,grouping,analysis:showReportGuide?report?.folds:undefined,adopted,
+    evaluated:!!evaluation&&!state.error&&evaluation.session===session.activeSessionId&&
+      evaluation.model===workflowSnapshot?.latest_experiment_id,
+    picking:!!predictionOptions,sampled,sampleMissing:!!liveSample?.missing,sampleReview:liveSample?.status==='review',
+    autoReview:!!progress?.images?.length&&progress.status==='completed'&&!liveSample&&!workflowSnapshot?.training_draft,
+    canAdopt:!!latestPlan&&workflowStudy?.status==='succeeded',hasPlan:!!comparisonAccess?.confirm,search:!!preview?.analysis_search,
+    editing:rolesPending||!!session.inferenceEdit||editorOpen===roleKey});
+  function runStep(cmd:NonNullable<ReturnType<typeof stepCommand>>){
+    // Reuse the actual controls, including disabled fieldsets, local edits and
+    // the exact review reference. Never confirm the last entry in a transcript.
+    const stage=workflowSnapshot?.stage;
+    const guards={
+      folders:!annotation&&imported?.stage==='imported',
+      labels:annotation?.kind==='mapping',
+      preview:!annotation&&imported?.stage==='imported',
+      screen:annotation?.kind==='automatic'&&annotation.guide==='method',
+      annotate:annotation?.kind==='automatic'&&!annotation.blocked&&!annotation.guide&&annotation.operation==='start',
+      sample:liveSample?.status==='review'&&!liveSample.missing&&!sampling?.restored,
+      split:sampled,
+      evaluate:stage==='experiment_archived',
+      'report-a':true,'report-b':true,export:stage==='inference_completed'
+    };
+    if(!guards[cmd]){
+      if(cmd==='split'&&sampling?.restored){
+        setPickerError('请先核对当前批次和训练方案，再选择采样表。');return true;
+      }
+      if(!['sample','annotate','labels'].includes(cmd))return false;
+      setPickerError('当前没有可直接确认的方案，请先核对最新卡片。');return true;
+    }
+    const ids:Partial<Record<typeof cmd,string|null|undefined>>={
+      split:liveSample?.table_id,evaluate:workflowSnapshot?.latest_experiment_id,
+      'report-a':report?.profileId,'report-b':workflowSnapshot?.latest_experiment_id,
+      export:workflowSnapshot?.inference?.run_id
+    };
+    const candidates=Array.from(scrollRoot.current?.querySelectorAll<HTMLButtonElement>('button[data-chat-step]')??[])
+      .filter(node=>node.dataset.chatStep===cmd&&(!ids[cmd]||node.dataset.chatId===ids[cmd]));
+    const control=candidates.at(-1);
+    if(!control||control.matches(':disabled')||(!ids[cmd]&&candidates.length!==1)){
+      if(control)locatePanel(control);
+      setPickerError('请在当前卡片核对范围和待补充的信息，确认后再继续。');return true;
+    }
+    setPickerError('');setContent('');pinned.current=true;
+    control.click();
+    return true;
+  }
   const imageEntry=objectFor(view,'training','entry',undefined,'workspace');
   const canUseImages=imageEntry?showInteraction(imageEntry,'prepare'):canPrepareCsv(view);
   const samplingCard=sampling?.card&&!sampling.hidden&&
@@ -988,6 +1073,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               <BandTrialCard session={session} group={entry.data.result_summary.band_group} level={entry.data.result_summary.evidence}
                 initial={index>=requestStart}/>
             </li>,
+            predictionOptions?.index===index&&owner&&
+              <li key={'predict:'+index} className="agent-msg agent-msg-ai"><div className="agent-bubble">
+                <PredictionChoices card={predictionOptions.card} send={sendAction}
+                  disabled={!draftEnabled||!actionsEnabled||!!session.inferenceEdit||!!workflow?.stage.endsWith('_running')}/>
+              </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.workspace_split_preview'&&
             typeof entry.data.result_summary.split_details_json==='string'&&session.active&&
             <li key={String(entry.data.result_summary.split_preview_id)} className="agent-msg agent-msg-ai">
@@ -1141,6 +1231,12 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {!canvas && <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>}
     </>}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      {showHint&&<aside className="conversation-next" role="status">
+        <span>{hint.note}</span>
+        {hint.prompt&&<button type="button" title="填入对话框，核对后发送" disabled={!!content||!!pendingAttachments.length}
+          onClick={()=>{setShowHint(false);editDraft(hint.prompt!);}}>{hint.prompt}</button>}
+        <button type="button" aria-label="收起下一步" onClick={()=>setShowHint(false)}>×</button>
+      </aside>}
       <label htmlFor="assistant-message">对话</label>
       {session.unsent&&<button type="button" onClick={session.restoreUnsent}>切换未发送草稿（保留当前内容）</button>}
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
@@ -1149,7 +1245,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
         placeholder={canvas?(savedView?'可以说“按区域采样”或“用 13×13 分块采样”':'可以说“下一张”“手绘补标”或“保存本图”'):sampling?.card?.status==='review'&&!sampling.hidden?
           (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
           sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&
-            !session.active?.workflow_state?.training_draft?.active?'可以说“保留原谱”或“试试 SNV”':
+            sampled?'可以说“划分数据集”，先核对分组':
           comparisonAccess?.confirm?(preview?.analysis_search?'可以说“确认寻优”或“返回训练方案”':'可以说“确认运行对比”或“返回训练方案”'):
           adopted?'核对方案后，可以说“确认开始训练”':
           latestPlan&&workflowStudy?.status==='succeeded'?'可以说“采用推荐方案”，先核对再训练':
@@ -1157,12 +1253,14 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           grouping?'可以说“按 8:2 划分”“每类留 1 组”或“确认划分”':
           imported?.stage==='imported'&&imported.ready_count>0&&imported.ready_count===imported.imported_count&&
             (!sampling?.status||otherBatch)&&!session.active?.workflow_state?.training_draft?.active?'可以说“按区域采样”或“分块采样”':
-          welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
+          welcome ? '描述你的分析需求，或拖入文件和目录…' : hint.prompt?'可以说“'+hint.prompt+'”或“下一步”':'继续提问，或拖入文件和目录…'}/>
       {welcome && pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
       <div className="assistant-compose-actions">
         <button type="button" className="welcome-add" disabled={welcome ? !session.canSend : !enabled} popoverTarget={pickerId}>
           <SidebarIcon name="plus"/>添加数据</button>
+        {!welcome&&!state.busy&&!state.pending&&<button type="button" className="next-toggle" aria-expanded={showHint}
+          onClick={()=>setShowHint(open=>!open)}>下一步</button>}
         <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
       {session.replying&&<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>}
       {!session.replying&&<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !!sampling?.busy || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}

@@ -62,7 +62,7 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.equal(saved.stage, 'archived_result');
   assert.ok(saved.actions.some(item => item.prompt === '回到训练方案编辑'));
   assert.deepEqual(saved.actions[0], {label:'解读关键波段与模型权重', prompt:'解读刚才实验的关键波段重要性和模型权重'});
-  assert.ok(saved.actions.some(item => item.prompt.includes('model-123')));
+  assert.ok(saved.actions.some(item => item.prompt==='预测新数据'));
   assert.equal(get([intake], {records: [record('ready')]}).stage, 'intake_active');
   assert.equal(get([], {records: [record('need_annotation')]}).stage, 'awaiting_annotation');
   const imported = {event:'done', data:{data_intake:{stage:'imported', imported_count:2, ready_count:0}}};

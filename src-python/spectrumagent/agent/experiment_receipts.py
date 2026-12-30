@@ -347,6 +347,8 @@ class ExperimentReceipts:
                 card['foreground_probe'] = True
             # The tool round's progress note already belongs to the card.
             answer = '\n\n'.join(filter(None, (presentation.get('advice'), view['plan'], view['question'])))
+            if presentation.get('ready') and presentation.get('csv_summary'):
+                answer = presentation['todo']
             return 'experiments.inference_presentation', card, answer, True
         if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
             from .sample_evaluation import report_reply
@@ -361,6 +363,11 @@ class ExperimentReceipts:
         if name == 'experiments.group_split_preview':
             card = {k: v for k, v in summary.items() if k != 'answer'}
             return 'experiments.group_split', card, '数据划分 · ' + summary['answer'], True
+        if (name == 'experiments.explain_result' and summary.get('topic') == 'result'
+                and not summary.get('experiment_id') and summary.get('answer')):
+            # Focused inference records contain local class names. The planner
+            # only sees typed facts, so deliver the checked answer here.
+            return None, {}, summary['answer'], False
         if name == 'experiments.explain_result' and summary.get('topic') == 'result' and summary.get('experiment_id'):
             # A numerical review of a held-out classification result is a read-only receipt.
             # The model chooses the tool, but counts and ratios come from the same archived matrix.

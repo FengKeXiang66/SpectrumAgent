@@ -10,7 +10,7 @@ const shortcuts:Record<string,EditMode|'next'|'prev'|'undo'|'single'|'batch'|'cl
   '多边形':'polygon','多边形标注':'polygon','橡皮':'erase','擦除':'erase','橡皮擦':'erase','修正边缘':'erase',
   '删除区域':'remove','删除标注':'remove','删除整块':'remove','撤销':'undo','撤销上一步':'undo',
   '查看原图':'original','显示原图':'original','显示标注':'overlay','查看标注':'overlay',
-  '核对并保存':'batch','保存本批标注':'batch','保存本批自动标注':'batch','批量保存':'batch',
+  '核对并保存本批':'batch','核对并保存':'batch','保存本批标注':'batch','保存本批自动标注':'batch','批量保存':'batch',
   '保存本图':'single','保存当前图片':'single','保存标注':'single','完成标注':'batch',
   '关闭标注':'close','退出标注':'close','退出手动标注':'close','结束核对':'close'
 };

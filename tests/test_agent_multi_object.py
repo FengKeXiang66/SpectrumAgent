@@ -42,7 +42,10 @@ def project(env, tmp_path):
             group = i // 2
             value = ['甲区', '乙区', '丙区'][group % 3] if kind == 'classification' else group
             x = .42 + .04*np.sin(axis/50 + group % 3) + group*.001 + rng.normal(0, .008, len(axis))
-            writer.writerow([*x, f'specimen-{seed}-{group}', f'site-{seed}-{i//6}'] + ([value] if target else []))
+            # Each sample in a split archive needs an independent origin. Keep
+            # several distinct sample IDs per site in the unlabeled prediction.
+            site = i//6 if kind == 'none' else group
+            writer.writerow([*x, f'specimen-{seed}-{group}', f'site-{seed}-{site}'] + ([value] if target else []))
         body = external(env, tmp_path, raw=out.getvalue().encode(), config=config)
         return commit(env, body.model_copy(update={'name': name}))['dataset']['id']
 
@@ -51,11 +54,14 @@ def project(env, tmp_path):
                   other=publish('塑料光谱', 25, 30, 'none', 'absorbance'),
                   train=publish('黄芪产地分类训练', 23, 72),
                   new=publish('黄芪无标签预测', 26, 18, 'none'))
+    # A frozen holdout protects the original table across sessions. Use a
+    # distinct collection for the editable draft and for the archived model.
+    tables['archive'] = publish('黄芪产地历史批次', 27, 72)
     models = {}
     for key in ('train', 'reg'):
         sid = app.state.agent_sessions.create(project_id=caller.project_id)['id']
         app.state.agent_sessions.activate(sid)
-        prepare_from_csv(base, worker.paths, sid, tables[key], test_fraction=1/3)
+        prepare_from_csv(base, worker.paths, sid, tables["archive" if key=="train" else key], test_fraction=1/3)
         if key == 'train':
             base.update(sid, DraftUpdate(expected_revision=1, preprocessing=['snv'], model={'kind':'lda'}))
         token = str(uuid4())
@@ -98,7 +104,8 @@ def test_multiple_tables_and_continuity(csv_env, tmp_path):
                    dict(table_id=tables['train'], test_table_id=tables['test'], comparison=grid)), say('已预检。'))
     events = run(app, sid, '用黄芪分类训练表和独立测试表建一个方案，模型用 LDA 和 SVM，预处理用 SG 一阶导和 SNV。', create)
     before = base._read(sid)
-    assert latest_card(events, before)['draft_ready']
+    assert latest_card(events, before)['draft_ready'], {k:v for k,v in latest_card(events,before).items()
+        if k in ('draft_todo','draft_summary','draft_notice','draft_unapplied')}
     doc = before['document']
     assert doc['csv_selection']['test_table_id'] == tables['test']
     assert doc['csv_selection']['table_id'] == tables['train']
@@ -151,7 +158,10 @@ def test_multiple_tables_and_continuity(csv_env, tmp_path):
     assert inventory[tables['train']]['target_field'] == '产地'
     assert inventory[tables['reg']]['target_kind'] == 'regression'
     assert inventory[tables['new']]['input_check'] == 'exact_bands'
-    assert set(inventory[tables['train']]['archived_roles']) == {'train', 'independent_test'}
+    assert set(inventory[tables['archive']]['archived_roles']) == {'train', 'independent_test'}
+    assert inventory[tables['archive']]['prediction_scope'] == 'reserved'
+    assert inventory[tables['new']]['prediction_scope'] == 'candidate'
+    assert inventory[tables['train']]['archived_roles'] == []
     assert inventory[tables['test']]['archived_roles'] == []
     assert '物理量' in inventory[tables['other']]['input_check']
     assert not base.inference.read(sid)
@@ -161,8 +171,8 @@ def test_multiple_tables_and_continuity(csv_env, tmp_path):
     catalogue = step(page, 'experiments.history_list')
     assert page[-1][1]['task_result'] == 'observed'
     index = next(i for i in (1, 2) if catalogue[f'item_{i}_model_id'] == models['train'])
-    assert catalogue[f'item_{index}_train_source_table_id'] == tables['train']
-    assert catalogue[f'item_{index}_independent_test_source_table_id'] == tables['train']
+    assert catalogue[f'item_{index}_train_source_table_id'] == tables['archive']
+    assert catalogue[f'item_{index}_independent_test_source_table_id'] == tables['archive']
     assert catalogue[f'item_{index}_external_test'] is False
     assert catalogue[f'item_{index}_train_quantity'] == 'reflectance'
     assert not base.focus(sid)
@@ -288,8 +298,8 @@ def test_archive_draft_and_unlabelled_table(csv_env, tmp_path):
     model_id = models['train']
     archive = base.service.get(model_id)
     partition = archive['csv_partition']
-    assert partition['train_source_table_id'] == partition['independent_test_source_table_id'] == tables['train']
-    assert partition['external_test'] is False and partition['split_method'] == 'stratified'
+    assert partition['train_source_table_id'] == partition['independent_test_source_table_id'] == tables['archive']
+    assert partition['external_test'] is False and partition['split_method'] == 'same_table'
     assert (partition['train_groups'], partition['test_groups']) == (24, 12)
     assert (archive['metrics']['train']['n'], archive['metrics']['test']['n']) == (48, 24)
     assert before['document']['csv_selection']['test_table_id'] == tables['test']
@@ -338,8 +348,8 @@ def test_archive_draft_and_unlabelled_table(csv_env, tmp_path):
     assert after['revision'] == after['reviewed_revision'] == before['revision'] + 1
     assert base.inference.read(sid) == pending
     card = step(events, 'experiments.draft_presentation')
-    assert '黄芪产地分类训练 · 72 行 · 36 组' in card['draft_summary']
-    assert '黄芪产地独立测试 · 另一张表 · 24 行 · 12 组' in card['draft_summary']
+    assert '项目训练表 · 72 行 · 36 组' in card['draft_summary']
+    assert '项目外测表 · 另一张表 · 24 行 · 12 组' in card['draft_summary']
     assert '比较候选' in card['draft_summary'] and 'SNV' in card['draft_plan']
     assert card['draft_revision'] == after['reviewed_revision']
     assert 'draft_plan' not in str(model.requests)

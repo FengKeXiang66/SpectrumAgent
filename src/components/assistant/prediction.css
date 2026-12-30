@@ -1,0 +1,27 @@
+.prediction-overview > div {
+  display: grid;
+  grid-template-columns: minmax(4em, 1fr) minmax(2em, 2fr) auto;
+  align-items: center;
+  gap: .8em;
+  margin: .4em 0;
+  font-variant-numeric: tabular-nums;
+}
+.prediction-overview > div > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.prediction-overview progress {
+  width: 100%;
+  height: .65em;
+  accent-color: var(--accent, #097c8b);
+}
+.prediction-overview > div > span:last-child {font-size: .92em;}
+.prediction-overview .draft-advice {margin-top: .9em;}
+.draft-group.prediction-choices h3,
+.draft-group.prediction-input h3 {font-size:1em; line-height:1.5}
+.prediction-choices .prediction-tables {align-items:center; gap:.6em; margin:.65em 0}
+.prediction-choices .prediction-tables button {white-space:normal; border:1px solid #bbdce3; background:#f5fbfc; color:#095c70; border-radius:12px; padding:.62em .9em}
+.prediction-choices .prediction-tables button:hover:enabled {border-color:#087794; background:#e4f5f8}
+.prediction-choices .prediction-tables small {display:block; margin-top:.2em; color:#505f6e; font-size:.88em}
+.prediction-input .draft-advice, .prediction-overview .draft-advice {font-size:.94em}

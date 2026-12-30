@@ -5,6 +5,7 @@ import ForegroundProbeCard from './ForegroundProbeCard';
 export { inferenceDraft } from './workflow-guide';
 
 export type InferenceDraft = {
+  csv_summary?: {rows:number;matched:number;names:string[];warnings:string[];unknown:boolean};
   csv_input?: {model_id?:string|null;table_ids:string[];choices?:{
     spectrum:string;options:{model_id:string;goal:string;name:string;kind:string;score:string;spectrum:string}[];
   }|null};
@@ -42,6 +43,8 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
   send: SendAction;
 }) {
   const csv=card.csv_input;
+  const brief=card.ready&&csv?card.csv_summary:undefined;
+  const value=(name:string)=>card.groups.flatMap(g=>g.fields).find(f=>f.label===name)?.value;
   const choices=csv?.choices;
   const editable = card.editable === true;
   const changed = new Set(card.changes.map(change => change.label));
@@ -120,19 +123,27 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       </li>;
     })}
     actions={active && editable && !editing && <>
-      {!probeId && canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
+      {!probeId && canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>{brief?'确认预测':'确认推理'}</button>}
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
       {card.envi && (probeId || card.ready || card.checked_files !== undefined) && <>
         {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
       </>}
-      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>关闭推理方案</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>{brief?'取消本次预测':'关闭推理方案'}</button>
     </>}
     details={<details className="draft-details">
       <summary>原始参数、校验值与科学声明 · 修订 {card.revision}</summary>
       <p>{card.science}</p>
       <pre>{card.raw}</pre>
     </details>}>
+    {brief&&<section className="draft-group prediction-input" aria-label="核对预测数据">
+      <h3>{brief.names.join('、')}{(card.checked_files??0)>3?' 等':''} · {brief.rows.toLocaleString('zh-CN')} 条光谱</h3>
+      <p>{value('归档模型')} · {value('复用训练预处理')||'按模型处理'}</p>
+      <p>{value('模型目标波长')}　{value('模型输入光谱')?.split('来源取谱 ')[1]}</p>
+      <p>{brief.matched?('可对照 '+brief.matched.toLocaleString('zh-CN')+' 条已知结果'):'没有匹配的实测值或标签，只显示预测结果。'}</p>
+      {brief.unknown&&<p>请确认光谱类型与建模时一致，输入表未注明反射率或吸光度。</p>}
+      {brief.warnings.map((note,i)=><p className="draft-advice" key={i}>{note}</p>)}
+    </section>}
     {csv&&active&&editable&&<>
       {choices&&<section aria-label="选择预测目标">
         <p>当前表 · {choices.spectrum}</p>
@@ -153,7 +164,9 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     </>}
     {card.advice&&<p className="draft-advice">{card.advice}</p>}
     {card.notes&&<p className="draft-advice">{card.notes}</p>}
-    <div className="draft-groups">{mainGroups.map(fieldGroup)}</div>
+    {brief?<details className="draft-details"><summary>核对输入、波长与处理步骤</summary>
+      <div className="draft-groups">{mainGroups.map(fieldGroup)}</div></details>
+      :<div className="draft-groups">{mainGroups.map(fieldGroup)}</div>}
     {collapsedGroups.length > 0 && <details className="draft-details">
       <summary>{collapsedLabel}</summary>{collapsedGroups.map(fieldGroup)}
     </details>}

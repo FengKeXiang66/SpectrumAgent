@@ -202,6 +202,7 @@ def test_automatic_chat(application,tmp_path,monkeypatch,online,repair):
         say('本批全部')
         say('自动筛选单波段阈值')
         assert card().get('blocked') and card()['guide']=='scope'
+        assert card()['issues'] and '换一个范围' in card()['note']
         say('取消')
         assert not card()
         for cube in ids:

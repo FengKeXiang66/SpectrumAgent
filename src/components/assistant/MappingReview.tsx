@@ -179,7 +179,8 @@ export default function MappingReview({session,project,intake,disabled,labels,le
             onChange={e=>setAllowChanges(e.target.checked)}/>已核对改类和排除项{stats.corrections>0 && `，同意修改其中 ${stats.corrections} 张的人工设置或跳过规则`}</label>}
           <div className="work-actions">
             {(stats.matched>0 || plan.unresolved==='skip' || !!stats.counts.excluded) &&
-              <button className="draft-primary" disabled={dirty || ((!!stats.corrections || stats.review_required || !!basisNotice) && !allowChanges)}
+              <button className="draft-primary" data-chat-step={stats.matched>0&&message&&preview.review_ref&&!allowChanges&&!editing&&!stats.pending?'labels':undefined}
+                disabled={dirty || ((!!stats.corrections || stats.review_required || !!basisNotice) && !allowChanges)}
                 onClick={()=>message && preview.review_ref && !allowChanges
                   ? message('确认设置标签 #'+preview.review_ref) : void save()}>{stats.matched?'确认设置标签':'确认跳过'}</button>}
             <button aria-expanded={details} onClick={()=>setDetails(!details)}>查看映射详情</button>

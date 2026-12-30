@@ -182,7 +182,9 @@ def _inference(db, tools, item, result, *, export_card=False):
         result.update(done=data['file_count'],total=data['file_count'])
         if export_card:
             result.update(export_card=True, model_id=model, inference_run_id=f.reference)
-            return '已核对推理结果。请在任务卡点击导出并选择保存位置，尚未写入文件。'
+            return (data.get('prediction_summary') or '已核对推理结果。') + '请在任务卡点击导出并选择保存位置，尚未写入文件。'
+        if data.get('prediction_summary'):
+            return data['prediction_summary']
         return f"结果可读，共 {data['file_count']} 个文件，预测 {data['predictions']} 条，排除 {data['excluded']} 条。"
     note = _phase(data,result)
     parts = []

@@ -28,6 +28,8 @@ def inference_project(csv_env, tmp_path, kind, **kwargs):
     owner = caller.session_id
     app.state.agent_sessions.activate(owner)
     base = app.state.agent_tools.experiment_dialogue
+    # Independent archived models must not re-use another run's reserved sources.
+    kwargs.setdefault('seed', 8 if kind == 'classification' else 29)
     table = publish(csv_env, tmp_path, kind=kind, group='source', **kwargs)
     prepare_from_csv(base, worker.paths, owner, table, test_fraction=1/3, seed=0)
     turn = str(uuid4())
@@ -39,7 +41,7 @@ def inference_project(csv_env, tmp_path, kind, **kwargs):
     task = base.tasks.submit_action(owner, str(uuid4()), revision=active['revision'], review_token=turn)
     archived = wait_task(base.tasks, owner, task['task_id'])
     assert archived['status'] == 'succeeded'
-    unlabelled = publish(csv_env, tmp_path, kind='none', seed=36)
+    unlabelled = publish(csv_env, tmp_path, kind='none', seed=1000 + kwargs['seed'])
     return app, owner, base, archived['experiment_id'], unlabelled
 
 
@@ -476,6 +478,9 @@ def test_archived_chat_prediction_and_exports_use_the_selected_model(csv_env, tm
     with ZipFile(BytesIO(prediction.content)) as z:
         result = json.loads(z.read('result.json'))
         assert result['run_id'] == run and result['model_id'] == model
+        report = z.read('B-model-report.html').decode()
+        assert 'B 训练模型报告' in report and model[:8] in report and run[:8] in report
+        assert '无法评价精度' in report
         assert result['model_sha256'] == saved['model']['sha256']
         assert json.loads(z.read('config.json'))['input']['table_ids'] == [table]
         assert z.read('0.csv') == base.inference.service.artifact(model,run,'0.csv').read_bytes()
@@ -677,7 +682,8 @@ def test_same_goal_models_and_spectral_evidence(csv_env,tmp_path):
     assert matching_truth(base.data_profiles.csv_store.read(different,cache=False),meta) is None
     assert '重复变换' in model_conflict(dict(meta,preprocessing=[dict(op='absorbance')]),dict(values,quantity='absorbance'))
     cfg = base.service.get(first)['config']
-    cfg['train']['spectrum'].update(stage='absorbance',quantity='absorbance')
+    for role in ('train', 'test'):
+        cfg[role]['spectrum'].update(stage='absorbance',quantity='absorbance')
     cfg['preprocessing']=[dict(op='absorbance')]
     with pytest.raises(ValidationError, match='已声明为吸光度'):
         ExperimentConfig.model_validate_json(json.dumps(cfg))
@@ -720,3 +726,18 @@ def test_archived_result_then_lookup_without_prediction(csv_env, tmp_path):
     events = run(app, owner, '核对归档后就用这个模型和刚才那张表配好预测，先不要跑。', followup)
     verify_inference_review(events, owner, base, model_id, table)
     assert base._read(owner) == before
+
+
+def test_prediction_picker_filters_reserved_table_and_requires_confirmation(csv_env, tmp_path):
+    app, owner, base, model, table = inference_project(csv_env, tmp_path, 'classification')
+    stub = ScriptedModel()
+    events = run(app, owner, '预测新数据', stub)
+    card = json.loads(step(events, 'experiments.prediction_options')['prediction_options_json'])
+    assert card['model_id'] == model and [c['id'] for c in card['choices']] == [table]
+    assert '留出' in str(card['rejected']) and base.inference.read(owner) is None
+    pick = dict(kind='inference_from_csv', model_id=model, table_id=table)
+    selected = list(stream(app, owner, {'ui_action':pick}, stub, str(uuid4())))
+    review = json.loads(step(selected, 'experiments.inference_presentation')['inference_card_json'])
+    assert review['csv_summary']['rows'] > 0 and review['csv_summary']['matched'] == 0
+    assert review['ready'] and review['review_token'] and base.inference.read(owner)['run_id'] is None
+    assert not stub.requests

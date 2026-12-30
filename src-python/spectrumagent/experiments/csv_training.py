@@ -668,7 +668,13 @@ def _managed_freeze(store, data, document, saved=None):
         scope['reserved'] = held
     pending = managed.prepare(store.paths, parent, document, saved=proof,
                               indices=np.flatnonzero(~selected) if selected is not None else None, scope=scope)
+    # Keep the verified group totals on the archive edge. No test spectra or
+    # class information are needed for the subsequent prediction handoff.
+    if selected is not None and groups:
+        selection['split_group_counts']['test'] = len(set(keys[selected]))
     if external:
+        if (kind := _group_kind(doc.rows)) == selection['group_kind'] and kind != 'row':
+            selection['split_group_counts']['test'] = len(set(_groups(doc.rows, kind)))
         pending['external'] = dict(identity=doc.identity.model_dump(), csv_sha256=record['sha256'],
                                    metadata_sha256=record['metadata_sha256'], evidence_sha256=record['evidence_sha256'])
         document['test'] = dict(kind='reserved')

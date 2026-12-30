@@ -255,7 +255,7 @@ export default function DataProfileCard({onAction,bandsDisabled,sessionId,profil
   return <section className="draft-review data-profile" aria-label="数据体检">
     <div className="profile-head">
       <h3>{analysis?'A 数据分析报告':'数据体检'}</h3>
-      {profile&&<button type="button" disabled={!enabled||saving||asking} onClick={()=>void exportHtml()}>
+      {profile&&<button type="button" data-chat-step={analysis?'report-a':undefined} data-chat-id={profileId} disabled={!enabled||saving||asking} onClick={()=>void exportHtml()}>
         {saving?'正在导出…':analysis?'保存报告':'导出 HTML 报告'}
       </button>}
     </div>

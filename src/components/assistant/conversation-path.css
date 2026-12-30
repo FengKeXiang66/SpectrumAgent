@@ -1,0 +1,10 @@
+.conversation-next {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.55em;
+  color:#204e62; background:#eef8fa; border-radius:14px;
+  padding:.65em .85em; font-size:.96em; margin-bottom:.55em; line-height:1.6;
+}
+.conversation-next span {flex:1 1 14em}
+.assistant-bar .conversation-next button {background:transparent; color:#076d83; border:0; font-size:inherit}
+.assistant-bar .conversation-next button:last-child {font-size:1.25em; padding:.2em .4em}
+.assistant-bar .assistant-compose-actions .next-toggle {border:0; background:transparent; color:#0a7188; padding:.3em}
+@media(max-width:560px){.assistant-compose-actions:has(.next-toggle) .welcome-project {display:none}}

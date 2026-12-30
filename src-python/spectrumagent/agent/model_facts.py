@@ -31,7 +31,7 @@ draft = dict(**v.header, validation_issues=many(v.location), excluded_ranges_nm=
 infer = dict(**v.header, editable=b, model_id=uid, run_id=uid, missing=many(v.parameter),
              input=obj(inputs), model_evaluation_unit=v.unit, archived_preprocessing=v.pipeline,
              training_defaults=obj(inputs), foreground_suggestion=obj(foreground), probe_id=uid,
-             **fields(n, 'reviewed_tables tables_with_matching_truth model_neighborhood spectrum_rows '
+             **fields(n, 'reviewed_tables tables_with_matching_truth matched_truth_rows model_neighborhood spectrum_rows '
                          'distinct_sample_ids source_count'))
 scope = dict(kind=enum('global work project dataset_version'), scope=enum('project session'), project_id=uid,
              dataset_version_id=uid, member_count=n, total=n, available_members=n, availability_status=v.status)

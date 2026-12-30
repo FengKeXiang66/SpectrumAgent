@@ -180,16 +180,19 @@ capabilities = dict(model_holdout_available=boolean, spatial_holdout_regions=cou
 archive = dict(status=status, task_type=task, model_kind=models, evaluation_unit=unit, test_usage=usage, grouping=group,
                **fields(uid, 'experiment_id model_id source_table_id'), **partition, **score, **capabilities)
 column = pattern(r'C[1-9][0-9]{0,5}')
+sampling_method = enum('patch_mean neighborhood_mean region_mean region_median eroded_mean region_center stride region_cluster specified_pixels')
 table = dict(table_id=uid, target_kind=target, group_kind=group, wavelength_range_nm=interval,
              **fields(count, 'n_bands spectrum_rows distinct_sample_ids source_count missing_targets class_count '
                              'batch_count distinct_batch_ids region_count'), sample_grouped=boolean, has_target=boolean,
              storage_kind=enum('csv_v3 legacy_readonly'), origin=enum('project_csv extraction'),
              quantity=enum('dn reflectance absorbance radiance transmittance intensity transformed unknown'),
              processing=enum('known unknown'),
-             input_check=enum('元数据不可核实 该表已拟合或处理历史未知 输入组织方式或邻域不符 波长缺失或不匹配 exact_bands linear nearest spline'),
+             input_check=enum('元数据不可核实 该表已拟合或处理历史未知 输入组织方式或邻域不符 波长缺失或不匹配 表格取谱方式或参数与训练时不一致。 exact_bands linear nearest spline'),
              stage=enum('raw raw_dn reflectance absorbance calibrated preprocessed processed unknown'),
              fit_scope=enum('none train train_fold exploratory training train_only unknown'),
-             archived_roles=many(enum('train test'), 2))
+             sampling_method=sampling_method, patch_size=count, shared_images=count, shared_source_ids=count,
+             prediction_scope=enum('reserved candidate unverified'),
+             archived_roles=many(enum('train test independent_test development_regression'), 4))
 csv = dict(source_ref=ref, table_id=uid, target_kind=target, stage=enum('probe review imported input'),
            **fields(count, 'n_samples n_bands rows row_count column_count feature_count header_row'),
            **fields(boolean, 'ready has_target unlabeled_confirmed'),
@@ -715,7 +718,8 @@ VIEWS = {
         **fields(count, 'folds seed prepCount modelCount'), scoring=enum(['RMSE', '实物 pooled OOF', '观测级折均值'])))),
                                       training_revision=count, task_type=task, candidate_count=count, folds=count),
     'experiments.study_result': study,
-    'experiments.tables_list': dict(checked_model_id=uid, tables_json=encoded(many(obj(table), 64))),
+    'experiments.tables_list': dict(checked_model_id=uid, model_sampling=sampling_method, model_patch_size=count,
+                                    model_bands=count, tables_json=encoded(many(obj(table), 64))),
     'experiments.workspace_split_preview': split_preview,
     'experiments.workspace_split': write,
     'experiments.workspace_training_prepare': write,
@@ -836,7 +840,7 @@ def receipt(name, raw):
     elif name == 'experiments.tables_list' and 'tables_json' in out:
         out['group_kind_note'] = '光谱行数、样品编号数和来源数不代表独立实物数。'
         if out.get('checked_model_id'):
-            out['check_scope'] = '仅核对波长与声明信息，未验证矩阵和真值。缺少核对结论时不可推断匹配。'
+            out['check_scope'] = '仅预检声明、波长及来源。只有 prediction_scope=candidate 可进一步核对，reserved 涉及留出，unverified 未核实。shared_images / shared_source_ids 为与建模来源重合的原图数 / 来源编号数，缺失不代表独立。'
     elif name == 'preprocess.recipes':
         for i in range(1, 33):
             prefix = f'recipe_{i}'
@@ -855,7 +859,8 @@ def receipt(name, raw):
         columns = decode(data.get('csv_columns_json'))
         if isinstance(columns, list) and all(isinstance(c, str) for c in columns):
             out['csv_column_count'] = len(columns)
-            if columns and len(columns) <= 512:
+            # Project tables already bind columns through the validated metadata.
+            if columns and len(columns) <= 512 and not (data.get('csv_has_metadata') and uid(data.get('source_ref'))):
                 out['csv_columns_json'] = json.dumps([f'@C{i}' for i in range(1, len(columns)+1)])
             if data.get('csv_encoding') in ('utf-8-sig', 'gb18030'):
                 out['csv_encoding'] = data['csv_encoding']

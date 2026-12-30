@@ -122,7 +122,37 @@ def model_conflict(model, current):
     return ''
 
 
-def input_note(model, table_id, values):
+def _image_parts(document):
+    used = set(document.rows.source_ids or ())
+    return {part for src in document.sources or () if src.source_id in used
+            and (part := src.source_parts.get('source/data'))}
+
+
+def source_overlap(store, model, table_id, doc, *, cache=None):
+    """Compare source identities. Cache only for one inventory, never across requests."""
+    parent = (model.get('csv_partition') or {}).get('train_source_table_id')
+    if not parent or parent == table_id or not doc.rows.source_ids:
+        return None
+    if cache is None:
+        cache = {}
+    if parent not in cache:
+        from .csv_usage import metadata
+        try:
+            _, original, _, _ = metadata(store, parent)
+            cache[parent] = set(original.rows.source_ids or ()), _image_parts(original)
+        except (DataError, KeyError, OSError, ValueError, TypeError):
+            cache[parent] = None  # Missing provenance is not proof of independence.
+    if cache[parent] is None:
+        return None
+    ids, images = cache[parent]
+    matches = images & _image_parts(doc)
+    if matches:
+        return {'shared_images': len(matches)}
+    # A CSV exported without images can still carry the original source IDs.
+    return {'shared_source_ids': len(ids.intersection(doc.rows.source_ids))}
+
+
+def input_note(model, table_id, values, *, shared_images=None, shared_source_ids=None):
     notes = []
     trained = (model.get('spectrum') or {}).get('sampling')
     actual = (values or {}).get('sampling')
@@ -135,6 +165,10 @@ def input_note(model, table_id, values):
         notes.append('本次输入包含训练来源表，结果含拟合样本回放，不能作为独立测试成绩。')
     elif table_id and any(key.endswith('_source_table_id') and value == table_id for key, value in partition.items()):
         notes.append('本次输入包含该模型此前的测试来源表，属于重复评价。')
+    if shared_source_ids:
+        notes.append(f'有 {shared_source_ids} 个来源编号与建模来源表重合，请仅作复核。')
+    elif shared_images:
+        notes.append(f'有 {shared_images} 张原图也出现在建模来源表中，本次只能用于复核，不能作为新批次验证。')
     return ''.join(notes)
 
 
@@ -209,9 +243,16 @@ def matching_truth(data, model):
         y = np.asarray(data.table.y, dtype=float)
         return y if np.isfinite(y).all() else None
     labels = {name: int(key) for key, name in model['classes'].items()}
-    if len(labels) != len(model['classes']) or any(str(v) not in labels for v in data.table.y):
+    # V3 targets carry local codes (e.g. L002). Their declared names, not the
+    # codes themselves, identify the classes in the archived model.
+    names = targets.classes
+    if (not labels or len(labels) != len(model['classes']) or not names
+            or len(set(names.values())) != len(names)):
         return None
-    return np.asarray([labels[str(v)] for v in data.table.y])
+    try:
+        return np.asarray([labels[names[str(v)]] for v in data.table.y], dtype=np.int64)
+    except KeyError:
+        return None
 
 
 def counts_text(counts):
@@ -223,7 +264,7 @@ def counts_text(counts):
     return ' · '.join(fields)
 
 
-def values(paths, path, table_id, spec, model, check=None, *, applied=None, counts=None):
+def values(paths, path, table_id, spec, model, check=None, *, applied=None, counts=None, provenance=None):
     target, method = model['wavelengths_nm'], model.get('resample_method')
     truth = None
     guard_tables(paths, [table_id] if table_id else (), [path] if path else ())
@@ -245,6 +286,8 @@ def values(paths, path, table_id, spec, model, check=None, *, applied=None, coun
     if counts is not None:
         from .csv_training import row_counts
         counts.update(row_counts(doc.rows))
+    if provenance is not None and table_id:
+        provenance.update(source_overlap(CsvStore(paths), model, table_id, doc) or {})
     current = spectrum(doc)
     if sampling := current.get('sampling'):
         trained = (model.get('spectrum') or {}).get('sampling')

@@ -1,9 +1,39 @@
 import { useEffect, useState } from 'react';
+import './prediction.css';
+import {predictionCounts} from './prediction-guide';
 import { invoke } from '@tauri-apps/api/core';
 import { InferenceFileTable, InferenceSummary, type OpenInferenceView } from './InferenceResultsView';
 import { save } from '@tauri-apps/plugin-dialog';
 import { agent, type InferenceStatus, type InferenceResult } from './api';
 import type { GuideTaskUpdate } from './workflow-guide';
+
+export function PredictionOverview({result}:{result:InferenceResult}){
+  const files=result.files;
+  const n=files.reduce((sum,row)=>sum+row.classified,0);
+  const skipped=files.reduce((sum,row)=>sum+row.excluded,0);
+  const measured=files.reduce((sum,row)=>sum+(row.row_counts?.matched_truth_rows??0),0);
+  const score=measured&&measured<=n&&measured===result.metrics?.n?result.metrics:undefined;
+  const classes=score?.per_class??[];
+  const weak=score&&classes.reduce((sum,row)=>sum+row.support,0)===measured&&
+    classes.every(row=>!row.support||row.recall!=null&&row.recall>=0&&row.recall<=1)
+    ?classes.filter(row=>row.support>0&&row.recall!==1).sort((a,b)=>a.recall!-b.recall!)[0]:undefined;
+  const entries=predictionCounts(result.classes,files);
+  const warnings=[...new Set(files.flatMap(file=>file.input_note?[file.input_note]:[]))];
+  return <section className="prediction-overview" aria-label="预测概览">
+    <p>共预测 <strong>{n.toLocaleString('zh-CN')}</strong> 条光谱{skipped>0&&'，另有 '+skipped+' 条未分类'}。</p>
+    {entries.slice(0,5).map(row=><div key={row.id}>
+      <span title={row.label}>{row.label}</span>
+      <progress value={row.count} max={Math.max(1,n)} aria-label={row.label}/>
+      <span>{row.count.toLocaleString('zh-CN')} 条 · {n?(row.count*100/n).toFixed(1)+'%':'—'}</span>
+    </div>)}
+    {entries.length>5&&<small>其余 {entries.length-5} 类见下方明细。</small>}
+    {warnings.map(note=><p key={note} className="draft-advice">{note}</p>)}
+    {files.some(file=>file.conflict)&&<p role="alert">输入光谱与建模声明不一致，请先查看明细。</p>}
+    {score&&score.accuracy!=null?<p>与 {measured} 条已知标签对照，准确率 {(score.accuracy*100).toFixed(2)}%。仅供复核。</p>:
+      <p>类别占比按光谱条数计算。{measured?'已匹配部分标签，请在明细中核对评价结果。':'没有匹配的真实标签，无法评价精度。'}</p>}
+    {weak&&weak.recall!=null&&<p className="draft-advice">建议先核对{weak.name}，实际 {weak.support} 条，识别出 {Math.round(weak.recall*weak.support)} 条（召回率 {(weak.recall*100).toFixed(2)}%）。</p>}
+  </section>;
+}
 
 const labels:Record<string,string>={queued:'等待执行',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已停止',interrupted:'已中断'};
 const phases:Record<string,string>={checking:'核对输入与归档模型',preparing:'准备前景与输入预览',predicting:'预处理与预测',reporting:'保存结果与来源核验'};
@@ -32,10 +62,17 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     };
     void poll();return()=>{active=false;clearTimeout(timer);};
   },[sessionId,modelId,runId,enabled,refresh,onStatus]);
+  const compact=result?.kind==='csv'&&result.task_type==='classification';
+  const detail=result&&<>
+    <details><summary>模型校验值</summary><code>{result.model_sha256}</code></details>
+    <InferenceSummary result={result}/>
+    <InferenceFileTable result={result} rows={result.files.slice(0,10)}
+      onSelect={onView?row=>onView(result,row.file_index):undefined}/>
+  </>;
   return <section className="experiment-task-card" aria-label="推理任务">
-    <h3>{!result?'模型推理':result.task_type==='regression'?'回归推理':'分类推理'} · {status?labels[status.status]:'正在查询'}</h3>
-    <p>已用时 {Math.floor(status?.elapsed_seconds??0)} 秒</p>
-    {status&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
+    <h3>{!result?'模型预测':result.task_type==='regression'?'回归预测':'分类预测'} · {status?labels[status.status]:'正在查询'}</h3>
+    {!result&&<p>已用时 {Math.floor(status?.elapsed_seconds??0)} 秒</p>}
+    {status&&!result&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
       {status.total_rows>0&&`当前文件已处理 ${status.completed_rows}/${status.total_rows} ${status.kind==='envi'?'图像行':'条光谱'}。`}</p>}
     {status?.cancel_requested&&!terminal.has(status.status)&&<p role="status">已请求停止，等待当前数据批次结束。</p>}
     {status?.status==='interrupted'&&<p role="alert">原任务已中断，请核对归档。系统不会自动重算，重试需重新审阅并确认。</p>}
@@ -58,13 +95,11 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         <ul>{result.excluded_files?.map((item,index)=><li key={index}>{item.file} · {item.reason}</li>)}</ul>
       </details>}
       {result.task_type==='regression'&&<p>导出包中的 predictions.csv 包含每条光谱的连续预测值。</p>}
-      <p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱记录'}</p>
-      <details><summary>模型校验值</summary><code>{result.model_sha256}</code></details>
-      <InferenceSummary result={result}/>
-      <InferenceFileTable result={result} rows={result.files.slice(0,10)}
-        onSelect={onView?row=>onView(result,row.file_index):undefined}/>
+      {compact?<><PredictionOverview result={result}/>
+        <details className="draft-details"><summary>查看各表明细和评价依据</summary>{detail}</details></>:
+        <><p>评价单位：{result.evaluation_unit==='region'?(result.kind==='envi'?'标注区域（训练）→ 单像元染色（推理）':'标注区域'):result.evaluation_unit==='center_pixel'?'中心像元':'光谱记录'}</p>{detail}</>}
       <div className="work-actions">
-        {onView&&<button onClick={()=>onView(result)}>查看全部文件（{result.files.length}）</button>}
+        {onView&&<button onClick={()=>onView(result)}>{compact?'查看逐条预测':'查看全部文件（'+result.files.length+'）'}</button>}
       </div>
       <InferenceExports result={result} enabled={enabled} ensureSession={async()=>sessionId}/>
     </>}
@@ -103,9 +138,9 @@ export function InferenceExports({result,enabled,ensureSession}:{
   return <div className="work-actions">
       {(result.kind==='envi'||!!result.artifacts?.['report.html'])&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>
         {result.kind==='envi'?'打开对比报告（HTML）':'打开预测报告（HTML）'}</button>}
-      <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
-      {!!result.artifacts?.['report.html']&&<p>结果包包含光谱预测报告 report.html。</p>}
-      <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'在原推理会话中，报告会自动对比输入伪彩、逐像元分类和可核验的区域投票图。结果包保留原始 NPZ 和 PNG，解压后双击 report.html 查看。'}</p>
+      <button data-chat-step="export" data-chat-id={runId} disabled={!enabled||saving} onClick={()=>void exportResults()}>导出预测结果包</button>
+      {result.kind!=='csv'&&!!result.artifacts?.['report.html']&&<p>结果包包含光谱预测报告 report.html。</p>}
+      <p>{result.kind==='csv'?'导出包包含逐条预测、预测报告和对应模型的 B 报告。':result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind==='npz'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'在原推理会话中，报告会自动对比输入伪彩、逐像元分类和可核验的区域投票图。结果包保留原始 NPZ 和 PNG，解压后双击 report.html 查看。'}</p>
       {message&&<p role="status">{message}</p>}
   </div>;
 }

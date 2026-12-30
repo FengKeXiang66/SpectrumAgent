@@ -1,5 +1,6 @@
 """Native tool interpretation with an explicit, separate inference confirmation."""
 import json
+import re
 from time import perf_counter_ns
 
 from backend.database import connect_database
@@ -13,6 +14,71 @@ from .workflow_rules import task_phase
 
 
 INPUT_ACTIONS = {'inference_from_csv', 'inference_from_reserve', 'inference_from_files', 'inference_from_holdout'}
+
+
+def wants_inputs(text):
+    """Only open the input chooser. Never infer a model from a score or launch a job."""
+    text = re.sub(r'[\s，,。!?？！]', '', text)
+    if re.fullmatch(r'(?:我想|帮我|请|我要)?(?:用(?:刚才|刚训练好|刚训练完|刚训练|这个|该)的?模型)?'
+                    r'(?:做|准备|开始|进行)?(?:预测新数据|预测|推理预测|推理|如何预测新数据|下一步怎么预测)', text):
+        return True
+    return bool(re.fullmatch(r'(?:我想|我要|请|帮我)?用刚(?:才)?训练(?:好|完)?的?[\u4e00-\u9fffA-Za-z]{0,10}模型'
+                             r'(?:进行|做)?(?:预测|推理)(?:下一步怎么做)?(?:先告诉我|看看|查看)?'
+                             r'(?:能用哪些数据|哪些数据可以用|有哪些可用数据|有哪些表)(?:不要启动|先不运行)?', text))
+
+
+def prediction_question(content):
+    # A verified local receipt answers the numerical question. Leave requests
+    # for other actions, comparisons or advice to the normal tool loop.
+    text = (content or '').strip()
+    return (len(text) <= 120 and re.search(r'推理|预测', text) is not None
+            and re.search(r'结果|几条|多少|各类|各个品种|准确率|精度|分布|均值|范围', text) is not None
+            and not re.search(r'新数据|新模型|导入|提交|启动|开始|执行|删除|撤销|取消|停止|导出|下载|保存|打开|重新|重跑|改为|换用|采用|再用|然后|并且|对比|比较|调整|建议|原因|为什么|模型训练|训练集|测试集|留出|混淆|前景|阈值|投票|哪个文件|第.{1,4}张|查表|报告|编号', text))
+
+
+def input_options(inventory):
+    rows = json.loads(inventory['tables_json'])
+    choices, rejected = [], []
+    for row in rows:
+        scope = row.get('prediction_scope')
+        label = f"{row['spectrum_rows']:,} 行"
+        if method := row.get('input_sampling'):
+            label += ' · ' + method
+        if scope == 'candidate':
+            shared = row.get('shared_images')
+            note = (f'{shared} 张原图与建模来源重合，仅供复核' if shared else
+                    '来源编号与建模数据重合，仅供复核' if row.get('shared_source_ids') else
+                    '曾用于建模或评价，仅供复核' if row.get('archived_roles') else '')
+            choices.append(dict(id=row['table_id'], label=label, name=row['name'], note=note))
+        else:
+            reason = ('含留出数据或关联来源' if scope == 'reserved' else '来源未核实' if scope == 'unverified'
+                      else '采样方式不符' if row.get('input_check') == '表格取谱方式或参数与训练时不一致。'
+                      else '波长不匹配' if row.get('input_check') == '波长缺失或不匹配' else '输入条件不匹配或未核实')
+            rejected.append(f"{row['name']} · {label} · {reason}")
+    # Different acquisitions often have the same generated table name and size.
+    from collections import Counter
+    repeats = Counter((c['name'], c['label']) for c in choices)
+    for c in choices:
+        if repeats[c['name'], c['label']] > 1:
+            c['label'] += ' · ' + c['id'][:8]
+    spec = [inventory['model_name'],f"{inventory['model_bands']} 个波段"]
+    if inventory.get('sampling_label'):
+        spec.append(inventory['sampling_label'])
+    card = dict(model_id=inventory['checked_model_id'], requirements=' · '.join(spec),
+                choices=choices, rejected=rejected)
+    if choices:
+        answer = ('可选 ' + str(len(choices)) + ' 张表。选好后先核对方案。' if any(not item['note'] for item in choices)
+                  else '现有可选表只适合复核。预测新批次，请提供按相同方式采样的新表。')
+    else:
+        answer = '项目里暂无可直接使用的表。请提供符合下方条件的新光谱表。'
+    return card, answer
+
+
+def review_message(view):
+    card = view.get('presentation') or {}
+    if card.get('ready') and card.get('csv_summary'):
+        return card['todo']
+    return '推理方案（修订 '+str(view['revision'])+'）：\n'+view['plan']+'\n\n'+view['question']
 
 
 def task_answer(result):
@@ -66,6 +132,8 @@ def observation_answer(result):
             text += f"{label} {result[field]}/{result['total_files']} 个文件。"
         if 'completed_rows' in result and result.get('phase') == 'predicting':
             text += f"当前文件已处理 {result['completed_rows']}/{result['total_rows']} 行。"
+    elif result.get('result_verified') and result.get('prediction_summary'):
+        text = '预测已完成。' + result['prediction_summary']
     elif result.get('result_verified'):
         text += (f"共 {result['file_count']} 个文件，得到 {result['predictions']} 条预测，"
                  f"排除 {result['excluded']} 条。")
@@ -73,7 +141,7 @@ def observation_answer(result):
     return text, outcome
 
 
-def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=False, expected_draft=UNBOUND):
+def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=False, expected_draft=UNBOUND, guide_model=None):
     from .state import State
     dialogue = machine.tools.experiment_dialogue.inference
     store, owner, row = machine.store, machine.session_id, None
@@ -102,10 +170,23 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',
                 {'foreground_probe':True,'probe_id':view['presentation']['probe_id']},0))
         yield from card_step(view,adjusted=kind=='inference_adjust')
-        yield from finish(note+'推理方案（修订 '+str(view['revision'])+'）：\n'+view['plan']+'\n\n'+view['question'],True)
+        yield from finish(note+review_message(view),True)
     try:
         prior_document = (dialogue.read(owner) or {}).get('document',{})
         row = store.new_round(owner,content,[],'running')
+        if guide_model:
+            from .tools.experiments import project_tables
+            control = getattr(machine, 'control', None)
+            if control:
+                control.begin('tool')
+            yield 'progress', {'phase':'tool', 'tool':'experiments.tables_list'}
+            inventory = project_tables(machine.tools.experiment_dialogue, owner, guide_model, control)
+            card, answer = input_options(inventory)
+            yield machine._step_event(store.add_step(row,'experiments.tables_list',{'model_id':guide_model},'ok',inventory,0))
+            yield machine._step_event(store.add_step(row,'experiments.prediction_options',{},'ok',
+                {'prediction_options_json':json.dumps(card,ensure_ascii=False)},0))
+            yield from finish(answer,True)
+            return
         if view_draft:
             yield from present()
             return
