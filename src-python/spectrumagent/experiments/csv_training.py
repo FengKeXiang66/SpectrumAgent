@@ -237,6 +237,22 @@ def _archive_spec(ref, kind, spectrum=None):
                 neighborhood=size, evaluation_unit='spectrum', **({'spectrum': spectrum} if spectrum else {}))
 
 
+def _split_strategy(manifest, classes):
+    if manifest.get('test_numbers'):
+        return 'specified_groups'
+    if manifest.get('test_tail_per_class'):
+        return 'class_tail'
+    return 'stratified' if classes else 'random'
+
+
+def reviewed_split_method(selection):
+    # The reservation proof keeps 'same_table' even when the review knows how rows were chosen.
+    method = selection.get('split_method')
+    if method == 'same_table':
+        return selection.get('split_strategy') or method
+    return method
+
+
 def _freeze(dialogue, document, axis, splits, manifest):
     root = dialogue.service.paths.exports/'csv-training'/str(uuid4())
     guard.mkdir(root, parents=True)
@@ -259,9 +275,7 @@ def _freeze(dialogue, document, axis, splits, manifest):
     if manifest.get('test_table_id'):
         selection['split_method'] = 'external_table'
     elif 'test' in splits:
-        selection['split_method'] = ('specified_groups' if manifest.get('test_numbers') else
-                                     'class_tail' if manifest.get('test_tail_per_class') else
-                                     'stratified' if document['classes'] else 'random')
+        selection['split_method'] = _split_strategy(manifest, document['classes'])
     else:
         selection['split_method'] = 'train_only'
     with connect_database(dialogue.database) as db:
@@ -631,6 +645,10 @@ def _managed_freeze(store, data, document, saved=None):
             csv_usage.guard_parent(db, store, external)
         meta = csv_usage.metadata(store, external)
         record, doc = meta[:2]
+        # Diagnose an identical table from its registered digest, without reading test spectra.
+        if record['sha256'] == data.record['sha256']:
+            raise DataError('CSV_SPLIT_OVERLAP', '训练与测试表的数据内容一致，请选择另一张表。',
+                            reason_code='csv_overlap_identical')
         held = csv_usage.scope(meta, side='test')
         if csv_usage.overlaps(scope['train'], held) or set(doc.rows.row_ids) & set(data.metadata.rows.row_ids):
             raise DataError('CSV_SPLIT_OVERLAP', '训练表与外测表的来源、分组或观测有交叉。', reason_code='csv_overlap_groups')
@@ -808,6 +826,8 @@ def _partition_table(dialogue, document, manifest, X, y, groups, *, test_numbers
     selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
     _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
     if development:
+        # Keep the policy, never the held-out labels or source identities, in the review.
+        selection['split_strategy'] = _split_strategy(manifest, classes)
         if test_fraction is not None:
             selection.update(split_seed=seed, test_fraction=test_fraction)
         return splits

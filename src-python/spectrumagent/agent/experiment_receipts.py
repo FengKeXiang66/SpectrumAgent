@@ -12,7 +12,7 @@ from .llm import _json
 
 def partition_facts(document):
     """The grouping key and the origin of the test rows are independent facts."""
-    from spectrumagent.experiments.csv_training import GROUP_NAMES
+    from spectrumagent.experiments.csv_training import GROUP_NAMES, reviewed_split_method
     csv = document['csv_selection']
     kind = csv.get('group_kind')
     rows = csv.get('split_counts') or {}
@@ -20,7 +20,7 @@ def partition_facts(document):
     method = 'external_table' if external else 'same_table' if rows.get('test') else 'train_only'
     facts = dict(external_test=external, group_kind=kind, split_basis=GROUP_NAMES.get(kind),
                  train_rows=rows.get('train'), test_rows=rows.get('test'),
-                 split_method=csv.get('split_method', method))
+                 split_method=reviewed_split_method(csv) or method)
     for side, count in csv.get('split_group_counts', {}).items():
         facts[side + '_groups'] = count
     if external:

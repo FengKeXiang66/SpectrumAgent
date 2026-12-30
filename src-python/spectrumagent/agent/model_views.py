@@ -165,7 +165,7 @@ scope_note = enum(['按行留出，未验证跨独立样品、来源或批次的
                    '独立测试', '开发复现核验', '按行留出', '同表留出', '另一张表'])
 partition = dict(external_test=boolean, group_kind=group, evaluation_scope=scope_note,
                  split_method=enum('external_table same_table train_only random stratified group tail tail_per_class '
-                                   'random_rows random_groups manual manual_groups stratified_random'),
+                                   'random_rows random_groups manual manual_groups stratified_random specified_groups class_tail'),
                  **fields(count, 'train_rows test_rows train_groups test_groups'),
                  **fields(uid, 'train_source_table_id test_source_table_id'))
 page = dict(**fields(count, 'total count page pages page_size page_count total_count offset next_offset first_items shown'),
