@@ -18658,6 +18658,9 @@
               },
               {
                 "$ref": "#/components/schemas/DataProfileRunAction"
+              },
+              {
+                "$ref": "#/components/schemas/DataProfileAdvice"
               }
             ],
             "title": "Ui Action",
@@ -18680,6 +18683,7 @@
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
                 "csv_start_training": "#/components/schemas/CsvTrainingAction",
+                "data_profile_advice": "#/components/schemas/DataProfileAdvice",
                 "data_profile_run": "#/components/schemas/DataProfileRunAction",
                 "experiment_cancel": "#/components/schemas/ExperimentCancel",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
@@ -18720,6 +18724,7 @@
                 "study_cancel": "#/components/schemas/StudyCancel",
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
+                "study_profile_preview": "#/components/schemas/DataProfileAdvice",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
                 "task_reconcile_confirm": "#/components/schemas/TaskConfirmation",
                 "task_stop_confirm": "#/components/schemas/TaskConfirmation",
@@ -23941,6 +23946,37 @@
           "color_hex"
         ],
         "title": "CustomRequest"
+      },
+      "DataProfileAdvice": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "data_profile_advice",
+              "study_profile_preview"
+            ],
+            "title": "Kind"
+          },
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Profile Id"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "profile_id",
+          "revision"
+        ],
+        "title": "DataProfileAdvice"
       },
       "DataProfileRunAction": {
         "properties": {

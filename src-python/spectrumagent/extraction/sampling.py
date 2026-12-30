@@ -778,6 +778,8 @@ class Sampling:
                     target_unit=doc.targets.unit,
                     measurement_pending=doc.values.stage=='unknown' or doc.values.quantity=='unknown',
                     zero_removed=sum(zeros.values()),wavelengths=[min(waves),max(waves)] if waves else None)
+                from spectrumagent.experiments.profile_analysis import intake_check
+                card['quality_check'] = intake_check(data)
                 self.export(card,data)
         except Exception as error:
             card.update(status='failed',error=error.payload.detail if isinstance(error,DataError) else '采样失败，请检查来源与参数')

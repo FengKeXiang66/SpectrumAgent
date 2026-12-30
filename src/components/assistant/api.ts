@@ -158,6 +158,12 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  analysis?:{
+    status:'review'|'explore';kind:'regression'|'classification';revision:number;
+    group_count:number|null;group_counts:Record<string,number>;labels?:Record<string,string>;findings:string;plan:string;cautions:string[];
+    pca?:{share:[number,number];points:[number,number,string][];count:number}|null;
+  };
+  ai_advice?:string;
   source_table_id?:string;
   target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;

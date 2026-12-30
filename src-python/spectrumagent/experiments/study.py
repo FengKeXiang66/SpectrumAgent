@@ -1433,9 +1433,10 @@ class StudyService:
                 now = monotonic()
                 if phase_changed or last_write is None or now-last_write >= .25:
                     # A startup recovery may already have closed the row.
-                    if not update_task(self.dialogue.database, state, claim=claim,
-                                       publish=lambda: write_json(folder/'status.json', state)):
-                        raise DataError('STUDY_INTERRUPTED', '原寻优任务已中断')
+                    with self.lock:
+                        if not update_task(self.dialogue.database, state, claim=claim,
+                                           publish=lambda: write_json(folder/'status.json', state)):
+                            raise DataError('STUDY_INTERRUPTED', '原寻优任务已中断')
                     last_write = now
 
         try:
@@ -1504,24 +1505,25 @@ class StudyService:
                     self.service.lock.release()
 
     def status(self, owner, identifier):
-        try:
-            with self.lock:
+        # Read the archive and its DB row under the same lock used to publish both.
+        with self.lock:
+            try:
                 state = read_json(self.folder(identifier)/'status.json')
-        except FileNotFoundError:
-            state = None
-        if not state or state['session_id'] != owner:
-            error = DataError('STUDY_NOT_FOUND','当前会话没有该寻优任务')
-            error.status_code = 404
-            raise error
-        with connect_database(self.dialogue.database) as db:
-            row = db.execute("""SELECT status,cancel_requested FROM study_task
-                WHERE study_id=? AND session_id=? AND started_at=? AND revision IS ?""",
-                (identifier,owner,state['started_at'],state.get('revision'))).fetchone()
-        if row:
-            if state['status'] != row[0]:
-                raise DataError('STUDY_STATE_CONFLICT','寻优归档与任务记录不一致，请重新核实。')
-            state['cancel_requested'] = bool(row[1])
-        return state
+            except FileNotFoundError:
+                state = None
+            if not state or state['session_id'] != owner:
+                error = DataError('STUDY_NOT_FOUND','当前会话没有该寻优任务')
+                error.status_code = 404
+                raise error
+            with connect_database(self.dialogue.database) as db:
+                row = db.execute("""SELECT status,cancel_requested FROM study_task
+                    WHERE study_id=? AND session_id=? AND started_at=? AND revision IS ?""",
+                    (identifier,owner,state['started_at'],state.get('revision'))).fetchone()
+            if row:
+                if state['status'] != row[0]:
+                    raise DataError('STUDY_STATE_CONFLICT','寻优归档与任务记录不一致，请重新核实。')
+                state['cancel_requested'] = bool(row[1])
+            return state
 
     def has_active(self, owner):
         with self.lock:

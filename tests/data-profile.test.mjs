@@ -23,7 +23,7 @@ test('data profile summary and plots use session-scoped local forwarding', async
 test('profile renders matrices, switches selected metric, and gracefully handles unlabelled rows', async () => {
   const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
-    const {default:Card,ProfileDetails,ProfileMetricButtons} = await vite.ssrLoadModule('/src/components/assistant/DataProfileCard.tsx');
+    const {default:Card,ProfileDetails,ProfileMetricButtons,AnalysisBrief} = await vite.ssrLoadModule('/src/components/assistant/DataProfileCard.tsx');
     const stat = {
       explanation:'角度反映形状',within:[{name:'PE',n:7,mean:1,std:2,median:1},{name:'PET',n:7,mean:2,std:3,median:2}],
       between:[[0,4],[4,0]],separability:[[null,1.6],[1.6,null]],closest:{first:'PE',second:'PET',ratio:1.6},note:null,
@@ -34,6 +34,11 @@ test('profile renders matrices, switches selected metric, and gracefully handles
       quality:{nan_rows:4,inf_rows:0,zero_variance_rows:0,all_zero_rows:0,small_norm_rows:0},
       distances:{sam_deg:stat,euclidean:{...stat,explanation:'受亮度影响'},cosine:stat},distance_note:null,band_note:null,
       top_bands:[{band:1,position:1100,score:83}],high_score_ranges:[],plots:['mean_curves.png','band_separability.png']};
+    const brief=renderToStaticMarkup(createElement(AnalysisBrief,{profile:{...profile,
+      ai_advice:'请先复核 <b>异常</b>',analysis:{status:'review',kind:'classification',group_count:3,
+        findings:'光谱条数不是样品数',plan:'确认来源',cautions:['确认来源','检查重复拍摄']}}}));
+    assert.match(brief,/仅训练集.*3 组.*请先复核.*确认来源.*检查重复拍摄.*AI 解读.*&lt;b&gt;异常/);
+    assert.equal(brief.match(/确认来源/g).length,1);
     const regression=renderToStaticMarkup(createElement(ProfileDetails,{metric:'sam_deg',
       profile:{...profile,target_distribution:{n:31},distances:{},imbalanced:false,top_bands:[],
         source_table_id:'a1234567-89ab',source_note:'连续目标单位 %'}}));

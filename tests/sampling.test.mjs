@@ -78,6 +78,9 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const classified=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify'},
     status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2}});
   assert.match(classified,/采样完成.*光谱要怎么预处理.*保留原谱.*SNV 标准化.*L2 归一化.*采样详情与导出.*查看数据分布/s);
+  const checked=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify'},
+    status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2},quality_check:{sources:2,nonfinite:0,flat:0}});
+  assert.match(checked,/基础体检.*2 个来源.*未发现无效数值或恒定光谱.*训练集生成 A 数据分析报告.*划分数据.*选择预处理/s);
   const pending=view('region_mean',{spec:{...spec,method:'region_mean',purpose:'classify',cube_ids:['a','b']},
     status:'succeeded',table_id:'two',shape:[4,2],counts:{PE:2,PP:2},measurement_pending:true});
   assert.match(pending,/保留原谱.*SNV 标准化.*查看数据分布/s);
