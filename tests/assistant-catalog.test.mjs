@@ -272,6 +272,34 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
       assert.equal(opened,undefined);assert.equal(selected,undefined);
     });
+    await t.test('manual guide opens only the original intake on a completed live request',async()=>{
+      let session,selected,requestId;
+      function Probe(){
+        session=useSession({enabled:true,generation:1,bootId:'boot',records:rows});
+        return null;
+      }
+      renderToStaticMarkup(createElement(Probe));
+      await session.changeProject('test-project');
+      const targets=rows.slice(1,4).map(row=>row.id);
+      const previous=agent.getSession;
+      try{
+        agent.selectCube=async(_sid,cube)=>{selected=cube;return detail;};
+        agent.sendMessage=async(_sid,body)=>{
+          requestId=body.request_id;
+          return {events:[
+            {event:'step',data:{seq:1,tool:'annotation.guide',status:'ok',result_summary:{kind:'manual'}}},
+            {event:'done',data:{content:'请核对',step_count:1,canvas_command:{action:'open',targets,intake_id:id}}}
+          ]};
+        };
+        for(const [status,intakeId,expected] of [['completed',rows[0].id],['failed',id],['completed',id,targets[0]]]){
+          selected=undefined;
+          agent.getSession=async()=>({...detail,request:{request_id:requestId,status},
+            current_intake:{stage:'imported',id:intakeId,imported_count:3}});
+          await session.submitComposer('进入人工标注');
+          assert.equal(selected,expected);
+        }
+      }finally{agent.getSession=previous;}
+    });
     await t.test('the training editor is attached to the active draft and labels regression without changing its protocol', async () => {
       const {default:Editor}=await server.ssrLoadModule('/src/components/assistant/PreprocessingEditorCard.tsx');
       const session={canSend:true,editorBuffers:{current:new Map()},records:[],state:{pending:null,entries:[]}};

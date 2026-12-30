@@ -1,41 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {editCommand, manualRequest} from '../src/components/assistant/chat-annotation.ts';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+import {canvasReceipt,confirmsCanvas} from '../src/components/assistant/chat-annotation.ts';
 
-test('manual annotation can be entered from a direct chat request', () => {
-  for (const text of ['手动标注', '帮我打开人工标注。', '开始手动修正本批图片']) {
-    assert.equal(manualRequest.test(text), true);
+test('canvas questions and free text reach the Agent without local navigation', async t=>{
+  const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>vite.close());
+  const {default:Bar}=await vite.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+  const {default:useSession}=await vite.ssrLoadModule('/src/components/assistant/useSession.ts');
+  const submitted=[],local=[];
+  async function submit(content,open=true,confirmation=false){
+    let form;
+    function find(el){
+      if(Array.isArray(el))return el.forEach(find);
+      if(!el?.props)return;
+      if(el.props.id==='assistant-compose-form')form=el;
+      find(el.props.children);
+    }
+    function Probe(){
+      const session=useSession({enabled:true,generation:1});
+      const controller={confirm:text=>confirmsCanvas(text,confirmation?'remove':undefined)};
+      find(Bar({session:{...session,projectId:'p',active:{id:'s',project_id:'p',
+        current_intake:{id:'intake',stage:'imported',imported_count:1,ready_count:0}},
+        chatScope:open?{items:[{id:'image',name:'example'}]}:undefined,
+        canvasControl:{current:open?controller:null},canSend:true,enabled:true,loading:false,content,
+        setContent:text=>local.push(text),request:()=>local.push('request'),openChatScope:()=>local.push('close'),
+        submitComposer:text=>submitted.push(text)}}));
+      return null;
+    }
+    renderToStaticMarkup(createElement(Probe));
+    await form.props.onSubmit({preventDefault(){}});
   }
-  for (const text of ['不用人工标注', '什么是手动标注？', '退出手动标注']) {
-    assert.equal(manualRequest.test(text), false);
-  }
+  const inputs=['自动标注是什么原理？','预览自动标注','下一张','删除区域','确认删除','把标签改为甲','批量保存','撤销','退出标注'];
+  for(const text of inputs)await submit(text);
+  await submit('进入人工标注',false);
+  assert.deepEqual(local,[]);
+  assert.deepEqual(submitted,[...inputs,'进入人工标注']);
+  await submit('确认删除',true,true);
+  assert.deepEqual(local,['']);
+  assert.equal(submitted.length,inputs.length+1);
 });
 
-test('chat refers to one-based image numbers and explicit editing actions', () => {
-  assert.equal(editCommand('查看第 3 张图片！'), 2);
-  assert.equal(editCommand('第1张'), 0);
-  assert.equal(editCommand('下一张'), 'next');
-  assert.equal(editCommand('手绘补标'), 'brush');
-  assert.equal(editCommand('修正边缘'), 'erase');
-  assert.equal(editCommand('删除区域'), 'remove');
-  assert.equal(editCommand('撤销上一步'), 'undo');
-  assert.equal(editCommand('核对并保存'), 'batch');
-  assert.equal(editCommand('保存本图'), 'single');
-});
-
-test('questions, negations and ambiguous confirmations never select an edit tool', () => {
-  for (const text of ['不要删除标注', '怎么保存标注？', '删除区域再保存', '确认保存', 'constructor']) {
-    assert.equal(editCommand(text), null);
+test('only the exact confirmation for the pending edit may run locally',()=>{
+  for(const [kind,text] of Object.entries({class:'确认改类',review:'确认本图轮廓',add:'确认补标',
+    remove:'确认删除',cut:'确认删除',undo:'确认撤销'})){
+    assert.equal(confirmsCanvas(' '+text+' ',kind),true);
+    for(const value of [text+'？','不要'+text,'请'+text,'确认保存','取消修改'])
+      assert.equal(confirmsCanvas(value,kind),false);
+    assert.equal(confirmsCanvas(text),false);
   }
+  assert.equal(confirmsCanvas('确认改类','remove'),false);
 });
 
-test('conversational editing phrases must identify a single tool or label', () => {
-  assert.equal(editCommand('请帮我切换到第 4 张'), 3);
-  assert.equal(editCommand('看下一张吧'), 'next');
-  assert.equal(editCommand('我想用橡皮擦'), 'erase');
-  assert.deepEqual(editCommand('请把橡皮半径调到 8 像素'), {radius:8});
-  assert.deepEqual(editCommand('把这张图的类别改为「黄芪切片」'), {label:'黄芪切片'});
-  assert.equal(editCommand('先不要把橡皮改为 8 像素'), null);
-  assert.equal(editCommand('标签改为西北，保存'), null);
-  assert.equal(editCommand('标签改为西北？'), null);
+test('only a successful guide step and its matching final receipt can control the canvas',()=>{
+  const command={action:'goto',image_number:2};
+  const step={event:'step',data:{tool:'annotation.guide',status:'ok',result_summary:{kind:'canvas'}}};
+  const done={event:'done',data:{canvas_command:command}};
+  assert.equal(canvasReceipt([step,done]),command);
+  for(const events of [[done],[step],[step,{event:'done',data:{content:'下一张'}}],
+    [step,done,{event:'error'}],[{...step,data:{...step.data,status:'rejected'}},done],
+    [{...step,data:{...step.data,tool:'automatic.plan'}},done],
+    [step,{event:'done',data:{canvas_command:{action:'open'}}}]]){
+    assert.equal(canvasReceipt(events),undefined);
+  }
 });

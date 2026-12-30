@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
 import {readImageSummaries,savedAnnotation} from './TrainingSelection';
 import type {Summary} from '../annotation/overview';
 import { datasets } from '../datasets/api';
@@ -10,7 +10,7 @@ import { DEFAULT_LUT } from '../annotation/display/display';
 import AnnotationCanvas from '../annotation/canvas/AnnotationCanvas';
 import SaveDialog from '../annotation/SaveDialog';
 import type { AssistantSession } from './useSession';
-import { editCommand, tools, type ChatImage, type ChatScope, type EditMode } from './chat-annotation';
+import { confirmsCanvas, tools, type CanvasCommand, type ChatImage, type ChatScope, type EditMode } from './chat-annotation';
 import SamplingGoals, {type SamplingChoice} from './SamplingGoals';
 import type {SamplingState} from './SamplingCard';
 import './chat-canvas.css';
@@ -43,8 +43,8 @@ async function loadImage(item:ChatImage, project:string, previous?:FrameBase) {
 
 type FrameBase=Awaited<ReturnType<typeof datasets.preview>>;
 type Frame=Awaited<ReturnType<typeof loadImage>>;
-type Pending={kind:'review';then?:'batch'|'single'|number}|{kind:'add'|'cut';geometry:Geometry}|{kind:'remove';point:Pixel}|{kind:'class';id:string};
-type Props={onSavedView?:(active:boolean)=>void;sampling?:SamplingState;scope:ChatScope;session:AssistantSession;command:RefObject<((text:string)=>boolean)|null>};
+type Pending={kind:'undo'}|{kind:'review';then?:'batch'|'single'|number}|{kind:'add'|'cut';geometry:Geometry}|{kind:'remove';point:Pixel}|{kind:'class';id:string};
+type Props={onSavedView?:(active:boolean)=>void;sampling?:SamplingState;scope:ChatScope;session:AssistantSession};
 const ignore=()=>{};
 const detail=(e:unknown)=>e instanceof Error ? e.message : describeAnnotationError(e);
 
@@ -58,7 +58,7 @@ export function reviewScope(items:ChatImage[],rows:Summary[]){
   return {saved,remaining,review,failed,changed:ordered.filter(row=>row.dirty)};
 }
 
-export default function AutoChatResults({scope,session,command,sampling,onSavedView}:Props) {
+export default function AutoChatResults({scope,session,sampling,onSavedView}:Props) {
   const {items,batch}=scope;
   const [position,setPosition]=useState(scope.start??0);
   const item=items[position];
@@ -207,7 +207,9 @@ export default function AutoChatResults({scope,session,command,sampling,onSavedV
   function apply() {
     if(!pending || !current || readOnly)return;
     const op=pending;
-    if(op.kind==='review'){
+    if(op.kind==='undo'){
+      undo();
+    } else if(op.kind==='review'){
       void edit(()=>automatic.decide(item.id,{job_ref:current.job.job_ref!,revision:current.revision,action:'finalize'}),
         '已确认本图轮廓，尚未正式保存。').then(ok=>{
         if(!ok || !live())return;
@@ -255,54 +257,50 @@ export default function AutoChatResults({scope,session,command,sampling,onSavedV
     if(changed.length)void session.refreshSession().catch(()=>{});
   }
   const undo=()=>void edit(()=>annotations.undo(item.id),'已撤销上一步。');
-  useEffect(()=>{
-    command.current=text=>{
-      if(!disabled && pending) {
-        const confirm=pending.kind==='class'?'确认改类':pending.kind==='review'?'确认本图轮廓':
-          pending.kind==='add'?'确认补标':'确认删除';
-        if(text.trim()===confirm){apply();return true;}
-      }
-      if(handoff&&/^(?:返回|查看标注|修改标注)$/.test(text.trim())){setAfterSave(false);return true;}
-      const op=editCommand(text);
-      if(op===null)return false;
-      setAfterSave(false);
-      if(op==='cancel') {
-        if (!busy) {
-          setPending(undefined);
-          setSave(undefined);
-          setNotice('已取消当前选择。');
-        } else setNotice('正在写入，请稍候。');
-        return true;
-      }
-      if(locked){setNotice('请先完成当前操作，或取消后再切换。');return true;}
-      if(typeof op==='number')go(op);
-      else if(op==='next'||op==='prev')go(position+(op==='next'?1:-1));
-      else if(op==='close')close();
-      else if(!current)setNotice('请等图片载入后重试。');
-      else if(typeof op==='object'){
-        if(readOnly)setNotice('本图只读，无法修改。');
-        else if('radius' in op){
-          if(op.radius<1 || op.radius>32)setNotice('橡皮半径可选 1 到 32 像素。');
-          else {changeMode('erase');setRadius(op.radius);}
-        } else {
-          const target=current.labels.find(l=>l.name===op.label);
-          if(!target)setNotice('未找到「'+op.label+'」，可先点「＋ 新标签」创建。');
-          else if(target.id===label && !current.working.image_class?.conflict)setNotice('当前类别已是「'+op.label+'」。');
-          else {setOriginal(false);setNotice('');choose(target.id);}
-        }
-      }
-      else if(op==='undo'){if(!readOnly)undo();}
-      else if(op==='check'){
-        if(combined && !readOnly && !checked){setOriginal(false);setPending({kind:'review'});}
-        else setNotice('可说“保存本图”核对保存内容。');
-      }
-      else if(op==='single'||op==='batch')review(op);
-      else if(op==='original'||op==='overlay'){changeMode('move');setOriginal(op==='original');}
-      else changeMode(op);
-      root.current?.scrollIntoView({block:'nearest'});
-      return true;
-    };
-    return ()=>{command.current=null;};
+  // A reply belongs to the original image, edit and pending decision only.
+  const binding=useMemo(()=>({}),[scope,item,current,pending,save,handoff,mode,label,original,radius]);
+  function runCommand(op:CanvasCommand){
+    if(!live()||writing.current||busy||sampling?.busy||session.state.pending||session.active?.annotation_card)return;
+    root.current?.scrollIntoView({block:'nearest'});
+    if(op.action==='cancel'){
+      setPending(undefined);setSave(undefined);setNotice('已取消当前选择。');return;
+    }
+    if(pending||save){setNotice('请先完成当前操作，或取消后再切换。');return;}
+    setAfterSave(false);
+    if(op.action==='focus')return;
+    if(op.action==='goto'){
+      if(Number.isSafeInteger(op.image_number))go(op.image_number-1);
+    } else if(op.action==='next'||op.action==='prev')go(position+(op.action==='next'?1:-1));
+    else if(op.action==='close')close();
+    else if(!current)setNotice('请等图片载入后重试。');
+    else if(op.action==='original'||op.action==='overlay'){changeMode('move');setOriginal(op.action==='original');}
+    else if(op.action==='move')changeMode('move');
+    else if(op.action==='batch'||op.action==='single'){
+      if(!rows)setNotice('请等标注状态载入后重试。');
+      else if(op.action==='single'&&(readOnly||savedIds.has(item.id)))setNotice('本图只读或已保存。');
+      else review(op.action);
+    } else if(readOnly)setNotice('本图只读，无法修改。');
+    else if(op.action==='radius'){
+      if(!Number.isInteger(op.radius)||op.radius<1||op.radius>32)setNotice('橡皮半径可选 1 到 32 像素。');
+      else {changeMode('erase');setRadius(op.radius);}
+    } else if(op.action==='label'){
+      const target=current.labels.find(l=>l.name===op.label);
+      if(!target)setNotice('未找到该类别，可先点「＋ 新标签」创建。');
+      else if(target.id===label&&!current.working.image_class?.conflict)setNotice('当前类别已是「'+op.label+'」。');
+      else {setOriginal(false);setNotice('');choose(target.id);}
+    } else if(op.action==='undo')setPending({kind:'undo'});
+    else if(op.action==='check'){
+      if(combined&&!checked){setOriginal(false);setPending({kind:'review'});}
+      else setNotice('可点击“保存本图”核对保存内容。');
+    } else if(Object.hasOwn(tools,op.action))changeMode(op.action);
+  }
+  useLayoutEffect(()=>{
+    const control=session.canvasControl;
+    control.current={binding,canDiscuss:!busy&&!writing.current,run:runCommand,confirm(text){
+      if(disabled||!confirmsCanvas(text,pending?.kind))return false;
+      apply();return true;
+    }};
+    return ()=>{control.current=null;};
   });
   const nextStep=sampling&&(resumeSampling?
     <div className="work-actions">
@@ -380,9 +378,9 @@ export default function AutoChatResults({scope,session,command,sampling,onSavedV
           automatic.decide(item.id,{...autoFrame(),action:'erase',erase_runs:runs}):
           annotations.regions(item.id,{erase_runs:runs,revision:current.revision},'erase'),'已擦除，可撤销。')}/>
       {pending ? <div className="cc-line">
-        <strong>{pending.kind==='review'?'确认本图可见轮廓和补画区域？未保存前仍可撤销。':pending.kind==='class'?'整图所有区域改为「'+current.labels.find(l=>l.id===pending.id)?.name+'」？':
+        <strong>{pending.kind==='undo'?'撤销本图上一步标注修改？':pending.kind==='review'?'确认本图可见轮廓和补画区域？未保存前仍可撤销。':pending.kind==='class'?'整图所有区域改为「'+current.labels.find(l=>l.id===pending.id)?.name+'」？':
           pending.kind==='remove'?'删除所点区域？':pending.kind==='cut'?'删除圈内标注？':'把选区加入草稿？'}</strong>
-        <button className="draft-primary" disabled={disabled} onClick={apply}>确认{pending.kind==='review'?'本图轮廓':pending.kind==='add'?'补标':pending.kind==='class'?'改类':'删除'}</button>
+        <button className="draft-primary" disabled={disabled} onClick={apply}>确认{pending.kind==='undo'?'撤销':pending.kind==='review'?'本图轮廓':pending.kind==='add'?'补标':pending.kind==='class'?'改类':'删除'}</button>
         <button disabled={busy} onClick={()=>setPending(undefined)}>取消</button>
       </div> : !save && <small>{readOnly?current.working.image_class?.reason:
         !label && (mode==='brush'||mode==='polygon')?'请先选择或创建类别。':original?'原图 · 点击「显示标注」恢复轮廓。':hint}</small>}
@@ -392,7 +390,7 @@ export default function AutoChatResults({scope,session,command,sampling,onSavedV
           {evidence?.indices.length===1 && ' · 第 '+(evidence.indices[0]+1)+' 波段 · 阈值 '+Number(evidence.threshold.toPrecision(5))}</small>
         {needsCheck && <button disabled={locked || readOnly} onClick={()=>{setOriginal(false);setPending({kind:'review'});}}>核查本图</button>}
         <button className="cc-end" disabled={locked || !rows || readOnly || savedIds.has(item.id)} onClick={()=>review('single')}>保存本图</button>
-        {items.length>1 && !!remaining.length && <button className="draft-primary" disabled={locked} onClick={()=>review('batch')}>核对并保存本批</button>}
+        {items.length>1 && !!remaining.length && <button className="draft-primary" disabled={locked} data-chat-step="batch" onClick={()=>review('batch')}>核对并保存本批</button>}
       </div>}
       {save && <>
         <SaveDialog chat={save==='batch'} inline={save==='single'} intent={save}

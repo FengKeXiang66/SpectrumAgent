@@ -48,9 +48,5 @@ test('inline picker and checked counts render without treating a distribution as
     result.files[0].row_counts={matched_truth_rows:4};
     result.metrics={accuracy:.75,n:4};
     assert.match(render(),/4 条已知标签.*75.00%/);
-    result.metrics.per_class=[{name:'甲',support:2,recall:1},{name:'乙',support:2,recall:.5}];
-    assert.match(render(),/核对乙.*识别出 1 条.*50.00%/);
-    result.metrics.per_class[0].support=3;
-    assert.doesNotMatch(render(),/核对乙/);
   }finally{await server.close();}
 });

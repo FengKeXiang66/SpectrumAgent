@@ -1,32 +1,17 @@
-import {useImperativeHandle,useRef,useState,type RefObject} from 'react';
-import {groupPreview,groupRequest,recommended,splitConsent,type Guide,type Selection} from './group-preview';
+import {useRef,useState} from 'react';
+import {groupPreview,recommended,type Guide,type Selection} from './group-preview';
 import type {SendAction} from './ui-actions';
 
-export type GroupPreviewCommand=RefObject<((text:string)=>boolean)|null>;
-type Props={guide:Guide;revision:number;disabled:boolean;send:SendAction;command?:GroupPreviewCommand};
+type Props={guide:Guide;revision:number;disabled:boolean;send:SendAction};
 const basis={source:'按来源分组',confirmed_sample:'按实物分组',batch:'按批次分组'};
 
-export default function GroupSplitGuide({guide,revision,disabled,send,command}:Props){
+export default function GroupSplitGuide({guide,revision,disabled,send}:Props){
   const [selection,select]=useState<Selection>(recommended);
   const [sending,setSending]=useState(false);
   const lock=useRef(false);
-  const panel=useRef<HTMLElement>(null);
   const {classes,testNumbers,trainRows,testRows,error,folds}=groupPreview(guide,selection);
   const scarce=classes.find(c=>c.items.length<2);
   const busy=disabled||sending;
-  useImperativeHandle(command,()=>(text:string)=>{
-    if(splitConsent(text)){
-      if(busy||scarce||error)panel.current?.scrollIntoView({block:'center'});
-      else void apply();
-      return true;
-    }
-    if(busy||scarce)return false;
-    const next=groupRequest(text,guide.kind);
-    if(!next)return false;
-    select(next);
-    panel.current?.scrollIntoView({block:'center'});
-    return true;
-  });
   function change(number:number){
     select({numbers:testNumbers.includes(number)?testNumbers.filter(n=>n!==number):[...testNumbers,number]});
   }
@@ -39,7 +24,7 @@ export default function GroupSplitGuide({guide,revision,disabled,send,command}:P
     }finally{lock.current=false;setSending(false);}
   }
   const unit=guide.kind==='source'?'来源':guide.kind==='batch'?'批次':'实物';
-  if(scarce)return <section ref={panel} className="draft-advice" role="status">“{scarce.label}”只有 1 个{unit}组。请补充同类的其他{unit}，或另选测试表。</section>;
+  if(scarce)return <section className="draft-advice" role="status">“{scarce.label}”只有 1 个{unit}组。请补充同类的其他{unit}，或另选测试表。</section>;
   const same=classes.every(c=>c.test===classes[0].test);
   const isDefault='percent' in selection&&selection.percent===recommended.percent;
   const share=Number((100*testNumbers.length/guide.items.length).toFixed(1))+'%';
@@ -47,7 +32,7 @@ export default function GroupSplitGuide({guide,revision,disabled,send,command}:P
     'perClass' in selection?'每类留'+(selection.tail?'最后 ':' ')+selection.perClass+' 组测试':
     isDefault?'推荐 · '+(same?'每类留 '+classes[0].test+' 组测试':'按类别整组留出'):
     '每类目标 '+selection.percent+'%';
-  return <section className="group-split-guide" ref={panel} aria-label="预览训练集和测试集划分">
+  return <section className="group-split-guide" aria-label="预览训练集和测试集划分">
     <strong>哪些数据留作测试？</strong>
     <p>{basis[guide.kind]}，同组光谱不拆开。{guide.kind==='source'&&'同一实物拍了多张图时，请把它们放在同一侧。'}</p>
     <div className="work-actions split-presets" role="group" aria-label="预览划分比例">
@@ -85,7 +70,7 @@ export default function GroupSplitGuide({guide,revision,disabled,send,command}:P
     </details>
     <small>确认后只用训练集生成 A 数据分析报告。</small>
     <div className="work-actions">
-      <button type="button" className="draft-primary" disabled={busy||!!error} onClick={()=>void apply()}>
+      <button type="button" className="draft-primary" data-chat-step="groups" disabled={busy||!!error} onClick={()=>void apply()}>
         {sending?'正在划分并体检…':'确认划分'}</button>
 
     </div>

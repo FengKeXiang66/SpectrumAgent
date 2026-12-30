@@ -39,7 +39,8 @@ def session(app):
     app.state.agent_sessions.activate(sid)
     model = ScriptedModel()
     def send(text, *, offline=False):
-        events = list(machine_for(app, sid, None if offline else model).message(content=text))
+        body = dict(ui_action=text) if isinstance(text, dict) else dict(content=text)
+        events = list(machine_for(app, sid, None if offline else model).message(**body))
         assert events[-1][0] == 'done', events
         assert not model.requests
         return events[-1][1], events
@@ -106,7 +107,7 @@ def test_large_unlabeled_intake_lists_and_opens_entire_batch(application, tmp_pa
     assert [s['tool'] for s in store.steps(sid)] == ['datasets.import']
     reply, _ = send('查看已导入的数据', offline=True)
     assert '已登记 551 个数据集' in reply['content'] and 'D551 · ' in reply['content']
-    reply, _ = send('进入人工标注')
+    reply, _ = send(dict(kind='intake_enter_annotation', intake_id=state['id']))
     assert reply['annotation_target_cube_ids'] == state['imported_ids']
     assert store.context(sid)['annotation_pending_target']['member_count'] == 551
     assert len(store.session(sid)['context_json'].encode()) <= 65536
@@ -117,7 +118,7 @@ def test_large_unlabeled_intake_lists_and_opens_entire_batch(application, tmp_pa
     state.pop('headers')
     state['stage'] = 'choose_mode'
     application.state.agent_tools.data_intake.save(restored, state)
-    reply, _ = resume('进入人工标注')
+    reply, _ = resume(dict(kind='intake_enter_annotation', intake_id=state['id']))
     assert reply['data_intake']['stage'] == 'imported'
     assert reply['annotation_target_cube_ids'] == state['imported_ids']
     assert not store.steps(restored)
@@ -145,10 +146,10 @@ def test_context_failure_after_registration_preserves_completion(application, tm
         assert '目录未更新' in reply['content'] and '数据接入未完成' not in reply['content']
         assert reply['data_intake']['stage'] == intake.read(sid)['stage'] == 'imported'
         assert reply['data_intake']['ready_count'] == (2 if labeled else 0)
-        reply, _ = send('进入人工标注')
+        reply, _ = send(dict(kind='intake_enter_annotation', intake_id=intake.read(sid)['id']))
         assert '未能进入人工标注' in reply['content']
     assert [s['tool'] for s in store.steps(sid)].count('datasets.import') == 1
-    reply, _ = send('进入人工标注')
+    reply, _ = send(dict(kind='intake_enter_annotation', intake_id=intake.read(sid)['id']))
     assert reply['annotation_target_cube_ids'] == intake.read(sid)['imported_ids']
 
 

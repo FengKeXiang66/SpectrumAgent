@@ -8,3 +8,4 @@
 .assistant-bar .conversation-next button:last-child {font-size:1.25em; padding:.2em .4em}
 .assistant-bar .assistant-compose-actions .next-toggle {border:0; background:transparent; color:#0a7188; padding:.3em}
 @media(max-width:560px){.assistant-compose-actions:has(.next-toggle) .welcome-project {display:none}}
+.assistant-bar button[data-chat-step]:focus {outline:3px solid #198599;outline-offset:4px}

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
-import {analysisCommand,analysisGuide,reportPreview,previewDecision,adoptRequest} from '../src/components/assistant/analysis-guide.ts';
+import {analysisGuide,reportPreview} from '../src/components/assistant/analysis-guide.ts';
 import {workflowGuide} from '../src/components/assistant/workflow-guide.ts';
 import {actionLabel} from '../src/components/assistant/ui-actions.ts';
 
@@ -29,16 +29,81 @@ test('one guide moves after interpretation and expires with its training revisio
   assert.equal(analysisGuide([...split,{event:'user'},step(meta),{event:'error'}],1,4),undefined);
 });
 
-test('narrow conversational shortcuts never confirm a run or silently replace another pipeline',()=>{
-  const next=analysisGuide(split,1,4);
-  for(const t of ['比较原谱和 SNV','预览对比方案','帮我对比原始光谱与snv。'])assert.equal(analysisCommand(t,next),'compare');
-  for(const t of ['不要比较原谱和SNV','帮我比较原谱和SNV并训练','确认训练','为什么对比原谱和SNV？','下一步直接训练'])assert.equal(analysisCommand(t,next),undefined);
-  assert.equal(analysisCommand('比较原谱和SNV',{...next,variant:'当前预处理'}),undefined);
-  assert.equal(analysisCommand('请 AI 解读 A 报告',next),'advice');
-  assert.equal(analysisCommand('下一步？',next),'guide');
-  assert.equal(analysisCommand('调整预处理',next),'edit');
-  assert.equal(analysisCommand('核对训练方案',next),'review');
-  assert.equal(actionLabel({kind:'study_profile_preview'}),'预览 A 报告建议的对比方案');
+test('report and comparison buttons use bound actions, while typed messages reach the Agent unchanged',async t=>{
+  const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>vite.close());
+  const {default:Bar,DraftCard}=await vite.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+  const {default:useSession}=await vite.ssrLoadModule('/src/components/assistant/useSession.ts');
+  const reply={event:'done',data:{content:'已准备好'}};
+  const training={active:true,revision:4,run_status:'idle'};
+  const report=[step(meta),step({draft_revision:4,csv_selection:true,needs_test:false},'experiments.draft_presentation'),reply];
+  const preview=[step({...meta,analysis_profile_id:'current',study_preview_id:'study',training_revision:4},
+                      'experiments.study_preview'),reply];
+  const search=[step({...preview[0].data.result_summary,analysis_search:true},'experiments.study_preview'),reply];
+  const grouped=[step({draft_revision:4,csv_selection:true,needs_test:true,csv_group_guide:{
+    table_id:'table',kind:'source',items:['A','B','A','B'].map((label,i)=>({label,number:i+1,rows:10}))}},
+    'experiments.draft_presentation'),reply];
+  const adopted=[...search,step({draft_revision:4,draft_ready:true,draft_review_token:'review',
+    adopted_study_id:'study'},'experiments.draft_presentation'),reply];
+  const actions=[],messages=[];
+  function composer(entries,content){
+    const workflow_state={stage:'training_draft',training_draft:training};
+    if(entries===adopted){
+      workflow_state.training_draft={...training,ready:true};
+      workflow_state.active_confirmation={kind:'experiment',revision:4,review_token:'review'};
+    }
+    if(entries===preview||entries===search)Object.assign(workflow_state,{study:{study_id:'study',preview_pending:true},
+      active_confirmation:{kind:'study',revision:4,review_token:'study'}});
+    const buttons=new Map();
+    let form;
+    function find(el){
+      if(Array.isArray(el))return el.forEach(find);
+      if(!el?.props)return;
+      if(el.props.id==='assistant-compose-form')form=el;
+      if(el.type===DraftCard)return find(DraftCard(el.props));
+      if(el.type==='button')buttons.set(el.props.children,el.props);
+      find(el.props.children);
+    }
+    function Probe(){
+      const base=useSession({enabled:true,generation:1});
+      const session={...base,projectId:'p',active:{id:'s',project_id:'p',workflow_state},
+        state:{...base.state,entries},canSend:true,enabled:true,loading:false,content,
+        setContent:assert.fail,request:assert.fail,submitComposer:text=>messages.push(text),
+        sendAction:action=>actions.push(action)};
+      find(Bar({session}));
+      return null;
+    }
+    renderToStaticMarkup(createElement(Probe));
+    return {submit:()=>form.props.onSubmit({preventDefault(){}}),click(label){
+      const button=buttons.get(label);
+      assert.ok(button&&!button.disabled,label);
+      button.onClick();
+    }};
+  }
+  for(const [entries,inputs] of [
+    [report,['下一步？','请 AI 解读 A 报告','调整预处理','查看训练方案','预览对比方案','比较原谱和 SNV','预览建模与寻优方案','扩大寻优范围']],
+    [grouped,['按 8:2 划分','每类留 1 组','确认划分','不要确认划分']],
+    [search,['确认寻优','返回训练方案','取消寻优','确认寻优并训练']],
+    [adopted,['确认开始训练','确认正式训练','采用推荐方案']],
+    [preview,['确认运行对比！','取消对比','返回训练方案','先别运行，解释一下分组']],
+  ]){
+    for(const content of inputs)composer(entries,content).submit();
+    assert.deepEqual(messages.splice(0),inputs);
+    assert.deepEqual(actions,[]);
+  }
+  composer(report,'').click('只对比预处理');
+  composer(report,'').click('预览建模与寻优方案');
+  composer(search,'').click('确认寻优');
+  composer(preview,'').click('确认运行对比');
+  composer(preview,'').click('返回训练方案');
+  composer(adopted,'').click('确认开始训练');
+  assert.deepEqual(actions,[{kind:'study_profile_preview',profile_id:'current',revision:4},
+    {kind:'study_model_preview',profile_id:'current',revision:4},
+    {kind:'study_confirm',study_preview_id:'study'},
+    {kind:'study_confirm',study_preview_id:'study'},{kind:'study_cancel',study_preview_id:'study'},
+    {kind:'experiment_confirm',revision:4,review_token:'review'}]);
+  assert.deepEqual(messages,[]);
+  assert.equal(actionLabel(actions[0]),'预览 A 报告建议的对比方案');
 });
 
 test('preview and ranking explain the metric, keep details and require separate adoption',async()=>{
@@ -62,21 +127,6 @@ test('preview and ranking explain the metric, keep details and require separate 
     assert.doesNotMatch(html,/70.00%|开始训练/);
     assert.doesNotMatch(render({...result,candidates:result.candidates.slice(1)}),/建议先试|采用并核对/);
   }finally{await vite.close();}
-});
-
-test('explicit model search is a preview, separate from confirmation and adoption',()=>{
-  const guide=analysisGuide(split,1,4);
-  for(const t of ['开始建模','请帮我比较不同模型','建模与寻优','预览建模与寻优方案','扩大寻优范围'])assert.equal(analysisCommand(t,guide),'models');
-  for(const t of ['不要寻优','哪种模型比较好','先建模并训练'])assert.equal(analysisCommand(t,guide),undefined);
-  assert.equal(previewDecision('确认寻优',true,true),'study_confirm');
-  assert.equal(previewDecision('返回训练方案',true,true),'study_cancel');
-  assert.equal(previewDecision('确认寻优',false,true),undefined);
-  assert.equal(previewDecision('确认寻优',true,false),undefined);
-  assert.equal(adoptRequest('采用推荐方案'),true);
-  for(const t of ['确认寻优吗？','确认寻优并训练','不要确认寻优','采用推荐方案并训练','采用推荐方案？']){
-    assert.equal(previewDecision(t,true,true),undefined);
-    assert.equal(adoptRequest(t),false);
-  }
 });
 
 test('model search compares each family on the same metric with separate adoption',async()=>{

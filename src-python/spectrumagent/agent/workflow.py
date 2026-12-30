@@ -373,6 +373,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         status = reply_state(result)
         machine.state = State.DONE
         route_trace.planning('finished', status['reply_status'])
+        # Return resolved navigation only to the desktop, outside the model-facing tool summary.
+        if recorded and (command := getattr(planning, 'canvas_command', None)):
+            status['canvas_command'] = command
         yield 'done', dict(content=answer, step_count=turn_step_count(), request_status='finished', **status)
 
     def conflict():
@@ -394,11 +397,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         single.context.edit = None
         unchanged = (can_finish and call['name'] == edits.UPDATE and result.get('draft_changed') is False
                      and not result.get('unapplied_notes'))
-        finish_preview = (can_finish and call['name'] == edits.CSV_PREPARE
-                          and single.context.owner == session_id and not result.get('unapplied_notes'))
         if (yield from present(single.after_tool(call, result, None, last=True, turn=turn_id,
-                                                note=note, check=check_request, display_only=not unchanged,
-                                                finish_preview=finish_preview))):
+                                                note=note, check=check_request, display_only=not unchanged))):
             return True
         pinned = edits.pin(single.context)
         edits.require(pinned['record'].get('revision') == result['revision'])
@@ -1276,15 +1276,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if selected & edits.HIGH_IMPACT_CANCELS:
                         raise DataError('EXPERIMENT_TOOL_PROTOCOL', '取消操作须单独发起，本组未执行。')
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
-                if single and selected == {edits.STUDY}:
-                    # A structured proposal can omit a sampling change from the original request.
-                    # Reject the whole proposal before allowing even unrelated changes to the study.
-                    from spectrumagent.experiments.study import check_extraction_request
-                    from spectrumagent.data.error_catalog import DiagnosticValueError
-                    try:
-                        check_extraction_request(single.context.raw)
-                    except DiagnosticValueError as exc:
-                        raise edits.EditDenied(str(exc)) from exc
                 preview_locked_this_batch = bool(single and not single.context.image_read_only
                                                  and any(preview_call(c) for c in reply.tool_calls))
                 if preview_locked_this_batch:

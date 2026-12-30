@@ -52,13 +52,13 @@ def test_unrelated_study_is_not_presented_as_selected_and_train_only_is_explicit
     assert '0.6400' not in report and '无法核验' in report and '未设置测试集' in report
 
 
-def test_labeled_prediction_identifies_missed_class_not_just_class_share():
+def test_labeled_prediction_has_optional_class_detail():
     dialogue, result, cv, pred = setup_records()
     cv['candidates'][0]['cv_accuracy_sd'] = .125
     pred['metrics'] = dict(n=3, correct=2, per_class=[
         dict(name='甲', support=2, recall=.5), dict(name='乙', support=1, recall=1)])
     body = overview(dialogue, 'session', result, pred)
-    assert '12.50 个百分点' in body and '召回率 50.00%' in body and '识别出 1 条' in body
+    assert '12.50 个百分点' in body and '50.00%' in body and '<summary>各类别复核明细' in body
     assert '已知标签数' in body
     pred['metrics']['n'] = 2
     body = overview(dialogue, 'session', result, pred)

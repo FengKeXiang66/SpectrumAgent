@@ -7,10 +7,6 @@ export type FlowContext={
   picking?:boolean; evaluated?:boolean; sampled?:boolean; sampleMissing?:boolean; canAdopt?:boolean;
   sampleReview?:boolean; autoReview?:boolean; hasPlan?:boolean; search?:boolean; editing?:boolean;
 };
-export const asksForNext=(text:string)=>
-  /^(?:下一步(?:呢|做什么|怎么做|该做什么|是什么)?|接下来(?:呢|做什么|怎么做|该怎么做)?|(?:我|现在|当前)?(?:做到哪(?:里|一步)?了|到哪一步了)|查看流程进度)[？?。！!]*$/.test(text.trim());
-
-/** A hint never claims a write or chooses a model. A user can review the suggested text before sending it. */
 export function flowHint(c:FlowContext):FlowHint{
   const w=c.workflow, a=c.annotation, b=c.brief, stage=w?.stage;
   const tip=(note:string,prompt?:string)=>({note,prompt});
@@ -40,10 +36,10 @@ export function flowHint(c:FlowContext):FlowHint{
   if(c.picking)return tip('选择项目光谱表或新 CSV。请使用与模型一致的采样方式。');
   if(stage==='inference_draft_ready')return tip('核对本次输入和模型。无需重复做训练时的预处理。','确认预测');
   if(stage==='inference_draft_incomplete')return tip('输入还不完整，请根据预测卡补充数据或参数。');
-  if(stage==='inference_completed')return tip(w?.inference?.envi?'已完成原图预测，可查看结果和对比报告。':'查看预测分布和明细。光谱表预测结果包中包含对应模型的 B 报告。','查看预测结果');
-  if(stage==='experiment_archived'&&c.evaluated)return tip('可用未参与建模的光谱表核对预测效果，或说“导出 B 报告”。','预测新数据');
-  if(stage==='experiment_archived')return tip('先看训练与测试的差距，再用新数据预测。可说“导出 B 报告”。','模型评价');
-  if(c.grouping)return tip('按来源整组划分。核对测试组后确认，只用训练集生成 A 报告。','推荐划分');
+  if(stage==='inference_completed')return tip(w?.inference?.envi?'已完成原图预测，可查看结果和对比报告。':'查看预测分布和明细。光谱表预测结果包中包含对应模型的 B 报告。',w?.inference?.envi?'查看预测结果':'导出预测结果包');
+  if(stage==='experiment_archived'&&c.evaluated)return tip('可用未参与建模的光谱表核对预测效果，或在模型卡导出 B 报告。','预测新数据');
+  if(stage==='experiment_archived')return tip('先看训练与测试的差距，再用新数据预测。可在模型卡导出 B 报告。','模型评价');
+  if(c.grouping)return tip('按来源整组划分。核对测试组后确认，只用训练集生成 A 报告。','确认划分');
   if(stage==='study_preview')return tip('核对候选、预处理和折数。寻优只用训练集。',c.hasPlan?(c.search?'确认寻优':'确认运行对比'):undefined);
   if(c.adopted)return tip('已采用候选。沿用原划分和选定的预处理，核对后正式训练。','确认开始训练');
   if(c.canAdopt)return tip('寻优已结束。先查看验证分数，再决定是否采用推荐方案。','采用推荐方案');
@@ -64,21 +60,11 @@ export function flowHint(c:FlowContext):FlowHint{
   return tip('粘贴数据路径，或用“添加数据”选择文件夹。');
 }
 
-export function stepCommand(text:string){
-  const key=text.trim().replace(/\s+/g,'').replace(/[。！!]+$/,'');
-  if(/^(?:请|帮我)?按文件夹(?:创建|设置|绑定)标签$/.test(key))return 'folders';
-  if(key==='确认设置标签')return 'labels';
-  if(/^(?:预览本批自动标注|开始自动标注)$/.test(key))return 'preview';
-  if(key==='自动筛选单波段阈值')return 'screen';
-  if(key==='确认开始自动标注')return 'annotate';
-  if(key==='确认采样')return 'sample';
-  if(/^(?:请|帮我)?(?:划分数据集|数据集划分|划分数据|开始划分|开始数据分析|分析采样数据)$/.test(key))return 'split';
-  if(/^(?:请|帮我)?(?:查看模型评价|模型评价|评价模型|模型评估)$/.test(key))return 'evaluate';
-  if(/^(?:保存|导出)A(?:数据分析)?报告$/i.test(key))return 'report-a';
-  if(/^(?:保存|导出)B(?:训练模型|模型训练|训练)?报告$/i.test(key))return 'report-b';
-  if(/^(?:下载|导出|保存)(?:本次)?预测结果(?:包)?$/.test(key))return 'export';
-}
-
-export function trainingConsent(text:string){
-  return /^(?:确认训练|确认开始训练|确认正式训练)[。！!]*$/.test(text.trim());
-}
+// Only the visible next-step controls use these targets. Free input goes to the Agent.
+export const stepTargets:Record<string,string>={
+  '按文件夹创建标签':'folders','确认设置标签':'labels','预览本批自动标注':'preview',
+  '自动标注当前导入批次':'intake','自动筛选单波段阈值':'screen','确认开始自动标注':'annotate',
+  '核对并保存本批':'batch','确认采样':'sample','划分数据集':'split','确认划分':'groups',
+  '建模与寻优':'models','确认寻优':'search','确认运行对比':'search','采用推荐方案':'adopt',
+  '确认开始训练':'train','模型评价':'evaluate','确认预测':'predict','导出预测结果包':'export'
+};

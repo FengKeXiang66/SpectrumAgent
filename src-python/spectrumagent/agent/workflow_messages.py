@@ -158,7 +158,7 @@ def _workbench(request, state, version):
         if 'annotations.status_batch' in names:
             request.add('annotation.status', '图片状态、目录、风险和源可用性用 annotations.status_batch。翻页沿用 annotation_selection.selection_ref，刷新重新查原范围。空或失效时停止。')
         if 'annotations.open' in names:
-            request.add('annotation.open', '明确进入人工画布才用 annotations.open，沿用已选方式，不默认打开首图。')
+            request.add('annotation.open', '对话内人工标注用 annotation.guide。明确打开指定图片的独立标注画布才用 annotations.open，沿用已选方式，不默认打开首图。')
         if 'annotations.apply_candidate' in names:
             request.add('annotation.candidate', '仅用户明确整图类别且要求保留候选时用 annotations.apply_candidate，传当前 candidate_ref、revision 和 class_code。')
         if 'annotations.propose' in names:

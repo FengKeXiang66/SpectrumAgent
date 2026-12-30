@@ -3,7 +3,7 @@ import json
 import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from backend.database import connect_database
 from spectrumagent import projects
@@ -17,10 +17,36 @@ from .tool_context import annotation_request, owner_session
 from . import reference_dialogue
 
 
+class CanvasCommand(ToolInput):
+    """Navigation and review only. The client owns the image and all confirmations."""
+    action: Literal['next', 'prev', 'goto', 'move', 'brush', 'polygon', 'erase', 'remove',
+                    'radius', 'label', 'original', 'overlay', 'undo', 'cancel', 'check',
+                    'single', 'batch', 'close']
+    image_number: int | None = Field(default=None, ge=1, le=1000)
+    radius: int | None = Field(default=None, ge=1, le=32)
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @model_validator(mode='after')
+    def arguments_match_action(self):
+        parameter = {'goto': 'image_number', 'radius': 'radius', 'label': 'label'}.get(self.action)
+        if set(self.model_dump(exclude_none=True)) - {'action'} != ({parameter} if parameter else set()):
+            raise ValueError('请只填写对应操作需要的图片序号、橡皮半径或已有标签名。')
+        if self.label is not None and not self.label.strip():
+            raise ValueError('请提供已有标签名。')
+        return self
+
+
 class GuideIntent(ToolInput):
-    mode: Literal['next','manual','clarify','explain']
+    mode: Literal['next','manual','clarify','explain','canvas']
+    canvas: CanvasCommand | None = None
     question: str = Field(default='',max_length=150)
     explanation: str = Field(default='',max_length=220)
+
+    @model_validator(mode='after')
+    def check_canvas(self):
+        if (self.mode == 'canvas') != (self.canvas is not None):
+            raise ValueError('仅操作当前对话画布时使用 mode=canvas 并提供 canvas.action。')
+        return self
 
 
 class RetryIntent(ToolInput):
@@ -31,7 +57,7 @@ class RetryIntent(ToolInput):
 # One source for both native tools and the local controller. Only bound controls
 # can use the broader TaskIntent and the interactive reference directory.
 TOOLS = {
-    'annotation.guide': (GuideIntent, '解释标注流程、澄清范围或提供明确要求的人工入口。待办用会话摘要。'),
+    'annotation.guide': (GuideIntent, '标注引导。manual 打开对话人工标注，canvas 操作已打开的对话画布，不能代为确认或写入。'),
     'automatic.plan': (automatic.PlanIntent, '批量自动标注方案。只预览或调整，不启动。sam_trial_letter 仅指定最新 SAM 试算方案。'),
     'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
     'mapping.plan': (dialogue.MappingIntent, '整批按文件夹绑定类别用 operation=basis、basis=directory 生成确认卡。view 仅查看。'),
@@ -144,8 +170,30 @@ def guide(turn,args):
     elif args.mode=='explain':
         note = ('轮廓分割用于定位物体，预期类别用于核对图片类别。'
                 '人工核查并正式保存后即可使用标注。按实物隔离时才需核对实物编号。')
-    elif args.mode=='manual':
-        note = '可以进入工作台逐张点选区域、核对类别并保存。'
+    elif args.mode in ('manual', 'canvas'):
+        if turn.before or turn.state.editing:
+            raise invalid('请先完成或取消当前标注方案。')
+        cubes = getattr(turn.machine, 'sampling_cubes', None)
+        if args.canvas:
+            if not cubes:
+                raise invalid('请先打开对话标注画布。')
+            if args.canvas.image_number and args.canvas.image_number > len(cubes):
+                raise invalid(f'请选择画布第 1 至 {len(cubes)} 张图。')
+            turn.canvas_command = args.canvas.model_dump(exclude_none=True)
+            note = '请在画布查看操作结果。'
+            if args.canvas.action in ('single', 'batch', 'check', 'label', 'undo'):
+                note = '请在画布核对操作。尚未写入标注。'
+        else:
+            command = dict(action='open')
+            if not cubes:
+                if turn.machine.tools.work:
+                    command['targets'] = [row[1] for row in turn.members]
+                elif turn.intake.get('stage') == 'imported':
+                    command.update(intake_id=turn.intake['id'], targets=turn.intake['imported_ids'])
+                if 'targets' in command and not command['targets']:
+                    raise invalid('当前范围没有可标注图片。')
+            turn.canvas_command = command
+            note = '请在对话画布逐张核对图片和类别，标注后再确认保存。'
     elif facts.get('pending'):
         note = '当前有待核对的方案。可继续调整，核对后明确说明要执行的操作。'
     elif (facts.get('task') or {}).get('status') in ('queued','running','canceling'):
@@ -271,6 +319,8 @@ class PreviewContext:
             state = self.state
             eligible = {'annotation.guide', 'labels.plan', 'automatic.plan'}
             preferred = set()
+            if getattr(self.machine, 'sampling_cubes', None):
+                preferred.add('annotation.guide')
             if self.relevant:
                 preferred.update(('annotations.observe', 'annotation.guide'))
             kind = self.before.kind if self.before else None
@@ -426,7 +476,12 @@ def instructions(request, turn, state, session):
         turn.facts = hints(turn, session=session, memory=state)
     facts = turn.facts
     if 'annotation.guide' in names:
-        add('annotation.guide', 'annotation.guide 用 next 引导下一步，clarify 只问一个必要问题，explain 简述差异，整批手动点选用 manual。')
+        add('annotation.guide', 'annotation.guide 用 next 引导下一步，clarify 只问一个必要问题，explain 简述差异，打开对话人工标注用 manual。原理、用法等咨询直接回答，不调用画布操作。')
+        if cubes := getattr(turn.machine, 'sampling_cubes', None):
+            add('annotation.chat_canvas', f'对话画布已打开，共 {len(cubes)} 张。明确要求操作才用 annotation.guide(mode=canvas)，'
+                'canvas.action 用 next/prev 翻页，goto 配 image_number（从 1 开始），move/brush/polygon/erase/remove 切工具，'
+                'radius 配 radius，label 配用户给出的已有 label，original/overlay 看原图或标注，undo 撤销，cancel 放弃选区，'
+                'check 核查，single/batch 预览单张/整批保存，close 收起。每次一项，确认与写入由用户在画布完成。')
     if 'automatic.plan' in names:
         add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。自动筛选单波段阈值用 method=screen，polarity 可为 auto、bright、dark。剪边为 radius。缺少唯一图片类别时先核对映射。')
         add('automatic.adjust', automatic.PLAN_PROMPT)
@@ -462,7 +517,7 @@ def instructions(request, turn, state, session):
         keys.add('mapping')
     if not request.has_fact('experiment_inputs', 'workspace'):
         keys.update(('stage', 'imported', 'saved', 'remaining'))
-    if 'annotation.guide' in names or kind in {'mapping', 'labels'} or view in {'mapping.plan', 'labels.plan'}:
+    if ('annotation.guide' in names and not getattr(turn.machine, 'sampling_cubes', None)) or kind in {'mapping', 'labels'} or view in {'mapping.plan', 'labels.plan'}:
         keys.update(('label_count', 'labels'))
     summary = {k: v for k, v in facts.items() if k in keys and v is not None and v != {}}
     if 'labels' in summary and summary['label_count'] > len(summary['labels']):
@@ -487,6 +542,7 @@ def dispatch(name, args):
     except DataError as exc:
         request.failure = exc.payload.detail
         raise
+    request.canvas_command = getattr(turn, 'canvas_command', None)
     request.answer = result['message']
     return {k: v for k, v in result.items() if k in {
         'stage', 'kind', 'total', 'matched', 'pending', 'affected', 'target_count', 'purification', 'skipped'}}

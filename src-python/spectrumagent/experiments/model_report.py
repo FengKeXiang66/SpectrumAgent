@@ -103,10 +103,10 @@ def overview(dialogue, owner, record, prediction=None):
         by_class = score.get('per_class', [])
         if (not regression and by_class and score.get('n') and
                 sum(row['support'] for row in by_class) == score['n']):
-            parts.append(_table(['预测复核', '已知标签数', '精确率', '召回率', 'F1'], [
+            parts.append('<details><summary>各类别复核明细</summary>' + _table(['预测复核', '已知标签数', '精确率', '召回率', 'F1'], [
                 [row['name'], row['support'], _format(row.get('precision'), True),
                  _format(row.get('recall'), True), _format(row.get('f1'))] for row in by_class
-            ]))
+            ]) + '</details>')
         for note in dict.fromkeys(row['input_note'] for row in prediction['files'] if row.get('input_note')):
             parts.append('<p>'+_name(note)+'</p>')
         parts.append('<p>分类占比以光谱记录为单位。预测明细见同一结果包内的 CSV。</p>' if not regression

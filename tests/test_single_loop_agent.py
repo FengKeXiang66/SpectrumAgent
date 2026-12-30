@@ -147,6 +147,50 @@ def single_app(workspace):
     return create_app(workspace, EngineIdentity())
 
 
+def test_chat_canvas_only_uses_live_agent_instructions(single_app, tmp_path):
+    from pydantic import ValidationError
+    from spectrumagent.agent.annotation_planner import GuideIntent
+    sid, _, _ = imported(single_app, tmp_path, count=2, prepare_training=False)
+    single_app.state.agent_sessions.activate(sid)
+    def guide(**kwargs):
+        return tool('annotation.guide', kwargs)
+
+    model = Model(enable('annotation'), guide(mode='manual'))
+    events = send(single_app, sid, '进入人工标注', model)
+    assert model.requests and events[-1][0] == 'done', events
+    assert any(k == 'step' and v['tool'] == 'annotation.guide' and v['result_summary']['kind'] == 'manual'
+               for k, v in events)
+    opened = events[-1][1]['canvas_command']
+    assert opened['action'] == 'open' and len(opened['targets']) == 2 and opened['intake_id']
+    def canvas(content, model):
+        return journaled(single_app, sid, dict(content=content, sampling_cubes=opened['targets']), model)
+    question = canvas('自动标注是什么原理？', Model(say('自动标注先生成候选轮廓。')))
+    assert question[-1][0] == 'done' and 'canvas_command' not in question[-1][1]
+    command = dict(action='goto', image_number=2)
+    model = Model(guide(mode='canvas', canvas=command))
+    events = canvas('麻烦让我看下一幅的画面', model)
+    assert 'annotation.guide' in {t['function']['name'] for t in model.requests[0][1]}
+    assert events[-1][1].get('canvas_command') == command, events
+    assert any(k == 'step' and v['tool'] == 'annotation.guide' and v['result_summary']['kind'] == 'canvas'
+               for k, v in events)
+    # Dataset references already exist in the regular project catalog. The canvas
+    # scope and live navigation payload must not be copied into chat history or facts.
+    assert 'canvas_command' not in str(model.requests[0])
+    for msg in model.requests[0][0]:
+        content = msg.get('content') or ''
+        if msg['role'] == 'system' and content.startswith('{"task_state":'):
+            state = json.loads(content)
+            state['task_state'].pop('dataset_catalog', None)
+            msg = dict(msg, content=state)
+        assert not any(cube in str(msg) for cube in opened['targets'])
+    invalid = canvas('看看第三张', Model(guide(mode='canvas', canvas=dict(action='goto', image_number=3))))
+    assert 'canvas_command' not in invalid[-1][1]
+    for args in [dict(action='confirm'), dict(action='goto'), dict(action='radius', radius=33),
+                 dict(action='batch', image_number=1), dict(action='label', label=' ')]:
+        with pytest.raises(ValidationError):
+            GuideIntent(mode='canvas', canvas=args)
+
+
 def test_archived_image_error_answer_stays_local(single_app, tmp_path):
     from spectrumagent.agent.conversation import journal_messages
     from spectrumagent.agent.model_views import historical, receipt

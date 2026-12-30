@@ -203,24 +203,6 @@ def change_list(before, after):
     return changes
 
 
-def recall_review(score):
-    """Only compare classes represented in the matched, labeled observations."""
-    rows = score.get('per_class') or []
-    if (not rows or any(type(row.get('support')) is not int or row['support'] < 0 for row in rows)
-            or sum(row['support'] for row in rows) != score.get('n')):
-        return ''
-    measured = [row for row in rows if row['support']]
-    if not measured or any(type(row.get('recall')) not in (int, float)
-                           or not 0 <= row['recall'] <= 1 for row in measured):
-        return ''
-    weak = min(measured, key=lambda row: row['recall'])
-    if weak['recall'] == 1:
-        return ''
-    correct = round(weak['support'] * weak['recall'])
-    return (f"建议先核对{str(weak.get('name') or weak.get('label'))[:48]}，"
-            f"实际 {weak['support']} 条，识别出 {correct} 条（召回率 {weak['recall']:.2%}）。")
-
-
 def prediction_summary(result):
     """Local text from a checked archive. Counts refer to observations, never specimens."""
     import math
@@ -247,8 +229,6 @@ def prediction_summary(result):
     if type(matched) is int and 0 < matched <= n:
         if type(score.get('correct')) is int and 0 <= score['correct'] <= matched:
             line += f"与 {matched} 条已知标签对照，判对 {score['correct']} 条，准确率 {score['correct']/matched:.2%}。"
-            if result.get('kind') == 'csv':
-                line += recall_review(score)
         elif type(score.get('rmse')) in (int, float):
             line += f"对照 {matched} 条实测值，均方根误差 {score['rmse']:.4g}。"
         line += '仅供复核，不能据此判断新批次表现。'

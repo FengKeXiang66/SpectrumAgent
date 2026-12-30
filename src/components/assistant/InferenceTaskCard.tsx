@@ -13,10 +13,6 @@ export function PredictionOverview({result}:{result:InferenceResult}){
   const skipped=files.reduce((sum,row)=>sum+row.excluded,0);
   const measured=files.reduce((sum,row)=>sum+(row.row_counts?.matched_truth_rows??0),0);
   const score=measured&&measured<=n&&measured===result.metrics?.n?result.metrics:undefined;
-  const classes=score?.per_class??[];
-  const weak=score&&classes.reduce((sum,row)=>sum+row.support,0)===measured&&
-    classes.every(row=>!row.support||row.recall!=null&&row.recall>=0&&row.recall<=1)
-    ?classes.filter(row=>row.support>0&&row.recall!==1).sort((a,b)=>a.recall!-b.recall!)[0]:undefined;
   const entries=predictionCounts(result.classes,files);
   const warnings=[...new Set(files.flatMap(file=>file.input_note?[file.input_note]:[]))];
   return <section className="prediction-overview" aria-label="预测概览">
@@ -31,7 +27,6 @@ export function PredictionOverview({result}:{result:InferenceResult}){
     {files.some(file=>file.conflict)&&<p role="alert">输入光谱与建模声明不一致，请先查看明细。</p>}
     {score&&score.accuracy!=null?<p>与 {measured} 条已知标签对照，准确率 {(score.accuracy*100).toFixed(2)}%。仅供复核。</p>:
       <p>类别占比按光谱条数计算。{measured?'已匹配部分标签，请在明细中核对评价结果。':'没有匹配的真实标签，无法评价精度。'}</p>}
-    {weak&&weak.recall!=null&&<p className="draft-advice">建议先核对{weak.name}，实际 {weak.support} 条，识别出 {Math.round(weak.recall*weak.support)} 条（召回率 {(weak.recall*100).toFixed(2)}%）。</p>}
   </section>;
 }
 

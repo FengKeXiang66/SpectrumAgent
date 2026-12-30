@@ -123,7 +123,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       </li>;
     })}
     actions={active && editable && !editing && <>
-      {!probeId && canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>{brief?'确认预测':'确认推理'}</button>}
+      {!probeId && canConfirm && card.ready && card.review_token && <button type="button" data-chat-step="predict" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>{brief?'确认预测':'确认推理'}</button>}
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
       {card.envi && (probeId || card.ready || card.checked_files !== undefined) && <>
         {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}

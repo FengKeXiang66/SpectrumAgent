@@ -730,7 +730,6 @@
 .analysis-next { margin-top:12px; line-height:1.6; }
 .analysis-next p, .profile-comparison p { margin:4px 0 9px; }
 .analysis-next .work-actions { margin-top:10px; }
-.analysis-next:focus-visible { outline:2px solid #3396a9; outline-offset:5px; }
 .profile-comparison .experiment-table { margin:10px 0; }
 .profile-comparison table { width:100%; text-align:right; font-variant-numeric:tabular-nums; }
 .profile-comparison tr > :first-child { text-align:left; }

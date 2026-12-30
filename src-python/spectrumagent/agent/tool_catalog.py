@@ -24,7 +24,7 @@ KIT_HELP = {
     'experiment': '分类、回归与体检，指定 group',
     'results': '历史比较、归档模型与实物评价',
     'inference': '推理建稿、验输入、前景试算与结果',
-    'annotation': '标注、SAM、波段验证、自动标注与参考方案',
+    'annotation': '对话标注画布、SAM、波段验证、自动标注与参考方案',
     'preprocess_recipe': '预处理试算、算子校验、曲线、配方和记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',

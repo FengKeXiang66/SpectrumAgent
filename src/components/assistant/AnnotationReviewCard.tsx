@@ -58,7 +58,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
             kind:'intake_preview_folders',intake_id:card.mapping_intake_id!}})}>按文件夹绑定类别</button>}
         {card.guide==='scope' ? <>
           {session.active?.current_intake?.stage==='imported' &&
-            <button className="draft-primary" onClick={()=>act('intake')}>本批全部</button>}
+            <button className="draft-primary" data-chat-step="intake" onClick={()=>act('intake')}>本批全部</button>}
           {!!session.active?.annotation_brief?.selected && <button onClick={()=>act('chosen')}>已选图片</button>}
           <button onClick={()=>act('project')}>整个项目</button>
         </> : <>{!card.mapping_intake_id && methods}{scope}</>}

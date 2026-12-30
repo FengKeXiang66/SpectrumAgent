@@ -541,8 +541,6 @@ def test_release_smoke_uses_unified_csv_endpoints(csv_env, tmp_path):
 
 
 def test_csv_draft_group_preview_finishes_once_before_split(csv_env, tmp_path):
-    from spectrumagent.agent.experiment_receipts import group_preview_reply
-
     app, _, caller = csv_env
     owner = caller.session_id
     base = app.state.agent_tools.experiment_dialogue
@@ -553,18 +551,19 @@ def test_csv_draft_group_preview_finishes_once_before_split(csv_env, tmp_path):
                           wavelengths=[1100., 1150., 1200.])
     raw = 'a,b,c,y,source\n' + ''.join(f'0.{i},0.3,0.4,{i % 2},source-{i}\n' for i in range(1, 7))
     table = commit(csv_env, external(csv_env, tmp_path, raw=raw.encode(), config=config))['dataset']['id']
-    model = ScriptedModel(tool('experiments.csv_training_prepare', {'table_id':table}))
+    answer = '已列出分组，尚未划分。'
+    model = ScriptedModel(tool('experiments.csv_training_prepare', {'table_id':table}),
+                          ChatResult(content=answer, finish_reason='stop'))
     text = '用这张表创建分类训练草稿，请把分组给我预览，暂时不划分、不寻优、不训练。'
     events = run_dialogue(app, owner, text, model)
-    assert events[-1][0] == 'clarify', events
-    assert '每类 3 组' in events[-1][1]['question'] and '尚未划分' in events[-1][1]['question']
+    assert events[-1][0] == 'done' and answer in events[-1][1]['content'], events
     cards = [v['result_summary'] for k,v in events if k=='step' and v['tool']=='experiments.draft_presentation']
-    assert len(cards) == len(model.requests) == 1
+    assert len(cards) == 1 and len(model.requests) == 2
+    assert cards[0]['needs_test'] and len(cards[0]['csv_group_guide']['items']) == 6
+    receipt = json.loads(model.requests[-1][0][-1]['content'])
+    assert receipt['group_kind'] == 'source' and receipt['train_groups'] == 6
+    assert 'csv_group_guide' not in receipt and 'source-1' not in str(receipt)
     assert not base._read(owner)['document'].get('test') and not base.tasks.latest(owner)
-    assert group_preview_reply('先不划分，请预览分组并配置 SNV。', cards[0]) is None
-    assert group_preview_reply('建稿，预览分组，按 8:2 划分。', cards[0]) is None
-    assert group_preview_reply(text, dict(cards[0], draft_unapplied='未完成')) is None
-    assert group_preview_reply(text, dict(cards[0], needs_test=False)) is None
 
 
 def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tmp_path):

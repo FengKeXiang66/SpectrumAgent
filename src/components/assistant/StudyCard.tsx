@@ -1,6 +1,6 @@
-import ModelSearchResult,{recommendation} from './ModelSearchResult';
+import ModelSearchResult from './ModelSearchResult';
 import type { SendAction } from './ui-actions';
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
 import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
 import { accuracyGap, compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
@@ -78,7 +78,7 @@ export function StudyHighlights({result,enabled=false,send}:{result:StudyResult;
     {sample?<p>实物 OOF Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
       :<ValidationSummary best={best}/>}
     {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
-    {send&&<button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>}
+    {send&&<button disabled={!enabled} data-chat-step="adopt" data-chat-id={result.study_id} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>}
   </section>;
 }
 
@@ -107,9 +107,8 @@ export function ReportComparison({result,variant,send,enabled,onView}:{result:St
   </div>;
 }
 
-export type StudyPick=RefObject<{id:string;candidate:number}|null>;
-export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true,comparison,search,pickRef,onExpand}:{
-  comparison?:string;search?:boolean;pickRef?:StudyPick;onExpand?:()=>void;sessionId:string;id:string;enabled:boolean;canResume?:boolean;
+export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true,comparison,search,onExpand}:{
+  comparison?:string;search?:boolean;onExpand?:()=>void;sessionId:string;id:string;enabled:boolean;canResume?:boolean;
   revisionToResume?:number;canAdopt?:boolean;
   send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
@@ -140,13 +139,6 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
     setError('');void poll();
     return()=>{active=false;clearTimeout(timer);};
   },[sessionId,id,enabled,revision,onStatus]);
-  const pick=result&&id===result.study_id&&state?.status==='succeeded'&&enabled&&canAdopt?recommendation(result):undefined;
-  useLayoutEffect(()=>{
-    if(!pickRef||!pick)return;
-    const current={id,candidate:pick.id};
-    pickRef.current=current;
-    return ()=>{if(pickRef.current===current)pickRef.current=null;};
-  },[pickRef,id,pick]);
   const resume=canResume&&state&&!['queued','running'].includes(state.status)&&<>
     <p>原训练方案已停用。恢复原方案或采用有效候选后，请核对输入与划分，再单独确认训练。</p>
     <button disabled={!enabled} onClick={()=>send({kind:'experiment_resume',revision:revisionToResume})}>恢复编辑原训练方案</button>
