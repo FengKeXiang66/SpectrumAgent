@@ -82,7 +82,8 @@ FACTS = {
                              study_draft=obj(study), latest_study=v.study_view, sampling_state=obj(sampling),
                              experiment_inputs=obj(dict(csv=many(obj(dict(source_ref=v.ref, pending=b, ready=b,
                                                                          table_id=uid)), 32),
-                                                        sampled_table=obj(dict(table_id=uid, purpose=enum('classify inspect export'))),
+                                                        sampled_table=obj(dict(table_id=uid, preset=enum('raw snv l2'), preset_revision=n,
+                                                                               purpose=enum('classify inspect export'))),
                                                         csv_page=obj(v.page), workspace=obj(dict(
                                                             stage=v.status, imported=n, saved=n, paired=n, missing_labels=n))))),
     'workspace.facts': dict(workspace_split=obj(dict(**v.header, current=obj(images), workspace_selection=selection,

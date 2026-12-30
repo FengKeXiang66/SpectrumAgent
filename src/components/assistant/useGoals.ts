@@ -41,10 +41,12 @@ export function useGoals(id:string|undefined, project:string|null|undefined, ena
     return ()=>{disposed=true;clearTimeout(timer);};
   },[enabled,id,project,poll,requestId,generation,busy]);
 
-  async function submit(mode:Mode,text:string) {
+  async function submit(mode:Mode,text:string,references?:Instruction['references']) {
     if(!id||!state||post.current||!text.trim()||!enabled)return false;
     const key=JSON.stringify([project,id]);
-    const payload=instruction(state,mode,text,retry.current.get(key));
+    const prior=retry.current.get(key);
+    const payload=instruction(state,mode,text,JSON.stringify(prior?.references)===JSON.stringify(references)?prior:undefined);
+    if(references)payload.references=references;
     retry.current.set(key,payload);
     const ticket=epoch.current;
     post.current=true;setSending(true);setError('');serial.current++;

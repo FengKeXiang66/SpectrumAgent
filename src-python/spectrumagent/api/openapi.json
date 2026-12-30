@@ -12322,6 +12322,57 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/objects": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Session Objects",
+        "operationId": "session_objects_api_v1_agent_sessions__session_id__objects_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/instructions": {
       "get": {
         "tags": [
@@ -15144,10 +15195,16 @@
                 "title": "Purpose"
               },
               "current_batch": {
-                "default": false,
-                "description": "本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。",
-                "title": "Current Batch",
-                "type": "boolean"
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "新建默认本批已确认标注。仅明确要求项目全部时传 false。续改省略范围。",
+                "title": "Current Batch"
               },
               "target_kind": {
                 "default": "classification",
@@ -15319,9 +15376,26 @@
                 ],
                 "title": "Representative",
                 "type": "string"
+              },
+              "preset": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "raw",
+                      "snv",
+                      "l2"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "单独传此字段，在当前已完成采样表选择预设，不试算、不建稿。",
+                "title": "Preset"
               }
             },
-            "title": "SamplingDraft",
+            "title": "SamplingProposal",
             "type": "object"
           },
           "experiments.csv_import_draft": {
@@ -23235,6 +23309,51 @@
             ],
             "title": "Request Id"
           },
+          "sampling_stamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampling Stamp"
+          },
+          "sampling_cubes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "type": "array",
+                "maxItems": 1000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampling Cubes"
+          },
+          "references": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ObjectPin"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "References"
+          },
           "content": {
             "type": "string",
             "minLength": 1,
@@ -27276,6 +27395,22 @@
       },
       "Instruction": {
         "properties": {
+          "references": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ObjectPin"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "References"
+          },
           "project_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -28682,12 +28817,139 @@
         ],
         "title": "ObjectActions"
       },
+      "ObjectPin": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 2,
+            "title": "Alias"
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z]{1,24}$",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9-]{36,64}$",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Position"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "alias",
+          "kind",
+          "id",
+          "version",
+          "position"
+        ],
+        "title": "ObjectPin"
+      },
+      "ObjectQuery": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Project Id"
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Search",
+            "default": ""
+          },
+          "offset": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "browse": {
+            "type": "boolean",
+            "title": "Browse",
+            "default": false
+          },
+          "bring": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bring"
+          },
+          "vote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^投票[0-9]{1,10}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vote"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^影像组[0-9]{1,10}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id"
+        ],
+        "title": "ObjectQuery"
+      },
       "Open": {
         "properties": {
           "kind": {
             "type": "string",
             "const": "sampling_open",
             "title": "Kind"
+          },
+          "all_saved": {
+            "type": "boolean",
+            "title": "All Saved",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -32291,6 +32553,9 @@
               },
               {
                 "$ref": "#/components/schemas/Cancel"
+              },
+              {
+                "$ref": "#/components/schemas/SelectPreset"
               }
             ],
             "title": "Ui Action",
@@ -32300,6 +32565,7 @@
                 "sampling_cancel": "#/components/schemas/Cancel",
                 "sampling_confirm": "#/components/schemas/Confirm",
                 "sampling_open": "#/components/schemas/Open",
+                "sampling_preset": "#/components/schemas/SelectPreset",
                 "sampling_start": "#/components/schemas/StartSampling",
                 "sampling_update": "#/components/schemas/Update"
               }
@@ -32355,10 +32621,16 @@
             "description": "按标注区域分类、了解光谱差异或仅导出。整图染色请使用原图训练。"
           },
           "current_batch": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Current Batch",
-            "description": "本次导入中已保存标注的图片。建卡后固定为实际图片，续改无需重传。",
-            "default": false
+            "description": "新建默认本批已确认标注。仅明确要求项目全部时传 false。续改省略范围。"
           },
           "target_kind": {
             "type": "string",
@@ -32854,6 +33126,47 @@
           "search"
         ],
         "title": "Scope"
+      },
+      "SelectPreset": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_preset",
+            "title": "Kind"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "snv",
+              "l2"
+            ],
+            "title": "Preset"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "review_token",
+          "table_id",
+          "preset",
+          "revision"
+        ],
+        "title": "SelectPreset"
       },
       "SelectedKeys": {
         "properties": {
@@ -33802,6 +34115,18 @@
               }
             ],
             "title": "Intake Id"
+          },
+          "sampling_stamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampling Stamp"
           },
           "cube_ids": {
             "anyOf": [

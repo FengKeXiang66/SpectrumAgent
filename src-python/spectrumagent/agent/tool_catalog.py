@@ -110,6 +110,7 @@ class ToolOffer:
     def __init__(self, tools, active_kits, groups=(), *, blocked=(), only=None, observation=False,
                  planning=(), preferred=(), expanded=False):
         self.observation = observation
+        self.sample_preset = False
         self.tools = {t['function']['name']: t for t in tools
                       if (p := V2_POLICIES.get(t['function']['name'])) and not p.hidden and p.name != 'goals.intent'}
         self.eligible = self.tools.keys() - set(blocked)
@@ -184,6 +185,10 @@ class ToolOffer:
                     and (workflow.focus or (workflow.training and workflow.training.experiment_id))):
                 active.add('inference')
         offer = cls(tools, active, groups, blocked=blocked, only=only, **options)
+        binding = getattr(context, 'sampling_binding', None)
+        offer.sample_preset = bool(binding and binding.get('table') and workflow.sampled_table
+                                   and binding['table'] == workflow.sampled_table['table_id']
+                                   and workflow.sampling_review == binding['token'])
         extra = set()
         if not context or not context.image_read_only:
             extra.update(observations.READS)
@@ -262,6 +267,8 @@ class ToolOffer:
             schema = compact_schema(fn['parameters'])
             if name.startswith('experiments.'):
                 props = schema.get('properties', {})
+                if name == 'experiments.sampling_draft' and not self.sample_preset:
+                    props.pop('preset', None)
                 if 'advice' in props:
                     props['advice']['description'] = '可选补充答复，不含路径。'
                 if name in ('experiments.draft_update', 'experiments.inference_update'):

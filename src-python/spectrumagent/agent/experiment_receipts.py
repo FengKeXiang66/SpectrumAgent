@@ -264,6 +264,10 @@ class ExperimentReceipts:
             return training_receipt(self.dialogue, self.owner, turn, name, summary, check=check,
                                     redact=self.context.redact, note=note, preflight=preflight)
         if name == 'experiments.sampling_draft':
+            if summary.get('preset'):
+                from spectrumagent.experiments.sampling_preset import LABELS
+                text=f"已在采样表选择「{LABELS[summary['preset']]}」。未试算、建方案或训练。"
+                return 'experiments.sampling_presentation', summary, text, False
             if summary.get('missing'):
                 question = {'method':'请选择取谱方式', 'patch_size':'请指定采样块边长',
                             'n_clusters':'请指定每区域簇数'}[summary['missing']]

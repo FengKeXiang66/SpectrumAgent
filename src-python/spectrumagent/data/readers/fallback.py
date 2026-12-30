@@ -13,6 +13,10 @@ log = structlog.get_logger("datasets.fallback")
 class FallbackEnviReader:
     def open(self, header_path, data_path=None, *, raw=False):
         path = Path(header_path).resolve()
+        return mapped_dataset(path, self.header(path), data_path, raw=raw, reader="fallback_envi")
+
+    @staticmethod
+    def header(path):
         text = read_text(path)
         if text.lstrip().startswith("{"):
             fields = json_object(text)
@@ -32,7 +36,7 @@ class FallbackEnviReader:
                     fields[key] = value
         else:
             fields = classic(text, allow_colon=True)
-        return mapped_dataset(path, normalize(fields), data_path, raw=raw, reader="fallback_envi")
+        return normalize(fields)
 
 
 def open_envi(header_path, data_path=None, *, raw=False):

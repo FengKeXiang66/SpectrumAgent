@@ -6,7 +6,7 @@ import numpy as np
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from . import csv_usage, source_use
+from . import csv_usage, source_use, workspace_evidence
 from pydantic import ValidationError
 from .inference import EnviWindow, envi_mapping, file_entries, filtered_files, resolve_envi_region, supports_envi_staining
 from .inputs import file_snapshot, sha256
@@ -22,10 +22,11 @@ def require(condition, message=STALE):
 
 
 def draft(dialogue, owner, db, expected=None):
+    from spectrumagent.agent.sessions import SessionService
     project = projects.current(db)
     require(db.execute('''SELECT 1 FROM agent_session s JOIN desktop_project p ON s.project_id=p.project_id
         WHERE s.id=? AND s.project_id=? AND p.singleton=1''', (owner, project)).fetchone())
-    require(not db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?',(owner,)).fetchone())
+    require(SessionService._scope_in(db, owner)['scope_kind'] == 'global')
     row = dialogue.read(owner, db)
     require(row, '请先准备一份 ENVI 整图分类推理草稿。')
     require(not row['run_id'] and row['active'], '原推理已提交或关闭，试算只适用于尚未提交的活动草稿。')
@@ -44,13 +45,14 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
     model = row['document']['model_id']
     archive = dialogue.base.service
     meta = archive.archive.model_metadata(model, check=check)
+    require(meta['model_id'] == model)
     require(meta['task_type'] == 'classification', '回归模型不适用于整图分类筛选。')
     require(not meta.get('spatial'), '受管模型使用归档的质量规则，不支持另行探测前景。')
     require(supports_envi_staining(meta), '该模型按光谱样本训练，无法比较整图前景筛选。')
     preset = dialogue.preset(model)
     incomplete = None
     try:
-        config = dialogue.config(owner, row=row, preset=preset, for_probe=legacy)
+        config = dialogue.config(owner, row=row, preset=preset, for_probe=legacy, model=meta)
     except ValidationError as exc:
         issues = exc.errors(include_input=False)
         if not issues or not all('foreground' in e['loc'] and e['type']=='missing' for e in issues):
@@ -59,7 +61,7 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
         from .inference_dialogue import provided
         incomplete = merge(preset[1].get('foreground',{}),provided(row['document']['input']['foreground']))
         # Retain the submitted fragment. Only the explicit comparison control is off.
-        config = dialogue.config(owner, row=row, preset=preset, for_probe=True)
+        config = dialogue.config(owner, row=row, preset=preset, for_probe=True, model=meta)
     from .service import encode, read_json
     record = archive.get(model)
     require(record['config_sha256']==checksum(encode(record['config']).encode()).hexdigest()
@@ -83,13 +85,43 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
               else '待探查，按关闭对照')
     if incomplete:
         origin = '前景参数未齐，仅以关闭作临时对照'
-    return dict(config=config, meta=meta, preset=preset, binding=binding, origin=origin,
+    # The originating training dialogue may already have been replaced.
+    saved = record['config'].get('workspace_evidence') or {}
+    tests = set((saved.get('sides') or {}).get('test', ()))
+    for ref, member in zip((saved.get('sides') or {}).get('train', ()),
+                           record['config']['train'].get('members', ())):
+        if (member.get('region_split') or {}).get('test_ids'):
+            tests.add(ref)
+    holds = list(saved.get('inference_reserve', ()))
+    holds.extend(item for item in saved.get('selection', ()) if item['roi_ref'] in tests)
+    return dict(config=config, meta=meta, preset=preset, binding=binding, origin=origin, holds=holds,
                 model_record={'config': record['config']} if region and region.mode == 'model_holdout' else None,
                 model_sources=model_sources,
                 incomplete=incomplete, defaults='训练配置' if not preset[0] else '上次成功推理和训练配置')
 
 
-def manifest(frozen, row, check):
+def protect_group(db, dialogue, project, pairs, sources, frozen):
+    from spectrumagent.extraction import scope
+    rows = [source_use.image(scope.external_id(project, str(path)), None) for path in pairs]
+    external = [dict(hdr=path, img=binary) for path, binary in pairs.items()]
+    for source in sources:
+        rows.append(source['row'])
+        if 'binary' in source:
+            external.append(dict(hdr=source['header']['path'], img=source['binary']['path']))
+    return scope.protect(db, dialogue.base.data_profiles.csv_store, project, rows,
+                         external=external, archived_holds=frozen['holds'])
+
+
+def manifest(dialogue, owner, frozen, row, check, *, db=None, sources=()):
+    """Check the entire included set before opening even a single file for a snapshot."""
+    from spectrumagent.agent.object_catalog import check_bound_inputs
+    from spectrumagent.data.readers.fallback import FallbackEnviReader
+    from spectrumagent.data.readers.header import resolve_data, validate_size
+    if db is None:
+        with connect_database(dialogue.database) as conn:
+            conn.execute('BEGIN')
+            return manifest(dialogue, owner, frozen, row, check, db=conn, sources=sources)
+    project, _ = draft(dialogue, owner, db, row)
     spec = frozen['config'].input
     try:
         entries = file_entries(spec, check)
@@ -98,14 +130,32 @@ def manifest(frozen, row, check):
         if exc.code != 'INFERENCE_INPUT_INVALID':
             raise
         require(False, '原图缺失、重复、格式不符或全部被排除，请核对输入和排除规则。')
+    require(len(entries)<=20000,'原图清单超过 20000 项，请缩小输入目录。')
+    for path, _, root in entries:
+        require(not root or path.is_relative_to(root.resolve()), '目录成员指向输入范围之外。')
+    pairs = dict.fromkeys(paths)
+    protect_group(db, dialogue, project, pairs, sources, frozen)
+    registry = getattr(dialogue, 'registry', None)
+    bound = check_bound_inputs(db, owner, row, registry, frozen['meta']['sha256'], metadata_only=True)
+    # A new external header may point at a reserved binary under a different name.
+    for path in paths:
+        if check:
+            check()
+        require(path.stat().st_size <= LIMIT)
+        header = FallbackEnviReader.header(path)
+        pairs[path] = resolve_data(path, header)
+        validate_size(pairs[path], header)
+    matched = protect_group(db, dialogue, project, pairs, sources, frozen)
+    if bound:
+        check_bound_inputs(db, owner, row, registry, bound)
+    versions = [(key, workspace_evidence.registry_version(db, key)) for key in sorted(matched)]
     ref = row['document']['input'].get('exclusions_ref')
     rules = pin(Path(row['sources'][ref]), check) if ref else None
-    members = []
-    require(len(entries)<=20000,'原图清单超过 20000 项，请缩小输入目录。')
-    for path, entry, root in entries:
-        require(not root or path.is_relative_to(root.resolve()), '目录成员指向输入范围之外。')
-        members.append([str(path), str(entry), str(root), file_snapshot(path, check)])
-    return paths, excluded, source_use.digest([members, rules, list(map(str, paths)), excluded])
+    members = [[str(path), str(entry), str(root)] for path, entry, root in entries]
+    files = [[str(path), file_snapshot(path, check), str(binary), file_snapshot(binary, check)]
+             for path, binary in pairs.items()]
+    signature = source_use.digest([project, versions, members, rules, files, excluded])
+    return paths, excluded, signature, pairs
 
 
 def pin(path, check):
@@ -123,11 +173,11 @@ def inference_window(path, dataset, frozen, check=None):
     return EnviWindow(dataset, region) if region else dataset
 
 
-def open_scene(path, frozen, check, *, representative=True):
+def open_scene(path, frozen, check, *, pairs, representative=True):
     hdr = pin(path, check)
     spec, meta = frozen['config'].input, frozen['meta']
     from spectrumagent.data.readers import open_envi
-    header = open_envi(path, raw=True)
+    header = open_envi(path, pairs[path], raw=True)
     require(header.shape[2]*len(meta['wavelengths_nm']) <= 16*1024**2,
             '波长映射矩阵超过 64 MiB，无法在本次预算内核验。')
     dataset, weights = envi_mapping(path, spec, meta['wavelengths_nm'], dataset=header, excluded_ranges_nm=meta.get('excluded_ranges_nm', ()))
@@ -136,19 +186,39 @@ def open_scene(path, frozen, check, *, representative=True):
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')
     require(np.isfinite(dataset.wavelengths).all(), '原图波长轴包含非有限值。')
     binary = Path(dataset.data_path).resolve()
+    require(binary == pairs[path])
     if representative:
         require(file_snapshot(binary, check)['size'] <= LIMIT, '单图二进制超过 2 GiB，请换较小的代表图。')
     dataset = inference_window(path, dataset, frozen, check)
     return dataset, weights, hdr, binary
 
 
-def identity(scene, check):
+def preview_pins(dialogue, owner, row, frozen, pairs, selected, check):
+    """Resolve previously unknown copies together, before the first tuning access."""
+    from spectrumagent.extraction.scope import external_id
+    pins = {}
+    for path in selected:
+        pins[path] = pin(pairs[path], check)
+    with connect_database(dialogue.database) as db:
+        db.execute('BEGIN')
+        project, _ = draft(dialogue, owner, db, row)
+        sources = [dict(row=source_use.image(external_id(project, str(path)), file['sha256']))
+                   for path, file in pins.items()]
+        protect_group(db, dialogue, project, pairs, sources, frozen)
+    return pins
+
+
+def identity(scene, check, project, binary=None):
     dataset, weights, header, path = scene
-    binary = pin(path, check)
+    if binary is None:
+        binary = pin(path, check)
+    else:
+        require(binary['path'] == str(path) and binary['stat'] == file_snapshot(path, check))
     require(header['stat'] == file_snapshot(header['path'], check))
     fingerprint = binary['sha256']
-    # Namespace only in the usage ledger. No synthetic workspace cube or inferred specimen.
-    row = source_use.image('envi:' + fingerprint, fingerprint)
+    # Retain a project-local path link to the binary for later pre-read checks.
+    from spectrumagent.extraction.scope import external_id
+    row = source_use.image(external_id(project, header['path']), fingerprint)
     row['version'] = source_use.digest([header, binary, dataset.shape, dataset.wavelengths,
                                         dataset.metadata['scale_factor'], dataset.dtype,
                                         dataset.metadata.get('wavelength units'), weights.shape,
@@ -168,19 +238,22 @@ def protect(db, dialogue, source):
     return graph.validation_binding(group)
 
 
-def exposure(dialogue, owner, project, row, source, operation, authorize):
+def exposure(dialogue, owner, project, row, source, operation, authorize, frozen, signature):
     def verify(db):
         authorize(db)
-        draft(dialogue, owner, db, row)
+        require(manifest(dialogue, owner, frozen, row, None, db=db, sources=[source])[2] == signature)
         for file in (source['header'], source['binary']):
             require(file_snapshot(file['path']) == file['stat'])
         protect(db, dialogue, source)
     return source_use.Exposure(dialogue.database, project, PURPOSE, operation, [source['row']], verify)
 
 
-def verify_source(db, dialogue, source, check):
+def verify_source(db, dialogue, source, check, *, content=True):
     for file in (source['header'], source['binary']):
-        require(file == pin(Path(file['path']), check))
+        stamp = file_snapshot(file['path'], check)
+        require(stamp == file['stat'])
+        if content or not stamp['change_time'] or not stamp['file_id']:
+            require(file == pin(Path(file['path']), check))
     saved = db.execute('''SELECT verified,version_digest FROM image_source_use
         WHERE project_id=? AND operation=? AND cube_id=? AND purpose=?''',
         (projects.current(db), source['operation'], source['row']['cube_id'], PURPOSE)).fetchone()
@@ -188,23 +261,43 @@ def verify_source(db, dialogue, source, check):
     return protect(db, dialogue, source)
 
 
+def verify_probe(db, dialogue, owner, row, proof, check=None):
+    draft(dialogue, owner, db, row)
+    require(proof['target'] == source_use.digest([row['document'], row['sources']]))
+    current = configuration(dialogue, owner, row, check, legacy=True)
+    require(current['binding'] == proof['binding'])
+    source = proof['source']
+    paths, _, signature, pairs = manifest(dialogue, owner, current, row, check, db=db, sources=[source])
+    path = Path(source['header']['path'])
+    require(signature == proof['manifest'] and path in paths and str(pairs[path]) == source['binary']['path'])
+    parameters = [owner, row['revision'], current['binding'], 'legacy', paths.index(path)]
+    require(source['operation'] == source_use.digest([PURPOSE, parameters, [source['row']]]))
+    verify_source(db, dialogue, source, check, content=False)
+
+
 def legacy_probe(dialogue, owner, row, sample, check):
     from .foreground_probe import suggest
     with connect_database(dialogue.database) as db:
         project, _ = draft(dialogue, owner, db, row)
     frozen = configuration(dialogue, owner, row, check, legacy=True)
-    paths, excluded, signature = manifest(frozen, row, check)
+    paths, excluded, signature, pairs = manifest(dialogue, owner, frozen, row, check)
     path = sample.resolve() if sample else paths[0]
     require(path in paths, '样本图必须在本次待推理原图清单内。')
-    scene = open_scene(path, frozen, check)
-    source = identity(scene, check)
+    pins = preview_pins(dialogue, owner, row, frozen, pairs, [path], check)
+    scene = open_scene(path, frozen, check, pairs=pairs)
+    source = identity(scene, check, project, pins[path])
     operation = [owner, row['revision'], frozen['binding'], 'legacy', paths.index(path)]
-    access = exposure(dialogue, owner, project, row, source, operation, lambda db: None)
+    access = exposure(dialogue, owner, project, row, source, operation, lambda db: None, frozen, signature)
     access.start()
     result = suggest(frozen['config'].input, frozen['meta']['wavelengths_nm'],
                      prepared=(scene[0], path, excluded), check=check)
     current = configuration(dialogue, owner, row, check, legacy=True)
-    require(current['binding'] == frozen['binding'] and manifest(current, row, check)[2] == signature)
-    require(identity(open_scene(path, current, check), check) == source)
+    require(current['binding'] == frozen['binding'])
+    _, _, actual, pairs = manifest(dialogue, owner, current, row, check, sources=[source])
+    require(actual == signature)
+    require(identity(open_scene(path, current, check, pairs=pairs), check, project) == source)
     access.finish()
-    return result, source
+    evidence = {key:source[key] for key in ('row','header','binary')}
+    evidence['operation'] = access.operation
+    return result, dict(source=evidence, manifest=signature, binding=frozen['binding'],
+                        target=source_use.digest([row['document'], row['sources']]))

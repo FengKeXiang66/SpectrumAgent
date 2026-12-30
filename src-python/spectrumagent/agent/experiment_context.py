@@ -406,6 +406,21 @@ class ExperimentContext:
                     state['record'].get('document', {}) == (workflow.training_document or {}) and
                     state['record'].get('sources', {}) == (workflow.training_sources or {})):
                 self.initial_training = state
+        self.sampling_binding = None
+        self.sample_alias = None
+        if 'experiments.sampling_draft' in self.names:
+            from spectrumagent.extraction.sampling import confirmed_versions, intake_scope
+            with connect_database(self.dialogue.database) as db:
+                self.sampling_binding = dict(token=workflow.sampling_review,
+                    batch=intake_scope(workflow.intake_document), saved=confirmed_versions(db,workflow.project_id),
+                    canvas=getattr(machine,'sampling_cubes',None), stamp=getattr(machine,'sampling_stamp',None))
+            if workflow.sampled_table:
+                from uuid import uuid4
+                table=workflow.sampled_table['table_id']
+                self.sample_alias=(table,str(uuid4()))
+                if (not (workflow.training and workflow.training.active)
+                        and self.sampling_binding['canvas'] is None and workflow.sampled_table.get('purpose')!='export'):
+                    self.sampling_binding.update(table=table,revision=workflow.sampled_table.get('preset_revision',0))
         self.refresh(workflow)
         self.previous_inference = (self.infer or {}).get('document', {})
 
@@ -503,10 +518,14 @@ class ExperimentContext:
         if not document and facts.has_saved_annotations and not self.paths and not (focus or selected_archive):
             select('inputs', 'saved_annotations')
             if (facts.intake and facts.intake.stage == 'imported' and facts.intake.ready_count
-                    and facts.intake.ready_count == facts.intake.imported_count and not facts.sampling):
+                    and not facts.sampling):
                 select('sampling', 'saved_annotations')
+        if self.sampling_binding and self.sampling_binding['canvas'] is not None:
+            select('sampling', 'saved_annotations')
         if facts.sampled_table and not document and not self.paths and not (focus or selected_archive):
             select('inputs', 'sampled_table')
+            if self.sampling_binding and self.sampling_binding.get('table'):
+                select('sampling', 'sampled_table')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -603,11 +622,21 @@ class ExperimentContext:
 
     def resolve_fields(self, name, args):
         """Bind before validation, authorization and dispatch. Never substitute across sources."""
+        updated = False
+        if self.sample_alias and name.startswith('experiments.'):
+            table, alias = self.sample_alias
+            for field in ('table_id', 'test_table_id'):
+                if args.get(field) == alias:
+                    args[field] = table
+                    updated = True
+            source = args.get('input')
+            if isinstance(source, dict) and alias in (source.get('table_ids') or ()):
+                source['table_ids'] = [table if v == alias else v for v in source['table_ids']]
+                updated = True
         if name not in ('experiments.archive_split', 'experiments.draft_update', 'experiments.inference_update'):
-            return False
+            return updated
         inference = name == 'experiments.inference_update'
         namespace = 'inference' if inference else 'experiment'
-        updated = False
         for spec in ([args] if name == 'experiments.archive_split' else
                      [args.get(k) for k in (('input',) if inference else ('train', 'test'))]):
             if not isinstance(spec, dict):

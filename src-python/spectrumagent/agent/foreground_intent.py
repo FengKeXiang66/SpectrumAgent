@@ -256,9 +256,9 @@ def instructions(request,tools):
                  model_selected=bool(row and row['document'].get('model_id')),
                  declared=spec.get('foreground'),revision=(row or {}).get('revision'))
     cache = tools.service.foreground_trials
-    last = cache.latest(tools,True) or cache.latest(tools)
+    last = cache.context(tools, pending=True)
     tools.foreground_group = last and last['group']
-    if choice := getattr(tools,'foreground_choice',None):
+    if last and (choice := getattr(tools,'foreground_choice',None)):
         facts.update(selected=choice['plan'])
     if key := getattr(tools,'threshold_only',None):
         facts.update(threshold_only=key)

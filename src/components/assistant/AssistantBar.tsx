@@ -1,3 +1,4 @@
+import {CiteResult} from './ObjectPanel';
 import GoalPanel from './GoalPanel';
 import { manualRequest } from './chat-annotation';
 import { draftFacts } from './draft-receipt';
@@ -223,7 +224,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const pickerId = useId();
   const firstSend = useRef<{element: HTMLElement; before: DOMRect}[]>([]);
   const canvasCommand=useRef<((text:string)=>boolean)|null>(null);
-  const samplingCommand=useRef<((text:string)=>boolean)|null>(null);
   const [savedView,setSavedView]=useState(false);
   const canvas=session.chatScope;
   const welcome = !canvas && !session.loading && !state.entries.length && session.historyBefore == null &&
@@ -302,9 +302,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     if(session.interrupting)return session.sendInstruction('message');
     if(!session.canSend||state.busy||sampling?.busy)return;
     if(!pendingAttachments.length && !state.pending && canvas && canvasCommand.current?.(content)){
-      setContent('');return;
-    }
-    if(!canvas&&!pendingAttachments.length&&!state.pending&&!session.annotationLocked&&samplingCommand.current?.(content)){
       setContent('');return;
     }
     if(session.annotationLocked){setPickerError('请先确认或取消当前标注操作。');return;}
@@ -386,8 +383,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   const imageEntry=objectFor(view,'training','entry',undefined,'workspace');
   const canUseImages=imageEntry?showInteraction(imageEntry,'prepare'):canPrepareCsv(view);
   const samplingCard=sampling?.card&&!sampling.hidden&&
-      <SamplingCard command={!sampling.restored&&!otherBatch&&!session.active?.annotation_card&&
-        (sampling.card.status==='review'||!session.active?.workflow_state?.training_draft?.active)?samplingCommand:undefined}
+      <SamplingCard
         confirming={sampling.confirming} sessionId={session.activeSessionId??undefined} canTrain={canPrepareCsv(view)} canUseImages={canUseImages} newChat={!!session.active?.workflow_state?.training_draft} owner={sampling.owner} onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending||!!view&&sampling.card.status==='review'
           &&!showInteraction(objectFor(view,'sampling','draft'),sampling.card.missing?'edit':'confirm')} send={sendAction}/>;
@@ -731,11 +727,15 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               <div className="agent-text">
                 {(reply || entry.event === 'error') && draftFacts(state.entries,index).map(fact =>
                   <p key={fact} className="assistant-hint">{fact}</p>)}
+                {draftContent&&session.active&&typeof revision==='number'&&<CiteResult session={session} input={input}
+                  kind={inference?'prediction':'training'} id={session.active.id} revision={revision}/>}
                 {retainedDraft && <p role="alert" className="agent-error">{actualText}</p>}
                 {card?.preflight === 'rechecked' && <small>本次已重新预检</small>}
                 {progress && <strong aria-label="计划进度">{progress}</strong>}
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
-                  ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
+                  ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <><UserText value={entryText(entry)}/>
+                    {!!entry.data.references?.length&&<details><summary>发送时的引用</summary>{entry.data.references.map(pin=>
+                      <p key={pin.position}>@{pin.alias} · <code>{pin.id}</code> · 版本 {pin.version.slice(0,12)}</p>)}</details>}</>
                     : study ? <section className="draft-review">
                       <StudyPreview study={study} original={readableText(actualText,choices,records)}/>
 
@@ -860,6 +860,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
                 <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
+                <CiteResult session={session} input={input} kind="task" id={entry.data.result_summary.experiment_task_id}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
@@ -868,6 +869,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                   previous.data.result_summary.archived_experiment_id===entry.data.result_summary.archived_experiment_id))&&
               <li key={`archived-experiment:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
                 <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onInferenceView={showInference}/>
+                <CiteResult session={session} input={input} kind="model" id={entry.data.result_summary.archived_experiment_id}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               ((entry.data.tool==='experiments.study_result'&&entry.data.result_summary.show_card===true)||
@@ -882,6 +884,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                     && workflow?.study?.study_id===entry.data.result_summary.study_id && workflow?.training_draft?.active===false
                     && workflow.training_draft.run_status==='idle' && !workflow.training_draft.task_id && session.canSend}
                   send={sendAction} onView={result=>onViewer({kind:'study',result})} onStatus={onTaskStatus}/>
+                <CiteResult session={session} input={input} kind="study" id={entry.data.result_summary.study_id}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.inference_run_id==='string'&&
               typeof entry.data.result_summary.model_id==='string'&&session.active&&
@@ -890,6 +893,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                 next.data.result_summary.model_id===entry.data.result_summary.model_id)&&
               <li key={`inference:${entry.data.result_summary.inference_run_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
                 <InferenceTaskCard sessionId={session.active.id} modelId={entry.data.result_summary.model_id} runId={entry.data.result_summary.inference_run_id} enabled={enabled} onView={showInference} onStatus={onTaskStatus}/>
+                <CiteResult session={session} input={input} kind="inference" id={entry.data.result_summary.inference_run_id}/>
               </div></li>,
             !canvas&&choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <div className="agent-bubble"><section aria-label="开始数据标注" className="batch-prepare-card">
@@ -945,8 +949,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           {showGoals&&intakeCard&&<li className="agent-msg agent-msg-ai" data-event="sampling-goals">
             <div className="agent-bubble">
               <SamplingGoals images={intakeCard.ready_count} disabled={nextDisabled||sampling.busy}
-                command={samplingCommand}
-                choose={choice=>void sampling.act({kind:'sampling_start',purpose:'inspect',...choice,images:intakeCard.ready_count,intake_id:intakeCard.id})}/>
+                choose={choice=>void sampling.act({kind:'sampling_start',purpose:'inspect',...choice,images:intakeCard.ready_count,intake_id:intakeCard.id,sampling_stamp:intakeCard.sampling_stamp})}/>
             </div>
           </li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">

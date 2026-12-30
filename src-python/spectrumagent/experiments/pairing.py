@@ -131,7 +131,7 @@ def resolve_annotation_header(doc, annotation, annotation_roots, image_roots, he
     raise ValueError('来源缺失：未在对应原图目录中找到 imagePath 匹配的 HDR')
 
 
-def inventory(fields, roles=ROLES, exclusions=None):
+def inventory(fields, roles=ROLES, exclusions=None, *, check_images=None):
     report = {'pairs': [], 'issues': [], 'unused': [], 'roots': {}, 'annotations': {}, 'manifest': False, 'excluded': []}
     owners = defaultdict(set)
     relative_headers = {role:defaultdict(set) for role in roles}
@@ -159,6 +159,7 @@ def inventory(fields, roles=ROLES, exclusions=None):
             report['issues'].append(f'{role}标注目录未找到 JSON')
         annotations.extend((role, p) for p in files)
 
+    companions = check_images(owners) if check_images else None
     candidates = defaultdict(list)
     referenced = set()
     headers = owners.keys() | excluded.keys()
@@ -204,7 +205,7 @@ def inventory(fields, roles=ROLES, exclusions=None):
             key = role, hdr, annotation
             if manifest is not None and key not in manifest:
                 raise ValueError('用途、原图或标注与来源清单不一致')
-            dataset = open_envi(hdr, raw=True)
+            dataset = open_envi(hdr, companions[hdr], raw=True) if companions is not None else open_envi(hdr, raw=True)
             img = Path(dataset.data_path).resolve()
             if img.parent != hdr.parent or not img.is_file():
                 raise ValueError('缺少同目录的配套数据文件')

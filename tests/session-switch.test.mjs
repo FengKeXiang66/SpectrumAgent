@@ -315,6 +315,34 @@ test('running chats detach from the view without stopping or unlocking another r
       agent.listProjects=async()=>{throw Error('offline');};
       await session.refreshProjectCounts();
     });
+    await t.test('typed aliases are pinned to the submitting session and a late reply cannot send in another chat',async()=>{
+      let session,release;
+      const sent=[];
+      agent.getSession=async id=>detail(id);
+      agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+      agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+      agent.selectProject=async()=>({});
+      agent.sendMessage=async(id,body)=>{sent.push([id,body]);return {events:[]};};
+      const row={alias:'模型1',kind:'model',id:'a',version:'one'};
+      const page={session_id:'A',project_id:'p',items:[row]};
+      agent.objects=()=>new Promise(resolve=>{release=resolve;});
+      function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+      renderToStaticMarkup(createElement(Probe));
+      assert.ok(await session.changeProject('p'));
+      const text='🔎 @模型1';
+      session.editComposer(text);
+      const pending=session.submitComposer(text);
+      assert.ok(await session.switchSession('B'));
+      release(page);
+      await pending;
+      assert.deepEqual(sent,[]);
+      assert.ok(await session.switchSession('A'));
+      agent.objects=async()=>page;
+      await session.submitComposer(text);
+      assert.equal(sent.length,1);
+      assert.equal(sent[0][0],'A');
+      assert.deepEqual(sent[0][1].references,[{...row,position:2}]);
+    });
     await t.test('repeated failed sends preserve both attachment sets and the text being edited',async()=>{
       let session,fail;
       agent.getSession=async id=>detail(id);

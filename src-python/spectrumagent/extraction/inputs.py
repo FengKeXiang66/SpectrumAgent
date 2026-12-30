@@ -116,6 +116,19 @@ def external_frozen(pairs, expected=None):
         yield rasters,fixed
 
 
-def inputs_for(sessions,binding):
-    if binding.get('external'):return external_frozen(binding['external'],binding['fixed'])
-    return frozen(sessions,binding['selections'],binding['fixed'])
+@contextmanager
+def inputs_for(sessions, binding, store, project, *, index=None):
+    """Check the entire request before opening a subset, then bind measured hashes."""
+    from .scope import check
+    check(store, project, binding)
+    def subset(items):
+        return items if index is None or items is None else [items[index]]
+    fixed = subset(binding.get('fixed'))
+    pairs = binding.get('external')
+    selected = binding.get('selected') or binding.get('selections')
+    source = (external_frozen(subset(pairs), fixed) if pairs else frozen(sessions, subset(selected), fixed))
+    with source as (rasters, measured):
+        actual = binding if index is not None else dict(binding, fixed=measured)
+        check(store, project, actual)
+        yield rasters, measured
+        check(store, project, actual)

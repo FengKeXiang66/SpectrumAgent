@@ -257,6 +257,9 @@ class SessionHistory:
                        (sid,request,hashed,'ui_action' if 'ui_action' in body else 'content' if 'content' in body else 'decision',self.boot_id,'running',now))
             from .request_recovery import admit
             admit(db,sid,request,body,self.service)
+            if 'content' in body and not body.get('operator_prompt') and not sensitive_input(body):
+                from .object_catalog import admit_references
+                admit_references(db, sid, request, body)
             db.execute('UPDATE agent_session SET updated_at=? WHERE id=?', (now,sid))
         return request,None
 
@@ -321,7 +324,19 @@ class SessionHistory:
             return iter([('error',{'code':'REQUEST_'+old['status'].upper(),'detail':'请求状态需核对，请读取详情和历史；不会自动重做'})])
         with connect_database(self.database) as db:
             rows=db.execute("SELECT kind,payload_json FROM agent_session_event WHERE session_id=? AND request_id=? AND kind NOT IN ('user','decision') ORDER BY seq",(sid,request)).fetchall()
-        return iter((kind,json.loads(payload)) for kind,payload in rows)
+        events = [(kind,json.loads(payload)) for kind,payload in rows]
+        for kind, payload in events:
+            if kind != 'step' or payload.get('status') != 'ok':
+                continue
+            tool = payload.get('tool')
+            summary = payload.get('result_summary') or {}
+            if tool == 'experiments.foreground_probe' or (
+                    tool == 'experiments.inference_foreground_preview' and summary.get('foreground_group')):
+                from .foreground_trials import replayable
+                if not replayable(self.service, sid, tool, summary):
+                    return iter([('done', dict(content='原请求已记录，前景预览已失效。请核对数据用途后重新探查，未重复执行。',
+                        step_count=0, request_status='finished', reply_status='needs_input', task_result='needs_input'))])
+        return iter(events)
 
     def inference_receipt(self, sid, request):
         from spectrumagent import projects
@@ -432,6 +447,12 @@ class SessionHistory:
                 kind, shown = 'user', {'content': label(body['ui_action'])}
             elif 'content' in body:
                 kind, shown = 'user', {'content': body['content']}
+                from .object_catalog import saved
+                with connect_database(self.database) as db:
+                    refs = saved(db, sid, request)
+                if refs:
+                    shown['references'] = refs
+                    body = dict(body, references=refs)
             else:
                 kind = 'decision'
                 shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}

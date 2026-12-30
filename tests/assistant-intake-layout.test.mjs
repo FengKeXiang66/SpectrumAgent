@@ -182,11 +182,11 @@ test('chat keeps the current intake decision visible and secondary tools accessi
   });
   await t.test('the guide keeps its shortcuts folded during intake', () => {
     const html = render(Guide,{session,onFill(){}});
-    assert.match(html,/下一步建议.*11 张.*<details class="guide-shortcuts"><summary>快捷操作<\/summary>.*预览自动标注.*进入人工标注/);
-    assert.doesNotMatch(html.split('快捷操作')[0],/<button/);
+    assert.match(html,/<details class="guide-shortcuts"><summary>相关操作<\/summary>.*预览自动标注.*进入人工标注/);
+    assert.doesNotMatch(html.split('相关操作')[0],/<button/);
     const entries = [{event:'done',data:{content:'进入工作台核对区域',step_count:1,data_intake:intake,task_result:'needs_input',annotation_target_cube_ids:['1']}}];
     const manual = {...session,state:{entries}};
-    assert.match(render(Guide,{session:manual}),/直接在对话里编辑区域/);
+    assert.doesNotMatch(render(Guide,{session:manual}),/下一步建议|确认开始自动标注/);
     const beforeActions = beforeMore(render(Bar,{session:manual}));
     assert.deepEqual(buttons(beforeActions).filter(name=>name.includes('标注')),['进入人工标注']);
   });

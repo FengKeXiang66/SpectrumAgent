@@ -286,6 +286,9 @@ class SessionService:
                                             plans=getattr(self, 'regression_plans', None))
                     if active:
                         base = brief_in(db, sid, row['project_id'], scope['scope_kind'], facts.workflow.intake)
+                        from spectrumagent.extraction.sampling import batch_stamp, confirmed_versions, intake_scope
+                        batch = intake_scope(facts.workflow.intake_document)
+                        stamp = batch_stamp(batch, confirmed_versions(db, row['project_id'])) if batch else None
             if active:
                 live_fields = live(self, sid, facts, context, base)
                 intake = facts.workflow.intake
@@ -293,6 +296,8 @@ class SessionService:
                     from .data_intake import DatasetIntake
                     live_fields['current_intake'] = DatasetIntake.present_card(
                         facts.workflow.intake_document, intake.missing_labels, intake.ready_count)
+                    if stamp:
+                        live_fields['current_intake']['sampling_stamp'] = stamp
 
         focus = ({'cube_id': stored[0]} if stored[0] else {}) if stored else context.get('canvas_focus') or {}
         if focus.get('cube_id') and not self.availability(focus['cube_id'])['available']:

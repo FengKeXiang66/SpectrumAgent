@@ -157,6 +157,7 @@ def publish(tools):
         entry = tools.service.foreground_trials.latest(tools)
         with reading(tools) as db:
             permission(db,tools,entry)
+            trials.revalidate(tools,entry,db)
             if (entry['group']==choice['group'] and choice['expires']>monotonic()
                     and shown(db,tools,choice['request'],choice['group'],choice['answer'])):
                 entry['selection'] = choice
@@ -176,6 +177,7 @@ def repeat(tools,choice,result=None):
     with reading(tools) as db:
         permission(db,tools,entry)
         focused(db,tools,entry,choice)
+        trials.revalidate(tools,entry,db,checker(tools))
     from .foreground_intent import image_numbers
     letter = choice['plan']
     if result is None:
@@ -236,9 +238,9 @@ def commit(machine,text,entry,choice):
         require(edit['binding']==choice['binding'] and edit['document']!=entry['row']['document'],STALE)
         require(summary(entry,choice['plan'],edit)==(choice['summary'],choice['zero']),STALE)
         db.rollback()
+        trials.revalidate(tools,entry,db,check)
         batch.verify_pins(edit['inputs'],check,verify_content=True)
         require(dialogue.preset(edit['final']['model_id'])==entry['frozen']['preset'])
-        require(src.manifest(entry['frozen'],entry['row'],check)[2]==entry['manifest'])
         with dialogue.lock, preview_lock:
             require(not dialogue.service.has_active(sid))
             db.execute('BEGIN IMMEDIATE')
@@ -248,6 +250,7 @@ def commit(machine,text,entry,choice):
                 require(monotonic()<until,'文件复核超出短事务预算，整批尚未核完。')
             require(version==db.execute('PRAGMA data_version').fetchone(),STALE)
             authorization(db,machine,entry,choice,text)
+            trials.revalidate(tools,entry,db,quick)
             batch.verify_pins(edit['inputs'],quick)
             batch.verify_members(entry,edit['inputs'],quick)
             # Source-use and CSV checks ran on this connection at the identical DB version.

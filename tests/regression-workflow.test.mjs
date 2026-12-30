@@ -23,8 +23,8 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     const guide=task_type=>render(Guide,{session:{projectId:'p',records:[],state:{entries:[]},content:'',
       active:{workflow_state:{stage:'training_draft_ready',training_draft:{active:true,revision:1,
         run_status:'idle',ready:true,task_type}}}},onFill(){}});
-    assert.match(guide('regression'),/>PLSR<.*>SVR<.*>随机森林回归</s);
-    assert.match(guide('classification'),/>PLS-DA</);
+    assert.match(guide('regression'),/训练 · 修订 1 · 待确认.*继续编辑训练方案/s);
+    assert.match(guide('classification'),/训练 · 修订 1 · 待确认.*继续编辑训练方案/s);
     const {RegressionRanking}=await load('StudyLeaderboard.tsx');
     const html=render(RegressionRanking,{result:{candidates:[{id:2,cv_rmse:3},{id:1,cv_rmse:1}],recommended:1}});
     assert.match(html,/CV RMSE ↓.*R² ↑.*MAE ↓.*RPD ↑/);

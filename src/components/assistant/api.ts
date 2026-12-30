@@ -140,7 +140,7 @@ export type TaskAccepted = {status:'accepted';task_id:string;task_status:Annotat
 export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch: number; generation: number; key: string; sessionId?: string; requestId?: string };
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
-export type MessageBody = ({ recover_request_id: string } | { ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+export type MessageBody = ({ recover_request_id: string } | { ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; sampling_cubes?:string[]; sampling_stamp?:string; references?:import('./object-refs').MessagePin[]; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png' | 'processed_mean_curves.png' | 'processed_band_separability.png';
 export type DataProfileImageName = DataProfilePlotName | `annotation_${string}.png`;
 export type DataProfileAnnotationClass = {name:string;color:string;pixels:number;regions:number|null};
@@ -193,7 +193,11 @@ export type DataProfileComparison = {available:false; pipeline_label:string; rea
   processed:Pick<DataProfile,'distances'|'distance_note'|'top_bands'|'high_score_ranges'|'band_note'|'quality'>;
 };
 import type { GoalState, Instruction } from './goal-state';
-export type AgentRequest = {op:'instructions';id:string} | ({op:'interrupt';id:string}&Instruction) | {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
+export type ObjectQuery = {project_id:string;search?:string;offset?:number;browse?:boolean;bring?:string;group?:string;vote?:string;region?:number};
+export type SessionObject = {alias:string;id:string;prefix:string;version:string;kind:string;name:string;origin:string;
+  source:string;status:string;time:string;revision?:number;parent?:string;frozen?:boolean;fingerprint?:string};
+export type ObjectPage = {session_id:string;project_id:string;items:SessionObject[];total:number;offset:number};
+export type AgentRequest = {op:'session_objects';id:string;body:ObjectQuery} | {op:'instructions';id:string} | ({op:'interrupt';id:string}&Instruction) | {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
@@ -345,7 +349,7 @@ export const requests = {
     ...(page.limit !== undefined ? {limit: page.limit} : {})}),
   selectCube: (id: string, cube_id: string | null): AgentRequest => ({op: 'select_cube', id, cube_id}),
   sendMessage: (id: string, body: MessageBody): AgentRequest => ({ op: 'send_message', id,
-    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('recover_request_id' in body ? {recover_request_id:body.recover_request_id} : 'ui_action' in body ? { ui_action: body.ui_action, ...(body.workspace ? {workspace:workspaceContext(body.workspace)} : {}) } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
+    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('recover_request_id' in body ? {recover_request_id:body.recover_request_id} : 'ui_action' in body ? { ui_action: body.ui_action, ...(body.workspace ? {workspace:workspaceContext(body.workspace)} : {}) } : 'content' in body ? { content: body.content, ...(body.sampling_stamp?{sampling_stamp:body.sampling_stamp}:{}), ...(body.sampling_cubes?{sampling_cubes:body.sampling_cubes}:{}), ...(body.references?{references:body.references}:{}), ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
       : body.action === 'approve' ? { plan_id: body.plan_id, action: 'approve' }
         : body.action === 'reject' ? { plan_id: body.plan_id, action: 'reject', reason: body.reason }
           : { plan_id: body.plan_id, action: body.action, step_ref: body.step_ref, reason: body.reason }) } }),
@@ -495,6 +499,8 @@ export function agentClient(send: InvokeAgent = invoke) {
       if(streamFailure)throw streamFailure;
       return result;
     },
+    objectCounts:(id:string,body:ObjectQuery)=>forward<{total:number;items:{region:number;counts:Record<string,number>}[]}>({op:'session_objects',id,body}),
+    objects:(id:string,body:ObjectQuery)=>forward<ObjectPage>({op:'session_objects',id,body}),
     instructions:(id:string)=>forward<GoalState>({op:'instructions',id}),
     interrupt:(id:string,body:Instruction)=>forward<GoalState>({op:'interrupt',id,...body}),
     cancelRequest: (id:string, requestId:string) => forward<RequestState>({op:'cancel_request',id,request_id:requestId}),

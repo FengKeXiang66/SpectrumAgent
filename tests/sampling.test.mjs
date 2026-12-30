@@ -27,28 +27,30 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const edit=changeSampling(old,{purpose:'inspect',method:'region_mean'});
   assert.deepEqual(edit,{kind:'sampling_update',review_token:'pending',spec:{...old.spec,purpose:'inspect',method:'region_mean'}});
   assert.equal(old.spec.method,'stride');
+  const auto=changeSampling({...old,spec:{...old.spec,method:'patch_mean'}},{patch_size:undefined});
+  assert.equal(JSON.parse(JSON.stringify(auto)).spec.patch_size,null);
   const partialUpdate=changeSampling({...old,supplied:['cube_ids','export_npz']},{purpose:'classify',method:'region_mean'});
   assert.equal(partialUpdate.spec.export_npz,true);
   assert.deepEqual(partialUpdate.spec.cube_ids,['c']);
   assert.equal('n_clusters' in partialUpdate.spec,false);
   assert.equal('patch_size' in partialUpdate.spec,false);
-  const {default:Goals,samplingChoice}=await server.ssrLoadModule(root+'SamplingGoals.tsx');
+  const {default:Goals}=await server.ssrLoadModule(root+'SamplingGoals.tsx');
   const goals=render(h(Goals,{images:4,disabled:false,choose:assert.fail,back:assert.fail}));
   assert.match(goals,/4 张图的标注已保存.*怎么采样.*按区域采样.*分块采样.*查看标注/s);
   assert.doesNotMatch(goals,/分类|新图上色|NPZ|训练方案/);
-  for(const text of ['采样','开始采样','帮我按区域采样','每个区域取一条平均光谱'])
-    assert.deepEqual(samplingChoice(text),{method:'region_mean'});
-  for(const text of ['改成 13×13','13X13分块采样','用13x13无重叠块均值采样'])
-    assert.deepEqual(samplingChoice(text),{method:'patch_mean',patch_size:13});
-  for(const text of ['分块采样','恢复推荐','推荐分块大小','我想看局部差异'])
-    assert.deepEqual(samplingChoice(text),{method:'patch_mean'});
-  for(const text of ['改成 13×15','13×13合适吗','13×13每类最多50条','取消采样','不要采样','12x12','1×1','确认采样'])
-    assert.equal(samplingChoice(text),undefined);
-  const {preprocessingChoice,SamplingDraftActions}=await server.ssrLoadModule(root+'SamplingPreprocess.tsx');
+  const direct=[];
+  const buttons=Goals({images:1,disabled:false,choose:choice=>direct.push(choice)}).props.children.at(-1).props.children;
+  buttons[0].props.onClick();
+  buttons[1].props.onClick();
+  assert.deepEqual(direct,[{method:'region_mean'},{method:'patch_mean'}]);
+  const {SamplingDraftActions}=await server.ssrLoadModule(root+'SamplingPreprocess.tsx');
   const requests=[];
   const options={preset:'snv',tableId:'spectra',pending:true,canTrain:true,images:['a','b'],send:action=>requests.push(action)};
   const draftActions=render(h(SamplingDraftActions,options));
   assert.match(draftActions,/仅用于探索.*不能作为独立测试依据.*用采样表建探索方案.*改用标注原图建方案/);
+  const selected=view('region_mean',{status:'succeeded',table_id:'one',shape:[4,2],preset:'snv',preset_revision:1});
+  assert.match(selected,/aria-pressed="true"[^>]*>SNV 标准化/);
+  assert.doesNotMatch(selected,/<polyline/);
   const [tableButton,imageButton]=SamplingDraftActions(options).props.children.at(-1).props.children;
   tableButton.props.onClick();
   imageButton.props.onClick();
@@ -57,10 +59,6 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const unavailable=render(h(SamplingDraftActions,{...options,images:undefined,canTrain:false}));
   assert.match(unavailable,/disabled="">用采样表建探索方案/);
   assert.doesNotMatch(unavailable,/标注原图/);
-  assert.equal(preprocessingChoice('试试 SNV'),'snv');
-  assert.equal(preprocessingChoice('L2 归一化'),'l2');
-  assert.equal(preprocessingChoice('保留原谱'),'raw');
-  for(const text of ['不用SNV','为什么用 SNV','使用 L2 和 SNV','SNV 和原谱对比','SNV然后训练'])assert.equal(preprocessingChoice(text),undefined);
   const missing=view('stride',{missing:'method',question:'请选择取谱方式'});
   assert.match(missing,/选择采样方式.*按区域采样.*分块采样.*<details.*其他采样方式与导出.*取消采样/);
   const guide=view('region_mean',{estimated_rows:4, class_sources:{PE:1,PP:1}});
@@ -145,6 +143,30 @@ test('sampling modes, explicit confirmation and published table actions',async t
   let base;
   function Probe(){base=useSession({enabled:true,generation:1});return null;}
   render(h(Probe));
+  // Exercise the real composer submit handler. No sampling or preset handler
+  // may clear text locally, including on an unsuccessful send.
+  for(const file of ['AssistantBar','AutoChatResults','SamplingGoals','SamplingCard','SamplingPreprocess']){
+    const source=await readFile('src/components/assistant/'+file+'.tsx','utf8');
+    assert.doesNotMatch(source,/samplingCommand|samplingChoice|preprocessingChoice|useChatCommand/);
+  }
+  const submitted=[];
+  for(const content of ['看整体','看局部差异','改成 13×13','试试 SNV','为什么用 SNV','不要改方案','只看本批',
+      '使用全部已保存标注','确认采样','恢复推荐','不要采样','改成 13×15','13×13合适吗','SNV然后训练','保留原谱','L2 归一化']){
+    for(const canvas of [undefined,{items:[{id:'one'}]}]){
+      let form;
+      const session={...base,content,canSend:true,projectId:'test',chatScope:canvas,setContent:assert.fail,
+        submitComposer:text=>submitted.push(text)};
+      function ProbeForm(){
+        const find=el=>Array.isArray(el)?el.forEach(find):el?.type==='form'?form=el:el?.props&&find(el.props.children);
+        find(Bar({session,sampling:{act:assert.fail}}));
+        return null;
+      }
+      render(h(ProbeForm));
+      form.props.onSubmit({preventDefault(){}});
+      assert.deepEqual(submitted.splice(0),[content]);
+      assert.equal(session.content,content);
+    }
+  }
   const entries=[
     {event:'step',requestId:'A',data:{status:'ok',tool:'experiments.sampling_presentation',result_summary:{}}},
     {event:'clarify',requestId:'A',data:{question:'核对采样'}},
@@ -290,6 +312,16 @@ test('guide and project entries use the actual screen callbacks and never replac
   render(h(ProbeCard));
   assert.deepEqual(actions,[{kind:'sampling_confirm',review_token:'original',ordinary_without_complete_batches:true},
     {kind:'sampling_cancel',review_token:'original'}]);
+  function ProbePreset(){
+    const fields=nodes(Card({card:{...card,status:'succeeded',table_id:'table',shape:[3,4]},sessionId:'s',
+      act:action=>actions.push(action),send:assert.fail}));
+    const preset=fields.find(el=>el.props.tableId==='table'&&el.props.choose);
+    const options=nodes(preset.type(preset.props));
+    options.find(el=>el.props.children==='SNV 标准化').props.onClick();
+    return null;
+  }
+  render(h(ProbePreset));
+  assert.deepEqual(actions.slice(2),[{kind:'sampling_preset',table_id:'table',review_token:'original',preset:'snv',revision:0}]);
   let filled,insert;
   function ProbeGuide(){
     const els=nodes(Guide({session:{...session,active:{id:'s',workflow_state:{stage:'empty'}},

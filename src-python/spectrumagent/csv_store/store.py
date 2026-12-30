@@ -254,7 +254,7 @@ class CsvStore:
             files[name]=raw
         return Bundle(files['data.csv'],files['metadata.json'],files['evidence.json'],files.get('original.csv'))
 
-    def publish(self, context, bundle, name):
+    def publish(self, context, bundle, name, *, check_scope=None):
         """Trusted stage entry. Same original task/intent => one immutable resource plan."""
         identifier=str(UUID(context['task_id']))
         caller=context['intent']['caller'];root=self.root()
@@ -272,6 +272,8 @@ class CsvStore:
             task_id=identifier,intent_sha256=context['intent_sha256'],created_at=submissions.now())
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
+            if check_scope:
+                check_scope(db)
             prior=db.execute('SELECT plan_json FROM csv_publication WHERE task_id=?',(identifier,)).fetchone()
             op=db.execute('''SELECT o.status,i.intent_sha256,i.document_json,i.project_id,i.session_id
                 FROM business_operation o JOIN business_operation_intent i USING(operation_id) WHERE operation_id=?''',(identifier,)).fetchone()
@@ -294,6 +296,8 @@ class CsvStore:
         # an existing immutable final directory. Resume fills only missing parts.
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
+            if check_scope:
+                check_scope(db)
             if final.exists():
                 self._bundle(final,plan)
             else:
@@ -317,7 +321,7 @@ class CsvStore:
                 self.fault('before_directory_publish')
                 guard.replace(staging,final)
         self.fault('after_directory_publish')
-        self.register(context)
+        self.register(context, check_scope=check_scope)
         self.fault('after_registry_commit')
         return self.result(context)
 
@@ -327,7 +331,7 @@ class CsvStore:
             row=db.execute('SELECT plan_json FROM csv_publication WHERE task_id=? AND project_id=?',(identifier,project)).fetchone()
         return json_value(row[0].encode()) if row else None
 
-    def register(self, context):
+    def register(self, context, *, check_scope=None):
         plan=self.plan(context['task_id'])
         if plan is None or plan['intent_sha256']!=context['intent_sha256']:fail('缺少原数据库发布凭据','CSV_PUBLICATION_UNCERTAIN')
         folder=safe_path(self.root(),f"spectra/{plan['task_id']}")
@@ -339,6 +343,8 @@ class CsvStore:
                 if json_value(prior[0].encode())!=plan['record'] or tuple(prior[1:])!=(plan['project_id'],plan['session_id']):
                     fail('原登记与发布凭据冲突','CSV_PUBLICATION_CONFLICT')
             else:
+                if check_scope:
+                    check_scope(db)
                 db.execute('INSERT INTO spectral_table VALUES(?,?,?,?,?,?)',(plan['task_id'],plan['project_id'],plan['session_id'],
                     plan['record']['name'],submissions.encode(plan['record']),plan['record']['created_at']))
                 from .sources import registered

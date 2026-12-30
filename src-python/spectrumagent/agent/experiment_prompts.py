@@ -100,7 +100,7 @@ def _sampling(request):
     if 'experiments.sampling_draft' in names:
         add('sampling.card', '单独取谱用 experiments.sampling_draft，训练或寻优取谱修改走各自草稿。'
             '用户想按区域分类、看光谱差异或仅导出，传 purpose=classify/inspect/export，未指定方法时推荐每区域一条平均谱。'
-            '本批已保存图片传 current_batch=true，全部项目图片明确传 current_batch=false，指定图片先核对 cube_ids，外部配对用 image_refs/annotation_refs。'
+            '看整体用 region_mean，看局部差异用 patch_mean。新建默认本批已确认标注，无本批默认项目。明确本批传 current_batch=true，仅明确要求全部已保存标注传 false，指定图片核对 cube_ids，外部用 image_refs/annotation_refs。已有卡改选须先取消。'
             '续改仅传变化项，不重传来源。目标和方法都不明确可传 {} 让本机追问。单像元 stride 可指定 step，无重叠块均值、智能分块或推荐块大小用 patch_mean，未指定边长则省略 patch_size 让本机预估，恢复推荐传 null。若指定 13×13 则传 patch_size=13，仅接受奇数且≥3，可设 max_per_class/max_per_region。'
             '每区域仅一块用 max_per_region=1。解释当前预估用 patch_estimate，不用重新建卡。推荐按每类能放下完整块的区域比例，在 3–31 中选最大达标奇数，不代表分类精度。'
             '每区域一条 region_mean、region_median 或 eroded_mean，聚类 region_cluster 需 n_clusters≥2。默认保存 CSV，加存 NPZ 用 export_npz=true。'
@@ -189,7 +189,11 @@ def rules(request, context, facts):
         _inputs(request, context)
         if facts.sampled_table:
             add('inputs.sampled', 'sampled_table 是本对话上次采样的项目表。用户明确接着用这张表时复用 table_id，无需再次采样或导入。'
-                '用户问下一步先引导选择保留原谱或 SNV。预览只试算，不代表已应用。物理量或阶段未声明的表仅按原值探索性建模，不推定反射率，不作独立评价。改用原图须用户明确选择。建稿后先核对分组留出。仅导出则结束，不自动训练。')
+                '只问原理或否定修改时直接回答，不调用写工具。建方案须另行明确要求。已有训练方案用 draft_update 改参。'
+                '物理量或阶段未声明的表仅按原值探索性建模，不推定反射率，不作独立评价。改用原图须用户明确选择。建稿后先核对分组留出。仅导出则结束，不自动训练。')
+            if request.offer.sample_preset and 'experiments.sampling_draft' in names:
+                add('sampling.preset', '当前采样表选原谱、试试 SNV 或 L2 用 experiments.sampling_draft 单独传 preset=raw/snv/l2。'
+                    '只选预设，不调用 preprocess.preview。预览第 1 条须用户在本机知情点击，会登记开发用途。')
     if 'workspace' in groups and names & {IMAGE_PREVIEW, 'experiments.workspace_split'}:
         _workspace(request, context, facts)
     if 'draft' in groups:

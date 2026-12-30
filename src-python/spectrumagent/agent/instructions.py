@@ -49,6 +49,8 @@ def accept(history, sid, payload):
     if history.service.active_session is not None:
         history.service.require_active(sid)
     project, rid = payload['project_id'], payload['request_id']
+    if payload.get('references') is None:
+        payload = {k:v for k,v in payload.items() if k!='references'}
     content = payload['content'].strip()
     if sensitive_input(payload) or not content:
         raise _failure('INVALID_REQUEST', '内容为空或含敏感信息。')
@@ -66,7 +68,11 @@ def accept(history, sid, payload):
             raise _failure('REQUEST_ID_CONFLICT','请求号已用于其他内容。',409)
         gid, version, _ = goals.latest(db, sid)
         status = 'accepted' if (gid, version) == (payload['goal_id'],payload['goal_version']) else 'conflict'
+        from .object_catalog import admit_references
+        admit_references(db, sid, rid, payload)
         mode = payload['mode']
+        if payload.get('references') or '@' in content:
+            content = payload['content']
         # Pin the interrupted lease under the acceptance lock. By drain time
         # the old response may already have been discarded as obsolete.
         active = db.execute("""SELECT r.request_id FROM agent_session_request r
@@ -87,7 +93,8 @@ def accept(history, sid, payload):
 
 def apply(db, sid, project, rid, mode, content, answer):
     if mode == 'revise':
-        version = goals.revise(db, sid, project, rid, goals.safe_text(content), 'instruction')
+        from .object_catalog import ID
+        version = goals.revise(db, sid, project, rid, goals.safe_text(ID.sub('[本机编号]',content)), 'instruction')
         status = 'effective'
     else:
         version = goals.latest(db, sid)[1]
@@ -121,6 +128,9 @@ def verify(db, item):
             or not db.execute("""SELECT 1 FROM agent_instruction WHERE seq=? AND status='pending'
                              AND boot_id=?""", (item['seq'], item['boot_id'])).fetchone()):
         raise goals.Obsolete()
+    from .object_catalog import saved, resolve, public_refs
+    if refs := saved(db, sid, item['request_id']):
+        return public_refs(resolve(db,sid,item['project_id'],item['content'],refs))
 
 
 def drain(history, sid, factory, tools):
@@ -140,8 +150,10 @@ def drain(history, sid, factory, tools):
                 control.intent_check = check
                 with connect_database(history.database) as db:
                     db.execute('BEGIN')
-                    verify(db, item)
+                    refs = verify(db, item)
                     messages = goals.context(db, sid)
+                    if refs:
+                        messages.append(dict(role='system',content='仅限本次插话的对象，未授权操作：'+refs))
                     tasks = live_tasks(db, sid, project)
                     if tasks:
                         import json
@@ -152,14 +164,15 @@ def drain(history, sid, factory, tools):
                               if item['binding'] == (item['goal_id'], item['expected']) else None)
                     previous = db.execute("""SELECT content FROM agent_instruction WHERE session_id=?
                         AND status='clarify' ORDER BY seq DESC LIMIT 1""", (sid,)).fetchone()
+                from .object_catalog import ID
                 if active:
                     messages.extend(goals.background(active[0]))
                 if previous:
-                    messages.append(dict(role='user', content=goals.safe_text(previous[0])))
+                    messages.append(dict(role='user', content=goals.safe_text(ID.sub('[本机编号]',previous[0]))))
                 messages.extend([dict(role='system', content='当前是插话。按最后一条用户消息自主决策。'
                     '科普问题直接回答。明确更改科研目标用 goals.intent 的 revise，歧义用 clarify 并在正文提问。'
                     '本次不能操作数据或停止计算。不要声称已执行。'),
-                    dict(role='user',content=goals.safe_text(item['content']))])
+                    dict(role='user',content=goals.safe_text(ID.sub('[本机编号]',item['content'])))])
                 registry = tools()
                 offer = [t for t in registry.snapshot() if t['function']['name'] == goals.TOOL]
                 if len(offer) != 1 or not registry.workflow_bound:
@@ -172,7 +185,12 @@ def drain(history, sid, factory, tools):
                 from .llm import validate_tool_response
                 validate_tool_response(reply)
                 mode = goals.decision(registry, reply) if reply.tool_calls else 'question'
-                answer = goals.safe_text(reply.content or '')[:4096]
+                if refs:
+                    answer = {'revise':'已按插话更新目标。引用未触发任务。',
+                              'clarify':'请明确要变更的目标。插话未操作引用对象。',
+                              'question':'已核对插话引用的版本和权限。插话期间未查询结果或执行任务。'}[mode]
+                else:
+                    answer = goals.safe_text(reply.content or '')[:4096]
                 if mode == 'question' and not answer.strip():
                     mode = 'clarify'
             with connect_database(history.database) as db:

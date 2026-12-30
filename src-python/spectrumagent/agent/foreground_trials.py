@@ -7,6 +7,7 @@ from time import monotonic
 from uuid import uuid4
 
 import numpy as np
+from backend.database import connect_database
 from spectrumagent.annotation.band_trials import Problem
 from spectrumagent.data import DataError
 from spectrumagent.experiments import foreground_screen as screen, foreground_sources as src
@@ -36,21 +37,64 @@ def active(tools, expected=None):
         return src.draft(tools.experiment_dialogue.inference, tools.session_id, db, expected)
 
 
+def revalidate(tools, entry, db, check=None):
+    """Recheck all members before publishing cached plans, layers or adoption evidence."""
+    authorize(tools, db)
+    verify_entry(tools.experiment_dialogue.inference, tools.session_id, entry, db, check)
+
+
+def verify_entry(dialogue, sid, entry, db, check=None):
+    project, row = src.draft(dialogue, sid, db, entry['row'])
+    src.require(project == entry['project'] and entry['expires'] > monotonic(), EXPIRED)
+    current = src.configuration(dialogue, sid, row, check)
+    src.require(current['binding'] == entry['frozen']['binding'])
+    signature = src.manifest(dialogue, sid, current, row, check, db=db, sources=entry['sources'].values())[2]
+    src.require(signature == entry['manifest'])
+    for i, source in entry['sources'].items():
+        src.require(src.verify_source(db, dialogue, source, check, content=False) == entry['bindings'][i])
+
+
+def replayable(service, sid, tool, summary):
+    """The display journal records what happened. It grants no current preview."""
+    base = getattr(service, 'rebuild_dialogue', None)
+    if not base:
+        return False
+    try:
+        if tool == 'experiments.foreground_probe':
+            return base.inference.probe_result(sid)['probe_id'] == summary['probe_id']
+        cache = service.foreground_trials
+        with cache.lock:
+            entry = cache.groups.get(summary['foreground_group'])
+        if (not entry or entry['owner'] != sid or not entry['current']
+                or entry.get('superseded') or entry.get('blocked')):
+            return False
+        service.require_active(sid, entry['epoch'])
+        with connect_database(service.database) as db:
+            db.execute('BEGIN')
+            src.require(service._scope_in(db, sid) == entry['scope'])
+            verify_entry(base.inference, sid, entry, db)
+        return True
+    except ERRORS:
+        return False
+
+
 def guard(tools, entry, check, *, initial=False, snapshot=None):
     dialogue = tools.experiment_dialogue.inference
     project, row = active(tools, entry['row'])
     src.require(project == entry['project'] and entry['expires'] > monotonic(), EXPIRED)
     frozen = src.configuration(dialogue, tools.session_id, row, check)
     src.require(frozen['binding'] == entry['frozen']['binding'])
-    paths, _, signature = src.manifest(frozen, row, check)
+    paths, _, signature, pairs = src.manifest(dialogue, tools.session_id, frozen, row, check,
+                                              sources=entry['sources'].values())
     src.require(signature == entry['manifest'])
     for i, source in entry['sources'].items():
-        scene = src.open_scene(paths[i-1], frozen, check)
+        scene = src.open_scene(paths[i-1], frozen, check, pairs=pairs)
         src.require(str(scene[3]) == source['binary']['path'] and scene[2] == source['header'])
         src.require(getattr(scene[0], 'bounds', None) == source['bounds'])
     with (reading(tools) if snapshot is None else nullcontext(snapshot)) as db:
         authorize(tools, db)
-        src.draft(dialogue, tools.session_id, db, row)
+        src.require(src.manifest(dialogue, tools.session_id, frozen, row, check, db=db,
+                                 sources=entry['sources'].values())[2] == signature)
         bindings = {i: src.verify_source(db, dialogue, source, check)
                     for i,source in entry['sources'].items()}
     if initial:
@@ -77,14 +121,23 @@ class Cache:
             return next((v for v in reversed(self.owned(tools).values())
                          if v['current'] and v['pending']==pending), None)
 
+    def context(self, tools, *, pending=False):
+        entry = (self.latest(tools, True) if pending else None) or self.latest(tools)
+        if entry:
+            try:
+                with reading(tools) as db:
+                    revalidate(tools, entry, db)
+                return entry
+            except ERRORS:
+                return None
+
     def publish(self, tools, group, answered):
         entry = getattr(tools,'pending_foreground',None)
         if not entry or group != entry['group'] or not answered and not entry['pending']:
             return
         try:
             with reading(tools) as db:
-                authorize(tools, db)
-                src.draft(tools.experiment_dialogue.inference, tools.session_id, db, entry['row'])
+                revalidate(tools, entry, db)
                 if not db.execute("""SELECT 1 FROM agent_session_request r JOIN agent_session_event e
                     USING(session_id,request_id) WHERE r.session_id=? AND r.request_id=? AND r.boot_id=?
                     AND r.status='completed' AND r.events_complete=1 AND e.kind='step' AND e.origin='live'
@@ -94,10 +147,6 @@ class Cache:
                     return
                 from .foreground_adoption import seal
                 seal(db,tools,entry)
-                for i,source in entry['sources'].items():
-                    src.require(entry['bindings'][i] == src.protect(db,tools.experiment_dialogue.inference,source))
-                    for file in (source['header'],source['binary']):
-                        src.require(file['stat']==src.file_snapshot(file['path']))
                 with self.lock:
                     owned = self.owned(tools)
                     if entry['expires'] <= monotonic() or entry['parent'] and entry['parent'] not in owned:
@@ -140,10 +189,7 @@ class Cache:
             data = screen.layer(image, plan, reference, kind)
             check()
             with reading(tools) as db:
-                authorize(tools,db)
-                src.draft(tools.experiment_dialogue.inference,tools.session_id,db,entry['row'])
-                src.require(src.protect(db,tools.experiment_dialogue.inference,entry['sources'][number])
-                            == entry['bindings'][number])
+                revalidate(tools, entry, db, check)
             src.require(entry['expires']>monotonic(), EXPIRED)
             return dict(png_base64=data, width=image['width'], height=image['height'],
                         expires_in=max(0,int(entry['expires']-monotonic())))
@@ -153,6 +199,8 @@ def message(exc):
     if isinstance(exc, Problem):
         return str(exc)
     if isinstance(exc, DataError):
+        if exc.code in ('DATA_PROFILE_INPUT_INVALID', 'MANAGED_HOLDOUT', 'EXTRACTION_SCOPE'):
+            return '原图或关联组不在开发范围内，请核对测试、预留和排除设置。'
         if exc.code in ('FOREGROUND_SOURCE','INFERENCE_AXIS_INVALID','INFERENCE_PROBE_EMPTY',
                         'EXPERIMENT_AXIS_INVALID','CSV_PREVIEW_SCOPE') or exc.payload.detail in (
                 src.source_use.CHANGED,src.source_use.RESERVED,src.source_use.UNRECORDED):
@@ -209,7 +257,7 @@ def compute(tools, args, check):
         src.require(row == tools.foreground_row)
     if args.mode=='parameters':
         frozen = src.configuration(dialogue,sid,row,check)
-        return report.parameters(frozen,row,args.images,check)
+        return report.parameters(dialogue,sid,frozen,row,args.images,check)
     parent = None
     suggestion = None
     if args.suggested_image:
@@ -231,7 +279,7 @@ def compute(tools, args, check):
         src.require(parent['plans'],'上次仅抽样建议，请明确要比较的参数。')
     frozen = src.configuration(dialogue,sid,row,check)
     spec,meta = frozen['config'].input,frozen['meta']
-    paths,excluded,signature = src.manifest(frozen,row,check)
+    paths,excluded,signature,pairs = src.manifest(dialogue,sid,frozen,row,check)
     if parent:
         src.require(signature==parent['manifest'] and frozen['binding']==parent['frozen']['binding'])
     numbers = args.images or (parent['numbers'] if parent else [1])
@@ -320,12 +368,20 @@ def compute(tools, args, check):
              if v['mode']!='none' and screen.FIELDS.keys()-v.keys()}
     seen = set()
     byte_count = sum(source['binary']['stat']['size'] for index,source in entry['sources'].items() if index not in numbers)
+    selected = [paths[number-1] for number in numbers]
+    byte_count += sum(pairs[path].stat().st_size for path in selected)
+    src.require(byte_count<=4*1024**3, '所选原图与继承来源合计超过 4 GiB，请缩小范围重新比较。')
+    pins = src.preview_pins(dialogue, sid, row, frozen, pairs, selected, check)
     for number in numbers:
         check()
         path = paths[number-1]
+        with reading(tools) as db:
+            authorize(tools, db)
+            src.draft(dialogue, sid, db, row)
+            src.protect_group(db, dialogue, project, pairs, entry['sources'].values(), frozen)
         image = entry['images'][number] = {}
         try:
-            scene = src.open_scene(path,frozen,check)
+            scene = src.open_scene(path,frozen,check,pairs=pairs)
             ds = scene[0]
             h,w = ds.shape[:2]
             image.update(width=w,height=h,scale=float(ds.metadata['scale_factor']))
@@ -342,9 +398,7 @@ def compute(tools, args, check):
             amount = screen.memory(scene,frozen,len(plans))
             size = h*w*len(plans)+min(h*w,800**2)*3
             src.require(not plans or entry['size']+size<=64*MIB, '组缓存上限 64 MiB，请减少图片或候选。')
-            byte_count += src.file_snapshot(scene[3],check)['size']
-            src.require(byte_count<=4*1024**3, '所选原图与继承来源合计超过 4 GiB，请缩小范围重新比较。')
-            source = src.identity(scene,check)
+            source = src.identity(scene,check,project,pins[path])
             fingerprint = source['row']['source_hash']
             src.require(fingerprint not in seen,'与本组其他图的原始二进制重复，未重复计数。')
             seen.add(fingerprint)
@@ -353,7 +407,7 @@ def compute(tools, args, check):
             with budget:
                 access = src.exposure(dialogue,sid,project,row,source,
                     [sid,row['revision'],number,frozen['binding'],signature],
-                    lambda db: authorize(tools,db))
+                    lambda db: authorize(tools,db), frozen, signature)
                 check()
                 access.start()
                 trial_plans = plans.copy()

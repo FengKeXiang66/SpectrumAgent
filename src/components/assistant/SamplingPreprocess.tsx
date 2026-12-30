@@ -1,23 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import {extractions} from './extraction-api';
 import {requestError} from './sse';
-import {useChatCommand,type ChatCommand} from './SamplingGoals';
 import {presetLabels,type Preset,type SendAction} from './ui-actions';
 
 type Preview={preset:Preset;original:number[];processed:number[];bands:number[]};
 type Props={
-  sessionId?:string;token:string;tableId:string;command?:ChatCommand;send:SendAction;
+  sessionId?:string;token:string;tableId:string;preset?:Preset;choose:(next:Preset)=>void;send:SendAction;
   images?:string[];disabled:boolean;canTrain:boolean;newChat?:boolean;
   pending?:boolean;canModel:boolean;
 };
-
-export function preprocessingChoice(text:string):Preset|undefined {
-  const value=text.trim().toLowerCase().replace(/\s+/g,'').replace(/[。！!]$/,'')
-    .replace(/^(?:请)?(?:帮我|给我|我想)?(?:试试|先试|选择|改成|换成|使用|用|做|添加)?/,'');
-  if(/^(?:snv(?:标准化|预处理)?|标准正态变量变换)$/.test(value))return 'snv';
-  if(/^(?:l2(?:归一化|预处理)?|单位向量归一化)$/.test(value))return 'l2';
-  if(/^(?:保留原谱|原谱|原始光谱|保留原始光谱|跳过预处理|不做预处理)$/.test(value))return 'raw';
-}
 
 function Curve({values,bands,label}:{values:number[];bands:number[];label:string}){
   const lo=Math.min(...values),hi=Math.max(...values);
@@ -41,9 +32,8 @@ const notes={
   l2:'把每条光谱的向量长度调到 1，适合比较相对强度。',
 };
 
-export default function SamplingPreprocess({sessionId,token,tableId,command,send,images,
+export default function SamplingPreprocess({sessionId,token,tableId,preset,choose,send,images,
   disabled,canTrain,newChat,pending,canModel}:Props){
-  const [preset,select]=useState<Preset>();
   const [data,setData]=useState<Preview>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -53,20 +43,6 @@ export default function SamplingPreprocess({sessionId,token,tableId,command,send
   useEffect(()=>{
     if(preset)panel.current?.scrollIntoView({block:'nearest'});
   },[preset,data,error]);
-  function choose(next:Preset){
-    if(next===preset)return;
-    version.current++;
-    setData(undefined);setBusy(false);setError('');select(next);
-  }
-  useChatCommand(command,text=>{
-    if(disabled)return false;
-    const choice=preprocessingChoice(text);
-    if(choice){choose(choice);panel.current?.scrollIntoView({block:'nearest'});return true;}
-    if(!/^(?:开始|进入|下一步)?(?:数据)?预处理[。！!]*$/.test(text.trim()))return false;
-    panel.current?.scrollIntoView({block:'center'});
-    panel.current?.focus({preventScroll:true});
-    return true;
-  });
   async function preview(){
     if(busy||!sessionId||!preset||preset==='raw')return;
     const ticket=++version.current;
@@ -83,7 +59,7 @@ export default function SamplingPreprocess({sessionId,token,tableId,command,send
     <div className="work-actions">
       {(['raw','snv','l2'] as const).map(key=>
         <button type="button" key={key} aria-pressed={key===preset} disabled={disabled}
-          onClick={()=>choose(key)}>{presetLabels[key]}</button>)}
+          onClick={()=>{if(key!==preset)choose(key);}}>{presetLabels[key]}</button>)}
     </div>
     <p aria-live="polite">{preset?notes[preset]:'先用原谱作对照。亮度差异大时，可以试试 SNV。'}</p>
     {preset&&<>

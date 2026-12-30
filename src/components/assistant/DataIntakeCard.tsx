@@ -11,6 +11,7 @@ import { describeAnnotationError, type Label } from '../annotation/types';
 export type DataIntake = {
   id: string; stage: 'choose_mode' | 'need_images' | 'need_annotations' | 'review' | 'imported' | 'cancelled' | 'labels';
   mode: 'unlabeled' | 'labeled' | null;
+  sampling_stamp?:string;
   mapping_revision?: string|null;
   image_names: string[]; annotation_names: string[]; classes: string[];
   image_count: number; paired_count: number; missing_count: number; issue_count: number;
