@@ -171,9 +171,10 @@ def test_saved_split_to_baseline_http(tmp_path, application, monkeypatch):
         dialogue.presented(second, str(uuid4()))
         annotation = Path(rows[0]['annotation'])
         annotation.write_bytes(annotation.read_bytes() + b'\n')
-        assert 'experiment_task_id' in chat('确认执行', second)
-        failed = wait_task(dialogue.tasks, second, dialogue.tasks.latest(second))
-        assert failed['error'] == 'EXPERIMENT_INPUT_CHANGED'
+        # Admission revalidates the saved manifest before creating a task.
+        rejected = chat('确认执行', second)
+        assert 'EXPERIMENT_INPUT_CHANGED' in rejected and 'experiment_task_id' not in rejected
+        assert dialogue.tasks.latest(second) is None
         assert '已变化' in chat(f'{BASELINE_COMMAND} “{path}”', second)
 
 
