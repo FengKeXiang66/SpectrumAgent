@@ -105,6 +105,18 @@ def test_band_selection_draft_can_save_incomplete_step(application, tmp_path, in
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='vip', threshold=1.)]
 
 
+def test_preprocessing_summary_includes_key_parameters():
+    from spectrumagent.experiments.conversation import _preprocessing_summary_label
+
+    assert _preprocessing_summary_label('PCA，n_components=80') == 'PCA(80维)'
+    assert _preprocessing_summary_label('SG，window=7，polyorder=2，derivative=1，delta_nm=5.0，mode=interp') == 'SG(w=7, p=2, d=1, Δ=5.0nm)'
+    assert _preprocessing_summary_label('训练集特征波段选择，method=vip，top_k=30') == '训练集特征波段选择(vip, top_k=30)'
+    assert _preprocessing_summary_label('SNV，ddof=1') == 'SNV'
+    assert _preprocessing_summary_label('SNV，ddof=0') == 'SNV(ddof=0)'
+    assert _preprocessing_summary_label('L2归一化，epsilon=1e-12') == 'L2归一化'
+    assert _preprocessing_summary_label('固定波段（2 个波段，容差 0 nm）：1100.0、1105.0 nm') == '固定波段（2 个波段，容差 0 nm）'
+
+
 @pytest.fixture
 def application(workspace):
     identity = EngineIdentity()

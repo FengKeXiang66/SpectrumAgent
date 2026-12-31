@@ -8,7 +8,7 @@ from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, Stratified
 
 from backend.database import connect_database
 from spectrumagent import projects, sidebar_catalog
-from spectrumagent.operator_catalog import EXPERIMENT_KERNELS
+from spectrumagent.operator_catalog import EXPERIMENT_KERNELS, parameter_model
 from spectrumagent.storage import guard
 from spectrumagent.data import DataError
 from spectrumagent.agent import model_views as views
@@ -25,11 +25,47 @@ class SourceError(ValueError):
     pass
 
 
+def _param_spec(prop):
+    if 'const' in prop:
+        return prop['const']
+    if 'enum' in prop:
+        return list(prop['enum'])
+    if 'anyOf' in prop:
+        items = []
+        for branch in prop['anyOf']:
+            spec = _param_spec(branch)
+            items.extend(spec if isinstance(spec, list) else [spec])
+        return items
+    kind = prop.get('type')
+    if kind == 'null':
+        return None
+    if kind == 'array':
+        return 'array'
+    if kind in ('integer', 'number'):
+        lo = f'>{prop["exclusiveMinimum"]}' if 'exclusiveMinimum' in prop else (
+            f'>={prop["minimum"]}' if 'minimum' in prop else '')
+        hi = f'<{prop["exclusiveMaximum"]}' if 'exclusiveMaximum' in prop else (
+            f'<={prop["maximum"]}' if 'maximum' in prop else '')
+        bounds = ','.join(part for part in (lo, hi) if part)
+        return f'{kind}({bounds})' if bounds else kind
+    return kind or 'any'
+
+
+def _schema_params(properties, discriminator):
+    return {name: _param_spec(spec) for name, spec in properties.items() if name != discriminator}
+
+
 def builtin_capabilities(task):
-    # Publish only executable training op names and the current task's model kinds.
-    return dict(preprocessing=[kernel.op for kernel in EXPERIMENT_KERNELS],
-                models=[row['schema']['properties']['kind']['const']
-                        for row in sidebar_catalog._models() if row['task'] == task])
+    # Publish executable training ops and current-task model kinds with their supported parameter specs.
+    preprocessing = {
+        kernel.op: _schema_params(parameter_model('experiments.pipeline', kernel.op).model_json_schema()['properties'], 'op')
+        for kernel in EXPERIMENT_KERNELS
+    }
+    models = {
+        row['schema']['properties']['kind']['const']: _schema_params(row['schema']['properties'], 'kind')
+        for row in sidebar_catalog._models() if row['task'] == task
+    }
+    return dict(preprocessing=preprocessing, models=models)
 
 
 def table_data(dialogue, table_id):

@@ -107,6 +107,51 @@ function UserText({value}:{value:string}){
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
 }
 
+const draftUuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+function locateEmbeddedPlan(details: string, plan: string): {start: number; end: number} | null {
+  const exact = details.indexOf(plan);
+  if (exact >= 0) return {start: exact, end: exact + plan.length};
+  draftUuidPattern.lastIndex = 0;
+  if (!draftUuidPattern.test(plan)) return null;
+  draftUuidPattern.lastIndex = 0;
+  const escaped = plan.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(draftUuidPattern, '[^\\n]{8,80}');
+  const match = new RegExp(escaped).exec(details);
+  return match ? {start: match.index, end: match.index + match[0].length} : null;
+}
+
+export function extractDraftExtraDetails(details: string, plan: string | undefined, card: Scalars, todo?: string): string {
+  if (!details || !plan) return details;
+  const found = locateEmbeddedPlan(details, plan);
+  if (!found) return details;
+  let before = details.slice(0, found.start).trim();
+  before = before.replace(/(?:^|\n)(?:当前训练方案|训练方案 · 已保存(?: · [^\n]*)?)$/, '').trim();
+  const duplicateTop = [
+    typeof card.draft_unapplied === 'string' && card.draft_unapplied ? '本轮未生效请求\n' + card.draft_unapplied : '',
+    typeof card.draft_unapplied === 'string' ? card.draft_unapplied : '',
+    typeof card.draft_advice === 'string' ? card.draft_advice : '',
+    typeof card.draft_notes === 'string' ? card.draft_notes : '',
+  ].filter(Boolean);
+  for (const piece of duplicateTop) {
+    if (before === piece) before = '';
+    else if (before.startsWith(piece + '\n\n')) before = before.slice(piece.length + 2).trim();
+    else if (before.endsWith('\n\n' + piece)) before = before.slice(0, before.length - piece.length - 2).trim();
+  }
+  let after = details.slice(found.end).trim();
+  for (const tail of [todo, typeof card.draft_todo === 'string' ? card.draft_todo : ''].filter((v): v is string => !!v)) {
+    if (after === tail) after = '';
+    else if (after.startsWith(tail + '\n\n')) after = after.slice(tail.length + 2).trim();
+    else if (after.startsWith(tail + '\n')) after = after.slice(tail.length + 1).trim();
+  }
+  if (typeof card.wavelength_label === 'string' && card.wavelength_label) {
+    const waveBlock = card.wavelength_label + '\n可回复“采用波长建议”更新方案。';
+    if (after === waveBlock) after = '';
+    else if (after.endsWith('\n\n' + waveBlock)) after = after.slice(0, after.length - waveBlock.length - 2).trim();
+    else if (after.endsWith('\n' + waveBlock)) after = after.slice(0, after.length - waveBlock.length - 1).trim();
+  }
+  return [before, after].filter(Boolean).join('\n\n');
+}
+
 function DraftOptions({folded,children,selected}:{folded:boolean;children:React.ReactNode;selected?:boolean}){
   return folded?<details className="draft-details"><summary>{selected?'核对完整方案与训练设置':'查看方案与更多操作'}</summary>{children}</details>:<>{children}</>;
 }
@@ -138,6 +183,7 @@ export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
   const plan=typeof card.draft_plan==='string'?card.draft_plan:undefined;
   const todo=typeof card.draft_todo==='string'?card.draft_todo:note;
+  const visibleDetails=extractDraftExtraDetails(details,plan,card,todo);
   const guide=active&&!card.draft_awaiting_edit&&card.needs_test===true&&card.csv_selection===true&&
     typeof revision==='number'&&!card.draft_ready&&!card.study_preview_retained?readGroupGuide(card.csv_group_guide):undefined;
   const analyzed=hasReport||typeof card.analysis_profile_id==='string';
@@ -154,7 +200,7 @@ export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,
   const notices=<>
     {warnings.length>0&&<div className="draft-warnings" role="note">{warnings.map((item,index)=>
       <p key={index} className="draft-warning">⚠ {item}</p>)}</div>}
-    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note&&!details.includes(note)).map((note,index)=>
+    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note&&!visibleDetails.includes(note)).map((note,index)=>
       <p key={index} className="draft-advice">{note}</p>)}
     {pendingRoles&&<p className="draft-warning" role="status">图片用途尚未应用。请先应用或重置选择，再体检、寻优或确认训练。</p>}
   </>;
@@ -222,17 +268,21 @@ export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,
       </div>}
       {active&&typeof revision==='number'&&Array.isArray(card.draft_image_roles)&&
         <ImageRoles items={card.draft_image_roles as RoleItem[]} revision={revision} send={send} disabled={!canAct} changes={roles} onChange={onRoles}/>}
-      {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details"><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
-        {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
-        <pre>{pictures}</pre>
-      </details>}
-      {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
-        <pre>{independenceDetail}</pre>
-      </details>}
-      {plan&&!details.includes(plan)&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
+      {split ? <SplitDetailPanel detail={split} independenceDetail={independenceDetail||undefined}/>
+        : pictures ? <details className="draft-details"><summary>{card.csv_selection
+          ?(independenceDetail?'分组清单与独立性详情':'分组清单与编号')
+          :(independenceDetail?'图片清单与独立性详情':'图片清单与编号')}</summary>
+          {independenceDetail&&<pre>{independenceDetail}</pre>}
+          {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
+          <pre>{pictures}</pre>
+        </details>
+        : independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
+          <pre>{independenceDetail}</pre>
+        </details>}
+      {plan&&<details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
         <pre>{plan}</pre>
       </details>}
-      {details&&<RichMessage text={details}/>}
+      {visibleDetails&&<RichMessage text={visibleDetails}/>}
     </DraftOptions>
   </section>;
 }

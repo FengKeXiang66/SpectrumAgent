@@ -117,10 +117,25 @@ def test_regression_table(csv_env, tmp_path):
     profile = snapshot.build(app.state.agent_tools.experiment_dialogue, Start(table_id=table), path, 'test', lambda:None)
     assert profile['task_type']=='regression' and profile['distribution']['max']==47
     assert profile['n_groups']==6 and profile['n_splits']==3
+    from spectrumagent.exploration.runner import PROMPT, TOOLS, encode
     caps = profile['builtin_capabilities']
     assert set(caps['models']) == {'plsr', 'svr', 'rfr'}
+    assert caps['models']['svr']['kernel'] == ['linear', 'rbf']
     assert {'savgol', 'snv', 'band_select'} <= set(caps['preprocessing'])
+    assert caps['preprocessing']['band_select']['method'] == ['vip', 'spa', 'explicit']
     assert not llm._egress_blocked(profile)
+    wire = lambda item: dict(tools=TOOLS, messages=[
+        dict(role='system', content=PROMPT),
+        dict(role='user', content=encode(dict(profile=item, goal='', budget=30))),
+    ])
+    assert not privacy.unsafe_request(wire(profile), 'mock-key')
+    cls_caps = snapshot.builtin_capabilities('classification')
+    assert cls_caps['models']['lda'] == {'solver': 'lsqr', 'shrinkage': 'auto'}
+    assert cls_caps['models']['svm']['kernel'] == ['linear', 'rbf']
+    assert 'C' in cls_caps['models']['svm'] and 'gamma' in cls_caps['models']['svm']
+    assert 'n_components' in cls_caps['preprocessing']['pca']
+    assert not llm._egress_blocked(cls_caps)
+    assert not privacy.unsafe_request(wire(dict(profile, task_type='classification', builtin_capabilities=cls_caps)), 'mock-key')
     data = np.loadtxt(path, delimiter=',', skiprows=1)
     np.testing.assert_array_equal(data[:,1], np.arange(48))
 
@@ -297,7 +312,9 @@ print('CV', np.mean(scores), os.getcwd())
         caps = json.loads(history[1]['content'])['profile']['builtin_capabilities']
         assert set(caps) == {'models', 'preprocessing'}
         assert set(caps['models']) == {'plsda', 'lda', 'svm', 'rf', 'cnn1d'}
-        assert caps['preprocessing'] == [op.op for op in EXPERIMENT_KERNELS]
+        assert list(caps['preprocessing']) == [op.op for op in EXPERIMENT_KERNELS]
+        assert caps['models']['lda'] == {'solver': 'lsqr', 'shrinkage': 'auto'}
+        assert caps['models']['svm']['kernel'] == ['linear', 'rbf']
         assert ('baseline' in record['profile']) == draft
         if draft:
             assert json.loads(history[1]['content'])['profile']['baseline']['model']['kind']

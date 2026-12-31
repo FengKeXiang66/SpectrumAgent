@@ -16,12 +16,13 @@ export function splitGroups(detail:SplitDetail,side:string,query:string,open:Rec
   }));
 }
 
-export default function SplitDetailPanel({detail}:{detail:SplitDetail}){
+export default function SplitDetailPanel({detail,independenceDetail}:{detail:SplitDetail;independenceDetail?:string}){
   const [side,setSide]=useState('all');
   const [query,setQuery]=useState('');
   const [open,setOpen]=useState<Record<string,boolean>>({});
   return <details className="draft-details split-detail">
-    <summary>划分明细（训练 {detail.train_total} / 测试 {detail.test_total}）</summary>
+    <summary>划分明细{independenceDetail?'与独立性':''}（训练 {detail.train_total} / 测试 {detail.test_total}）</summary>
+    {independenceDetail&&<pre className="split-independence">{independenceDetail}</pre>}
     {detail.truncated&&<p>仅展示部分明细，汇总按全部数据计算</p>}
     <select aria-label="划分范围" value={side} onChange={e=>setSide(e.target.value)}>
       <option value="all">全部</option><option value="train">训练集</option><option value="test">测试集</option>

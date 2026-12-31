@@ -641,6 +641,42 @@ def describe(document, *, wavelengths_nm=None):
     return '\n'.join(lines)
 
 
+def _preprocessing_summary_label(text):
+    if text.startswith(('波段聚合', '固定波段')):
+        return text.partition('：')[0]
+    head, _, rest = text.partition('，')
+    if not rest:
+        return head
+    kv = dict(item.split('=', 1) for item in rest.split('，') if '=' in item)
+    if head == 'PCA' and 'n_components' in kv:
+        return f"PCA({kv['n_components']}维)"
+    if head == 'SG':
+        parts = []
+        if 'window' in kv:
+            parts.append(f"w={kv['window']}")
+        if 'polyorder' in kv:
+            parts.append(f"p={kv['polyorder']}")
+        if 'derivative' in kv:
+            parts.append(f"d={kv['derivative']}")
+        if 'delta_nm' in kv:
+            parts.append(f"Δ={kv['delta_nm']}nm")
+        if parts:
+            return f"SG({', '.join(parts)})"
+    if head == '训练集特征波段选择':
+        parts = [kv['method']] if 'method' in kv else []
+        if kv.get('top_k') not in (None, 'None'):
+            parts.append(f"top_k={kv['top_k']}")
+        if kv.get('threshold') not in (None, 'None'):
+            parts.append(f"阈值={kv['threshold']}")
+        if parts:
+            return f"{head}({', '.join(parts)})"
+    if head == 'SNV' and kv.get('ddof') == '0':
+        return 'SNV(ddof=0)'
+    if head == '连续统去除' and kv.get('method') == 'endpoints':
+        return '连续统去除(endpoints)'
+    return head
+
+
 def field_name(location):
     names = {'name': '实验名称', 'train': '训练数据', 'test': '测试数据', 'paths': '输入源',
              'preprocessing': '预处理步骤', 'model': '模型参数', 'classes': '类别编号与名称',
@@ -2077,8 +2113,7 @@ class ExperimentDialogue:
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
             details = [line.partition('：')[2] for line in preprocessing]
-            summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
-                                                for text in details))
+            summary.append('预处理：' + ' → '.join(_preprocessing_summary_label(text) for text in details))
         summary.extend(line for line in plan_lines if line.startswith(('收缩 LDA ·', 'CSV 线性重采样：', 'CSV 样条重采样：')))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
