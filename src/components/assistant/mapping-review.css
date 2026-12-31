@@ -1,10 +1,21 @@
-.intake-mapping { margin: .7rem 0; overflow-wrap: anywhere; }
+.intake-mapping { margin: .5rem 0 0; overflow-wrap: anywhere; }
 .intake-mapping fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
-.intake-mapping .mapping-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 10rem; overflow: auto; margin: 8px 0; font-variant-numeric: tabular-nums; }
-.intake-mapping .mapping-editor, .intake-mapping .mapping-line { border-top: 1px solid #94a3b855; padding: .55rem 0; margin-top: .4rem; }
-.intake-mapping label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-block: .4rem; }
-.intake-mapping select, .intake-mapping input { max-width: 100%; min-width: 0; padding: .25rem; }
+.intake-mapping .mapping-counts { display: flex; flex-wrap: wrap; gap: 8px; max-height: 11rem; overflow: auto; margin: 10px 0 8px; font-variant-numeric: tabular-nums; }
+.intake-mapping .mapping-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; background: #fff; border: 1px solid #d4e3ec; border-radius: 8px; box-shadow: 0 1px 2px rgba(15, 58, 78, 0.04); line-height: 1.3; }
+.intake-mapping .mapping-chip-name { font-size: 13px; font-weight: 650; color: #163647; }
+.intake-mapping .mapping-chip-count { font-size: 12px; color: #546b7b; }
+.intake-mapping .mapping-chip-badge { font-style: normal; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; line-height: 1.45; }
+.intake-mapping .mapping-chip-badge.is-new { background: #e6f4f7; color: #0b6278; }
+.intake-mapping .mapping-chip-badge.is-reuse { background: #edf2f6; color: #4b6172; }
+.intake-mapping .mapping-more { margin: 4px 0; }
+.intake-mapping .mapping-summary { margin: 8px 0 4px; font-size: 12.5px; color: #4e6474; }
+.intake-mapping .mapping-actions { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2ecf2; }
+.intake-mapping .mapping-editor, .intake-mapping .mapping-line { background: #fff; border: 1px solid #dbe7ef; border-radius: 8px; padding: 9px 11px; margin-top: 8px; }
+.intake-mapping .mapping-line strong { display: block; font-size: 12.5px; color: #203e50; }
+.intake-mapping .mapping-line p { margin: 4px 0; font-size: 13px; color: #1c3948; }
+.intake-mapping .mapping-line small { display: block; color: #5a7080; margin-top: 2px; }
+.intake-mapping label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-block: .4rem; font-size: 12.5px; color: #395162; }
+.intake-mapping select, .intake-mapping input { max-width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid #cbdce6; border-radius: 6px; background: #fff; }
 .intake-mapping input[type=number] { width: 5rem; }
 .intake-mapping form { display: flex; gap: .35rem; min-width: 0; }
-.intake-mapping summary { cursor: pointer; padding: .4rem 0; }
-.intake-mapping .mapping-line p { margin: .25rem 0; }
+.intake-mapping summary { cursor: pointer; padding: .35rem 0; }

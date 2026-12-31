@@ -13,6 +13,8 @@
     "allow-open-data-directory",
     "allow-open-exports-directory",
     "allow-open-sampling-directory",
+    "allow-open-exploration-report",
+    "allow-open-exploration-directory",
     "core:path:allow-join",
     "allow-open-inference-report",
     "allow-boot-probe",

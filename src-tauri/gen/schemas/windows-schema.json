@@ -399,6 +399,18 @@
           "markdownDescription": "Enables the open_data_directory command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_exploration_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-exploration-directory",
+          "markdownDescription": "Enables the open_exploration_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_exploration_report command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-exploration-report",
+          "markdownDescription": "Enables the open_exploration_report command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_exports_directory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-exports-directory",
@@ -493,6 +505,18 @@
           "type": "string",
           "const": "deny-open-data-directory",
           "markdownDescription": "Denies the open_data_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_exploration_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-exploration-directory",
+          "markdownDescription": "Denies the open_exploration_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_exploration_report command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-exploration-report",
+          "markdownDescription": "Denies the open_exploration_report command without any pre-configured scope."
         },
         {
           "description": "Denies the open_exports_directory command without any pre-configured scope.",

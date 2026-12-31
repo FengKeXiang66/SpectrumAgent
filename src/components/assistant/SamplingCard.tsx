@@ -1,3 +1,4 @@
+import {ExploreButton} from '../exploration/Exploration';
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {open} from '@tauri-apps/plugin-dialog';
 import {invoke} from '@tauri-apps/api/core';
@@ -477,6 +478,7 @@ export default function SamplingCard({card,confirming,sessionId,canTrain=true,ca
           `${audit.nonfinite} 条含无效数值，${audit.flat} 条光谱没有变化。请先核对原图和标注。`:
           '未发现无效数值或恒定光谱。'}
       </p>}
+      <ExploreButton key={table_id} tableId={table_id} tableName={s.name}/>
       {analyze?<><p>回复“划分数据集”，预览分组。确认后只用训练集生成 A 数据分析报告。</p>
         <div className="work-actions">
           <button type="button" className="draft-primary" disabled={disabled}

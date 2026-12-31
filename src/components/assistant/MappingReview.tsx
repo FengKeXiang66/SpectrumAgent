@@ -166,10 +166,18 @@ export default function MappingReview({session,project,intake,disabled,labels,le
               onClick={()=>void load({action:'preview',plan:switchBasis(plan,{target:f.column})})}>按{f.name}</button>)}</div>}
           {dirty && <p role="alert">规则已更改或预览已失效，请重新预览后确认。</p>}
           {!stats.matched && <p role="status">没有匹配的标签，请调整分类方式。</p>}
-          <div className="mapping-counts">{preview.categories.slice(0,10).map(c=><span key={c.name}>{c.name}　{c.count} 张{c.reuse?' · 复用':' · 新建'}</span>)}</div>
-          {preview.categories.length>10 && <details><summary>更多类别</summary>{preview.categories.slice(10).map(c=>
-            <p key={c.name}>{c.name} · {c.count} 张 · {c.reuse?'复用':'新建'}</p>)}</details>}
-          {!!stats.matched && <p>{stats.matched} 张将设置预期类别{stats.pending>0 && '，另有 '+stats.pending+' 张待核对'}。不会改动区域标注。</p>}
+          <div className="mapping-counts">{preview.categories.slice(0,10).map(c=><span key={c.name} className="mapping-chip">
+            <strong className="mapping-chip-name">{c.name}</strong>
+            <span className="mapping-chip-count">{c.count} 张</span>
+            <em className={c.reuse?'mapping-chip-badge is-reuse':'mapping-chip-badge is-new'}>{c.reuse?'复用':'新建'}</em>
+          </span>)}</div>
+          {preview.categories.length>10 && <details className="mapping-more"><summary>展开其余 {preview.categories.length-10} 个类别</summary>
+            <div className="mapping-counts">{preview.categories.slice(10).map(c=><span key={c.name} className="mapping-chip">
+              <strong className="mapping-chip-name">{c.name}</strong>
+              <span className="mapping-chip-count">{c.count} 张</span>
+              <em className={c.reuse?'mapping-chip-badge is-reuse':'mapping-chip-badge is-new'}>{c.reuse?'复用':'新建'}</em>
+            </span>)}</div></details>}
+          {!!stats.matched && <p className="mapping-summary">{stats.matched} 张将设置预期类别{stats.pending>0 && '，另有 '+stats.pending+' 张待核对'}。不会改动区域标注。</p>}
           <small>{Object.entries(stats.counts).filter(([k])=>k!=='mapped').map(([k,n])=>reasons[k]+' '+n+' 张').join(' · ')}</small>
           {plan.table && (stats.duplicates>0 || stats.missing_keys>0) && <p>重复编码 {stats.duplicates} 个，其中冲突 {stats.conflicts} 个。缺少编码 {stats.missing_keys} 行。</p>}
           {plan.unresolved==='skip' && <small>不确定的图片暂时跳过赋类。</small>}
@@ -177,7 +185,7 @@ export default function MappingReview({session,project,intake,disabled,labels,le
           {basisNotice && <p role="alert">{basisNotice}</p>}
           {(!!stats.corrections || stats.review_required || !!basisNotice) && <label><input type="checkbox" checked={allowChanges}
             onChange={e=>setAllowChanges(e.target.checked)}/>已核对改类和排除项{stats.corrections>0 && `，同意修改其中 ${stats.corrections} 张的人工设置或跳过规则`}</label>}
-          <div className="work-actions">
+          <div className="work-actions mapping-actions">
             {(stats.matched>0 || plan.unresolved==='skip' || !!stats.counts.excluded) &&
               <button className="draft-primary" data-chat-step={stats.matched>0&&message&&preview.review_ref&&!allowChanges&&!editing&&!stats.pending?'labels':undefined}
                 disabled={dirty || ((!!stats.corrections || stats.review_required || !!basisNotice) && !allowChanges)}

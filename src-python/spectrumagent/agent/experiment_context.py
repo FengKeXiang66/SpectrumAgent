@@ -176,9 +176,9 @@ def _validation_issues(document):
         except ValidationError as exc:
             for error in exc.errors(include_input=False, include_context=False, include_url=False):
                 parts = error['loc']
-                if (error['type'] == 'missing' and (document.get('axis') or {}).get('kind') == 'saved_native'
+                if (error['type'] == 'missing' and (document.get('axis') or {}).get('kind') in ('saved_native', 'grid')
                         and parts in (('mapping_window_nm',), ('nearest_tolerance_nm',))):
-                    # _config derives both values from the native wavelength axis.
+                    # _config derives both values for native and resampled ROI data.
                     continue
                 if parts and parts[0] in ('members', 'paths', 'source_refs'):
                     continue

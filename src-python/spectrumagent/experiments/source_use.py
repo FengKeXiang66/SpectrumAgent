@@ -65,7 +65,7 @@ def image(cube, binary, identity=None):
 
 class Graph:
     """Build both object-only and stricter batch closures, preserving old holds."""
-    def __init__(self, db, extra=(), *, own_validation=(), prior_to_preview=None):
+    def __init__(self, db, extra=(), *, own_validation=(), prior_to_preview=None, draft_sessions=None):
         from spectrumagent.annotation.references import permissions
         project = self.project = projects.current(db)
         self.parents = {'object': {}, 'batch': {}}
@@ -99,7 +99,7 @@ class Graph:
                 if item[field]:
                     declarations[item['cube_id'], item['region_id'], field].add(item[field].strip().casefold())
         has_dialogue = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiment_dialogue'").fetchone()
-        for raw, in (db.execute("""SELECT d.document_json FROM experiment_dialogue d
+        for sid, raw in (db.execute("""SELECT d.session_id,d.document_json FROM experiment_dialogue d
                 JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?
                 AND json_type(d.document_json,'$.workspace_selection')='array'""", (project,)) if has_dialogue else ()):
             doc = json.loads(raw)
@@ -111,7 +111,8 @@ class Graph:
                 if row.get('identity'):
                     self.fact(keys, digest([doc.get('mapping_version'), row.get('source_hash'),
                                             row.get('annotation_sha256'), row.get('regions')]))
-                if row['roi_ref'] in test and doc.get('test_usage') == 'independent_test':
+                if (row['roi_ref'] in test and doc.get('test_usage') == 'independent_test'
+                        and (draft_sessions is None or sid in draft_sessions)):
                     self.held.update(keys)
                 self.mapping(row, declarations, sources)
         for op, access, cube, raw in db.execute(

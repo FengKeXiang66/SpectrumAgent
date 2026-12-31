@@ -12,6 +12,7 @@ import {ChangeTable,PredictionChoices} from './PredictionPicker';
 import {flowHint,stepTargets} from './conversation-path';
 import './conversation-path.css';
 import {currentPredictionOptions} from './prediction-guide';
+import { ExploreButton, ExplorationStatus } from '../exploration/Exploration';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -109,7 +110,8 @@ function DraftOptions({folded,children,selected}:{folded:boolean;children:React.
   return folded?<details className="draft-details"><summary>{selected?'核对完整方案与训练设置':'查看方案与更多操作'}</summary>{children}</details>:<>{children}</>;
 }
 
-export function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,hasReport,fromComparison}:{
+export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,hasReport,fromComparison}:{
+  sessionId?:string;
   fromComparison?:boolean;
   hasReport?:boolean;
   roles:RoleChanges;onRoles:(changes:RoleChanges)=>void;
@@ -169,6 +171,7 @@ export function DraftCard({card,details,active,canAct,canConfirm,note,send,onVie
     </>:!compact&&<p className="draft-todo">{active
       ? canConfirm||card.draft_ready===true?note??todo:todo
       : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
+    {active&&sessionId&&!pendingRoles&&<div className="work-actions"><ExploreButton sessionId={sessionId}/></div>}
     {tableStep&&<p className="draft-advice">{tableStep}</p>}
     {active&&typeof card.analysis_warning==='string'&&<p role="status" className="draft-warning">{card.analysis_warning}</p>}
     {active&&analyzed&&!hasReport&&<p className="draft-advice">展开训练方案，点击“分析训练集”获取最新建议。</p>}
@@ -807,7 +810,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                     revision:inference.revision,probeId:inference.probe_id,values:{}});}}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
-              : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
+              : card ? <><DraftCard sessionId={session.active?.id} card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
                     fromComparison={typeof card.adopted_study_id==='string'&&comparisons.has(card.adopted_study_id)}
                     hasReport={currentDraft&&!!report}
                     roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
@@ -1094,6 +1097,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
           {showGoals&&intakeCard&&<li className="agent-msg agent-msg-ai" data-event="sampling-goals">
             <div className="agent-bubble">
               <SamplingGoals images={intakeCard.ready_count} disabled={nextDisabled||sampling.busy}
+                trainDirectly={()=>void sendAction({kind:'intake_start_training',intake_id:intakeCard.id})}
                 choose={choice=>void sampling.act({kind:'sampling_start',purpose:'inspect',...choice,images:intakeCard.ready_count,intake_id:intakeCard.id,sampling_stamp:intakeCard.sampling_stamp})}/>
             </div>
           </li>}
@@ -1114,6 +1118,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {sampling?.busy&&!sampling.confirming&&<p role="status">正在核对采样方案…</p>}
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
+    {session.projectId&&<ExplorationStatus key={session.projectId+':'+session.activeSessionId} sessionId={session.activeSessionId??undefined}/>}
     <RequestStatus session={session} speakers={speakers} tail={traces.tail}/>
     {speakers.editor}
     {state.error && !session.stopped && !(state.entries.at(-1)?.event==='error' && traces.replies.has(state.entries.length-1)) && <p role="alert" className="agent-error">{state.error}</p>}

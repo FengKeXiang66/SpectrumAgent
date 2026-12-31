@@ -363,6 +363,10 @@ async def _parse_stream(response, preview, control, record_usage):
                       finish_reason=finish)
 
 
+class _ExplorationReplay:
+    """Per-run capability for the two-tool exploration protocol only."""
+
+
 class _Replay(str):
     # Only the in-memory provider response owns this provenance. JSON persistence
     # cannot recreate it, and neither the client nor audit retains the text.
@@ -426,10 +430,15 @@ class OpenAICompatibleClient(LLMClient):
                 elif replay_scope is not None:
                     raise LLMError("EGRESS_BLOCKED", "blocked")
             original = {"messages": messages, "tools": tools}
-            if blocked(original, key, paths=False, request=True):
+            exploration = type(replay_scope) is _ExplorationReplay
+            if exploration:
+                from spectrumagent.exploration.privacy import unsafe_request
+            if blocked(original, key, paths=False, arrays=not exploration, request=True):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
             messages = _redact_assistant_paths(_hide_user_paths(messages))
-            if blocked({"messages": messages, "tools": tools}, key, request=True):
+            prepared = {"messages": messages, "tools": tools}
+            unsafe = unsafe_request(prepared, key) if exploration else blocked(prepared, key, request=True)
+            if unsafe:
                 raise LLMError("EGRESS_BLOCKED", "blocked")
             names = [tool["function"]["name"] for tool in (tools or [])]
             audit_messages = [{k: v for k, v in message.items() if k != "reasoning_content"}
@@ -460,7 +469,7 @@ class OpenAICompatibleClient(LLMClient):
             try:
                 body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
                 decoded = json.loads(body)
-                unsafe = blocked(decoded, key, request=True)
+                unsafe = unsafe_request(decoded, key) if exploration else blocked(decoded, key, request=True)
                 if not unsafe:
                     unsafe = protocol(decoded['messages']) != expected
             except (TypeError, ValueError, RecursionError, OverflowError):

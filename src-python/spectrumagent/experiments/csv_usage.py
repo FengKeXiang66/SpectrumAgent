@@ -218,16 +218,18 @@ def record_development(db, accessed):
     register(db, projects.current(db), operation, accessed, False)
 
 
-def holds(db, store):
+def holds(db, store, *, draft_sessions=None):
     from .managed import reservations
     for _, _, held in reservations(db):
         yield held
     project = projects.current(db)
-    rows = db.execute("""SELECT d.document_json,d.sources_json FROM experiment_dialogue d JOIN agent_session s
+    rows = db.execute("""SELECT d.session_id,d.document_json,d.sources_json FROM experiment_dialogue d JOIN agent_session s
         ON d.session_id=s.id WHERE s.project_id=? AND json_type(d.document_json,'$.csv_selection')='object'
         AND json_extract(d.document_json,'$.test_usage')='independent_test'
         AND json_type(d.document_json,'$.test')='object'""", (project,))
-    for raw, refs in rows:
+    for sid, raw, refs in rows:
+        if draft_sessions is not None and sid not in draft_sessions:
+            continue
         doc = json.loads(raw)
         sel = doc['csv_selection']
         if 'binding' in doc.get('csv_snapshot', {}):
@@ -267,9 +269,9 @@ def protect_images(db, store, images, graph):
             require(not claimed.intersection(graph.group(row)), HELD)
 
 
-def protect(db, store, accessed):
-    graph = source_use.Graph(db, accessed['images']) if accessed['images'] else None
-    for reserved in holds(db, store):
+def protect(db, store, accessed, *, draft_sessions=None):
+    graph = source_use.Graph(db, accessed['images'], draft_sessions=draft_sessions) if accessed['images'] else None
+    for reserved in holds(db, store, draft_sessions=draft_sessions):
         require(not overlaps(accessed, reserved), HELD)
         if graph:
             held = set().union(*(graph.group(r) for r in reserved['images']))

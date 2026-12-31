@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-exploration-report"
+description = "Enables the open_exploration_report command without any pre-configured scope."
+commands.allow = ["open_exploration_report"]
+
+[[permission]]
+identifier = "deny-open-exploration-report"
+description = "Denies the open_exploration_report command without any pre-configured scope."
+commands.deny = ["open_exploration_report"]

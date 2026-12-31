@@ -172,6 +172,10 @@ def create_app(paths, identity):
     from spectrumagent.csv_store.chat_import import ChatCsvImport
     dialogue = app.state.agent_tools.experiment_dialogue
     app.state.agent_sessions.rebuild_dialogue = dialogue
+    from spectrumagent.api.exploration import make_router as exploration_router
+    from spectrumagent.exploration.runner import Explorer
+    app.state.explorer = Explorer(dialogue, app.state.csv_intake.store)
+    app.include_router(exploration_router(app.state.explorer))
     dialogue.csv_import = ChatCsvImport(dialogue, app.state.csv_intake)
     from spectrumagent.experiments.data_profile import DataProfiles
     dialogue.inference.registry = app.state.annotation_sessions.registry
@@ -251,7 +255,7 @@ def create_app(paths, identity):
             return JSONResponse(DataError("INVALID_REQUEST", "建模请求参数不合法").as_dict(), status_code=400)
         if request.url.path.startswith("/api/v1/annotations/"):
             return JSONResponse(DataError("TOOL_ARGS_INVALID", "草稿请求参数不合法").as_dict(), status_code=400)
-        if request.url.path.startswith("/api/v1/settings") or request.url.path.startswith("/api/v1/agent"):
+        if request.url.path.startswith(("/api/v1/settings", "/api/v1/agent", "/api/exploration")):
             # Validation errors may contain a submitted key, even in extra fields
             # or malformed JSON. Never echo inputs through the foundation handler.
             return JSONResponse(DataError("INVALID_REQUEST", "请求参数不合法").as_dict(), status_code=400)
@@ -285,7 +289,7 @@ def create_app(paths, identity):
             response.headers["X-SpectrumAgent-Request-Id"] = trace
             logger.info("model_request_exit", request_id=trace, status=response.status_code,
                         elapsed_ms=round((monotonic()-started)*1000))
-        if (request.url.path in LABEL_PATHS or request.url.path == "/api/v1/datasets" or request.url.path.startswith("/api/v1/datasets/") or request.url.path.startswith("/api/v1/preprocess") or request.url.path.startswith("/api/v1/settings") or request.url.path.startswith("/api/v1/agent") or request.url.path.startswith("/api/v1/annotations/") or request.url.path.startswith("/api/v1/models") or request.url.path.startswith("/api/v1/batch-deletions") or request.url.path.startswith("/api/v1/dataset-versions") or request.url.path.startswith("/api/v1/training-sets") or request.url.path.startswith("/api/v1/experiments")) and response.status_code != 401:
+        if (request.url.path.startswith("/api/exploration") or request.url.path in LABEL_PATHS or request.url.path == "/api/v1/datasets" or request.url.path.startswith("/api/v1/datasets/") or request.url.path.startswith("/api/v1/preprocess") or request.url.path.startswith("/api/v1/settings") or request.url.path.startswith("/api/v1/agent") or request.url.path.startswith("/api/v1/annotations/") or request.url.path.startswith("/api/v1/models") or request.url.path.startswith("/api/v1/batch-deletions") or request.url.path.startswith("/api/v1/dataset-versions") or request.url.path.startswith("/api/v1/training-sets") or request.url.path.startswith("/api/v1/experiments")) and response.status_code != 401:
             response.headers["X-SpectrumAgent-Boot-Id"] = identity.boot_id
             response.headers["X-SpectrumAgent-Pid"] = str(identity.pid)
         return response

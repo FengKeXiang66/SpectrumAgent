@@ -89,7 +89,7 @@ test('CSV and NPZ prediction details are selectable for both task types',async t
   assert.match(html,/样品编号.*预测值.*模型分数 · 1/);
   assert.match(html,/>001<.*>0.1234568<.*>—</);
   const card=await readFile('src/components/assistant/InferenceTaskCard.tsx','utf8');
-  assert.match(card,/回归推理.*分类推理/);
+  assert.ok(card.includes("result.task_type==='regression'?'回归预测':'分类预测'"));
   assert.match(card,/包含逐光谱预测值 CSV 与原始输出 NPZ。/);
   assert.match(card,/onSelect=\{onView\?row=>onView\(result,row.file_index\)/);
 });

@@ -1,3 +1,4 @@
+import {ExploreButton} from '../exploration/Exploration';
 import {useEffect,useRef,useState} from 'react';
 import {open,save} from '@tauri-apps/plugin-dialog';
 import type {AssistantSession} from './useSession';
@@ -152,6 +153,8 @@ export default function SpectralTablesPanel({session,samplingStatus,onSampling,o
     onClick={()=>onSampling?.('new')}>{samplingStatus==='review'?'从项目全部已保存标注新建并替换当前方案':'从项目全部已保存标注新建采样方案'}</button>}
   <section className="spectral-tables"><h3>项目光谱表（{tables.length}）</h3>
     <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类或回归目标与物理波长轴。</p>
+    <ExploreButton key={session.projectId+':'+selected?.id} tableId={selected?.has_target&&selected.storage_kind==='csv_v3'?selected.id:undefined}
+      tableName={selected?.name}/>
     {!tables.length&&!busy&&<p>当前项目暂无光谱表，可直接拖入 CSV 到对话区导入。</p>}
     {!!tables.length&&<fieldset disabled={disabled}><legend>本项目光谱表（只读）</legend>
       <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{tableLabel(item)}</option>)}</select></label>

@@ -252,7 +252,7 @@ def prerequisite_hints(document, topic, *, proposal=None):
             if not axis or axis.get('train_only') or grid_hint(waves):
                 hint = '需先设置等间距目标波长网格（起点、终点、步长）'
                 if train.get('kind') == 'roi_images':
-                    hint += '，并核对映射窗口和最近波长容差'
+                    hint += '，映射窗口和最近波长容差会自动推导，可手动覆盖'
                 elif document.get('csv_selection'):
                     hint += '。项目 CSV 可直接重采样，例如说“按原数据最小到最大波长重采样，步长 2 nm”'
                 hints.append(hint)
@@ -271,11 +271,8 @@ def prerequisite_hints(document, topic, *, proposal=None):
         for role, name in (('train','训练'), ('test','测试')):
             spec = document.get(role) or {}
             if spec.get('kind') == 'roi_images':
-                missing = [title for field, title in (('wavelength_unit','波长单位'),
-                           ('mapping_window_nm','映射窗口'), ('nearest_tolerance_nm','最近波长容差'))
-                           if spec.get(field) is None and (field == 'wavelength_unit' or not has_suggested_grid)]
-                if missing:
-                    hints.append(name+'侧待补：'+'、'.join(missing))
+                if not spec.get('wavelength_unit'):
+                    hints.append(name+'侧待补：波长单位')
         return '；'.join(hints)
     if topic == 'metrics':
         return '支持的附加指标为 kappa、weighted_f1、balanced_accuracy；其他附加指标尚未实现。'
@@ -1066,6 +1063,78 @@ class ExperimentDialogue:
             raise DraftIssue('没有找到可读取波长轴的 NPZ 或 MAT 输入。')
         return waves.astype(float)
 
+    def _raw_step(self, document, record, roles, check):
+        """Use the original channel spacing, never the spacing of a previous grid."""
+        from spectrumagent.data.readers import open_envi
+        native = record['document'].get('axis') or {}
+        spec = document[roles[0]]
+        scale = 1000 if spec.get('wavelength_unit') == 'um' else 1
+        if native.get('kind') == 'saved_native' and not native.get('train_only'):
+            waves = native.get('source_wavelengths') or native.get('wavelengths')
+            if waves and len(waves) > 1:
+                return float(np.diff(waves).max()) * scale
+
+        # Only read headers of participating images, never the inference reserve.
+        maximum = 0.
+        try:
+            if document.get('split_id'):
+                from .group_split import load_saved_plan, manifest_path
+                path = manifest_path(self.service.paths.exports, document['split_id'])
+                sides = load_saved_plan(path, document['split_sha256'], verify_test='test' in roles)
+                pairs = {(row['hdr'], row['img']) for role in roles
+                         for row in sides['训练' if role == 'train' else '测试']}
+            else:
+                pairs = {(self._source(record, m['header_ref']),
+                          self._source(record, m['data_ref']) if m.get('data_ref') else None)
+                         for role in roles for m in document[role].get('members', ())}
+        except (OSError, ValueError, KeyError, DataError):
+            return 0.  # Source validation still runs independently during preflight.
+        for header, data in pairs:
+            if check:
+                check()
+            try:
+                info = open_envi(header, data, raw=True)
+                waves = np.sort(np.asarray(info.wavelengths, dtype=float))
+                if waves.size > 1 and np.isfinite(waves).all():
+                    maximum = max(maximum, float(np.diff(waves).max()) * scale)
+            except (OSError, ValueError, TypeError, DataError):
+                continue
+        return maximum
+
+    def _fill_grid_mapping(self, document, record, patch, check=None, *, training_only=False):
+        axis = document.get('axis') or {}
+        step = axis.get('step_nm')
+        previous = document.pop('grid_auto_fields', {})
+        if axis.get('kind') != 'grid' or type(step) not in (float, int) or not 0 < step < np.inf:
+            return
+        sides = ('train',) if training_only else ('train', 'test')
+        roles = tuple(r for r in sides if (document.get(r) or {}).get('kind') == 'roi_images')
+        shared = document.get('workspace_selection') or document.get('split_id')
+        # Explicit values pin each field separately, even if equal to its default.
+        # Treat unmarked legacy values as manual. A new shared test side inherits train.
+        gaps = {}
+        for role in roles:
+            spec = document[role]
+            group = roles if shared else (role,)
+            supplied = {k for side in group for k in (patch.get(side) or {})}
+            refresh = 'axis' in patch or supplied.intersection({'members', 'wavelength_unit'})
+            inherited = previous.get(role, previous.get(group[0], ()))
+            for key in ('mapping_window_nm', 'nearest_tolerance_nm'):
+                missing = spec.get(key) is None
+                if not missing and (key in supplied or key not in inherited):
+                    continue
+                document.setdefault('grid_auto_fields', {}).setdefault(role, []).append(key)
+                if not missing and not refresh:
+                    continue
+                value = float(step)
+                if key == 'nearest_tolerance_nm':
+                    if group not in gaps:
+                        gaps[group] = self._raw_step(document, record, group, check)
+                    half = gaps[group] / 2
+                    if half > step:
+                        value = max(value, round(half + 1e-4, 4))
+                spec[key] = value
+
     def _fill_sg_delta(self, document, record):
         missing = [step for step in document.get('preprocessing', []) or []
                    if step['op'] == 'savgol' and step.get('delta_nm') is None]
@@ -1111,6 +1180,10 @@ class ExperimentDialogue:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
         document.pop('resume_pending_revision', None)
+        if not metadata_only and (document.get('axis') or {}).get('kind') == 'grid':
+            # Older, incomplete drafts can be inspected without changing their revision.
+            self._fill_grid_mapping(document, record, {}, training_only=training_only)
+        document.pop('grid_auto_fields', None)
         comparison = document.pop('comparison', None)
         document.pop('split_preview', None)
         no_test = training_only or (document.get('test_usage') == 'none' and not document.get('test'))
@@ -1739,7 +1812,7 @@ class ExperimentDialogue:
                 if spec is None:
                     continue
                 shown[role]['evaluation_unit'] = spec.evaluation_unit
-                if shown.get('split_id'):
+                if spec.kind == 'roi_images' and (shown.get('split_id') or (shown.get('axis') or {}).get('kind') == 'grid'):
                     shown[role].update(mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm)
         display_config = config or train_config
         plan = describe(shown, wavelengths_nm=display_config.wavelengths_nm if display_config is not None else None)
@@ -1778,7 +1851,7 @@ class ExperimentDialogue:
                 question = ('尚未划分测试集。可按比例、编号留出测试集，或明确不设测试集。也可先发起 Study，'
                             '但随后从同一表划出的测试只作开发复现核验。')
             if shown.get('split_id') and not shown.get('axis'):
-                question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
+                question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长）。映射窗口及最近通道容差自动推导，可手动覆盖。'
         else:
             question = CONFIRM_TRAINING if confirmed else '请先重新审阅训练方案，核对输入和划分后再确认训练。'
         if not record['active'] and record['run_status'] == 'idle' and not claimed:
@@ -1987,6 +2060,15 @@ class ExperimentDialogue:
             summary.append('取谱：' + region_description(train['region_method'], train.get('erosion_radius', 1)))
         if axis.get('kind') == 'grid':
             summary.append(f"波长范围：{axis['start_nm']:g}–{axis['stop_nm']:g} nm · {axis['step_nm']:g} nm")
+            mappings = {}
+            for role, title in (('train', '训练'), ('test', '测试')):
+                spec = document.get(role) or {}
+                if spec.get('kind') == 'roi_images':
+                    values = (spec.get('mapping_window_nm'), spec.get('nearest_tolerance_nm'))
+                    if None not in values:
+                        mappings.setdefault(values, []).append(title)
+            for (window, tolerance), titles in mappings.items():
+                summary.append(f'{"与".join(titles)}映射窗口 {window:g} nm · 最近通道容差 {tolerance:g} nm')
         elif (waves := saved_native_wavelengths_nm(document)) is not None and len(waves):
             summary.append(f"波长范围：{float(waves[0]):g}–{float(waves[-1]):g} nm（{len(waves)} 波段）")
         plan_lines = view['plan'].splitlines()
@@ -2131,8 +2213,7 @@ class ExperimentDialogue:
             proposal = json.loads(saved[0])
             if 'problem' in proposal:
                 raise DraftIssue(proposal['problem'])
-            patch = dict(axis=dict(kind='grid',start_nm=proposal['start'],stop_nm=proposal['stop'],step_nm=proposal['step']),
-                         train=dict(kind='roi_images',mapping_window_nm=proposal['window'],nearest_tolerance_nm=proposal['tolerance']))
+            patch = dict(axis=dict(kind='grid',start_nm=proposal['start'],stop_nm=proposal['stop'],step_nm=proposal['step']))
         return self.update(session_id, DraftUpdate(expected_revision=record['revision'], **patch), check=check)
 
     def _crop(self, session_id, document, record, crop, proposal, check):
@@ -2191,6 +2272,9 @@ class ExperimentDialogue:
             settings[role] = dict(mapping_window_nm=window,nearest_tolerance_nm=tolerance)
         document['axis'] = dict(kind='grid',start_nm=result['start'],stop_nm=result['stop'],step_nm=step)
         for role, values in settings.items():
+            for field in values:
+                if field not in document[role]:
+                    document.setdefault('grid_auto_fields', {}).setdefault(role, []).append(field)
             document[role].update(values)
 
     @staticmethod
@@ -2360,6 +2444,7 @@ class ExperimentDialogue:
         crop = patch.pop('axis') if (patch.get('axis') or {}).get('kind') == 'crop' else None
         document = apply_draft_patch(base, patch, [], strict=True)
         _validate_explicit_values(document, patch, [])
+        self._fill_grid_mapping(document, dict(document=base, sources=sources), patch, check)
         record = dict(document=document, sources=sources, revision=initial.expected_revision)
         try:
             if crop:
@@ -2502,6 +2587,7 @@ class ExperimentDialogue:
             base.pop('sample_evaluation', None)
         document = apply_draft_patch(base, patch, edits)
         _validate_explicit_values(document, dict(patch, axis=csv_grid) if csv_grid else patch, edits)
+        self._fill_grid_mapping(document, dict(record, document=base), patch, check)
         proposal = json.loads(saved[0]) if saved else None
         sources = record['sources']
         if crop:

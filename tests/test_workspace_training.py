@@ -167,6 +167,57 @@ def test_workspace_training_names_stale_sample_and_split_compares_last_revision(
     assert 'l2' not in card['draft_changes'] and '模型参数' not in card['draft_changes']
 
 
+def test_roi_grid_mapping_tracks_step_until_each_value_is_overridden(application, tmp_path):
+    owner, dialogue, _ = imported(application, tmp_path, count=4)
+    record = dialogue._read(owner)
+    assert record['document']['axis']['kind'] == 'saved_native'
+
+    def change(step, window, tolerance, **patch):
+        revision = dialogue._read(owner)['revision']
+        view = dialogue.update(owner, DraftUpdate(expected_revision=revision,
+            axis=dict(kind='grid', start_nm=1000, stop_nm=1050, step_nm=step), **patch))
+        assert view['can_review'] and view['missing_count'] == 0, view['question']
+        saved = dialogue._read(owner)
+        config = dialogue._config(saved)
+        for role in ('train', 'test'):
+            spec = saved['document'][role]
+            assert (spec['mapping_window_nm'], spec['nearest_tolerance_nm']) == (window, tolerance)
+            actual = getattr(config, role)
+            assert (actual.mapping_window_nm, actual.nearest_tolerance_nm) == (window, tolerance)
+        assert '映射窗口 ' + str(float(window)) in view['plan']
+        return config
+
+    change(5, 5, 5, test_numbers=[2, 4])
+    # Native channels are 10 nm apart. Exercise actual mapping, including targets 4 nm away.
+    fine = change(2, 2, 5.0001)
+    for spec in (fine.train, fine.test):
+        assert len(image_samples(spec, np.asarray(fine.wavelengths_nm), fine.classes).y)
+    # Explicitly re-enter the automatic value. Numeric equality cannot establish intent.
+    dialogue.update(owner, DraftUpdate(expected_revision=dialogue._read(owner)['revision'],
+                    train=dict(kind='roi_images', mapping_window_nm=2)))
+    change(10, 2, 10)
+    change(5, 2, 8, test=dict(kind='roi_images', nearest_tolerance_nm=8))
+    change(2, 2, 8)
+
+    # Archive the auto-filled configuration and read it through the ENVI inference defaults.
+    change(2, 2, 5.0001, train=dict(kind='roi_images', mapping_window_nm=None, nearest_tolerance_nm=None))
+    reviewed = dialogue.presented(owner, 'grid-review')
+    assert reviewed['can_run'], reviewed['question']
+    card = dialogue.draft_presentation(owner, reviewed)
+    assert '映射窗口 2 nm' in card['draft_summary'] and '最近通道容差 5.0001 nm' in card['draft_summary']
+    events = confirm_training(application, owner)
+    assert dialogue.tasks.latest(owner), events
+    state = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
+    assert state['status'] == 'succeeded', state
+    identifier = state['experiment_id']
+    archived = dialogue.service.get(identifier)['config']
+    assert 'grid_auto_fields' not in archived
+    assert archived['test']['nearest_tolerance_nm'] == 5.0001
+    inference = dialogue.inference.config(owner, row=dict(sources={'I1': str(fine.test.members[0].header_path)}),
+        document=dict(model_id=identifier, input=dict(kind='envi', source_refs=['I1'])))
+    assert (inference.input.mapping_window_nm, inference.input.nearest_tolerance_nm) == (2., 5.0001)
+
+
 def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypatch):
     owner, dialogue, send = imported(application, tmp_path)
     record = dialogue._read(owner)

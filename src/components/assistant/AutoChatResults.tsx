@@ -309,7 +309,7 @@ export default function AutoChatResults({scope,session,sampling,onSavedView}:Pro
       {handoff&&<button type="button" disabled={locked} onClick={()=>setAfterSave(false)}>查看标注</button>}
     </div>:
     <SamplingGoals images={saved.length} disabled={locked} choose={choice=>void configure(choice)}
-      back={handoff?()=>setAfterSave(false):undefined}/>);
+      trainDirectly={()=>void configure()} back={handoff?()=>setAfterSave(false):undefined}/>);
   if(handoff)return <section className="chat-canvas sampling-handoff" ref={root} aria-label="保存结果" aria-live="polite">
     {nextStep}
     {notice&&<small>{notice}</small>}

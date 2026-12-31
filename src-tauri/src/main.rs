@@ -300,6 +300,37 @@ async fn open_sampling_directory(
         .map_err(|_| "无法打开采样导出目录。".to_owned())
 }
 
+async fn open_exploration_output(
+    app: tauri::AppHandle, state: tauri::State<'_, Desktop>, run_id: String, directory: bool,
+) -> Result<(), String> {
+    let response = agent_forward(state, serde_json::json!({"op":"exploration_report_location","run_id":run_id}))
+        .await.map_err(|_| "请核对当前项目和探索报告。".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if response["run_id"].as_str() != Some(run_id.as_str()) {
+            return Err("探索记录不匹配。".to_owned());
+        }
+        let root = PathBuf::from(response["exploration_root"].as_str().ok_or("探索目录无效。")?);
+        let digest = response["report_sha256"].as_str().ok_or("缺少报告摘要。")?;
+        let mut path = spectrum_agent::agent::verified_exploration_report(&root, &run_id, digest)
+            .map_err(|err| err.detail)?;
+        if directory {
+            path.pop();
+        }
+        app.opener().open_path(path.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|_| "无法打开探索报告或目录。".to_owned())
+    }).await.map_err(|_| "打开报告的工作线程失败。".to_owned())?
+}
+
+#[tauri::command]
+async fn open_exploration_report(app: tauri::AppHandle, state: tauri::State<'_, Desktop>, run_id: String) -> Result<(), String> {
+    open_exploration_output(app, state, run_id, false).await
+}
+
+#[tauri::command]
+async fn open_exploration_directory(app: tauri::AppHandle, state: tauri::State<'_, Desktop>, run_id: String) -> Result<(), String> {
+    open_exploration_output(app, state, run_id, true).await
+}
+
 #[tauri::command]
 async fn open_inference_report(
     app: tauri::AppHandle,
@@ -686,7 +717,7 @@ fn run(root: &Path, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
     let builder = builder
-        .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_sampling_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
+        .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_sampling_directory, open_exploration_report, open_exploration_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
     let app = builder.setup(move |app| {
         // Create the configured window here so a WebView2 error can reach the
         // native dialog before Tauri handles setup errors as panics.

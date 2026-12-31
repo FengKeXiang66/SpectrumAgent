@@ -59,6 +59,32 @@ pub(crate) fn uuid(value: &str) -> Result<(), ForwardError> {
     Ok(())
 }
 
+pub fn verified_exploration_report(root: &std::path::Path, run_id: &str, digest: &str)
+    -> Result<std::path::PathBuf, ForwardError>
+{
+    use sha2::{Digest, Sha256};
+    uuid(run_id)?;
+    if !root.is_absolute() || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid_request());
+    }
+    let invalid = || ForwardError::new("EXPLORATION_REPORT_INVALID", "报告路径或文件内容已变化。");
+    let relative = std::path::PathBuf::from(run_id.to_ascii_lowercase()).join("report.html");
+    let requested = root.join(&relative);
+    let expected = root.canonicalize().map_err(|_| invalid())?.join(relative);
+    if requested.canonicalize().map_err(|_| invalid())? != expected {
+        return Err(invalid());
+    }
+    let meta = requested.symlink_metadata().map_err(|_| invalid())?;
+    if !meta.is_file() || meta.len() > 10 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    let data = std::fs::read(&requested).map_err(|_| invalid())?;
+    if format!("{:x}", Sha256::digest(data)) != digest {
+        return Err(invalid());
+    }
+    Ok(requested)
+}
+
 /// The report must be the fixed file in the permanent inference archive.
 pub fn inference_report_path(root: &std::path::Path, model_id: &str, run_id: &str)
     -> Result<std::path::PathBuf, ForwardError>
@@ -382,6 +408,11 @@ pub struct ValidationReview {
 pub enum AgentRequest {
     Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
+    ExplorationList { table_id: Option<String>, session_id: Option<String> },
+    ExplorationStart { table_id: Option<String>, session_id: Option<String>, user_note: String, max_steps: u8 },
+    ExplorationReportLocation { run_id: String },
+    ExplorationDetail { run_id: String },
+    ExplorationCancel { run_id: String },
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
     SpectralTableDownload { table_id: String, filename: String, destination: String },
     ListProjects {},
@@ -542,6 +573,16 @@ impl AgentRequest {
                     || !path.is_absolute() || destination.len()>4096
                     || path.extension()!=std::path::Path::new(filename).extension() { return Err(invalid_request()); }
                 Ok(())
+            }
+            Self::ExplorationList { table_id, session_id } => {
+                if table_id.is_some() && session_id.is_some() { return Err(invalid_request()); }
+                table_id.as_ref().or(session_id.as_ref()).map_or(Ok(()), |id| uuid(id))
+            }
+            Self::ExplorationReportLocation { run_id } | Self::ExplorationDetail { run_id } | Self::ExplorationCancel { run_id } => uuid(run_id),
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps } => {
+                if table_id.is_some() == session_id.is_some() || user_note.chars().count() > 1000
+                    || !(5..=40).contains(max_steps) { return Err(invalid_request()); }
+                uuid(table_id.as_ref().or(session_id.as_ref()).ok_or_else(invalid_request)?)
             }
             Self::SpectralTables { action, body } => {
                 if action == "list" && body.is_none() || ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
@@ -983,6 +1024,14 @@ impl AgentRequest {
             Self::Extractions { action, body } => (format!("/api/v1/agent/extractions/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::SpectralTableDownload { table_id, filename, .. } =>
                 (format!("/api/v1/agent/spectral-tables/{table_id}/files/{filename}"),Method::GET,None),
+            Self::ExplorationList { .. } => ("/api/exploration".into(), Method::GET, None),
+            Self::ExplorationReportLocation { run_id } => (format!("/api/exploration/{run_id}/report-location"), Method::GET, None),
+            Self::ExplorationDetail { run_id } => (format!("/api/exploration/{run_id}"), Method::GET, None),
+            Self::ExplorationCancel { run_id } => (format!("/api/exploration/{run_id}/cancel"), Method::POST, None),
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps } => (
+                "/api/exploration/start".into(), Method::POST, Some(serde_json::json!({
+                    "table_id":table_id, "session_id":session_id, "user_note":user_note, "max_steps":max_steps
+                }))),
             Self::SpectralTables { action, body } => if action == "list" {
                 ("/api/v1/agent/spectral-tables".into(), Method::GET, None)
             } else { (format!("/api/v1/agent/spectral-tables/{action}"), Method::POST, body.clone()) },
@@ -1194,6 +1243,8 @@ impl AgentRequest {
         {
             let mut q = url.query_pairs_mut();
             match self {
+                Self::ExplorationList { table_id: Some(id), .. } => { q.append_pair("table_id", id); }
+                Self::ExplorationList { session_id: Some(id), .. } => { q.append_pair("session_id", id); }
                 Self::ProjectResults { offset, limit, category, status, search, .. } => {
                     if let Some(v) = offset {q.append_pair("offset", &v.to_string());}
                     if let Some(v) = limit {q.append_pair("limit", &v.to_string());}
@@ -2209,6 +2260,43 @@ mod streaming_tests {
         assert!(parse_request(json!({"op":"pairing_file","id":id,"preview_id":preview,"index":0,"kind":"img"})).is_err());
         let file = parse_request(json!({"op":"pairing_file","id":id,"preview_id":preview,"index":0,"kind":"hdr"}))?;
         assert!(file.destination(8844)?.0.path().ends_with("/files/0/hdr"));
+        Ok(())
+    }
+
+    #[test]
+    fn exploration_report_requires_valid_id_and_hash() -> Result<(), Box<dyn std::error::Error>> {
+        use sha2::{Digest, Sha256};
+        use super::verified_exploration_report;
+        let id = "11111111-1111-4111-8111-111111111111";
+        let root = std::env::temp_dir().join(format!("spectrum-report-test-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let dir = root.join(id);
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("report.html");
+        std::fs::write(&path, b"test")?;
+        let hash = format!("{:x}", Sha256::digest(b"test"));
+        assert_eq!(verified_exploration_report(&root, id, &hash)?, path);
+        assert!(verified_exploration_report(&root, "../state.json", &hash).is_err());
+        std::fs::write(&path, b"changed")?;
+        assert!(verified_exploration_report(&root, id, &hash).is_err());
+        std::fs::remove_file(path)?;
+        std::fs::remove_dir(dir)?;
+        std::fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn exploration_routes_are_fixed() -> Result<(), ForwardError> {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let start = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"","max_steps":30}))?;
+        assert_eq!(start.destination(1234)?.0.path(), "/api/exploration/start");
+        let location = parse_request(json!({"op":"exploration_report_location","run_id":id}))?;
+        assert_eq!(location.destination(1234)?.0.path(), format!("/api/exploration/{id}/report-location"));
+        assert!(parse_request(json!({"op":"exploration_report_location","run_id":"../state.json"})).is_err());
+        assert!(parse_request(json!({"op":"exploration_report_location","run_id":id,"path":"report.html"})).is_err());
+        let stop = parse_request(json!({"op":"exploration_cancel","run_id":id}))?;
+        assert_eq!(stop.destination(1234)?.0.path(), format!("/api/exploration/{id}/cancel"));
+        assert!(parse_request(json!({"op":"exploration_detail","run_id":"../settings"})).is_err());
         Ok(())
     }
 

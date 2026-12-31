@@ -38,6 +38,15 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const goals=render(h(Goals,{images:4,disabled:false,choose:assert.fail,back:assert.fail}));
   assert.match(goals,/4 张图的标注已保存.*怎么采样.*按区域采样.*分块采样.*查看标注/s);
   assert.doesNotMatch(goals,/分类|新图上色|NPZ|训练方案/);
+  assert.doesNotMatch(goals,/直接用标注原图建方案/);
+  let training=0;
+  const actions={images:4,disabled:false,choose:assert.fail,back:assert.fail,trainDirectly:()=>training++};
+  assert.match(render(h(Goals,actions)),/按区域采样.*分块采样.*直接用标注原图建方案.*查看标注/s);
+  const trainButton=Goals(actions).props.children.at(-1).props.children.find(b=>b.props.children==='直接用标注原图建方案');
+  assert.equal(trainButton.props.className,undefined);
+  trainButton.props.onClick();
+  assert.equal(training,1);
+  assert.match(render(h(Goals,{...actions,disabled:true})),/<button[^>]*disabled[^>]*>直接用标注原图建方案/);
   const direct=[];
   const buttons=Goals({images:1,disabled:false,choose:choice=>direct.push(choice)}).props.children.at(-1).props.children;
   buttons[0].props.onClick();
