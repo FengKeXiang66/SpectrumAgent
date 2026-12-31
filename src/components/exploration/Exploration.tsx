@@ -3,7 +3,10 @@ import {createPortal} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import './exploration.css';
 
-type Source = {tableId?:string;tableName?:string;sessionId?:string};
+type Source = {tableId?:string;tableName?:string;sessionId?:string;revision?:number;hasHoldout?:boolean};
+type Holdout = {status:'running'|'failed'|'skipped'|'cancelled';reason?:string} |
+  {status:'succeeded';n:number;test_usage:string;candidates:{name:string;accuracy?:number;macro_f1?:number;
+    balanced_accuracy?:number;rmse?:number;r2?:number|null;mae?:number}[]};
 type LocalLabels = {local_label_map?:Record<string,string>};
 type Metrics = Record<string,{mean:number;std:number}>;
 type Plan = {name:string;rank:number;wavelength_range_nm?:number[];excluded_ranges_nm?:{start_nm:number;stop_nm:number}[];
@@ -13,7 +16,7 @@ type Report = {verified?:boolean;summary:string;findings:string[];limitations:st
 const statuses = {queued:'排队中',running:'探索中',succeeded:'已完成',failed:'未完成',cancelled:'已停止'};
 type Run = {run_id:string;created_at:string;status:keyof typeof statuses;step_index:number;max_steps:number;source:string;session_id?:string};
 type Detail = Run & LocalLabels & {report?:Report;error?:string;user_note:string;session_id?:string;table_id?:string;
-  has_html?:boolean;finished_at?:string;profile?:{fold_warning?:string;n_samples:number;n_splits:number};
+  holdout?:Holdout;has_html?:boolean;finished_at?:string;profile?:{fold_warning?:string;n_samples:number;n_splits:number};
   finish_summary?:{summary:string;highlights:string[];verified:boolean};
   steps:{step_index:number;purpose:string;code:string;stdout:string;stderr:string;exit_code:number|null;duration_ms:number}[]};
 
@@ -71,12 +74,25 @@ export function Results({report,local_label_map}:{report:Report}&LocalLabels){
 
 const started='spectrum:exploration-started';
 
-async function start(source:Source,user_note:string){
-  const run=await request<Run>('start',{...(source.tableId?{table_id:source.tableId}:{session_id:source.sessionId}),user_note,max_steps:30});
+async function start(source:Source,user_note:string,evaluate=false){
+  const run=await request<Run>('start',{...(source.tableId?{table_id:source.tableId}:{session_id:source.sessionId}),
+    ...(evaluate?{evaluate_holdout:true,draft_revision:source.revision}:{}),user_note,max_steps:30});
   window.dispatchEvent(new CustomEvent(started,{detail:run.run_id}));
 }
 
-export function ExploreButton({tableId,tableName,sessionId}:Source){
+export function ExploreButton({tableId,tableName,sessionId,revision,hasHoldout}:Source){
+  const [evaluate,setEvaluate]=useState(false);
+  const [legacyReady,setLegacyReady]=useState(false);
+  // Older cards predate the explicit holdout indicator. Never infer it from needs_test.
+  useEffect(()=>{
+    if(!sessionId||tableId||hasHoldout!==undefined||!revision||!('__TAURI_INTERNALS__' in window))return;
+    let live=true;
+    request<{revision:number;has_holdout:boolean}>('list',{session_id:sessionId}).then(info=>{
+      if(live)setLegacyReady(info.revision===revision&&info.has_holdout===true);
+    }).catch(()=>{if(live)setLegacyReady(false);});
+    return ()=>{live=false;};
+  },[sessionId,tableId,hasHoldout,revision]);
+  const available=!!sessionId&&!tableId&&!!revision&&(hasHoldout??legacyReady);
   const [busy,setBusy]=useState(false);
   const [note,setNote]=useState('');
   const [error,setError]=useState('');
@@ -84,7 +100,7 @@ export function ExploreButton({tableId,tableName,sessionId}:Source){
   if(!tableId&&!sessionId)return null;
   async function launch(){
     setBusy(true);setError('');setSent(false);
-    try{await start({tableId,sessionId},note);setSent(true);}
+    try{await start({tableId,sessionId,revision},note,available&&evaluate);setEvaluate(false);setSent(true);}
     catch(e){setError((e as {detail?:string})?.detail||'无法启动探索，请检查数据来源和模型设置。');}
     finally{setBusy(false);}
   }
@@ -94,7 +110,12 @@ export function ExploreButton({tableId,tableName,sessionId}:Source){
       <input aria-label="补充探索偏好" maxLength={1000} value={note} disabled={busy} onChange={e=>setNote(e.target.value)}
         placeholder="例如，重点比较 1000–1650 nm"/>
     </details>
-    <small>{tableId?'将整张光谱表'+(tableName?'「'+tableName+'」':'')+'用于开发':'仅用草稿开发集，留出集不参与'} · 最多 30 步，30 分钟 · 使用当前 API，可能产生费用</small>
+    {available&&<div className="ex-holdout">
+      <label><input type="checkbox" checked={evaluate} disabled={busy} onChange={e=>setEvaluate(e.target.checked)}/>
+        探索结束后，用留出测试集做一次本机盲测（结果仅本机展示，不回传模型）</label>
+      <small>一旦盲测，本批测试集即视为已参与评估。</small>
+    </div>}
+    <small>{tableId?'将整张光谱表'+(tableName?'「'+tableName+'」':'')+'用于开发':'AI 探索仅用草稿开发集'} · 最多 30 步，30 分钟 · 使用当前 API，可能产生费用</small>
     {sent&&!error&&<small role="status">已启动，可在对话中查看进度。</small>}
     {error&&<span role="alert">{error}</span>}
   </div>;
@@ -120,18 +141,31 @@ function ReportLinks({id}:{id:string}){
   </div>;
 }
 
+function HoldoutSummary({result}:{result:Holdout}){
+  if(result.status==='running')return null;
+  if(result.status!=='succeeded')return <p className="ex-warning">本机盲测未完成 · {result.reason}</p>;
+  return <section className="ex-holdout">
+    <strong>本机单次盲测，未回传模型</strong>
+    <small> · {result.n.toLocaleString()} 条留出观测 · 已参与评估{result.test_usage!=='independent_test'?' · 仅作开发验证':''}</small>
+    {result.candidates.map((row,i)=><p key={i}><b>{i+1}. {row.name}</b><br/>{row.accuracy!==undefined?
+      '准确率 '+(100*row.accuracy).toFixed(2)+'% · Macro-F1 '+row.macro_f1?.toFixed(4)+' · 平衡准确率 '+((row.balanced_accuracy??0)*100).toFixed(2)+'%':
+      'RMSE '+row.rmse?.toPrecision(5)+' · R² '+(row.r2?.toFixed(4)??'未定义')+' · MAE '+row.mae?.toPrecision(5)}</p>)}
+  </section>;
+}
+
 export function ExplorationRun({run,act,busy}:{run:Detail;act:(stop:boolean)=>void;busy:boolean}){
   const running=active(run);
   const result=run.finish_summary;
+  const testing=run.holdout?.status==='running';
   const latest=run.steps.at(-1);
   const retry=!running&&(run.status!=='succeeded'||result?.verified===false||run.report?.verified===false);
   return <>
     {running&&<>
-      <div className="ex-line"><strong>第 {run.step_index} / {run.max_steps} 步</strong>
+      <div className="ex-line"><strong>{testing?'AI 已退场 · 正在本机盲测':<>第 {run.step_index} / {run.max_steps} 步</>}</strong>
         <span>已用时 {elapsed(run)}</span>
-        <button type="button" disabled={busy} onClick={()=>act(true)}>停止探索</button></div>
-      <progress aria-label="探索进度" max={run.max_steps} value={run.step_index||undefined}/>
-      <p>{!run.step_index?'准备开发集和运行环境…':latest?.step_index===run.step_index?
+        <button type="button" disabled={busy} onClick={()=>act(true)}>{testing?'停止盲测':'停止探索'}</button></div>
+      <progress aria-label="探索进度" max={run.max_steps} value={testing?undefined:run.step_index||undefined}/>
+      <p>{testing?'按冻结方案预测，测试结果仅在本机计算。':!run.step_index?'准备开发集和运行环境…':latest?.step_index===run.step_index?
         latest.purpose:run.step_index===run.max_steps?'正在整理探索结论…':'正在规划下一步…'}</p>
     </>}
     {run.profile&&<small>开发集 · {run.profile.n_samples.toLocaleString()} 条光谱 · {run.profile.n_splits} 折交叉验证</small>}
@@ -143,7 +177,8 @@ export function ExplorationRun({run,act,busy}:{run:Detail;act:(stop:boolean)=>vo
       {!!result.highlights.length&&<ul>{result.highlights.map((line,i)=><li key={i}>{line}</li>)}</ul>}
       <Labels local_label_map={run.local_label_map}/>
     </>}
-    {run.has_html&&<ReportLinks id={run.run_id}/>}
+    {run.holdout&&<HoldoutSummary result={run.holdout}/>}
+    {run.has_html&&!testing&&<ReportLinks id={run.run_id}/>}
     {retry&&(run.table_id||run.session_id)&&<button type="button" disabled={busy} onClick={()=>act(false)}>
       重新探索{run.session_id?'（使用该会话当前草稿）':''}</button>}
     {run.report&&<details><summary>查看旧版探索报告</summary><Results report={run.report} local_label_map={run.local_label_map}/></details>}

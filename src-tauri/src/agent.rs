@@ -409,7 +409,8 @@ pub enum AgentRequest {
     Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     ExplorationList { table_id: Option<String>, session_id: Option<String> },
-    ExplorationStart { table_id: Option<String>, session_id: Option<String>, user_note: String, max_steps: u8 },
+    ExplorationStart { table_id: Option<String>, session_id: Option<String>, user_note: String, max_steps: u8,
+        #[serde(default)] evaluate_holdout: bool, draft_revision: Option<u64> },
     ExplorationReportLocation { run_id: String },
     ExplorationDetail { run_id: String },
     ExplorationCancel { run_id: String },
@@ -579,8 +580,8 @@ impl AgentRequest {
                 table_id.as_ref().or(session_id.as_ref()).map_or(Ok(()), |id| uuid(id))
             }
             Self::ExplorationReportLocation { run_id } | Self::ExplorationDetail { run_id } | Self::ExplorationCancel { run_id } => uuid(run_id),
-            Self::ExplorationStart { table_id, session_id, user_note, max_steps } => {
-                if table_id.is_some() == session_id.is_some() || user_note.chars().count() > 1000
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps, evaluate_holdout, draft_revision } => {
+                if (*evaluate_holdout && session_id.is_none()) || *draft_revision == Some(0) || table_id.is_some() == session_id.is_some() || user_note.chars().count() > 1000
                     || !(5..=40).contains(max_steps) { return Err(invalid_request()); }
                 uuid(table_id.as_ref().or(session_id.as_ref()).ok_or_else(invalid_request)?)
             }
@@ -1028,9 +1029,10 @@ impl AgentRequest {
             Self::ExplorationReportLocation { run_id } => (format!("/api/exploration/{run_id}/report-location"), Method::GET, None),
             Self::ExplorationDetail { run_id } => (format!("/api/exploration/{run_id}"), Method::GET, None),
             Self::ExplorationCancel { run_id } => (format!("/api/exploration/{run_id}/cancel"), Method::POST, None),
-            Self::ExplorationStart { table_id, session_id, user_note, max_steps } => (
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps, evaluate_holdout, draft_revision } => (
                 "/api/exploration/start".into(), Method::POST, Some(serde_json::json!({
-                    "table_id":table_id, "session_id":session_id, "user_note":user_note, "max_steps":max_steps
+                    "table_id":table_id, "session_id":session_id, "user_note":user_note, "max_steps":max_steps,
+                    "evaluate_holdout":evaluate_holdout, "draft_revision":draft_revision
                 }))),
             Self::SpectralTables { action, body } => if action == "list" {
                 ("/api/v1/agent/spectral-tables".into(), Method::GET, None)
@@ -2290,6 +2292,14 @@ mod streaming_tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let start = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"","max_steps":30}))?;
         assert_eq!(start.destination(1234)?.0.path(), "/api/exploration/start");
+        assert_eq!(start.destination(1234)?.2.ok_or_else(invalid_request)?["evaluate_holdout"], false);
+        let blind = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"","max_steps":30,
+            "evaluate_holdout":true,"draft_revision":2}))?;
+        let body = blind.destination(1234)?.2.ok_or_else(invalid_request)?;
+        assert_eq!(body["evaluate_holdout"], true);
+        assert_eq!(body["draft_revision"], 2);
+        assert!(parse_request(json!({"op":"exploration_start","table_id":id,"user_note":"","max_steps":30,
+            "evaluate_holdout":true})).is_err());
         let location = parse_request(json!({"op":"exploration_report_location","run_id":id}))?;
         assert_eq!(location.destination(1234)?.0.path(), format!("/api/exploration/{id}/report-location"));
         assert!(parse_request(json!({"op":"exploration_report_location","run_id":"../state.json"})).is_err());

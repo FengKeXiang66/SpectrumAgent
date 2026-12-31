@@ -20,10 +20,12 @@ def make_router(explorer):
         if table_id and session_id:
             raise DataError('INVALID_REQUEST', '请只选择一个开发集来源。')
         if session_id:
-            doc = draft_record(explorer.dialogue, str(session_id))['document']
+            draft_record_info = draft_record(explorer.dialogue, str(session_id))
+            doc = draft_record_info['document']
             selection = doc.get('csv_selection') or {}
             names = {c['label']: c['name'] for c in doc.get('classes', [])}
-            return dict(local_label_map=label_map(names), n_samples=selection.get('split_counts', {}).get('train'),
+            return dict(has_holdout=bool(doc.get('test')) and doc.get('test_usage') != 'none',
+                        revision=draft_record_info['revision'], local_label_map=label_map(names), n_samples=selection.get('split_counts', {}).get('train'),
                         n_groups=selection.get('split_group_counts', {}).get('train'),
                         n_images=len(doc['train'].get('members', [])),
                         task_type=doc.get('task_type', 'classification'),

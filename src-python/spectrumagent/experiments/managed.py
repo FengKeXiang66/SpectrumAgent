@@ -510,7 +510,16 @@ def reviewed_axis(doc, target, excluded):
 
 
 def evaluate_input(paths, config, claim, identifier):
-    """Only called after fitting. Never resolve the holdout via generic input loading."""
+    """Training access still requires the running experiment claim."""
+    return _evaluate_reserved(paths, config, claim, identifier, exploration=None)
+
+
+def evaluate_exploration(paths, config, frozen, identifier):
+    """Local-only evaluation after exploration, bound to the original active draft."""
+    return _evaluate_reserved(paths, config, None, identifier, exploration=frozen)
+
+
+def _evaluate_reserved(paths, config, claim, identifier, *, exploration):
     from . import csv_usage
     from .inputs import Samples
     from .csv_training import _axis_replay, _replay_spectra
@@ -518,11 +527,17 @@ def evaluate_input(paths, config, claim, identifier):
     with connect_database(paths.database) as db:
         db.execute('BEGIN IMMEDIATE')
         evidence, train, doc = registered(db, spec.binding, spec.revision)
-        require(claim and claim[:2] == (evidence['owner'], spec.revision)
-                and spec_for(doc, spec.revision) == spec and doc.get('test') == {'kind':'reserved'}
-                and config.test_usage == doc['test_usage']
-                and db.execute("SELECT 1 FROM experiment_dialogue WHERE session_id=? AND run_status='running'",
-                               (claim[0],)).fetchone())
+        require(spec_for(doc, spec.revision) == spec and doc.get('test') == {'kind':'reserved'}
+                and config.test_usage == doc['test_usage'])
+        if exploration is None:
+            require(claim and claim[:2] == (evidence['owner'], spec.revision)
+                    and db.execute("SELECT 1 FROM experiment_dialogue WHERE session_id=? AND run_status='running'",
+                                   (claim[0],)).fetchone())
+        else:
+            require(exploration['managed_owner'] == evidence['owner'] and exploration['document'] == doc
+                    and exploration['revision'] == spec.revision and exploration['active']
+                    and db.execute("SELECT 1 FROM experiment_dialogue WHERE session_id=? AND run_status<>'running'",
+                                   (evidence['owner'],)).fetchone())
         held = reserved_scope(db, doc)
         csv_usage.check_experiment(db, None, dict(document=doc))
         external = evidence.get('external')

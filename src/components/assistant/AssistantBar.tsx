@@ -171,7 +171,9 @@ export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,
     </>:!compact&&<p className="draft-todo">{active
       ? canConfirm||card.draft_ready===true?note??todo:todo
       : '历史训练方案，仅供查看。请以当前方案的审阅结果为准。'}</p>}
-    {active&&sessionId&&!pendingRoles&&<div className="work-actions"><ExploreButton sessionId={sessionId}/></div>}
+    {active&&sessionId&&!pendingRoles&&<div className="work-actions"><ExploreButton
+      key={sessionId+':'+revision} sessionId={sessionId} revision={typeof revision==='number'?revision:undefined}
+      hasHoldout={typeof card.has_holdout==='boolean'?card.has_holdout:undefined}/></div>}
     {tableStep&&<p className="draft-advice">{tableStep}</p>}
     {active&&typeof card.analysis_warning==='string'&&<p role="status" className="draft-warning">{card.analysis_warning}</p>}
     {active&&analyzed&&!hasReport&&<p className="draft-advice">展开训练方案，点击“分析训练集”获取最新建议。</p>}

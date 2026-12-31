@@ -14,7 +14,7 @@ from spectrumagent.agent.execution import RequestCancelled, RequestControl
 from spectrumagent.agent.llm import OpenAICompatibleClient, LLMError, _egress_blocked
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
-from . import sandbox, snapshot, privacy
+from . import sandbox, snapshot, privacy, holdout, report
 from .schemas import Finish, Script
 from .report import InvalidReport, publish
 from .store import Store
@@ -107,7 +107,8 @@ def explore(state, store, path, client, control, deadline):
     for code, label in sorted(state.get('local_label_map', {}).items(), key=lambda pair: -len(pair[1])):
         if label and not label.isdecimal():
             goal = goal.replace(label, f'类别{code}')
-    messages = [dict(role='system', content=PROMPT), dict(role='user', content=encode({
+    prompt = PROMPT + (holdout.PROMPT if state.get('evaluate_holdout') else '')
+    messages = [dict(role='system', content=prompt), dict(role='user', content=encode({
         'profile':state['profile'], 'goal':goal, 'budget':state['max_steps']}))]
     scope = llm._ExplorationReplay()
     empty_attempts = 0
@@ -139,7 +140,7 @@ def explore(state, store, path, client, control, deadline):
                         raise
                     state['error'] = str(error)
                 state['finish_summary'] = finish.model_dump(exclude={'html_path'})
-                return
+                return True
             if call.name != 'run_python' or final:
                 raise ValueError('请使用当前可用工具。')
             script = executable_script(call.arguments_json)
@@ -204,6 +205,11 @@ class Explorer:
         if (_egress_blocked(source.user_note) or privacy.dense(source.user_note)
                 or privacy.HEADER.search(source.user_note)):
             raise DataError('EGRESS_BLOCKED', '请移除补充目标中的路径、凭据或原始数据。')
+        frozen = None
+        if source.evaluate_holdout:
+            frozen = snapshot.draft_record(self.dialogue, str(source.session_id))
+            if not holdout.eligible(frozen) or source.draft_revision not in (None, frozen['revision']):
+                raise DataError('EXPLORATION_HOLDOUT_REQUIRED', '请从当前已有留出测试集的训练草稿开启盲测。')
         settings = llm.read_settings(self.dialogue.database)
         if not settings.egress_enabled or not settings.base_url or not settings.model:
             raise DataError('LLM_NOT_CONFIGURED', '请先配置模型并确认已允许外发。')
@@ -221,17 +227,19 @@ class Explorer:
             state = dict(run_id=identifier, status='queued', source='table' if source.table_id else 'draft',
                          created_at=datetime.now(timezone.utc).isoformat(), step_index=0,
                          **source.model_dump(mode='json'), steps=[], profile=None, has_html=False, finish_summary=None, error=None)
+            if frozen:
+                state['draft_revision'] = frozen['revision']
             guard.mkdir(store.directory(identifier) / 'sandbox', parents=True)
             store.save(state)
             self.active, self.control = identifier, RequestControl(identifier)
             try:
-                Thread(target=projects.worker(self._work), args=(state, store, source, self.control), daemon=True).start()
+                Thread(target=projects.worker(self._work), args=(state, store, source, self.control, frozen), daemon=True).start()
             except RuntimeError:
                 self.active = self.control = None
                 raise
             return dict(run_id=identifier, status='queued')
 
-    def _work(self, state, store, source, control):
+    def _work(self, state, store, source, control, frozen):
         deadline = monotonic() + RUN_TIMEOUT
         timer = Timer(RUN_TIMEOUT, control.cancel)
         timer.daemon = True
@@ -242,19 +250,37 @@ class Explorer:
             path = store.directory(state['run_id']) / 'sandbox' / 'dev.npz'
             state['local_label_map'] = {}
             state['profile'] = snapshot.build(self.dialogue, source, path, state['run_id'], control.check,
-                                              state['local_label_map'])
+                                              state['local_label_map'], record=frozen)
             store.save(state)
             control.check()
             state['profile']['packages'] = sandbox.packages(control)
             client = self.client(self.dialogue.database, session_id=state['session_id'], default_timeout=60)
+            finished, bundle = False, None
             with sandbox.prepare(path, control) as work:
                 try:
-                    explore(state, store, work, client, control, deadline)
+                    finished = explore(state, store, work, client, control, deadline)
                     control.check()
+                    if finished and frozen and state['has_html'] and state['finish_summary']['verified']:
+                        bundle = holdout.freeze(work, control.check)
                 except RequestCancelled:
                     if monotonic() < deadline:
                         raise
                     salvage(state, store, work, '已达到 30 分钟上限，未能完成验证。')
+            # No model loop, message history or writable exploration directory survives this boundary.
+            del client
+            if frozen and state['has_html']:
+                timer.cancel()
+                control.check()
+                if finished and state['finish_summary']['verified']:
+                    state['holdout'] = dict(status='running')
+                    store.save(state)
+                    state['holdout'] = holdout.evaluate(self.dialogue, frozen, state, path, bundle, control)
+                else:
+                    state['holdout'] = dict(status='skipped', reason='未收到已验证的收尾确认，未读取留出集。')
+                try:
+                    report.attach_holdout(store, state)
+                except Exception:
+                    state['error'] = '盲测区未能写入报告，请查看本机结果卡。'
             state['status'] = 'succeeded' if state['has_html'] else 'failed'
         except RequestCancelled:
             state['status'] = 'cancelled'
@@ -277,10 +303,12 @@ class Explorer:
             with self.lock:
                 state['finished_at'] = datetime.now(timezone.utc).isoformat()
                 if control.cancelled.is_set():
-                    if monotonic() >= deadline:
+                    if monotonic() >= deadline and 'holdout' not in state:
                         state.update(status='failed', error='已达到 30 分钟上限。')
                     else:
                         state.update(status='cancelled', error='已停止探索。')
+                        if state.get('holdout', {}).get('status') == 'running':
+                            state['holdout'] = dict(status='cancelled', reason='已停止盲测，留出集可能已被读取。')
                 try:
                     store.save(state)
                 finally:

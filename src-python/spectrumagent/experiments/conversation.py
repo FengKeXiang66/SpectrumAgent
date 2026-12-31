@@ -2123,6 +2123,7 @@ class ExperimentDialogue:
         if detail and document.get('test'):
             result['draft_split_detail'] = detail
         result.update(input_kind='npz' if csv else (document.get('train') or {}).get('kind'),
+                      has_holdout=bool(document.get('test')) and document.get('test_usage') != 'none',
                       needs_test=not document.get('test') and document.get('test_usage') != 'none')
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))

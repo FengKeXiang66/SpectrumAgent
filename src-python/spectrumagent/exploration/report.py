@@ -81,15 +81,15 @@ class StaticReport(HTMLParser):
             self.parts.append(escape(data, quote=False))
 
 
-def read_file(root, path):
+def read_file(root, path, *, limit=LIMIT):
     try:
         if root.resolve(strict=True) != root or path.resolve(strict=True) != path or not path.is_relative_to(root):
             raise InvalidReport('报告目录或文件被重定向。')
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= LIMIT:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
             raise InvalidReport('报告必须是非空常规文件，最大 10 MB。')
         with path.open('rb') as stream:
-            data = stream.read(LIMIT+1)
+            data = stream.read(limit+1)
         if len(data) != info.st_size:
             raise InvalidReport('报告大小已变化。')
         return data
@@ -109,7 +109,8 @@ def publish(store, state, sandbox, html_path):
         raise InvalidReport('请生成格式正确的 UTF-8 HTML。') from exc
     if not parser.visible or parser.in_style or parser.in_title:
         raise InvalidReport('报告缺少有效正文。')
-    notes = ['本报告仅基于开发集探索生成，供建模参考，不代表独立测试集结果']
+    notes = ['以下为开发集探索结果，供建模参考，不代表独立测试集成绩。' if state.get('evaluate_holdout')
+             else '本报告仅基于开发集探索生成，供建模参考，不代表独立测试集结果']
     labels = state.get('local_label_map')
     if labels:
         notes.append('类别对照：' + ' · '.join(f'{k}={v}' for k,v in labels.items()))
@@ -127,3 +128,51 @@ def publish(store, state, sandbox, html_path):
                              kind='EXPLORATION', exclusive=True) as stream:
         stream.write(html)
     state.update(has_html=True, report_sha256=sha256(html).hexdigest())
+
+
+def holdout_section(result, labels):
+    heading = '<h2>留出测试集本机单次盲测结果</h2>'
+    if result['status'] != 'succeeded':
+        return heading + '<p>盲测未完成。' + escape(result['reason']) + ' 开发集报告已保留。</p>'
+    parts = [heading, '<strong>AI 退场后本机单次盲测，未用于调参；该留出集已参与本轮评估</strong>',
+             f'<p>共 {result["n"]} 条留出观测，按冻结方案原顺序展示，未回传模型。</p>']
+    if result['test_usage'] != 'independent_test':
+        parts.append('<p>草稿标为开发验证，不代表独立测试成绩。</p>')
+    columns = (('accuracy', '准确率'), ('macro_f1', 'Macro-F1'), ('balanced_accuracy', '平衡准确率')) if labels else (
+        ('rmse', 'RMSE'), ('r2', 'R²'), ('mae', 'MAE'))
+    parts.append('<table><thead><tr><th>方案</th>' + ''.join(f'<th>{name}</th>' for _,name in columns)
+                 + '</tr></thead><tbody>')
+    for row in result['candidates']:
+        parts.append('<tr><th>' + escape(row['name']) + '</th>')
+        for key, _ in columns:
+            value = '未定义' if row[key] is None else format(row[key], '.5f')
+            parts.append(f'<td>{value}</td>')
+        parts.append('</tr>')
+    parts.append('</tbody></table>')
+    if labels:
+        names = [escape(labels[str(k)]) for k in range(1, len(labels)+1)]
+        for row in result['candidates']:
+            parts.append('<h3>' + escape(row['name']) + '</h3><div style="overflow:auto">'
+                         '<table style="width:auto;font-size:13px"><thead><tr><th>真值 ↓ ／ 预测 →</th>'
+                         + ''.join(f'<th>{name}</th>' for name in names) + '<th>召回率</th></tr></thead><tbody>')
+            for label, counts, recall in zip(names, row['confusion'], row['recall'], strict=True):
+                rate = '未定义' if recall is None else format(recall, '.2%')
+                parts.append(f'<tr><th>{label}</th>' + ''.join(f'<td>{n}</td>' for n in counts)
+                             + f'<td>{rate}</td></tr>')
+            parts.append('</tbody></table></div>')
+    return ''.join(parts)
+
+
+def attach_holdout(store, state):
+    path = store.directory(state['run_id']) / 'report.html'
+    data = read_file(store.root, path)
+    if sha256(data).hexdigest() != state['report_sha256']:
+        raise InvalidReport('报告已发生变化。')
+    block = holdout_section(state['holdout'], state['local_label_map'])
+    html = data.replace(b'<body>', ('<body><section style="padding:16px;border:2px solid #137982">'
+                        + block + '</section>').encode(), 1)
+    if len(html) > LIMIT:
+        raise InvalidReport('合并后的报告过大。')
+    with guard.atomic_output(path, kind='EXPLORATION') as stream:
+        stream.write(html)
+    state['report_sha256'] = sha256(html).hexdigest()

@@ -53,7 +53,8 @@ def check(value):
 
 def grant(path, sid, access="RX"):
     # Only newly staged copies, never the user's environment or project directory.
-    subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'), str(path), '/grant', f'*{sid}:(OI)(CI){access}'],
+    inherit = '(OI)(CI)' if path.is_dir() else ''
+    subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'), str(path), '/grant', f'*{sid}:{inherit}{access}'],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    check=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
 
@@ -111,18 +112,25 @@ def cleanup_abandoned():
 
 @lru_cache(maxsize=1)
 def runtime():
+    stack = ExitStack()
+    atexit.register(stack.close)
+    return _runtime(stack)
+
+
+def _runtime(stack):
     if getattr(sys, 'frozen', False):
         raise RuntimeError('需要独立的 Python 运行环境')
     cleanup_abandoned()
     temp = staging('spectrum-python-')
+    stack.callback(temp.cleanup)
     root, base = Path(temp.name), Path(sys.base_prefix)
     sid, name = ptr(), w.LPWSTR()
     profile = 'SpectrumAgent.Explore.' + uuid4().hex
     hr = c.windll.userenv.CreateAppContainerProfile(profile, profile, profile, None, 0, c.byref(sid))
     if hr:
         raise OSError('AppContainer', hex(hr & 0xffffffff))
-    atexit.register(c.windll.userenv.DeleteAppContainerProfile, profile)
-    atexit.register(c.windll.advapi32.FreeSid, sid)
+    stack.callback(c.windll.userenv.DeleteAppContainerProfile, profile)
+    stack.callback(c.windll.advapi32.FreeSid, sid)
     check(c.windll.advapi32.ConvertSidToStringSidW(sid, c.byref(name)))
     identity = name.value
     kernel.LocalFree(name)
@@ -172,9 +180,25 @@ def prepare(snapshot, stop):
         yield work
 
 
-def execute(work, code, stop, timeout):
+@contextmanager
+def evaluation(stop):
+    # Fresh profile and runtime. No shared writable work directory or profile storage.
     stop.check()
-    temp, sid, _ = runtime()
+    with ExitStack() as stack:
+        isolated = _runtime(stack)
+        stop.check()
+        root = Path(stack.enter_context(staging('spectrum-step-')))
+        grant(root, isolated[2])
+        (root / 'work').mkdir()
+        output = root / 'predictions.json'
+        output.touch(exist_ok=False)
+        grant(output, isolated[2], 'W')
+        yield root, isolated
+
+
+def execute(work, code, stop, timeout, *, isolated=None):
+    stop.check()
+    temp, sid, _ = isolated or runtime()
     python = Path(temp.name) / 'python.exe'
     with ExitStack() as stack:
         if work is None:

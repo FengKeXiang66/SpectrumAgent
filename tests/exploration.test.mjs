@@ -10,9 +10,12 @@ test('exploration opens independently and renders reproducible plans and fold st
   const {ExploreButton,ExplorationRun,Results,instructions}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
   assert.match(render(h(ExploreButton,{tableId:'t'})),/AI 自由探索/);
   const {DraftCard}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
-  const draft=active=>render(h(DraftCard,{card:{draft_revision:2,draft_ready:true,input_kind:'roi_images'},
+  const draft=(active,has_holdout)=>render(h(DraftCard,{card:{draft_revision:2,has_holdout,draft_ready:true,input_kind:'roi_images'},
     sessionId:'current',active,canAct:active,canConfirm:true,details:'方案',roles:{}}));
   assert.match(draft(true),/AI 自由探索/);
+  assert.match(draft(true,true),/type="checkbox".*本机盲测.*已参与评估/s);
+  assert.doesNotMatch(draft(true,true),/checked/);
+  assert.doesNotMatch(draft(true,false)+draft(false,true)+render(h(ExploreButton,{tableId:'t'})),/本机盲测/);
   assert.doesNotMatch(draft(false),/AI 自由探索/);
   assert.doesNotMatch(draft(true),/<dialog|type="range"/);
   const status=(change)=>render(h(ExplorationRun,{busy:false,act:assert.fail,run:{
@@ -22,6 +25,11 @@ test('exploration opens independently and renders reproducible plans and fold st
   for(const text of ['第 2 / 30 步','停止探索','<progress','已用时','运行基线','print(42)'])assert.ok(running.includes(text));
   const done=status({status:'succeeded',has_html:true,finish_summary:{summary:'已生成',highlights:['方案一'],verified:true}});
   for(const text of ['已生成','方案一','查看 HTML 报告','打开文件位置'])assert.ok(done.includes(text));
+  const blind=holdout=>status({status:'succeeded',has_html:true,holdout});
+  assert.match(blind({status:'succeeded',n:12,candidates:[{name:'甲',accuracy:.5,macro_f1:.4,balanced_accuracy:.45}]}),
+    /本机单次盲测，未回传模型.*50.00%.*0.4000.*45.00%/s);
+  assert.match(blind({status:'succeeded',n:12,candidates:[{name:'乙',rmse:2,r2:null,mae:1}]}),/RMSE.*R² 未定义.*MAE/);
+  assert.match(blind({status:'failed',reason:'脚本缺失'}),/脚本缺失.*查看 HTML 报告/s);
   const failed=status({status:'failed',error:'预算耗尽'});
   assert.match(failed,/预算耗尽.*重新探索/s);
   assert.doesNotMatch(failed,/查看 HTML 报告|打开文件位置/);

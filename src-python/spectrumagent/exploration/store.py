@@ -32,6 +32,8 @@ class Store:
         record = json.loads(path.read_text(encoding='utf-8'))
         if record['status'] in ('running', 'queued') and record['run_id'] != active:
             record.update(status='failed', error='引擎重启，探索已中断。')
+            if record.get('holdout', {}).get('status') == 'running':
+                record['holdout'] = dict(status='failed', reason='盲测中断，留出集可能已被读取，未自动重试。')
         return record
 
     def report_location(self, identifier, active):

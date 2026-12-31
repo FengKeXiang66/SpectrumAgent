@@ -101,8 +101,7 @@ def draft_record(dialogue, session_id):
     return record
 
 
-def draft_data(dialogue, session_id, run_id, check, context):
-    record = draft_record(dialogue, session_id)
+def draft_data(dialogue, record, run_id, check, context):
     doc = record['document']
     if doc.get('csv_selection') and not doc.get('csv_snapshot'):
         raise SourceError('请先完成训练侧划分。')
@@ -176,21 +175,26 @@ def folds(y, groups, classification):
     raise SourceError('开发集可用分组不足，无法生成有效交叉验证折。')
 
 
+def class_codes(names):
+    return {str(key): i for i, key in enumerate(names, 1)}
+
+
 def label_map(names):
     return {str(i): name for i, name in enumerate(names.values(), 1)}
 
 
-def build(dialogue, source, path, run_id, check, local_label_map=None):
+def build(dialogue, source, path, run_id, check, local_label_map=None, *, record=None):
     context = dict(source='table' if source.table_id else 'draft')
     if source.table_id:
         X, raw, waves, kind, ids, names = table_data(dialogue, str(source.table_id))
     else:
-        X, raw, waves, kind, ids, names = draft_data(dialogue, str(source.session_id), run_id, check, context)
+        record = record or draft_record(dialogue, str(source.session_id))
+        X, raw, waves, kind, ids, names = draft_data(dialogue, record, run_id, check, context)
     if raw is None or len(raw) != len(X) or any(v is None for v in raw) or len(waves) != X.shape[1]:
         raise SourceError('请核对开发集的目标列与波长轴。')
     classification = kind == 'classification'
     if classification:
-        codes = {str(key): i for i, key in enumerate(names, 1)}
+        codes = class_codes(names)
         try:
             y = np.array([codes[str(v)] for v in raw])
         except KeyError as exc:

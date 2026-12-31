@@ -6,7 +6,12 @@
 .explore-launch small {flex-basis:100%}
 .explore-launch details {min-width:0;flex:1 1 165px}
 .explore-launch summary,.explore-panel summary {cursor:pointer;color:#11647a}
-.explore-launch input {box-sizing:border-box;width:100%;margin-top:6px;border:1px solid #b7d3dc;border-radius:7px;padding:8px}
+.explore-launch .ex-holdout {flex-basis:100%}
+.ex-holdout {padding:10px 12px;border-left:3px solid #117788;background:#f0f8fa;line-height:1.6}
+.ex-holdout label {display:flex;gap:7px;align-items:baseline;cursor:pointer}
+.ex-holdout input {accent-color:#11647a}
+.explore-launch .ex-holdout small {display:block;margin-left:24px}
+.explore-launch input:not([type=checkbox]) {box-sizing:border-box;width:100%;margin-top:6px;border:1px solid #b7d3dc;border-radius:7px;padding:8px}
 .explore-panel,.explore-notice {
   color:#18364a;background:#fff;padding:14px 18px;border:1px solid #bfdbe2;
   border-radius:14px;line-height:1.55;overflow-wrap:anywhere;box-sizing:border-box;

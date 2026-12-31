@@ -34456,6 +34456,23 @@
             "title": "User Note",
             "default": ""
           },
+          "evaluate_holdout": {
+            "type": "boolean",
+            "title": "Evaluate Holdout",
+            "default": false
+          },
+          "draft_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Revision"
+          },
           "max_steps": {
             "type": "integer",
             "maximum": 40.0,
