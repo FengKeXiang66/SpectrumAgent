@@ -1,4 +1,5 @@
 import {createContext, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction} from 'react';
+import {createPortal} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import {spectralTables, type SpectralTable} from '../assistant/spectral-table-api';
 import './exploration.css';
@@ -146,7 +147,7 @@ function elapsed(run:Detail){
   return Math.floor(seconds/60)+' 分 '+seconds%60+' 秒';
 }
 
-function ReportLinks({id,compact=false}:{id:string;compact?:boolean}){
+function ReportLinks({id}:{id:string}){
   const [error,setError]=useState('');
   async function open(directory:boolean){
     setError('');
@@ -155,7 +156,7 @@ function ReportLinks({id,compact=false}:{id:string;compact?:boolean}){
   }
   return <div className="ex-links">
     <button type="button" className="ex-primary" onClick={()=>void open(false)}>查看 HTML 报告</button>
-    {!compact&&<button type="button" onClick={()=>void open(true)}>打开文件位置</button>}
+    <button type="button" onClick={()=>void open(true)}>打开文件位置</button>
     {error&&<span role="alert">{error}</span>}
   </div>;
 }
@@ -240,8 +241,8 @@ export function ExplorationRun({run,act,busy,dock=false}:RunProps&{dock?:boolean
         {!!result.highlights.length&&<ul>{result.highlights.map((line,i)=><li key={i}>{line}</li>)}</ul>}
         <Labels local_label_map={run.local_label_map}/>
       </>}
-      {run.holdout&&<HoldoutSummary result={run.holdout}/>}
-      {run.has_html&&!testing&&<ReportLinks id={run.run_id}/>}
+      {run.holdout&&(!dock||run.holdout.status!=='succeeded')&&<HoldoutSummary result={run.holdout}/>}
+      {!dock&&run.has_html&&!testing&&<ReportLinks id={run.run_id}/>}
       {retry&&!dock&&(run.table_id||run.session_id)&&<button type="button" disabled={busy} onClick={()=>act(false)}>
         重新探索{run.session_id?'（使用该会话当前草稿）':''}</button>}
       {run.report&&(dock?<p>{run.report.summary} · 完整报告请在「历史与模型」中查看。</p>:
@@ -338,12 +339,19 @@ function useExplorations(history:boolean,sessionId?:string){
     finally{setBusy(false);}
   }
   function hide(){
-    if(!run||!sessionId||active(run)||run.session_id!==sessionId)return;
+    if(!run||!sessionId||active(run)||run.session_id!==sessionId)return false;
     setHidden(run.run_id);
     try{sessionStorage.setItem(hiddenKey(sessionId,run.run_id),'1');}catch{/* Keep hidden until unmounted. */}
+    return true;
   }
   const warning=error&&<p role="alert">{error} <button type="button" onClick={reload}>刷新状态</button></p>;
   return {run,busy:busy||!!activeId&&activeId!==id,act,hide,rows,id,warning,select:(value:string)=>{setError('');setSelected(value);}};
+}
+
+export const EXPLORATION_DISMISS_HINT='已收起探索条，可在顶部「历史与模型」中随时查看探索记录与报告';
+
+export function ExplorationToast({message}:{message:string}){
+  return <div className="ex-toast" role="status" aria-live="polite">{message}</div>;
 }
 
 export function ExplorationDock({run,act,busy,hide}:RunProps&{hide:()=>void}){
@@ -359,7 +367,7 @@ export function ExplorationDock({run,act,busy,hide}:RunProps&{hide:()=>void}){
       <span className="ex-dot" data-state={run.status}/>
       <strong className="ex-truncate" title={summary}>{summary}</strong>
       {running?<button type="button" disabled={busy} onClick={()=>act(true)}>停止</button>:
-        run.status==='succeeded'?run.has_html&&<ReportLinks id={run.run_id} compact/>:
+        run.status==='succeeded'?run.has_html&&<ReportLinks id={run.run_id}/>:
         <button type="button" disabled={busy} onClick={()=>act(false)}>重新探索</button>}
       <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'▼ 收起':'▲ 展开'}</button>
       {!running&&<button type="button" aria-label="关闭探索进度" onClick={hide}>×</button>}
@@ -369,11 +377,26 @@ export function ExplorationDock({run,act,busy,hide}:RunProps&{hide:()=>void}){
 
 export function ExplorationStatus({sessionId,hidden}:{sessionId?:string;hidden?:boolean}){
   const {run,busy,act,hide,warning,id}=useExplorations(false,sessionId);
-  if(hidden||!run&&!(id&&warning))return null;
-  return <section className="ex-dock" aria-label="AI 方案探索进度">
-    {warning}
-    {run&&<ExplorationDock key={run.run_id} run={run} busy={busy} act={act} hide={hide}/>}
-  </section>;
+  const [noticeKey,setNoticeKey]=useState(0);
+  useEffect(()=>{
+    if(!noticeKey)return;
+    const timer=window.setTimeout(()=>setNoticeKey(0),3650);
+    return ()=>window.clearTimeout(timer);
+  },[noticeKey]);
+  function dismiss(){
+    if(hide())setNoticeKey(n=>n+1);
+  }
+  const toast=noticeKey&&typeof document!=='undefined'
+    ?createPortal(<ExplorationToast key={noticeKey} message={EXPLORATION_DISMISS_HINT}/>,document.body)
+    :null;
+  if(hidden||!run&&!(id&&warning))return toast;
+  return <>
+    <section className="ex-dock" aria-label="AI 方案探索进度">
+      {warning}
+      {run&&<ExplorationDock key={run.run_id} run={run} busy={busy} act={act} hide={dismiss}/>}
+    </section>
+    {toast}
+  </>;
 }
 
 type DraftChoice = {revision:number;has_holdout:boolean;n_samples?:number|null;n_images?:number;task_type?:string};

@@ -67,7 +67,7 @@ test('exploration opens independently and renders reproducible plans and fold st
 test('exploration dock keeps only an active project run or the latest visible session result', async t=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
-  const {dockRun,ExplorationDock,ExplorationRun,ExplorationHistory}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
+  const {dockRun,ExplorationDock,ExplorationRun,ExplorationHistory,ExplorationToast,EXPLORATION_DISMISS_HINT}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
   const {TOOL_PHASES}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
   assert.equal(TOOL_PHASES['experiments.workspace_split'],'正在核对并保存整图划分');
   assert.equal(TOOL_PHASES['experiments.workspace_split_preview'],'正在预览整图划分');
@@ -91,18 +91,28 @@ test('exploration dock keeps only an active project run or the latest visible se
   assert.equal(dockRun(rows,'s'),undefined);
   assert.equal(dockRun([{...own,run_id:'r3'},...rows],'s').run_id,'r3');
   const strip=run=>render(h(ExplorationDock,{run,act:assert.fail,hide:assert.fail,busy:false}));
-  assert.match(strip(own),/已生成 HTML 报告.*查看 HTML 报告.*▲ 展开.*关闭探索进度/s);
+  assert.match(strip(own),/已生成 HTML 报告.*查看 HTML 报告.*打开文件位置.*▲ 展开.*关闭探索进度/s);
   assert.doesNotMatch(strip(own),/初筛|<select|<details/);
   const live=strip({...own,status:'running',steps:[{...own.steps[1],exit_code:null}]});
   assert.match(live,/第 2\/30 步.*比较模型.*停止.*展开/s);
-  assert.doesNotMatch(live,/关闭探索进度|查看 HTML/);
+  assert.doesNotMatch(live,/关闭探索进度|查看 HTML|打开文件位置/);
   for(const status of ['failed','cancelled']){
     assert.match(strip({...own,status,has_html:false}),/重新探索.*关闭探索进度/s);
   }
-  const drawer=render(h(ExplorationRun,{run:own,dock:true,busy:false,act:assert.fail}));
-  assert.match(drawer,/打开文件位置.*trial-error.*第 1 步 · 初筛.*4.2s.*succeeded.*比较模型/s);
-  assert.doesNotMatch(drawer,/<details|<pre|print\(1\)/);
+  const withHoldout={...own,holdout:{status:'succeeded',n:12,test_usage:'development_regression',
+    candidates:[{name:'甲',accuracy:.7,macro_f1:.66,balanced_accuracy:.69}]}};
+  const drawer=render(h(ExplorationRun,{run:withHoldout,dock:true,busy:false,act:assert.fail}));
+  assert.match(drawer,/trial-error.*第 1 步 · 初筛.*4.2s.*succeeded.*比较模型/s);
+  assert.doesNotMatch(drawer,/查看 HTML 报告|打开文件位置|本机单次盲测|<details|<pre|print\(1\)/);
+  const failedHoldoutDrawer=render(h(ExplorationRun,{run:{...own,holdout:{status:'failed',reason:'脚本缺失'}},dock:true,busy:false,act:assert.fail}));
+  assert.match(failedHoldoutDrawer,/本机盲测未完成.*脚本缺失/);
+  const toast=render(h(ExplorationToast,{message:EXPLORATION_DISMISS_HINT}));
+  assert.match(toast,/role="status".*历史与模型/s);
   assert.match(render(h(ExplorationHistory)),/本项目探索历史/);
+  const {default:SpectralTablesPanel}=await server.ssrLoadModule('/src/components/assistant/SpectralTablesPanel.tsx');
+  const tablesHtml=render(h(SpectralTablesPanel,{session:{enabled:true,canSend:true,projectId:'p',records:[],state:{entries:[]},
+    currentEpoch:()=>1,isCurrentEpoch:()=>true,sendAction:assert.fail,ensureSession:async()=>'s',tableSaved(){}}}));
+  assert.doesNotMatch(tablesHtml,/AI 方案探索/);
 });
 
 test('slash command menu exposes /探索 and parses inline arguments', async t=>{

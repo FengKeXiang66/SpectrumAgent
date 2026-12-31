@@ -303,11 +303,8 @@
 .assistant-conversation > :is(header, form, .welcome-keys, .active-action-dock, .assistant-drop-banner) {
   flex: none; box-sizing: border-box; width: var(--chat-width);
 }
-.conversation-header { display: flex; justify-content: center; align-items: center; padding: 19px 0 14px; }
-.conversation-header .welcome-brand { position: relative; z-index: 1; flex: none; gap: 7px; font-size: 15px; }
-.conversation-header .welcome-brand img { width: 30px; height: 24px; }
-.conversation-header > button { flex: none; margin-left: 10px; }
-.conversation-title { margin-left: 14px; border-left: 1px solid #cbdde5; padding-left: 14px; font-size: 13px; line-height: 1.4; color: #546e7f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-header { display: contents; }
+.conversation-header > :not([popover]) { display: none; }
 .assistant-conversation .assistant-scroll-frame { width: 100%; }
 .assistant-conversation .assistant-messages { padding: 16px 0 0; background: transparent; scrollbar-gutter: stable both-edges; }
 .assistant-messages > * { box-sizing: border-box; width: var(--chat-width); max-width: 100%; margin-inline: auto; }
@@ -318,7 +315,7 @@
 .assistant-conversation:not([data-welcome]) > .welcome-keys { margin: 10px 0 14px; }
 .assistant-conversation:not([data-welcome]) > form textarea { min-height: 54px; max-height: min(10em, 22vh); }
 @media (prefers-reduced-motion: no-preference) {
-  .assistant-conversation .assistant-scroll-frame, .conversation-title { animation: conversation-in 240ms 80ms ease-out backwards; }
+  .assistant-conversation .assistant-scroll-frame { animation: conversation-in 240ms 80ms ease-out backwards; }
   @keyframes conversation-in { from { opacity: 0; transform: translateY(6px); } }
 }
 .project-welcome { margin-top: auto; text-align: center; }

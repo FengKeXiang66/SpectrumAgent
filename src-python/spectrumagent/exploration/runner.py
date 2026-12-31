@@ -21,6 +21,8 @@ from .store import Store
 
 
 STEP_TIMEOUT = 300
+LLM_TIMEOUT = 300
+LLM_RETRY_DELAYS = (2.0, 5.0)
 RUN_TIMEOUT = 30 * 60
 
 PROMPT = """你负责光谱开发集探索。每轮只调用一个工具。每步都是离线单进程，限时 300 秒，总预算 30 分钟。
@@ -103,6 +105,43 @@ def executable_script(arguments):
     return script
 
 
+def _retryable_llm_error(error):
+    if error.code == 'LLM_TRANSPORT':
+        return True
+    if error.code == 'LLM_HTTP':
+        detail = str(error.payload.detail or '')
+        return 'HTTP 429' in detail or 'HTTP 5' in detail
+    return False
+
+
+def _chat_with_retry(client, messages, tools, control, replay_scope, deadline):
+    for attempt in range(len(LLM_RETRY_DELAYS) + 1):
+        control.check()
+        try:
+            return client.chat_cancellable(messages, tools, control, replay_scope=replay_scope)
+        except LLMError as error:
+            if attempt >= len(LLM_RETRY_DELAYS) or not _retryable_llm_error(error):
+                raise
+            delay = LLM_RETRY_DELAYS[attempt]
+            if monotonic() + delay >= deadline:
+                raise
+            control.cancelled.wait(delay)
+            control.check()
+
+
+def _llm_error_message(error):
+    detail = str(error.payload.detail or '').strip()
+    if detail and detail not in {error.code, 'blocked'}:
+        return f'{detail}（{error.code}）'
+    fallback = {
+        'LLM_TRANSPORT': '无法连接模型服务或连接中断，请检查网络后重试',
+        'LLM_EGRESS_DISABLED': '未开启模型外发权限，请核对模型设置',
+        'LLM_NOT_CONFIGURED': '模型未配置完整，请核对模型设置',
+        'EGRESS_BLOCKED': '模型请求触发外发安全拦截',
+    }.get(error.code, '模型请求未完成，请核对模型设置与外发权限')
+    return f'{fallback}（{error.code}）'
+
+
 def ready_to_finish(state, path):
     # Check the same static output contract as publish, without writing anything.
     try:
@@ -143,7 +182,7 @@ def explore(state, store, path, client, control, deadline):
         elif step == budget:
             messages.append(dict(role='user', content='最后一个常规步骤。请完成复核并生成 REPORT_HTML'+extra+'，不再新增粗筛。'))
         tools = TOOLS[1:] if final else TOOLS[:1] if step > budget else TOOLS
-        reply = client.chat_cancellable(messages, tools, control, replay_scope=scope)
+        reply = _chat_with_retry(client, messages, tools, control, scope, deadline)
         control.check()
         if len(reply.tool_calls) != 1:
             if final:
@@ -280,7 +319,7 @@ class Explorer:
             store.save(state)
             control.check()
             state['profile']['packages'] = sandbox.packages(control)
-            client = self.client(self.dialogue.database, session_id=state['session_id'], default_timeout=60)
+            client = self.client(self.dialogue.database, session_id=state['session_id'], default_timeout=LLM_TIMEOUT)
             finished, bundle = False, None
             with sandbox.prepare(path, control) as work:
                 try:
@@ -313,7 +352,7 @@ class Explorer:
         except snapshot.SourceError as error:
             state.update(status='failed', error=str(error))
         except LLMError as error:
-            state.update(status='failed', error='模型请求未完成，请核对模型设置与外发权限。' + error.code)
+            state.update(status='failed', error=_llm_error_message(error))
         except DataError as error:
             state.update(status='failed', error='请核对开发集与留出保护，含测试数据的表请从训练草稿启动。' + error.code)
         except Exception:

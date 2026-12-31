@@ -128,13 +128,12 @@ export default function ProjectWelcome(props:Props) {
     {welcome ? <>
     <h2>今天想分析什么数据？</h2>
     <WelcomeAction {...props}/>
-    </> : <><span className="conversation-title" title={conversationTitle}>{conversationTitle}</span>
-      {reviews[0]&&reviewButton(reviews[0])}</>}
+    </> : <span className="conversation-title" title={conversationTitle}>{conversationTitle}</span>}
     <div id={pickerId} popover="auto" className="welcome-sources" role="group" aria-label="选择数据来源">
       <div className="source-heading"><strong>选择数据来源</strong>
         <button type="button" popoverTarget={pickerId} popoverTargetAction="hide" aria-label="关闭"><SidebarIcon name="close"/></button>
       </div>
-      {reviews.slice(welcome?0:1).map(kind=>reviewButton(kind,true))}
+      {reviews.map(kind=>reviewButton(kind,true))}
       <button type="button" disabled={pickerDisabled} popoverTarget={pickerId} popoverTargetAction="hide" onClick={onImport}>选择目录导入数据</button>
       <button type="button" disabled={pickerDisabled} popoverTarget={pickerId} popoverTargetAction="hide" onClick={onImportFile}>
         {welcome ? '选择文件导入（ENVI / CSV / NPZ / MAT）' : '选择文件'}</button>

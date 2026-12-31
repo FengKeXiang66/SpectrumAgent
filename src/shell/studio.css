@@ -86,10 +86,10 @@
 .app-main .assistant-s01 .assistant-conversation {--chat-width:min(830px,91cqi);--compose-radius:24px;padding-inline:0}
 .app-main .assistant-s01 .assistant-conversation:has(.chat-editor-entry) {--chat-width:min(950px,94cqi)}
 .app-main .assistant-s01 .project-welcome {display:flex;flex-direction:column;align-items:center}
-.app-main .assistant-s01 .project-welcome .welcome-brand,.app-main .assistant-s01 .conversation-header .welcome-brand {display:none}
+.app-main .assistant-s01 .project-welcome .welcome-brand {display:none}
 .app-main .assistant-s01 .project-welcome h2 {font-size:clamp(24px,4.4cqi,37px);font-weight:550;letter-spacing:-.02em;color:#132f40;line-height:1.5;margin:0;padding:0 0 27px}
-.app-main .assistant-s01 .conversation-header {padding:12px 0 6px}
-.app-main .assistant-s01 .conversation-title {font-size:15px;color:var(--ink-soft);margin:0;padding:0;border:0}
+.app-main .assistant-s01 .conversation-header {display:contents}
+.app-main .assistant-s01 .conversation-header > :not([popover]) {display:none}
 .app-main .assistant-s01 .welcome-tasks {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:0 0 22px}
 .app-main .assistant-s01 .assistant-bar button,.app-main .assistant-s01 .assistant-s01-right button {
   font-size:15px;line-height:1.5;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:7px 13px;box-shadow:none;
@@ -114,6 +114,12 @@
 }
 .app-main .assistant-s01 .assistant-bar .ex-dock .ex-strip button.ex-primary:enabled:hover {
   background:var(--brand-d);border-color:var(--brand-d);color:#fff;
+}
+.app-main .assistant-s01 .assistant-bar .ex-dock .ex-strip .ex-links button:not(.ex-primary):enabled {
+  background:#ffffffc8;border-color:#bcd7df;color:#0a5d6e;
+}
+.app-main .assistant-s01 .assistant-bar .ex-dock .ex-strip .ex-links button:not(.ex-primary):enabled:hover {
+  background:#e3f3f6;border-color:#96c5d1;color:#054a58;
 }
 .app-main .assistant-s01 .assistant-bar .ex-dock .ex-strip button[aria-label] {
   width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:16px;line-height:1;

@@ -63,7 +63,7 @@
   transition:border-radius 160ms ease,background-color 160ms ease;
 }
 .ex-dock:has(.ex-drawer) .ex-strip {border-radius:0;border-top:0;background:#f2fafa;box-shadow:none}
-.ex-strip .ex-links {margin:0;flex:none}
+.ex-strip .ex-links {margin:0;flex:none;gap:4px;flex-wrap:nowrap}
 .ex-strip .ex-dot {margin-right:5px}
 .ex-truncate {flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .ex-strip strong {font-weight:500;font-variant-numeric:tabular-nums}
@@ -74,6 +74,8 @@
 .ex-dock .ex-strip button:hover:enabled {color:#054a58;background:#d5ecee;border-color:#b2d7db}
 .ex-dock .ex-strip button.ex-primary:enabled {background:#096e7c;border-color:#096e7c;color:#fff;padding:3px 10px}
 .ex-dock .ex-strip button.ex-primary:enabled:hover {background:#075965;border-color:#075965;color:#fff}
+.ex-dock .ex-strip .ex-links button:not(.ex-primary):enabled {background:#ffffffc8;border-color:#bcd7df;color:#0a5d6e}
+.ex-dock .ex-strip .ex-links button:not(.ex-primary):enabled:hover {background:#e3f3f6;border-color:#96c5d1;color:#054a58}
 .ex-dock .ex-strip button[aria-label] {
   width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:16px;line-height:1;
 }
@@ -139,4 +141,21 @@
 @media (prefers-reduced-motion:no-preference) {
   .ex-dot:is([data-state=queued],[data-state=running]) {animation:ex-pulse 2s ease-in-out infinite}
   @keyframes ex-pulse {50% {box-shadow:0 0 0 4px #0284c728}}
+}
+.ex-toast {
+  position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:80;pointer-events:none;
+  max-width:min(560px,calc(100vw - 32px));padding:9px 18px;border-radius:999px;
+  background:#133b4a;border:1px solid #245a6e;color:#f3fbfc;font-size:13.5px;font-weight:500;
+  line-height:1.45;text-align:center;box-shadow:0 10px 28px #0c2c3a28;
+  animation:ex-toast-fade 3600ms ease forwards;
+}
+@keyframes ex-toast-fade {
+  0% {opacity:0;transform:translate(-50%,-10px)}
+  8% {opacity:1;transform:translate(-50%,0)}
+  84% {opacity:1;transform:translate(-50%,0)}
+  100% {opacity:0;transform:translate(-50%,-8px)}
+}
+@media (prefers-reduced-motion:reduce) {
+  .ex-toast {animation:ex-toast-opacity 3600ms ease forwards}
+  @keyframes ex-toast-opacity {0% {opacity:0} 8%,84% {opacity:1} 100% {opacity:0}}
 }

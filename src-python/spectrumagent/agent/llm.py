@@ -545,7 +545,7 @@ class OpenAICompatibleClient(LLMClient):
         except RequestCancelled:
             status, error, error_stage = 'transport_error', 'REQUEST_INTERRUPTED', 'transport'
             raise
-        except TimeoutError:
+        except (TimeoutError, httpx.TimeoutException):
             status, error, error_stage = 'transport_error', 'LLM_TRANSPORT', 'transport'
             failure = LLMError(error, status, '模型请求超时，请重试')
         except LLMError as exc:

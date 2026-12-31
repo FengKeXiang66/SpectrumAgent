@@ -194,7 +194,7 @@ export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onDat
         {tab==='regression'&&(session.active?.regression_rebuild?.status==='draft'?
           <button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>继续核对重建范围，组装完整方案</button>:
           <RegressionPlanCard key={sessionId+':'+session.selectionEpoch} session={session} onClose={()=>openTab('guide')}/>)}
-        {(tab==='history'||tab==='tables')&&session.projectId&&<ExplorationHistory key={session.projectId+':'+tab}/>}
+        {tab==='history'&&session.projectId&&<ExplorationHistory key={session.projectId+':history'}/>}
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
           session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
           samplingStatus={sampling.status} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}

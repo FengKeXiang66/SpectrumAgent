@@ -643,3 +643,74 @@ def test_work_files_and_report_validation(csv_env, tmp_path):
     html = (store.directory(state['run_id']) / 'report.html').read_text(encoding='utf-8')
     assert '<a href="#cv">目录</a>' in html
     assert 'A &lt;b&gt;&amp;' in html and '同图 &lt;风险&gt;' in html and "default-src 'none'" in html
+
+
+def test_llm_timeout_retry_and_error_detail(csv_env, tmp_path, monkeypatch):
+    from spectrumagent.exploration import runner
+    from spectrumagent.agent.llm import LLMError
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    _, worker, _ = csv_env
+    assert runner.LLM_TIMEOUT == 300
+
+    # httpx.ReadTimeout must surface a timeout detail while staying LLM_TRANSPORT.
+    monkeypatch.setattr(llm, 'read_settings', lambda _: llm.LLMSettings(base_url='https://mock.invalid', model='mock'))
+    def raise_timeout(request):
+        raise httpx.ReadTimeout('timed out', request=request)
+    client = llm.OpenAICompatibleClient(worker.database, transport=httpx.MockTransport(raise_timeout), default_timeout=runner.LLM_TIMEOUT)
+    with pytest.raises(LLMError) as exc:
+        client.chat_cancellable([dict(role='user', content='hi')], [], RequestControl('timeout-test'))
+    assert exc.value.code == 'LLM_TRANSPORT' and '超时' in exc.value.payload.detail
+    assert runner._llm_error_message(exc.value) == '模型请求超时，请重试（LLM_TRANSPORT）'
+    assert '连接中断' in runner._llm_error_message(LLMError('LLM_TRANSPORT', 'transport_error'))
+    assert '外发安全拦截' in runner._llm_error_message(LLMError('EGRESS_BLOCKED', 'blocked'))
+    assert 'HTTP 429' in runner._llm_error_message(LLMError('LLM_HTTP', 'http_error', '模型服务限流，请稍后重试（HTTP 429）'))
+
+    # Transient transport / 429 errors retry and recover without losing the run.
+    monkeypatch.setattr(runner, 'LLM_RETRY_DELAYS', (0.01, 0.01))
+    store = Store(worker.store)
+    state = dict(run_id=str(uuid4()), profile={}, user_note='', max_steps=5, has_html=False, steps=[], status='running')
+    store.directory(state['run_id']).mkdir(parents=True)
+    (tmp_path / 'work').mkdir()
+    (tmp_path / 'work' / 'report.html').write_text('<p>CV</p>', encoding='utf-8')
+    attempts = []
+
+    class FlakyClient:
+        def chat_cancellable(self, messages, tools, control, **kwargs):
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 1:
+                raise LLMError('LLM_TRANSPORT', 'transport_error', '模型请求超时，请重试')
+            if len(attempts) == 2:
+                raise LLMError('LLM_HTTP', 'http_error', '模型服务限流，请稍后重试（HTTP 429）')
+            if state['step_index'] == 1:
+                call = llm.ToolCall(id='c1', name='run_python', arguments_json=json.dumps(dict(purpose='测试', code='x=1')))
+            else:
+                call = llm.ToolCall(id='c2', name='finish', arguments_json=json.dumps(dict(summary='完成', verified=True, highlights=[])))
+            return llm.ChatResult(content=None, tool_calls=[call], finish_reason='tool_calls')
+
+    monkeypatch.setattr(sandbox, 'run', lambda *_: dict(exit_code=0, stdout='ok', stderr='', duration_ms=10))
+    assert runner.explore(state, store, tmp_path, FlakyClient(), RequestControl('retry-ok'), time.monotonic() + 60)
+    assert len(attempts) == 4 and state['has_html'] and state['finish_summary']['verified']
+
+    # Non-retryable errors fail immediately without retry.
+    non_retry_calls = []
+    class BlockedClient:
+        def chat_cancellable(self, *args, **kwargs):
+            non_retry_calls.append(1)
+            raise LLMError('EGRESS_BLOCKED', 'blocked')
+    with pytest.raises(LLMError) as blocked_exc:
+        runner._chat_with_retry(BlockedClient(), [], [], RequestControl('no-retry'), None, time.monotonic() + 60)
+    assert blocked_exc.value.code == 'EGRESS_BLOCKED' and len(non_retry_calls) == 1
+
+    # Cancellation interrupts retry backoff immediately.
+    monkeypatch.setattr(runner, 'LLM_RETRY_DELAYS', (5.0,))
+    cancel_ctrl = RequestControl('cancel-retry')
+    class SlowRetryClient:
+        def chat_cancellable(self, *args, **kwargs):
+            Timer(0.05, cancel_ctrl.cancel).start()
+            raise LLMError('LLM_TRANSPORT', 'transport_error', '模型请求超时，请重试')
+    started = time.monotonic()
+    with pytest.raises(RequestCancelled):
+        runner._chat_with_retry(SlowRetryClient(), [], [], cancel_ctrl, None, time.monotonic() + 60)
+    assert time.monotonic() - started < 1.0
