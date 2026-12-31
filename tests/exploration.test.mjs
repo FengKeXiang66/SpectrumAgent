@@ -7,21 +7,37 @@ import {createServer} from 'vite';
 test('exploration opens independently and renders reproducible plans and fold statistics',async t=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
-  const {ExploreButton,ExplorationRun,Results,instructions}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
-  assert.match(render(h(ExploreButton,{tableId:'t'})),/AI 自由探索/);
+  const {ExplorationActivity,ExploreButton,ExplorationRun,Results,instructions}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
+  assert.match(render(h(ExploreButton,{tableId:'t'})),/AI 方案探索/);
+  const button=h(ExploreButton,{sessionId:'s',revision:2,hasHoldout:true});
+  const controls=render(button);
+  assert.match(controls,/<details><summary>补充偏好（可选）.*最多步数.*交叉验证折数/s);
+  const choices=[...controls.matchAll(/<select[^>]*>(.*?)<\/select>/gs)].map(m=>m[1]);
+  assert.deepEqual(choices.map(values=>[...values.matchAll(/value="(\d+)"/g)].map(m=>Number(m[1]))),
+    [Array.from({length:36},(_,i)=>i+5),Array.from({length:9},(_,i)=>i+2)]);
+  assert.match(choices[0],/value="30" selected/);
+  assert.match(choices[1],/value="3" selected/);
+  const locked=render(h(ExplorationActivity.Provider,{value:{id:'active',setId:assert.fail}},button,h(ExploreButton,{tableId:'t'})));
+  assert.equal(locked.match(/探索运行中…/g).length,2);
+  assert.equal(locked.match(/<(?:button|select|input)\b[^>]* disabled/g).length,9);
+  assert.doesNotMatch(controls,/ disabled/);
   const {DraftCard}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
   const draft=(active,has_holdout)=>render(h(DraftCard,{card:{draft_revision:2,has_holdout,draft_ready:true,input_kind:'roi_images'},
     sessionId:'current',active,canAct:active,canConfirm:true,details:'方案',roles:{}}));
-  assert.match(draft(true),/AI 自由探索/);
-  assert.match(draft(true,true),/type="checkbox".*本机盲测.*已参与评估/s);
+  assert.match(draft(true),/AI 方案探索/);
+  assert.match(draft(true,true),/type="checkbox".*结束后本机盲测留出集.*不回传模型，测后记为已评估/s);
   assert.doesNotMatch(draft(true,true),/checked/);
   assert.doesNotMatch(draft(true,false)+draft(false,true)+render(h(ExploreButton,{tableId:'t'})),/本机盲测/);
-  assert.doesNotMatch(draft(false),/AI 自由探索/);
+  assert.doesNotMatch(draft(false),/AI 方案探索/);
   assert.doesNotMatch(draft(true),/<dialog|type="range"/);
   const status=(change)=>render(h(ExplorationRun,{busy:false,act:assert.fail,run:{
     run_id:'id',session_id:'session',created_at:new Date().toISOString(),status:'running',step_index:2,max_steps:30,
     steps:[{step_index:2,purpose:'运行基线',exit_code:null,code:'print(42)',stdout:'42',stderr:''}],...change}}));
   const running=status({});
+  const wrap=status({phase:'wrap_up',step_index:31});
+  assert.match(wrap,/收尾 1\/2.*max="30" value="30"/s);
+  assert.doesNotMatch(wrap,/31\s*\/\s*30/);
+  assert.match(status({phase:'finish',step_index:33}),/提交摘要/);
   for(const text of ['第 2 / 30 步','停止探索','<progress','已用时','运行基线','print(42)'])assert.ok(running.includes(text));
   const done=status({status:'succeeded',has_html:true,finish_summary:{summary:'已生成',highlights:['方案一'],verified:true}});
   for(const text of ['已生成','方案一','查看 HTML 报告','打开文件位置'])assert.ok(done.includes(text));
@@ -46,4 +62,68 @@ test('exploration opens independently and renders reproducible plans and fold st
   const html=render(h(Results,{report:{summary:'仅验证',findings:['水峰'],limitations:['分组风险'],candidates:[plan]}}));
   for(const text of ['仅验证','水峰','0.8000 ± 0.0500','0.9000 ± 0.0100','分组风险','复制方案配置说明'])assert.ok(html.includes(text));
   assert.doesNotMatch(html,/确认训练|写入草稿/);
+});
+
+test('exploration dock keeps only an active project run or the latest visible session result', async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {dockRun,ExplorationDock,ExplorationRun,ExplorationHistory}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
+  const {TOOL_PHASES}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
+  assert.equal(TOOL_PHASES['experiments.workspace_split'],'正在核对并保存整图划分');
+  assert.equal(TOOL_PHASES['experiments.workspace_split_preview'],'正在预览整图划分');
+  const own={run_id:'r2',session_id:'s',status:'succeeded',has_html:true,created_at:new Date().toISOString(),
+    step_index:2,max_steps:30,steps:[{purpose:'初筛',step_index:1,exit_code:1,duration_ms:4200,code:'print(1)'},
+      {purpose:'比较模型',step_index:2,exit_code:0,duration_ms:360}]};
+  const table={...own,run_id:'t',session_id:null};
+  const rows=[table,own,{...own,run_id:'r1'}];
+  assert.equal(dockRun(rows),undefined);
+  assert.equal(dockRun(rows,'new'),undefined);
+  assert.equal(dockRun(rows,'s'),own);
+  for(const status of ['queued','running']){
+    const current={...table,status};
+    assert.equal(dockRun([own,current],'s'),current);
+    assert.equal(dockRun([current]),current);
+  }
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+    getItem:key=>key==='spectrum:exploration-hidden:s:r2'?'1':null}});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+  assert.equal(dockRun(rows,'s'),undefined);
+  assert.equal(dockRun([{...own,run_id:'r3'},...rows],'s').run_id,'r3');
+  const strip=run=>render(h(ExplorationDock,{run,act:assert.fail,hide:assert.fail,busy:false}));
+  assert.match(strip(own),/已生成 HTML 报告.*查看 HTML 报告.*▲ 展开.*关闭探索进度/s);
+  assert.doesNotMatch(strip(own),/初筛|<select|<details/);
+  const live=strip({...own,status:'running',steps:[{...own.steps[1],exit_code:null}]});
+  assert.match(live,/第 2\/30 步.*比较模型.*停止.*展开/s);
+  assert.doesNotMatch(live,/关闭探索进度|查看 HTML/);
+  for(const status of ['failed','cancelled']){
+    assert.match(strip({...own,status,has_html:false}),/重新探索.*关闭探索进度/s);
+  }
+  const drawer=render(h(ExplorationRun,{run:own,dock:true,busy:false,act:assert.fail}));
+  assert.match(drawer,/打开文件位置.*trial-error.*第 1 步 · 初筛.*4.2s.*succeeded.*比较模型/s);
+  assert.doesNotMatch(drawer,/<details|<pre|print\(1\)/);
+  assert.match(render(h(ExplorationHistory)),/本项目探索历史/);
+});
+
+test('slash command menu exposes /探索 and parses inline arguments', async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {matchSlashQuery,filterSlashCommands,parseSlashSubmission}=await server.ssrLoadModule('/src/components/assistant/slash-commands.ts');
+  assert.equal(matchSlashQuery('/'),'');
+  assert.equal(matchSlashQuery('/探'),'探');
+  assert.equal(matchSlashQuery('/explore 1000-1650'),null);
+  assert.equal(filterSlashCommands('').length,1);
+  assert.equal(filterSlashCommands('探')[0].id,'explore');
+  assert.equal(filterSlashCommands('explore')[0].id,'explore');
+  assert.equal(filterSlashCommands('tmp/data').length,0);
+  assert.deepEqual(parseSlashSubmission('/探索 重点比较 1000-1650 nm'),{
+    command:filterSlashCommands('')[0], arg:'重点比较 1000-1650 nm',
+  });
+  assert.equal(parseSlashSubmission('/tmp/file.csv'),null);
+  const {default:MessageInput}=await server.ssrLoadModule('/src/components/assistant/MessageInput.tsx');
+  const baseSession={enabled:true,state:{busy:false,pending:null},editComposer(){},setContent(){},disarm(){},draft:{text:'/'}};
+  const open=render(h(MessageInput,{id:'msg',session:{...baseSession,content:'/'},onSlashCommand:()=>{}}));
+  assert.match(open,/role="listbox".*aria-label="快捷指令".*\/探索.*生成离线 HTML 报告/s);
+  const closed=render(h(MessageInput,{id:'msg',session:{...baseSession,content:'/tmp/data'},onSlashCommand:()=>{}}));
+  assert.doesNotMatch(closed,/aria-label="快捷指令"/);
 });

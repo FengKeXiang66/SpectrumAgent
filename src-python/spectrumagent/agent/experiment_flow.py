@@ -300,7 +300,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         from .draft_actions import training_review
         card, answer = training_review(dialogue, session, row['turn_id'], summary or {}, check=check,
                                        redact=lambda value: dialogue.redact(session, value), note=facts,
-                                       view=view, title=title)
+                                       view=view, title=title, split_edit=kind in ("workspace_split_apply", "spatial_apply"))
         yield machine._step_event(store.add_step(row, 'experiments.draft_presentation', {}, 'ok', card, 0))
         yield from finish(answer, clarify=True)
 

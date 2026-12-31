@@ -13,6 +13,7 @@ csv = dict(table_id=uid, test_table_id=uid, group_kind=v.group, group_count=n, s
            class_counts=counts, group_page=obj(v.page), groups=many(obj(dict(number=n, counts=counts)), 16))
 images = dict(**v.page, **fields(n, 'image_count train_count test_count inference_count group_count mapping_version '
                                 'missing_objects training_regions held_out_regions'),
+              classes_by_number=v.keyed(v.pattern('[1-9][0-9]{0,5}'), many(v.pattern('类别[0-9]{1,5}')), 64),
               shared_images=b, spatial_holdout_saved=b, held_out_purpose=enum('inference_only development_test'),
               goal=v.group, valid_range=v.interval, spatial_split=obj(dict(**v.spatial, has_overrides=b)),
               **fields(many(n, 64), 'inference_numbers train_numbers test_numbers'))

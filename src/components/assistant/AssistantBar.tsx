@@ -12,7 +12,8 @@ import {ChangeTable,PredictionChoices} from './PredictionPicker';
 import {flowHint,stepTargets} from './conversation-path';
 import './conversation-path.css';
 import {currentPredictionOptions} from './prediction-guide';
-import { ExploreButton, ExplorationStatus } from '../exploration/Exploration';
+import { ExploreButton, ExploreQuickLauncher, ExplorationStatus } from '../exploration/Exploration';
+import { parseSlashSubmission, type SlashCommand } from './slash-commands';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -339,6 +340,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     lastTop.current=root.scrollTop;
   },[]);
   const [away,setAway]=useState(false);
+  const [slashExplore,setSlashExplore]=useState<{note:string}|null>(null);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
   const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.status??sampling?.card?.status,!!sampling?.card?.missing);
@@ -350,6 +352,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
   useLayoutEffect(()=>{
     setPickerError('');
     setShowHint(false);
+    setSlashExplore(null);
     pinned.current=true;
     setAway(false);
   },[editorOwner]);
@@ -388,10 +391,22 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     pinned.current=false;
     setEditorOpen(roleKey);
   }
+  function openSlashCommand(command:SlashCommand, arg=''){
+    if(command.id==='explore'){
+      setContent('');
+      setShowHint(false);
+      setPickerError('');
+      setSlashExplore({note:arg});
+    }
+  }
   async function submit(){
     if(!session.canSend||state.busy||sampling?.busy)return;
     setShowHint(false);
     setPickerError('');
+    if(!pendingAttachments.length && !state.pending && !canvas){
+      const parsed=parseSlashSubmission(content);
+      if(parsed){openSlashCommand(parsed.command,parsed.arg);return;}
+    }
     if(!pendingAttachments.length && !state.pending && canvas && session.canvasControl.current?.confirm(content)){
       setContent('');return;
     }
@@ -1120,7 +1135,6 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     {sampling?.busy&&!sampling.confirming&&<p role="status">正在核对采样方案…</p>}
     {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
-    {session.projectId&&<ExplorationStatus key={session.projectId+':'+session.activeSessionId} sessionId={session.activeSessionId??undefined}/>}
     <RequestStatus session={session} speakers={speakers} tail={traces.tail}/>
     {speakers.editor}
     {state.error && !session.stopped && !(state.entries.at(-1)?.event==='error' && traces.replies.has(state.entries.length-1)) && <p role="alert" className="agent-error">{state.error}</p>}
@@ -1135,6 +1149,11 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     </div>
     {!canvas && <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>}
     </>}
+    {session.projectId&&(slashExplore&&!canvas?
+      <ExploreQuickLauncher sessionId={canUseCurrentSession?session.activeSessionId??undefined:undefined}
+        hasDraft={!!workflowSnapshot?.training_draft?.active} initialNote={slashExplore.note}
+        onClose={()=>{setSlashExplore(null);input.current?.focus();}}/>
+      :<ExplorationStatus hidden={!!canvas} key={session.projectId+':'+session.activeSessionId} sessionId={session.activeSessionId??undefined}/>)}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {showHint&&!state.busy&&!state.pending&&<aside className="conversation-next" role="status">
         <span>{hint.note}</span>
@@ -1148,6 +1167,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
       {rolesPending&&<p className="assistant-hint" role="status">图片用途待应用。对话仍使用已保存的方案，请先在训练卡应用或重置选择。</p>}
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
       <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
+        onSlashCommand={!canvas&&!state.pending?cmd=>openSlashCommand(cmd):undefined}
         placeholder={canvas?(savedView?'可以说“按区域采样”或“用 13×13 分块采样”':'可以说“下一张”“手绘补标”或“保存本图”'):sampling?.card?.status==='review'&&!sampling.hidden?
           (sampling.card.patch_preview?'可以说“改成 11×11”或“恢复推荐”':'可以说“分块采样”或“每个区域取中位数”'):
           sampling?.card?.status==='succeeded'&&!sampling.hidden&&!sampling.restored&&!otherBatch&&sampling.card.spec.purpose!=='export'&&

@@ -15,6 +15,7 @@ class Start(Closed):
     evaluate_holdout: bool = Field(default=False, strict=True)
     draft_revision: int | None = Field(default=None, ge=1, strict=True)
     max_steps: int = Field(default=30, ge=5, le=40, strict=True)
+    cv_folds: int = Field(default=3, ge=2, le=10, strict=True)
 
     @model_validator(mode='after')
     def one_source(self):

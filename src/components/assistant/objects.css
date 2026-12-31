@@ -30,6 +30,12 @@
 }
 .work-panel .obj-entry button[aria-pressed=true]{background:#006d87;color:white}
 .obj-editor .obj-menu button{border:0;text-align:left;padding:8px 10px;font-size:13px}
+.obj-editor .slash-menu{padding:6px;border-radius:14px;box-shadow:0 8px 28px #1536481c}
+.obj-editor .slash-menu button{display:flex;align-items:baseline;gap:12px;padding:9px 12px;border-radius:9px;width:100%;border:0;background:transparent}
+.obj-editor .slash-menu .slash-name{font-weight:600;color:#0e384a;font-size:13.5px;white-space:nowrap;flex:none}
+.obj-editor .slash-menu .slash-desc{color:#5a7486;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.obj-editor .slash-menu button[aria-selected=true],.obj-editor .slash-menu button:hover{background:#e9f6f8}
+.obj-editor .slash-menu button[aria-selected=true] .slash-name,.obj-editor .slash-menu button:hover .slash-name{color:#065768}
 .assistant-s01-right .work-panel .obj-panel .obj-filters button{
  min-width:0;padding:5px 2px;font-size:12px;white-space:nowrap
 }

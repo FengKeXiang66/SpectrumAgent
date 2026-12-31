@@ -261,7 +261,12 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
     if summary['active'] and 'draft_edit' in facts.training_missing:
         summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
     if document.get('workspace_selection'):
-        summary['image_split'] = image_summary(document, with_selection=compact)
+        summary['image_split'] = image_summary(document, with_selection=compact and workspace)
+        if compact and not workspace:
+            aliases = {row['name']: f"类别{row['label']}" for row in document.get('classes') or []}
+            by_number = summary['image_split']['classes_by_number']
+            for number, names in by_number.items():
+                by_number[number] = [aliases[name] for name in names if name in aliases]
         if not compact:
             summary['plan'] = '\n'.join(line for line in summary['plan'].splitlines() if '：HDR ' not in line)
         elif workspace:

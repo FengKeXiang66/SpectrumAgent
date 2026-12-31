@@ -52,16 +52,25 @@ def eligible(record):
                 and record['run_status'] != 'running')
 
 
-def freeze(work, check):
+def read_script(work):
     try:
         code = report.read_file(work, work / 'work' / 'evaluate.py', limit=512 * 1024)
         module = ast.parse(code.decode('utf-8-sig'))
         if any(isinstance(node, ast.FunctionDef) and node.name == 'evaluate_candidates'
                for node in module.body):
-            return code, file_digest(work / "dev.npz", check)
+            return code
     except (OSError, report.InvalidReport, SyntaxError, ValueError, RecursionError):
         pass
     return None
+
+
+def freeze(work, check):
+    code = read_script(work)
+    if code:
+        try:
+            return code, file_digest(work / 'dev.npz', check)
+        except OSError:
+            return None
 
 
 def load_test(dialogue, record, state, axis, check):

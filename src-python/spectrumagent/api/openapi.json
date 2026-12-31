@@ -34479,6 +34479,13 @@
             "minimum": 5.0,
             "title": "Max Steps",
             "default": 30
+          },
+          "cv_folds": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 2.0,
+            "title": "Cv Folds",
+            "default": 3
           }
         },
         "additionalProperties": false,

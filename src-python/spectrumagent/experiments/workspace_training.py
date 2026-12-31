@@ -548,7 +548,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     if not training_editable(record) or not record['document'].get('workspace_selection'):
         raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。', reason_code='workspace_images_required')
     selected = set(test_numbers or [])
-    files = workspace_evidence.check_files(record)
+    files = workspace_evidence.check_files(record, trust_unchanged_stamps=True)
     source_doc = workspace_evidence.legacy_sources(record['document'], record['sources'], files)
     rows = source_doc['workspace_selection']
     plans = {}

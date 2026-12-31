@@ -671,6 +671,7 @@ class TrainingPreflight:
     def __init__(self, dialogue, owner):
         self.dialogue, self.owner = dialogue, owner
         self.state = self.view = None
+        self.split_edit = False
 
     def inspect(self, *, include_changes, expected_revision, expected_record=None):
         self.state = self.dialogue._training_state(self.owner)
@@ -2524,12 +2525,14 @@ class ExperimentDialogue:
             workspace_training.reserve_images(base, inference_numbers, [] if patch.get('test_usage') == 'none' else test_numbers)
             if not test_numbers:
                 test_numbers = None
-                split_files = workspace_evidence.check_files({**record, 'document': base}, check=check)
+                split_files = workspace_evidence.check_files({**record, 'document': base}, check=check,
+                                                             trust_unchanged_stamps=True)
         if test_numbers is not None or isolation_goal is not None:
             if reset or not base.get('workspace_selection'):
                 raise DataError('TOOL_ARGS_INVALID', '仅工作台训练草稿支持按整图编号直接划分。')
             from . import workspace_evidence, workspace_training
-            split_files = workspace_evidence.check_files({**record, 'document': base}, check=check)
+            split_files = workspace_evidence.check_files({**record, 'document': base}, check=check,
+                                                         trust_unchanged_stamps=True)
             source_doc = workspace_evidence.legacy_sources(base, record['sources'], split_files)
             used = workspace_evidence.history_for_goal(self.database, source_doc, isolation_goal)
             candidate, details, reason = workspace_training.image_plan(
@@ -2678,6 +2681,8 @@ class ExperimentDialogue:
             if changed:
                 invalidated_study = self.persist_edit(db, session_id, current, document, sources=sources,
                                                        reset=reset, checkpoint=checkpoint)
+        if preflight:
+            preflight.split_edit = split_files is not None
         view = (preflight or TrainingPreflight(self, session_id)).inspect(
             include_changes=changed, expected_revision=revision + int(changed))
         view.pop('review_token', None)  # Tool summaries never carry a confirmation credential.
@@ -2698,7 +2703,8 @@ class ExperimentDialogue:
             view['unapplied_notes'] = self.redact(session_id, '\n'.join(lines))
         return view
 
-    def presented(self, session_id, turn, *, check=None, include_changes=True, expected_revision=None, preflight=None):
+    def presented(self, session_id, turn, *, check=None, include_changes=True, expected_revision=None,
+                  preflight=None, split_edit=False):
         state = self._training_state(session_id)
         record, claimed, preview, _ = state
         if expected_revision is not None and (not record or record['revision'] != expected_revision):
@@ -2712,7 +2718,21 @@ class ExperimentDialogue:
         if view['can_review']:
             try:
                 config = self._config(record)
-                sources, checks = self.review_sources(config, check=check)
+                if config.workspace_evidence and not config.split_manifest and (split_edit or preflight and preflight.split_edit):
+                    # The immediate card performs the same split checks without rehashing the images.
+                    # Task admission independently hashes the full files against this review.
+                    from .workspace_evidence import check_files
+                    pins = check_files(record, check=check, trust_unchanged_stamps=True)
+                    fingerprints = {str(Path(path).resolve()): {'sha256': digest} for path, (_, digest) in pins.items()}
+                    # Optional explicit center lists have no workspace stamp.
+                    for side in (config.train, config.test):
+                        for member in side.members if side else ():
+                            if member.centers_path:
+                                path = Path(member.centers_path).resolve()
+                                fingerprints[str(path)] = {'sha256': sha256(path, check)}
+                    sources, checks = split_preflight(config, fingerprints, check=check, local=self.service.paths)
+                else:
+                    sources, checks = self.review_sources(config, check=check)
                 view.update(split_checks=checks, plan=view['plan']+'\n'+self.redact(session_id, split_check_text(checks)))
                 enforce_split(config.test_usage, checks)
                 if config.workspace_evidence:

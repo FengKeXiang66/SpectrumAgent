@@ -83,14 +83,14 @@ def check_stamps(record):
                 raise DataError('EXPERIMENT_INPUT_CHANGED', CHANGED)
 
 
-def check_files(record, *, training_only=False, check=None):
+def check_files(record, *, training_only=False, check=None, trust_unchanged_stamps=False):
     try:
-        return _check_files(record, training_only, check)
+        return _check_files(record, training_only, check, trust_unchanged_stamps)
     except (KeyError, OSError, ValueError) as error:
         raise DataError('EXPERIMENT_INPUT_CHANGED', CHANGED) from error
 
 
-def _check_files(record, training_only, check):
+def _check_files(record, training_only, check, trust_unchanged_stamps):
     document = record['document']
     by_ref = members(document)
     train = {m['roi_ref'] for m in document['train']['members']}
@@ -104,7 +104,14 @@ def _check_files(record, training_only, check):
                 if row.get('stamps') and file_snapshot(path, check) != row['stamps'][key]:
                     raise DataError('EXPERIMENT_INPUT_CHANGED', CHANGED)
                 continue
-            if path not in cache:
+            if trust_unchanged_stamps:
+                # Only draft interactions can reuse a digest pinned at intake. Require every binding,
+                # including repeated references to the same path, to agree with the current identity.
+                if not row.get(field) or not isinstance(row.get('stamps'), dict) or not row['stamps'].get(key):
+                    raise DataError('EXPERIMENT_INPUT_CHANGED', CHANGED)
+                if path not in cache:
+                    cache[path] = file_snapshot(path, check), row[field]
+            elif path not in cache:
                 cache[path] = pin(path, check)
             stamp, digest = cache[path]
             if ((row.get(field) and row[field] != digest) or

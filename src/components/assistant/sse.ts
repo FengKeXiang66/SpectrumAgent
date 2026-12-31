@@ -85,6 +85,7 @@ export const TOOL_PHASES:Record<string,string> = {
   'labels.tree_preview':'正在核对文件夹与标签', 'labels.tree_apply':'正在按文件夹设置标签',
   'labels.update':'正在修改标签', 'labels.delete':'正在删除标签', 'labels.merge':'正在合并标签',
   'mapping.plan':'正在核对文件夹映射', 'labels.continuous_create':'正在创建多组标签',
+  'experiments.workspace_split':'正在核对并保存整图划分', 'experiments.workspace_split_preview':'正在预览整图划分',
   'experiments.session_summary':'正在核对会话进度', 'experiments.inference_get':'正在读取推理方案',
   'annotations.observe':'正在核对标注任务', 'annotations.task':'正在处理超像素任务',
   'experiments.inference_foreground_preview':'正在验证推理前景',

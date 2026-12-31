@@ -97,7 +97,7 @@ def read_file(root, path, *, limit=LIMIT):
         raise InvalidReport('没有可读取的报告，请先用 Python 写入 REPORT_HTML。') from exc
 
 
-def publish(store, state, sandbox, html_path):
+def render(state, sandbox, html_path):
     if html_path != 'work/report.html':
         raise InvalidReport('报告必须写入 REPORT_HTML。')
     data = read_file(sandbox, sandbox / html_path)
@@ -124,6 +124,11 @@ def publish(store, state, sandbox, html_path):
             f'font:14px/1.7 sans-serif">{header}</aside>' + ''.join(parser.parts) + '</body></html>').encode()
     if len(html) > LIMIT:
         raise InvalidReport('报告含横幅后超过 10 MB，请精简后再提交。')
+    return html
+
+
+def publish(store, state, sandbox, html_path):
+    html = render(state, sandbox, html_path)
     with guard.atomic_output(store.directory(state['run_id']) / 'report.html',
                              kind='EXPLORATION', exclusive=True) as stream:
         stream.write(html)

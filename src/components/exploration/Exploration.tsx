@@ -1,6 +1,6 @@
-import {useEffect, useRef, useState} from 'react';
-import {createPortal} from 'react-dom';
+import {createContext, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import {spectralTables, type SpectralTable} from '../assistant/spectral-table-api';
 import './exploration.css';
 
 type Source = {tableId?:string;tableName?:string;sessionId?:string;revision?:number;hasHoldout?:boolean};
@@ -15,7 +15,7 @@ type Plan = {name:string;rank:number;wavelength_range_nm?:number[];excluded_rang
 type Report = {verified?:boolean;summary:string;findings:string[];limitations:string[];candidates:Plan[]};
 const statuses = {queued:'排队中',running:'探索中',succeeded:'已完成',failed:'未完成',cancelled:'已停止'};
 type Run = {run_id:string;created_at:string;status:keyof typeof statuses;step_index:number;max_steps:number;source:string;session_id?:string};
-type Detail = Run & LocalLabels & {report?:Report;error?:string;user_note:string;session_id?:string;table_id?:string;
+type Detail = Run & LocalLabels & {cv_folds?:number;phase?:'explore'|'wrap_up'|'finish';report?:Report;error?:string;user_note:string;session_id?:string;table_id?:string;
   holdout?:Holdout;has_html?:boolean;finished_at?:string;profile?:{fold_warning?:string;n_samples:number;n_splits:number};
   finish_summary?:{summary:string;highlights:string[];verified:boolean};
   steps:{step_index:number;purpose:string;code:string;stdout:string;stderr:string;exit_code:number|null;duration_ms:number}[]};
@@ -72,15 +72,20 @@ export function Results({report,local_label_map}:{report:Report}&LocalLabels){
   </section>;
 }
 
+// One project-level activity signal for draft, table and sampling entrances.
+export const ExplorationActivity=createContext<{id:string;setId:Dispatch<SetStateAction<string>>}>({id:'',setId:()=>{}});
 const started='spectrum:exploration-started';
 
-async function start(source:Source,user_note:string,evaluate=false){
+async function start(source:Source,user_note:string,evaluate=false,max_steps=30,cv_folds=3){
   const run=await request<Run>('start',{...(source.tableId?{table_id:source.tableId}:{session_id:source.sessionId}),
-    ...(evaluate?{evaluate_holdout:true,draft_revision:source.revision}:{}),user_note,max_steps:30});
+    ...(evaluate?{evaluate_holdout:true,draft_revision:source.revision}:{}),user_note,max_steps,cv_folds});
   window.dispatchEvent(new CustomEvent(started,{detail:run.run_id}));
 }
 
 export function ExploreButton({tableId,tableName,sessionId,revision,hasHoldout}:Source){
+  const running=!!useContext(ExplorationActivity).id;
+  const [maxSteps,setMaxSteps]=useState(30);
+  const [cvFolds,setCvFolds]=useState(3);
   const [evaluate,setEvaluate]=useState(false);
   const [legacyReady,setLegacyReady]=useState(false);
   // Older cards predate the explicit holdout indicator. Never infer it from needs_test.
@@ -97,25 +102,39 @@ export function ExploreButton({tableId,tableName,sessionId,revision,hasHoldout}:
   const [note,setNote]=useState('');
   const [error,setError]=useState('');
   const [sent,setSent]=useState(false);
+  const disabled=busy||running;
   if(!tableId&&!sessionId)return null;
   async function launch(){
+    if(disabled)return;
     setBusy(true);setError('');setSent(false);
-    try{await start({tableId,sessionId,revision},note,available&&evaluate);setEvaluate(false);setSent(true);}
+    try{await start({tableId,sessionId,revision},note,available&&evaluate,maxSteps,cvFolds);setEvaluate(false);setSent(true);}
     catch(e){setError((e as {detail?:string})?.detail||'无法启动探索，请检查数据来源和模型设置。');}
     finally{setBusy(false);}
   }
   return <div className="explore-launch">
-    <button type="button" disabled={busy} className="ex-primary" onClick={()=>void launch()}>{busy?'正在启动…':'AI 自由探索'}</button>
+    <button type="button" disabled={disabled} className="ex-primary" onClick={()=>void launch()}>{running?'探索运行中…':busy?'正在启动…':'AI 方案探索'}</button>
     <details><summary>补充偏好（可选）</summary>
-      <input aria-label="补充探索偏好" maxLength={1000} value={note} disabled={busy} onChange={e=>setNote(e.target.value)}
+      <input aria-label="补充探索偏好" maxLength={1000} value={note} disabled={disabled} onChange={e=>setNote(e.target.value)}
         placeholder="例如，重点比较 1000–1650 nm"/>
+      <div className="ex-budget">
+        <label>最多步数
+          <select disabled={disabled} value={maxSteps} onChange={e=>setMaxSteps(Number(e.target.value))}>
+            {Array.from({length:36},(_,i)=><option key={i} value={i+5}>{i+5} 步</option>)}
+          </select>
+        </label>
+        <label>交叉验证折数
+          <select disabled={disabled} value={cvFolds} onChange={e=>setCvFolds(Number(e.target.value))}>
+            {Array.from({length:9},(_,i)=><option key={i} value={i+2}>{i+2} 折</option>)}
+          </select>
+        </label>
+      </div>
     </details>
     {available&&<div className="ex-holdout">
-      <label><input type="checkbox" checked={evaluate} disabled={busy} onChange={e=>setEvaluate(e.target.checked)}/>
-        探索结束后，用留出测试集做一次本机盲测（结果仅本机展示，不回传模型）</label>
-      <small>一旦盲测，本批测试集即视为已参与评估。</small>
+      <label><input type="checkbox" checked={evaluate} disabled={disabled} onChange={e=>setEvaluate(e.target.checked)}/>
+        结束后本机盲测留出集</label>
+      <small>不回传模型，测后记为已评估</small>
     </div>}
-    <small>{tableId?'将整张光谱表'+(tableName?'「'+tableName+'」':'')+'用于开发':'AI 探索仅用草稿开发集'} · 最多 30 步，30 分钟 · 使用当前 API，可能产生费用</small>
+    <small>{tableId?'将整张光谱表'+(tableName?'「'+tableName+'」':'')+'用于开发':'AI 方案探索仅用草稿开发集'} · 最多 {maxSteps} 步 · {cvFolds} 折 · 30 分钟（收尾可另用 2 步及摘要提交） · 使用当前 API，可能产生费用</small>
     {sent&&!error&&<small role="status">已启动，可在对话中查看进度。</small>}
     {error&&<span role="alert">{error}</span>}
   </div>;
@@ -127,7 +146,7 @@ function elapsed(run:Detail){
   return Math.floor(seconds/60)+' 分 '+seconds%60+' 秒';
 }
 
-function ReportLinks({id}:{id:string}){
+function ReportLinks({id,compact=false}:{id:string;compact?:boolean}){
   const [error,setError]=useState('');
   async function open(directory:boolean){
     setError('');
@@ -136,7 +155,7 @@ function ReportLinks({id}:{id:string}){
   }
   return <div className="ex-links">
     <button type="button" className="ex-primary" onClick={()=>void open(false)}>查看 HTML 报告</button>
-    <button type="button" onClick={()=>void open(true)}>打开文件位置</button>
+    {!compact&&<button type="button" onClick={()=>void open(true)}>打开文件位置</button>}
     {error&&<span role="alert">{error}</span>}
   </div>;
 }
@@ -153,122 +172,325 @@ function HoldoutSummary({result}:{result:Holdout}){
   </section>;
 }
 
-export function ExplorationRun({run,act,busy}:{run:Detail;act:(stop:boolean)=>void;busy:boolean}){
+type RunProps={run:Detail;act:(stop:boolean)=>void;busy:boolean};
+
+function stepLabel(run:Detail,compact=false){
+  if(run.holdout?.status==='running')return '本机盲测';
+  if(run.phase==='finish')return '提交摘要';
+  if(run.phase==='wrap_up')return '收尾 '+(run.step_index-run.max_steps)+'/2';
+  const divider=compact?'/':' / ';
+  return '第 '+run.step_index+divider+run.max_steps+' 步';
+}
+
+function currentStep(run:Detail){
+  if(run.holdout?.status==='running')return 'AI 已退场 · 正在本机盲测';
+  if(run.phase==='finish')return '正在整理探索结论…';
+  if(run.phase==='wrap_up')return '正在生成报告和交付文件…';
+  if(run.status==='queued')return '排队中';
+  if(!run.step_index)return '准备开发集和运行环境…';
+  const last=run.steps.at(-1);
+  if(last?.step_index===run.step_index&&last.exit_code===null)return last.purpose;
+  return '正在规划下一步…';
+}
+
+function scriptLabel(step:number,budget:number){
+  return step>budget?'收尾 '+(step-budget)+'/2':'第 '+step+' 步';
+}
+
+function StepList({run}:{run:Detail}){
+  const list=useRef<HTMLOListElement>(null);
+  useEffect(()=>{
+    if(list.current)list.current.scrollTop=list.current.scrollHeight;
+  },[run.run_id,run.steps.length,run.status]);
+  if(!run.steps.length)return null;
+  return <ol className="ex-steps" aria-label="探索步骤" ref={list}>
+    {run.steps.map(step=>{
+      const status=step.exit_code===null?(active(run)?'running':'cancelled'):step.exit_code===0?'succeeded':'trial-error';
+      return <li key={step.step_index}>
+        <span className="ex-dot" data-state={status} role="img"
+          aria-label={status==='trial-error'?'脚本失败':statuses[status]}/>
+        <span className="ex-truncate" title={step.purpose}>{scriptLabel(step.step_index,run.max_steps)} · {step.purpose}</span>
+        <small>{status==='running'?'运行中':(step.duration_ms/1000).toFixed(1)+'s'}</small>
+      </li>;
+    })}
+  </ol>;
+}
+
+export function ExplorationRun({run,act,busy,dock=false}:RunProps&{dock?:boolean}){
   const running=active(run);
   const result=run.finish_summary;
   const testing=run.holdout?.status==='running';
-  const latest=run.steps.at(-1);
   const retry=!running&&(run.status!=='succeeded'||result?.verified===false||run.report?.verified===false);
   return <>
-    {running&&<>
-      <div className="ex-line"><strong>{testing?'AI 已退场 · 正在本机盲测':<>第 {run.step_index} / {run.max_steps} 步</>}</strong>
+    <div className="ex-overview">
+      <div className="ex-line"><strong>{running?stepLabel(run):'已执行 '+run.steps.length+' 次脚本'}</strong>
         <span>已用时 {elapsed(run)}</span>
-        <button type="button" disabled={busy} onClick={()=>act(true)}>{testing?'停止盲测':'停止探索'}</button></div>
-      <progress aria-label="探索进度" max={run.max_steps} value={testing?undefined:run.step_index||undefined}/>
-      <p>{testing?'按冻结方案预测，测试结果仅在本机计算。':!run.step_index?'准备开发集和运行环境…':latest?.step_index===run.step_index?
-        latest.purpose:run.step_index===run.max_steps?'正在整理探索结论…':'正在规划下一步…'}</p>
-    </>}
-    {run.profile&&<small>开发集 · {run.profile.n_samples.toLocaleString()} 条光谱 · {run.profile.n_splits} 折交叉验证</small>}
-    {run.profile?.fold_warning&&<p className="ex-warning">{run.profile.fold_warning}</p>}
-    {run.error&&<p role="alert">{run.error}</p>}
-    {result&&<>
-      {!result.verified&&<p className="ex-warning">本轮未取得已确认的实测交叉验证结果。</p>}
-      <p>{result.summary}</p>
-      {!!result.highlights.length&&<ul>{result.highlights.map((line,i)=><li key={i}>{line}</li>)}</ul>}
-      <Labels local_label_map={run.local_label_map}/>
-    </>}
-    {run.holdout&&<HoldoutSummary result={run.holdout}/>}
-    {run.has_html&&!testing&&<ReportLinks id={run.run_id}/>}
-    {retry&&(run.table_id||run.session_id)&&<button type="button" disabled={busy} onClick={()=>act(false)}>
-      重新探索{run.session_id?'（使用该会话当前草稿）':''}</button>}
-    {run.report&&<details><summary>查看旧版探索报告</summary><Results report={run.report} local_label_map={run.local_label_map}/></details>}
-    {!!run.steps.length&&<details><summary>查看执行过程（代码与输出） · {run.steps.length} 次</summary>
-      {run.steps.map(s=><details key={s.step_index}><summary>第 {s.step_index} 步 · {s.purpose} · {s.exit_code===null?
-        running?'运行中':'已中断':s.exit_code===0?'完成':'脚本失败'} · {s.duration_ms} ms</summary>
-        <pre>{s.code}</pre>{s.stdout&&<pre>{s.stdout}</pre>}{s.stderr&&<pre>{s.stderr}</pre>}</details>)}
+        {running&&!dock&&<button type="button" disabled={busy} onClick={()=>act(true)}>{testing?'停止盲测':'停止探索'}</button>}
+      </div>
+      {running&&<>
+        <progress aria-label="探索进度" max={run.max_steps} value={testing?undefined:Math.min(run.max_steps,run.step_index)||undefined}/>
+        <p>{currentStep(run)}</p>
+      </>}
+      {run.profile&&<small>开发集 · {run.profile.n_samples.toLocaleString()} 条光谱 · {run.profile.n_splits} 折交叉验证</small>}
+      {run.profile?.fold_warning&&<p className="ex-warning">{run.profile.fold_warning}</p>}
+      {run.error&&<p role="alert">{run.error}</p>}
+      {result&&<>
+        {!result.verified&&<p className="ex-warning">本轮未取得已确认的实测交叉验证结果。</p>}
+        <p>{result.summary}</p>
+        {!!result.highlights.length&&<ul>{result.highlights.map((line,i)=><li key={i}>{line}</li>)}</ul>}
+        <Labels local_label_map={run.local_label_map}/>
+      </>}
+      {run.holdout&&<HoldoutSummary result={run.holdout}/>}
+      {run.has_html&&!testing&&<ReportLinks id={run.run_id}/>}
+      {retry&&!dock&&(run.table_id||run.session_id)&&<button type="button" disabled={busy} onClick={()=>act(false)}>
+        重新探索{run.session_id?'（使用该会话当前草稿）':''}</button>}
+      {run.report&&(dock?<p>{run.report.summary} · 完整报告请在「历史与模型」中查看。</p>:
+        <details><summary>查看旧版探索报告</summary><Results report={run.report} local_label_map={run.local_label_map}/></details>)}
+    </div>
+    <StepList run={run}/>
+    {!dock&&!!run.steps.length&&<details><summary>查看执行过程（代码与输出） · {run.steps.length} 次</summary>
+      {run.steps.map(s=><div key={s.step_index}><strong>{scriptLabel(s.step_index,run.max_steps)} · {s.purpose}</strong>
+        <pre>{s.code}</pre>{s.stdout&&<pre>{s.stdout}</pre>}{s.stderr&&<pre>{s.stderr}</pre>}</div>)}
     </details>}
   </>;
 }
 
-export function ExplorationStatus({sessionId}:{sessionId?:string}){
-  const [history,setHistory]=useState<Run[]>([]);
-  const [id,setId]=useState('');
+function hiddenKey(sessionId:string,id:string){
+  return 'spectrum:exploration-hidden:'+sessionId+':'+id;
+}
+
+// The API orders runs newest first. Closing the latest result must not reveal an older one.
+export function dockRun(rows:Run[],sessionId?:string){
+  const live=rows.find(active);
+  if(live)return live;
+  if(!sessionId)return;
+  const latest=rows.find(row=>row.session_id===sessionId);
+  if(!latest)return;
+  try{if(sessionStorage.getItem(hiddenKey(sessionId,latest.run_id)))return;}
+  catch{/* Storage is optional in restricted webviews. */}
+  return latest;
+}
+
+function useExplorations(history:boolean,sessionId?:string){
+  const {id:activeId,setId:setActiveId}=useContext(ExplorationActivity);
+  const [rows,setRows]=useState<Run[]>([]);
+  const [selected,setSelected]=useState('');
   const [detail,setDetail]=useState<Detail>();
-  const [notice,setNotice]=useState<Detail>();
+  const [hidden,setHidden]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
-  const [collapsed,setCollapsed]=useState(false);
   const [refresh,setRefresh]=useState(0);
-  const watching=useRef('');
+  const current=history?(rows.find(row=>row.run_id===selected)??rows[0]):dockRun(rows,sessionId);
+  const id=current?.run_id;
+  function reload(){setError('');setRefresh(i=>i+1);}
   useEffect(()=>{
     if(!('__TAURI_INTERNALS__' in window))return;
     let live=true;
-    function select(event:Event){
+    let retry:number|undefined;
+    function launched(event:Event){
       live=false;
-      const runId=(event as CustomEvent<string>).detail;
-      watching.current=runId;
-      setNotice(undefined);setError('');setCollapsed(false);setId(runId);
+      if(!history)setActiveId((event as CustomEvent<string>).detail);
+      setSelected('');setHidden('');reload();
     }
-    window.addEventListener(started,select);
-    request<Run[]>('list').then(rows=>{
+    window.addEventListener(started,launched);
+    request<Run[]>('list').then(list=>{
       if(!live)return;
-      const current=rows.find(active)??rows.find(row=>row.session_id===sessionId||!row.session_id);
-      watching.current=current&&active(current)?current.run_id:'';
-      setHistory(rows);setId(current?.run_id??'');
-      setCollapsed(!current||!active(current));
-    }).catch(()=>{if(live)setError('无法读取项目探索记录。');});
-    return ()=>{live=false;window.removeEventListener(started,select);};
-  },[sessionId,refresh]);
+      setRows(list);
+      if(!history)setActiveId(list.find(active)?.run_id??'');
+    }).catch(()=>{
+      if(!live)return;
+      setError('无法读取项目探索记录。');
+      if(!history)retry=window.setTimeout(reload,5000);
+    });
+    return ()=>{live=false;window.clearTimeout(retry);window.removeEventListener(started,launched);};
+  },[refresh,history,setActiveId]);
   useEffect(()=>{
     if(!id)return;
     let live=true;
-    const timers=new Map<string,number>();
-    async function poll(runId:string){
+    let timer:number|undefined;
+    let retrying=false;
+    async function poll(){
       try{
-        const next=await request<Detail>('detail',{run_id:runId});
+        const next=await request<Detail>('detail',{run_id:id});
         if(!live)return;
-        if(runId===id)setDetail(next);
-        setHistory(rows=>[next,...rows.filter(row=>row.run_id!==runId)].sort((a,b)=>b.created_at.localeCompare(a.created_at)));
-        if(active(next)){
-          watching.current=runId;
-          timers.set(runId,window.setTimeout(()=>void poll(runId),1000));
-        }else if(watching.current===runId){
-          watching.current='';
-          setNotice(next);
-          if(runId===id)setCollapsed(false);
-        }
-      }catch{if(live)setError('无法读取探索进度。请刷新状态。');}
+        if(retrying){setError('');retrying=false;}
+        setDetail(next);
+        setRows(list=>list.map(row=>row.run_id===id?{...row,status:next.status,step_index:next.step_index}:row));
+        if(active(next))timer=window.setTimeout(poll,1000);
+        else if(!history)setActiveId(previous=>previous===next.run_id?'':previous);
+      }catch{
+        if(!live)return;
+        setError('无法读取探索进度。');
+        if(current&&active(current)){retrying=true;timer=window.setTimeout(poll,3000);}
+      }
     }
-    void poll(id);
-    // Keep completion notifications alive while another history entry is selected.
-    if(watching.current&&watching.current!==id)void poll(watching.current);
-    return ()=>{live=false;timers.forEach(timer=>window.clearTimeout(timer));};
-  },[id,refresh]);
+    void poll();
+    return ()=>{live=false;window.clearTimeout(timer);};
+  },[id,refresh,history,setActiveId]);
+  const run=detail&&detail.run_id===id&&hidden!==id?detail:undefined;
   async function act(stop:boolean){
+    if(!run)return;
     setBusy(true);setError('');
     try{
-      if(stop)await request('cancel',{run_id:id});
-      else if(detail)await start({tableId:detail.table_id,sessionId:detail.session_id},detail.user_note);
+      if(stop){await request('cancel',{run_id:id});reload();}
+      else await start({tableId:run.table_id,sessionId:run.session_id},run.user_note,false,run.max_steps,run.cv_folds);
     }catch(e){setError((e as {detail?:string})?.detail||'操作未完成，请核对当前项目和任务状态。');}
     finally{setBusy(false);}
   }
-  if(!id&&!history.length&&!error)return null;
-  const run=detail?.run_id===id?detail:undefined;
-  const title=(r:Run)=>r.status==='succeeded'?'AI 自由探索已完成':'AI 自由探索 · '+statuses[r.status];
-  return <section className="explore-panel" aria-label="AI 自由探索记录">
-    <div className="ex-line">
-      <strong>{run?title(run):'AI 自由探索'}</strong>
-      {history.length>0&&<select aria-label="本项目探索记录" value={id} onChange={e=>{setError('');setId(e.target.value);setCollapsed(false);}}>
-        {!id&&<option value="">本项目探索记录</option>}
-        {history.map(r=><option key={r.run_id} value={r.run_id}>{new Date(r.created_at).toLocaleString()} · {r.source==='draft'?'草稿':'光谱表'} · {statuses[r.status]}</option>)}
-      </select>}
-      {run&&<button type="button" onClick={()=>setCollapsed(!collapsed)}>{collapsed?'展开':'收起'}</button>}
+  function hide(){
+    if(!run||!sessionId||active(run)||run.session_id!==sessionId)return;
+    setHidden(run.run_id);
+    try{sessionStorage.setItem(hiddenKey(sessionId,run.run_id),'1');}catch{/* Keep hidden until unmounted. */}
+  }
+  const warning=error&&<p role="alert">{error} <button type="button" onClick={reload}>刷新状态</button></p>;
+  return {run,busy:busy||!!activeId&&activeId!==id,act,hide,rows,id,warning,select:(value:string)=>{setError('');setSelected(value);}};
+}
+
+export function ExplorationDock({run,act,busy,hide}:RunProps&{hide:()=>void}){
+  const [expanded,setExpanded]=useState(false);
+  const running=active(run);
+  const summary=running?'AI 方案探索 · '+stepLabel(run,true)+' · '+elapsed(run)+' · '+currentStep(run)
+    :'AI 方案探索'+(run.status==='failed'?'失败':statuses[run.status])+(run.has_html?' · 已生成 HTML 报告':'');
+  return <>
+    {expanded&&<div className="explore-panel ex-drawer">
+      <ExplorationRun run={run} busy={busy} act={act} dock/>
+    </div>}
+    <div className="ex-strip">
+      <span className="ex-dot" data-state={run.status}/>
+      <strong className="ex-truncate" title={summary}>{summary}</strong>
+      {running?<button type="button" disabled={busy} onClick={()=>act(true)}>停止</button>:
+        run.status==='succeeded'?run.has_html&&<ReportLinks id={run.run_id} compact/>:
+        <button type="button" disabled={busy} onClick={()=>act(false)}>重新探索</button>}
+      <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'▼ 收起':'▲ 展开'}</button>
+      {!running&&<button type="button" aria-label="关闭探索进度" onClick={hide}>×</button>}
     </div>
-    {error&&<p role="alert">{error} <button type="button" onClick={()=>{setError('');setRefresh(i=>i+1);}}>刷新状态</button></p>}
-    {run&&!collapsed&&<ExplorationRun key={id} run={run} busy={busy} act={stop=>void act(stop)}/>}
-    {notice&&createPortal(<div className="explore-notice" role="status"><strong>{title(notice)}</strong>
-      {notice.has_html&&<ReportLinks id={notice.run_id}/>}
-      <button type="button" onClick={()=>setNotice(undefined)}>关闭</button>
-    </div>,document.body)}
+  </>;
+}
+
+export function ExplorationStatus({sessionId,hidden}:{sessionId?:string;hidden?:boolean}){
+  const {run,busy,act,hide,warning,id}=useExplorations(false,sessionId);
+  if(hidden||!run&&!(id&&warning))return null;
+  return <section className="ex-dock" aria-label="AI 方案探索进度">
+    {warning}
+    {run&&<ExplorationDock key={run.run_id} run={run} busy={busy} act={act} hide={hide}/>}
   </section>;
+}
+
+type DraftChoice = {revision:number;has_holdout:boolean;n_samples?:number|null;n_images?:number;task_type?:string};
+
+export function ExploreQuickLauncher({sessionId,hasDraft,initialNote='',onClose}:{
+  sessionId?:string;hasDraft?:boolean;initialNote?:string;onClose:()=>void;
+}){
+  const running=!!useContext(ExplorationActivity).id;
+  const [loading,setLoading]=useState(true);
+  const [draft,setDraft]=useState<DraftChoice|null>(null);
+  const [tables,setTables]=useState<SpectralTable[]>([]);
+  const [choice,setChoice]=useState('');
+  const [note,setNote]=useState(initialNote);
+  const [maxSteps,setMaxSteps]=useState(30);
+  const [cvFolds,setCvFolds]=useState(3);
+  const [evaluate,setEvaluate]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  useEffect(()=>{setNote(initialNote);},[initialNote]);
+  useEffect(()=>{
+    if(!('__TAURI_INTERNALS__' in window)){setLoading(false);return;}
+    let live=true;
+    setLoading(true);setError('');
+    const draftReq=sessionId&&hasDraft?request<DraftChoice>('list',{session_id:sessionId}).catch(()=>null):Promise.resolve(null);
+    const tablesReq=spectralTables.call<{tables:SpectralTable[]}>('list')
+      .then(res=>res.tables.filter(t=>t.has_target&&t.storage_kind==='csv_v3')).catch(()=>[] as SpectralTable[]);
+    void Promise.all([draftReq,tablesReq]).then(([d,list])=>{
+      if(!live)return;
+      const validDraft=d&&d.revision?d:null;
+      setDraft(validDraft);
+      setTables(list);
+      setChoice(validDraft?'draft':list[0]?'table:'+list[0].id:'');
+      setLoading(false);
+    });
+    return ()=>{live=false;};
+  },[sessionId,hasDraft]);
+  const selectedTable=choice.startsWith('table:')?tables.find(t=>t.id===choice.slice(6)):undefined;
+  const useDraft=choice==='draft'&&!!draft&&!!sessionId;
+  const canHoldout=useDraft&&draft.has_holdout;
+  const disabled=busy||running||loading||!choice;
+  async function launch(){
+    if(disabled)return;
+    setBusy(true);setError('');
+    try{
+      if(useDraft)await start({sessionId,revision:draft.revision},note,canHoldout&&evaluate,maxSteps,cvFolds);
+      else if(selectedTable)await start({tableId:selectedTable.id,tableName:selectedTable.name},note,false,maxSteps,cvFolds);
+      else return;
+      onClose();
+    }catch(e){setError((e as {detail?:string})?.detail||'无法启动探索，请检查数据来源和模型设置。');}
+    finally{setBusy(false);}
+  }
+  return <section className="ex-dock ex-launcher-dock" aria-label="快捷启动 AI 方案探索"
+    onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();onClose();}}}>
+    <div className="ex-launcher">
+      <div className="ex-launcher-head">
+        <strong>AI 方案探索</strong>
+        {!loading&&(draft||tables.length>0)&&(
+          (draft&&tables.length>0)||tables.length>1?<select aria-label="选择探索数据源" disabled={busy||running}
+            value={choice} onChange={e=>{setChoice(e.target.value);setEvaluate(false);}}>
+            {draft&&<option value="draft">当前训练方案 · 仅开发集（修订 {draft.revision}）</option>}
+            {tables.map(t=><option key={t.id} value={'table:'+t.id}>光谱表 · {t.name}</option>)}
+          </select>:<small className="ex-launcher-source">{useDraft?'当前训练方案 · 仅开发集':selectedTable?'光谱表 · '+selectedTable.name:''}</small>
+        )}
+        <button type="button" className="ex-launcher-close" aria-label="关闭快捷启动" onClick={onClose}>×</button>
+      </div>
+      {loading?<small>正在读取可用训练方案和项目光谱表…</small>:!choice?
+        <p className="ex-warning">当前项目还没有可用于探索的训练方案或含目标列的光谱表。请先建立训练方案，或在「项目光谱表」中准备一张含目标列的表格。</p>:<>
+        <input autoFocus aria-label="补充探索偏好" maxLength={1000} value={note} disabled={busy||running}
+          onChange={e=>setNote(e.target.value)}
+          onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&!e.shiftKey){e.preventDefault();void launch();}}}
+          placeholder="补充偏好（可选），例如：重点比较 1000–1650 nm、屏蔽 1430–1475 nm 水峰"/>
+        <div className="ex-launcher-bar">
+          <div className="ex-budget">
+            <label>步数
+              <select disabled={busy||running} value={maxSteps} onChange={e=>setMaxSteps(Number(e.target.value))}>
+                {Array.from({length:36},(_,i)=><option key={i} value={i+5}>{i+5} 步</option>)}
+              </select>
+            </label>
+            <label>折数
+              <select disabled={busy||running} value={cvFolds} onChange={e=>setCvFolds(Number(e.target.value))}>
+                {Array.from({length:9},(_,i)=><option key={i} value={i+2}>{i+2} 折</option>)}
+              </select>
+            </label>
+            {canHoldout&&<label className="ex-launcher-holdout" title="不回传模型，测后记为已评估">
+              <input type="checkbox" checked={evaluate} disabled={busy||running} onChange={e=>setEvaluate(e.target.checked)}/>
+              结束后本机盲测留出集
+            </label>}
+          </div>
+          <div className="ex-launcher-actions">
+            <button type="button" disabled={disabled} className="ex-primary" onClick={()=>void launch()}>
+              {running?'探索运行中…':busy?'正在启动…':'开始探索'}
+            </button>
+          </div>
+        </div>
+      </>}
+      {error&&<p role="alert">{error}</p>}
+    </div>
+  </section>;
+}
+
+function HistoryList(){
+  const {run,busy,act,rows,id,select,warning}=useExplorations(true);
+  return <div className="explore-panel">
+    {warning}
+    {rows.length?<div className="ex-line">
+      <select aria-label="本项目探索记录" value={id} onChange={e=>select(e.target.value)}>
+        {rows.map(r=><option key={r.run_id} value={r.run_id}>{new Date(r.created_at).toLocaleString()} · {r.source==='draft'?'草稿':'光谱表'} · {statuses[r.status]}</option>)}
+      </select>
+    </div>:!warning&&<small>暂无探索记录</small>}
+    {run&&<ExplorationRun key={id} run={run} busy={busy} act={act}/>}
+  </div>;
+}
+
+export function ExplorationHistory(){
+  const [open,setOpen]=useState(false);
+  return <details className="ex-history" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>AI 方案探索 · 本项目探索历史</summary>
+    {open&&<HistoryList/>}
+  </details>;
 }

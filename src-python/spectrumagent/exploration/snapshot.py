@@ -147,31 +147,39 @@ def draft_data(dialogue, record, run_id, check, context):
     return samples.X, samples.y, np.asarray(config.wavelengths_nm), config.task_type, groups, config.classes
 
 
-def folds(y, groups, classification):
+def folds(y, groups, classification, cv_folds=3):
     n = len(set(groups))
-    warning = None
     if classification:
         support = [len(set(groups[y == c])) for c in np.unique(y)]
         if len(support) < 2:
             raise SourceError('分类至少需要两个类别。')
-        if n == len(support) and min(support) == 1:
-            k = min(3, min(Counter(y).values()))
+        if n == len(y) or (n == len(support) and min(support) == 1):
+            smallest = min(Counter(y).values())
+            k = min(cv_folds, smallest)
             if k < 2:
                 raise SourceError('每类至少需要两条开发集光谱。')
-            warning = '组数等于类别数且无法按组分层，已退回逐行分层。同一来源可能跨折，仅作探索。'
+            warning = '' if n == len(y) else '组数等于类别数且无法按组分层，已退回逐行分层。同一来源可能跨折，仅作探索。'
+            if k < cv_folds:
+                warning += f'请求 {cv_folds} 折，但最小类仅有 {smallest} 条光谱，已按 {k} 折验证。'
             splitter = StratifiedKFold(k, shuffle=True, random_state=42)
-            return splitter.split(y, y), k, warning
-        k = min(3, min(support))
-        if k >= 2:
-            for seed in range(42, 58):
-                pairs = list(StratifiedGroupKFold(k, shuffle=True, random_state=seed).split(y, y, groups))
+            return splitter.split(y, y), k, warning or None
+        limit = min(cv_folds, min(support))
+        for k in range(limit, 1, -1):
+            for seed in (*range(42, 58), None):
+                splitter = StratifiedGroupKFold(k, shuffle=seed is not None, random_state=seed)
+                pairs = list(splitter.split(y, y, groups))
                 if all(len(set(y[v])) == len(support) for _, v in pairs):
+                    reason = (f'最小类仅有 {min(support)} 个分组' if k == limit
+                              else '更高折数无法保证各折覆盖全部类别')
+                    warning = f'请求 {cv_folds} 折，但{reason}，已按 {k} 折分组验证。' if k < cv_folds else None
                     return pairs, k, warning
-    elif n >= 2 and len(y) >= 4:
-        k = min(3, n, len(y)//2)
-        pairs = list(GroupKFold(k).split(y, groups=groups))
-        if all(len(v) >= 2 for _, v in pairs):
-            return pairs, k, warning
+    else:
+        for k in range(min(cv_folds, n, len(y)//2), 1, -1):
+            pairs = list(GroupKFold(k).split(y, groups=groups))
+            if all(len(v) >= 2 for _, v in pairs):
+                warning = (f'请求 {cv_folds} 折，当前 {n} 个分组须保证每折至少两条观测，已按 {k} 折分组验证。'
+                           if k < cv_folds else None)
+                return pairs, k, warning
     raise SourceError('开发集可用分组不足，无法生成有效交叉验证折。')
 
 
@@ -209,9 +217,9 @@ def build(dialogue, source, path, run_id, check, local_label_map=None, *, record
         distribution = dict(min=float(y.min()), max=float(y.max()), mean=float(y.mean()), std=float(y.std()))
     keys = {}
     groups = np.array([keys.setdefault(v, len(keys)+1) for v in (ids if ids is not None else range(len(y)))])
-    splits, k, warning = folds(y, groups, classification)
+    splits, k, warning = folds(y, groups, classification, source.cv_folds)
     if ids is None:
-        warning = '未提供实物或来源分组，按行分折，独立性未验证。'
+        warning = '未提供实物或来源分组，按行分折，独立性未验证。' + (warning or '')
     fold = np.full(len(y), -1)
     for i, (_, validation) in enumerate(splits):
         fold[validation] = i

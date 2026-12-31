@@ -7,7 +7,7 @@ h1 { font-size: 22px; } h2 { font-size: 18px; }
 pre { white-space: pre-wrap; }
 footer { padding: 0 24px 12px; border-top: 1px solid #ccc; background: white; }
 form { display: flex; align-items: center; gap: 10px; }
-input { flex: 1; min-width: 100px; padding: 8px; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) { flex: 1; min-width: 100px; padding: 8px; }
 button { margin-right: 8px; padding: 8px 12px; cursor: pointer; }
 button:disabled { cursor: default; }
 code { font-family: Consolas, monospace; }

@@ -307,6 +307,62 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert saved_config.read_bytes() == before and dialogue.tasks.latest(resume) is None
 
 
+def test_split_uses_file_stamps_until_training(application, tmp_path, monkeypatch):
+    from spectrumagent.experiments import workspace_evidence, image_preview, inputs
+    sid, dialogue, _ = imported(application, tmp_path, count=18)
+    record = dialogue._read(sid)
+    binaries = {Path(record['sources'][m['data_ref']]).resolve() for m in record['document']['train']['members']}
+    hashed = []
+    original = inputs.sha256
+
+    def count(path, check=None):
+        if Path(path).resolve() in binaries:
+            hashed.append(Path(path).resolve())
+        return original(path, check)
+
+    for module in (inputs, workspace_evidence):
+        monkeypatch.setattr(module, 'sha256', count)
+    assert image_preview.preview(dialogue, sid, [2,4], mode='images')['can_apply']
+    chat(application, sid, '整图划分', tool('experiments.workspace_split', {'test_numbers':[2,4]}))
+    assert dialogue._read(sid)['review_turn']
+    assert not hashed, len(hashed)
+    chat(application, sid, '更新测试和预留编号', tool('experiments.draft_update', {
+        'expected_revision':dialogue._read(sid)['revision'], 'test_numbers':[2,5], 'inference_numbers':[3]}))
+    updated = dialogue._read(sid)
+    assert updated['revision'] == record['revision'] + 2 and updated['review_turn']
+    assert not hashed, len(hashed)
+    confirm_training(application, sid)
+    task = dialogue.tasks.latest(sid)
+    assert task and wait_task(dialogue.tasks, sid, task)['status']=='succeeded'
+    reserved = updated['document']['inference_reserve'][0]['member']['data_ref']
+    assert set(hashed) == binaries - {Path(updated['sources'][reserved]).resolve()}
+
+
+def test_split_rejects_incomplete_pins_and_modified_files(application, tmp_path):
+    import os
+    from copy import deepcopy
+    from spectrumagent.experiments import workspace_evidence, image_preview, workspace_training
+    sid, dialogue, _ = imported(application, tmp_path)
+    record = dialogue._read(sid)
+    for field in ('stamps','header_hash','source_hash','roi_sha256'):
+        bad = deepcopy(record)
+        bad['document']['workspace_selection'][0].pop(field)
+        with pytest.raises(DataError) as error:
+            workspace_evidence.check_files(bad, trust_unchanged_stamps=True)
+        assert error.value.code=='EXPERIMENT_INPUT_CHANGED'
+    path = Path(record['sources'][record['document']['train']['members'][0]['data_ref']])
+    stamp = path.stat()
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns+2_000_000_000))
+    assert image_preview.preview(dialogue, sid, [2,4])['issue_code']=='EXPERIMENT_INPUT_CHANGED'
+    with path.open('ab') as stream:
+        stream.write(b'x')
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    with pytest.raises(DataError) as error:
+        workspace_training.split(dialogue, sid, [2,4])
+    assert error.value.code=='EXPERIMENT_INPUT_CHANGED'
+    assert dialogue._read(sid)==record
+
+
 def test_manual(application, tmp_path):
     from spectrumagent.annotation.engines.superpixels import Parameters
     from spectrumagent.annotation.labels import LabelStore, SimpleLabelRequest

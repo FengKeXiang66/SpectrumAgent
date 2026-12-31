@@ -17,6 +17,7 @@ import {pages,type Destination} from '../components/assistant/sidebar-catalog';
 import '../components/assistant/tool-panel.css';
 import PreprocessingEditorCard from '../components/assistant/PreprocessingEditorCard';
 import RegressionPlanCard from '../components/assistant/RegressionPlanCard';
+import {ExplorationActivity, ExplorationHistory} from '../components/exploration/Exploration';
 import SpectralTablesPanel from '../components/assistant/SpectralTablesPanel';
 import { type GuideTaskStatuses, type GuideTaskUpdate } from '../components/assistant/workflow-guide';
 import { useSidebarResize } from '../components/assistant/useSidebarResize';
@@ -57,6 +58,9 @@ export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onDat
   const [viewer,setViewer] = useState<{owner:string|undefined;project:typeof session.projectId;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
   const historySession = session.activeSessionId ?? sessionId;
+  const [explorationId,setExplorationId]=useState('');
+  useEffect(()=>{setExplorationId('');},[session.projectId]);
+  const exploration=useMemo(()=>({id:explorationId,setId:setExplorationId}),[explorationId]);
   const [historyError,setHistoryError] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
@@ -168,6 +172,7 @@ export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onDat
   const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
   return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section ref={sidebarResize.rootRef} style={sidebarResize.style} className="assistant-s01" data-menu={menuOpen?'open':'closed'} data-drawer={collapsed?'closed':'compact'} data-resizing={sidebarResize.resizing||undefined} aria-label="S01 全屏助手">
     <AssistantSidebar session={session} sessionButtonsDisabled={sessionButtonsDisabled} />
+    <ExplorationActivity.Provider value={exploration}>
     <div className="assistant-s01-mid">
       <header className="studio-workbar">
         <nav className="studio-worktabs" aria-label="工作区视图">
@@ -189,6 +194,7 @@ export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onDat
         {tab==='regression'&&(session.active?.regression_rebuild?.status==='draft'?
           <button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>继续核对重建范围，组装完整方案</button>:
           <RegressionPlanCard key={sessionId+':'+session.selectionEpoch} session={session} onClose={()=>openTab('guide')}/>)}
+        {(tab==='history'||tab==='tables')&&session.projectId&&<ExplorationHistory key={session.projectId+':'+tab}/>}
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
           session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
           samplingStatus={sampling.status} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
@@ -204,6 +210,7 @@ export default function S01({ session, initialTab = 'guide',resetEpoch = 0,onDat
           send={sendFromTab}/>}
         </div>}
     </div>
+    </ExplorationActivity.Provider>
     <div className="assistant-sidebar-frame" hidden={collapsed}>
     {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>

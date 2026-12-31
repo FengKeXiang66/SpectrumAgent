@@ -66,7 +66,8 @@ def test_reserved_csv_never_enters_snapshot(csv_env, tmp_path):
     with pytest.raises((DataError, snapshot.SourceError)):
         snapshot.build(base, Start(table_id=table), path, 'test', lambda:None)
     assert not path.exists() and not path.with_suffix('.npz').exists()
-    snapshot.build(base, Start(session_id=caller.session_id), path, 'test', lambda:None)
+    profile = snapshot.build(base, Start(session_id=caller.session_id, cv_folds=5), path, 'test', lambda:None)
+    assert profile['n_splits'] == 4 and '请求 5 折' in profile['fold_warning']
     data = np.loadtxt(path, delimiter=',', skiprows=1)
     np.testing.assert_allclose(data[:,4:], np.delete(X, np.r_[8:16,24:32], axis=0))
     with np.load(path.with_suffix('.npz')) as archive:
@@ -88,6 +89,15 @@ def test_workspace_region_holdout(csv_env, tmp_path):
 
     app, worker, _ = csv_env
     sid, dialogue, _ = imported(app, tmp_path, count=2)
+    from spectrumagent.agent.experiment_context import draft_metadata
+    from spectrumagent.agent.model_facts import fact
+    compact = draft_metadata(dialogue, sid, compact=True, workspace=False)
+    mapping = compact['image_split']['classes_by_number']
+    assert set(mapping) == {'1', '2'} and len({names[0] for names in mapping.values()}) == 2
+    assert all(name.startswith('类别') for names in mapping.values() for name in names)
+    outbound = fact('experiment.facts', {'experiment_draft':compact})
+    assert outbound['experiment_draft']['image_split']['classes_by_number'] == mapping
+    assert 'classes_by_number' not in draft_metadata(dialogue, sid, compact=True, workspace=True)['image_split']
     split(dialogue, sid, region_test_fraction=.5)
     config = dialogue._config(dialogue._read(sid))
     path = worker.store.root() / 'dev.csv'
@@ -123,6 +133,18 @@ def test_fixed_folds():
     for train, test in pairs:
         assert not set(groups[train]) & set(groups[test])
     assert snapshot.folds(y, y, True)[2]
+    pairs, k, warning = snapshot.folds(y, groups, True, 5)
+    assert k == len(pairs) == 5 and not warning
+    assert all(not set(groups[t]) & set(groups[v]) and set(y[v]) == {0,1} for t,v in pairs)
+    pairs, k, warning = snapshot.folds(y, groups//2, True, 5)
+    assert len(pairs) == k == 3 and '请求 5 折' in warning and '3 个分组' in warning
+    _, k, warning = snapshot.folds(y, groups//4, False, 5)
+    assert k == 3 and '请求 5 折' in warning
+    _, k, warning = snapshot.folds(y[::4], y[::4], True, 5)
+    assert k == 3 and '逐行分层' in warning and '请求 5 折' in warning
+    for bad in (1, 11, True, '3'):
+        with pytest.raises(ValueError):
+            Start(session_id='00000000-0000-0000-0000-000000000001', cv_folds=bad)
     assert snapshot.folds(y, groups, False)[1] == 3
     assert '123.45' not in sandbox.redact('row_id,target,group_id,fold_id,1000,1001\n0,1,1,0,123.45,99')
     assert '123.45' not in sandbox.redact('123.45 ' * 30)
@@ -360,7 +382,7 @@ def test_empty_script_does_not_run_or_become_replay_example(monkeypatch, tmp_pat
         def chat_cancellable(self, messages, tools, control, **kwargs):
             step = state['step_index']
             if step > 1:
-                assert '真实可执行' in messages[-1]['content']
+                assert any('真实可执行' in msg['content'] for msg in messages[-2:])
                 assert not any(m['role']=='assistant' for m in messages)
             assert step <= 3
             args = dict(purpose='尝试', code=['# nothing', '   ', '"placeholder"\npass\n...'][step-1])
@@ -483,6 +505,57 @@ def test_active_and_discarded_holds(csv_env, tmp_path):
     assert len(snapshot.table_data(dialogue, table)[0]) == 48
 
 
+@pytest.mark.parametrize("blind", [False, True])
+def test_report_grace_after_last_experiment(csv_env, tmp_path, monkeypatch, blind):
+    from spectrumagent.exploration.runner import explore
+    from uuid import uuid4
+    _, worker, _ = csv_env
+    store = Store(worker.store)
+    state = dict(run_id=str(uuid4()), profile={}, user_note='', max_steps=6, has_html=False,
+                 evaluate_holdout=blind, steps=[], status='running')
+    store.directory(state['run_id']).mkdir(parents=True)
+    work = tmp_path/'work'
+    work.mkdir()
+    calls = []
+
+    def run(path, code, control, timeout):
+        if code == 'review()':
+            (work/'results.json').write_text('[]')
+        elif code == 'write_html()':
+            assert (work/'results.json').exists()
+            (work/'report.html').write_text('<p>CV</p>')
+        elif code == 'freeze()':
+            (work/'evaluate.py').write_text('def evaluate_candidates(*args): return []')
+        return dict(exit_code=0, stdout='', stderr='', duration_ms=15)
+    monkeypatch.setattr(sandbox, 'run', run)
+
+    class Client:
+        def chat_cancellable(self, messages, tools, control, **kwargs):
+            step = state['step_index']
+            calls.append(step)
+            assert not privacy.unsafe_request(dict(messages=messages, tools=tools), 'mock-exploration-key')
+            names = [t['function']['name'] for t in tools]
+            if step == 3:
+                assert '全量复核' in messages[-1]['content']
+            if step == 8 + int(blind):
+                assert names == ['finish'] and state['phase'] == 'finish'
+                name, args = 'finish', dict(summary='完成', verified=True, highlights=[])
+            else:
+                assert 'run_python' in names
+                if step > 6:
+                    assert 'work/results.json' in messages[0]['content'] and names == ['run_python']
+                    assert '实测结果记录' in messages[-1]['content']
+                code = {6:'review()',7:'write_html()',8:'freeze()'}.get(step, 'compare()')
+                name, args = 'run_python', dict(code=code, purpose='验证')
+            call = llm.ToolCall(id=str(step), name=name, arguments_json=json.dumps(args))
+            return llm.ChatResult(content=None, tool_calls=[call], finish_reason='tool_calls')
+
+    assert explore(state, store, tmp_path, Client(), RequestControl('test'), time.monotonic()+90)
+    assert calls == list(range(1,9+int(blind)))
+    assert state['has_html'] and state['finish_summary']['verified']
+    assert state['steps'][5]['code']=='review()' and state['steps'][6]['code']=='write_html()'
+
+
 def test_no_candidate_report(csv_env, tmp_path):
     from spectrumagent.exploration.runner import explore
     from uuid import uuid4
@@ -496,14 +569,14 @@ def test_no_candidate_report(csv_env, tmp_path):
         def chat_cancellable(self, messages, tools, control, **kwargs):
             if state['step_index']==4:
                 assert 'REPORT_HTML' in messages[-1]['content']
-            if state['step_index']==5:
+            if state['step_index']==8:
                 assert [t['function']['name'] for t in tools]==['finish']
             args = dict(summary='未取得实测 CV', verified=False, highlights=['预算耗尽'])
             call = llm.ToolCall(id='empty', name='finish', arguments_json=json.dumps(args))
             return llm.ChatResult(content=None, tool_calls=[call], finish_reason='tool_calls')
 
     explore(state, store, tmp_path, Client(), RequestControl('test'), time.monotonic()+90)
-    assert state['step_index']==5 and not state['has_html'] and state['error']
+    assert state['step_index']==8 and not state['has_html'] and state['error']
     state['status']='failed'
     store.save(state)
     report = store.read(state['run_id'], None)['finish_summary']

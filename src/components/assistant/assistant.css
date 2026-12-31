@@ -295,6 +295,7 @@
 /* Both states use the same column, measured inside the resizable sidebars. */
 .assistant-conversation {
   --chat-width: min(650px, 89cqi);
+  --compose-radius: 18px;
   container-type: inline-size; align-items: center; box-sizing: border-box;
   background: radial-gradient(ellipse at 50% 34%, #edf9fa 0, transparent 58%), #fcfdfe;
 }
@@ -378,7 +379,8 @@
 .training-selection footer button:last-child { background: #0e6e8c; color: white; border-color: #0e6e8c; }
 .training-selection footer button:last-child:hover:not(:disabled) { background: #09546d; color: white; }
 .assistant-conversation > form {
-  gap: 12px; padding: 16px; border: 1px solid #bfd4df; border-radius: 18px;
+  position: relative; z-index: 3;
+  gap: 12px; padding: 16px; border: 1px solid #bfd4df; border-radius: var(--compose-radius);
   box-shadow: 0 6px 24px #1644630c, 0 2px 5px #16446308;
 }
 .assistant-conversation > form:focus-within { border-color: #418da5; box-shadow: 0 0 0 3px #1185a410, 0 8px 24px #1644630c; }

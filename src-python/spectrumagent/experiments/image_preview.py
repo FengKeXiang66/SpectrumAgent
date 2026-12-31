@@ -83,11 +83,6 @@ def _state(dialogue, db, owner, *, inspect=False, querying=False, prior_to_previ
     return record, (project, owner, annotations, used, used.binding, used.holds, usage, study and study['id'])
 
 
-def _inputs(record, check):
-    # Never hold a database write lock while hashing original images.
-    return evidence.check_files(record, check=check)
-
-
 def _binding(state, files, details):
     record, identity = state
     payload = [identity, record['revision'], record['document'], record['sources'], files, details]
@@ -125,18 +120,7 @@ def _metadata_files(record, check):
     Only stat files. Never hash or decode held-out observations to answer a question.
     Legacy plans without pins must be re-established before inspection.
     """
-    document = record['document']
-    members = audit.members(document)
-    files = {}
-    for row in document['workspace_selection']:
-        member = members[row['roi_ref']]
-        for key, field in (('header', 'header_hash'), ('data', 'source_hash'), ('roi', 'roi_sha256')):
-            path = record['sources'][member[key + '_ref']]
-            stamp = file_snapshot(path, check)
-            if not row.get(field) or stamp != row.get('stamps', {}).get(key):
-                raise DataError('EXPERIMENT_INPUT_CHANGED', evidence.CHANGED)
-            files[path] = (stamp, row[field])
-    return files
+    return evidence.check_files(record, check=check, trust_unchanged_stamps=True)
 
 
 def query_parameters(dialogue, owner, query, check=None):
@@ -302,7 +286,7 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
         record, identity = state
         if expected_revision is not None and expected_revision != record['revision']:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', STALE)
-        files = _inputs(record, check)
+        files = _metadata_files(record, check)
         prior = {}
         if parent:
             with connect_database(dialogue.database) as db:
@@ -415,7 +399,7 @@ def apply(dialogue, owner, preview_id, check=None):
     try:
         shown = json.loads(card['split_details_json'])
         request = shown['request']
-        files = _inputs(record, check)
+        files = _metadata_files(record, check)
         document, details, reason, used = _calculate(dialogue, record, request, preview_id, files)
         if reason or not document or details != shown or card.get('no_change'):
             raise DataError('INVALID_SPLIT', STALE, reason_code='spatial_preview_stale')

@@ -403,13 +403,18 @@ pub struct ValidationReview {
     edits: Vec<ValidationEdit>,
 }
 
+fn default_exploration_steps() -> u8 { 30 }
+fn default_exploration_folds() -> u8 { 3 }
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
     Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     ExplorationList { table_id: Option<String>, session_id: Option<String> },
-    ExplorationStart { table_id: Option<String>, session_id: Option<String>, user_note: String, max_steps: u8,
+    ExplorationStart { table_id: Option<String>, session_id: Option<String>, user_note: String,
+        #[serde(default = "default_exploration_steps")] max_steps: u8,
+        #[serde(default = "default_exploration_folds")] cv_folds: u8,
         #[serde(default)] evaluate_holdout: bool, draft_revision: Option<u64> },
     ExplorationReportLocation { run_id: String },
     ExplorationDetail { run_id: String },
@@ -580,9 +585,9 @@ impl AgentRequest {
                 table_id.as_ref().or(session_id.as_ref()).map_or(Ok(()), |id| uuid(id))
             }
             Self::ExplorationReportLocation { run_id } | Self::ExplorationDetail { run_id } | Self::ExplorationCancel { run_id } => uuid(run_id),
-            Self::ExplorationStart { table_id, session_id, user_note, max_steps, evaluate_holdout, draft_revision } => {
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps, cv_folds, evaluate_holdout, draft_revision } => {
                 if (*evaluate_holdout && session_id.is_none()) || *draft_revision == Some(0) || table_id.is_some() == session_id.is_some() || user_note.chars().count() > 1000
-                    || !(5..=40).contains(max_steps) { return Err(invalid_request()); }
+                    || !(5..=40).contains(max_steps) || !(2..=10).contains(cv_folds) { return Err(invalid_request()); }
                 uuid(table_id.as_ref().or(session_id.as_ref()).ok_or_else(invalid_request)?)
             }
             Self::SpectralTables { action, body } => {
@@ -1029,9 +1034,9 @@ impl AgentRequest {
             Self::ExplorationReportLocation { run_id } => (format!("/api/exploration/{run_id}/report-location"), Method::GET, None),
             Self::ExplorationDetail { run_id } => (format!("/api/exploration/{run_id}"), Method::GET, None),
             Self::ExplorationCancel { run_id } => (format!("/api/exploration/{run_id}/cancel"), Method::POST, None),
-            Self::ExplorationStart { table_id, session_id, user_note, max_steps, evaluate_holdout, draft_revision } => (
+            Self::ExplorationStart { table_id, session_id, user_note, max_steps, cv_folds, evaluate_holdout, draft_revision } => (
                 "/api/exploration/start".into(), Method::POST, Some(serde_json::json!({
-                    "table_id":table_id, "session_id":session_id, "user_note":user_note, "max_steps":max_steps,
+                    "table_id":table_id, "session_id":session_id, "user_note":user_note, "max_steps":max_steps, "cv_folds":cv_folds,
                     "evaluate_holdout":evaluate_holdout, "draft_revision":draft_revision
                 }))),
             Self::SpectralTables { action, body } => if action == "list" {
@@ -2290,9 +2295,23 @@ mod streaming_tests {
     #[test]
     fn exploration_routes_are_fixed() -> Result<(), ForwardError> {
         let id = "11111111-1111-4111-8111-111111111111";
-        let start = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"","max_steps":30}))?;
+        let start = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":""}))?;
         assert_eq!(start.destination(1234)?.0.path(), "/api/exploration/start");
-        assert_eq!(start.destination(1234)?.2.ok_or_else(invalid_request)?["evaluate_holdout"], false);
+        let defaults = start.destination(1234)?.2.ok_or_else(invalid_request)?;
+        assert_eq!(defaults["evaluate_holdout"], false);
+        assert_eq!(defaults["max_steps"], 30);
+        assert_eq!(defaults["cv_folds"], 3);
+        for (steps, folds) in [(5, 2), (17, 5), (40, 10)] {
+            let req = parse_request(json!({"op":"exploration_start","table_id":id,"user_note":"",
+                "max_steps":steps, "cv_folds":folds}))?;
+            let body = req.destination(1234)?.2.ok_or_else(invalid_request)?;
+            assert_eq!(body["cv_folds"], folds);
+            assert_eq!(body["max_steps"], steps);
+        }
+        for (steps, folds) in [(4, 3), (41, 3), (30, 1), (30, 11)] {
+            assert!(parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"",
+                "max_steps":steps, "cv_folds":folds})).is_err());
+        }
         let blind = parse_request(json!({"op":"exploration_start","session_id":id,"user_note":"","max_steps":30,
             "evaluate_holdout":true,"draft_revision":2}))?;
         let body = blind.destination(1234)?.2.ok_or_else(invalid_request)?;

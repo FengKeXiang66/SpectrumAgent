@@ -24,6 +24,7 @@ STEP_TIMEOUT = 300
 RUN_TIMEOUT = 30 * 60
 
 PROMPT = """你负责光谱开发集探索。每轮只调用一个工具。每步都是离线单进程，限时 300 秒，总预算 30 分钟。
+前 1–2 步内完成数据探查与统一记录函数，尽早进入模型对比实验，不要消耗过多步数搭建辅助脚本。
 用 import numpy as np 和 data = np.load(DEV_NPZ) 读取 X、y、group_id、fold_id、wavelengths_nm、row_id。
 仅用 X 作特征，y 为编码类别或回归目标。严格按固定 fold_id 留一折验证，预处理、缩放、特征选择、
 降维和模型都只能在训练折拟合。不得重划或在全表拟合。遇错请查看反馈修正。只打印简短汇总和小型混淆矩阵。
@@ -102,6 +103,15 @@ def executable_script(arguments):
     return script
 
 
+def ready_to_finish(state, path):
+    # Check the same static output contract as publish, without writing anything.
+    try:
+        report.render(state, path, 'work/report.html')
+    except InvalidReport:
+        return False
+    return not state.get('evaluate_holdout') or holdout.read_script(path) is not None
+
+
 def explore(state, store, path, client, control, deadline):
     goal = state['user_note']
     for code, label in sorted(state.get('local_label_map', {}).items(), key=lambda pair: -len(pair[1])):
@@ -112,24 +122,38 @@ def explore(state, store, path, client, control, deadline):
         'profile':state['profile'], 'goal':goal, 'budget':state['max_steps']}))]
     scope = llm._ExplorationReplay()
     empty_attempts = 0
-    for step in range(1, state['max_steps'] + 1):
+    budget = state['max_steps']
+    extra = '，同步准备并用开发折验证 work/evaluate.py' if state.get('evaluate_holdout') else ''
+    # The configured budget includes the last experiment. At most two additional
+    # script turns can produce the deliverables, followed by a single finish turn.
+    for step in range(1, budget + 4):
         control.check()
+        final = step == budget + 3 or (step >= budget and ready_to_finish(state, path))
         state['step_index'] = step
-        final = step == state['max_steps']
+        state['phase'] = 'finish' if final else 'wrap_up' if step > budget else 'explore'
         store.save(state)
-        if step == state['max_steps'] - 1:
-            messages.append(dict(role='user', content='还剩两步。立即用 Python 根据已有实测结果把离线报告写入 REPORT_HTML。'))
+        if budget >= 6 and step == budget - 3:
+            messages.append(dict(role='user', content='剩余步数不多，请停止新增粗筛，立刻转入 Top 2–3 全量复核，并准备生成 REPORT_HTML'+extra+'。'))
+        if step == budget - 1:
+            messages.append(dict(role='user', content='还剩两步。请根据已有实测结果生成 REPORT_HTML'+extra+'。'))
         if final:
             messages.append(dict(role='user', content='最后一步，仅调用 finish。没有有效实测结果时请说明原因并标记 verified=false。'))
-        reply = client.chat_cancellable(messages, TOOLS[1:] if final else TOOLS, control, replay_scope=scope)
+        elif step > budget:
+            messages.append(dict(role='user', content=f'收尾宽限第 {step-budget}/2 步。仅用 run_python 读取系统指令中指定的实测结果记录，立即生成 REPORT_HTML'+extra+'。禁止新增实验。'))
+        elif step == budget:
+            messages.append(dict(role='user', content='最后一个常规步骤。请完成复核并生成 REPORT_HTML'+extra+'，不再新增粗筛。'))
+        tools = TOOLS[1:] if final else TOOLS[:1] if step > budget else TOOLS
+        reply = client.chat_cancellable(messages, tools, control, replay_scope=scope)
         control.check()
         if len(reply.tool_calls) != 1:
+            if final:
+                break
             messages.append(dict(role='user', content='本轮未执行。请只调用一个工具。'))
             continue
         call = reply.tool_calls[0]
         args = '{}'
         try:
-            if call.name == 'finish':
+            if call.name == 'finish' and (final or step <= budget):
                 finish = Finish.model_validate_json(call.arguments_json)
                 if finish.verified and not any(log['exit_code'] == 0 for log in state['steps']):
                     raise ValueError('尚无成功脚本。')
@@ -176,6 +200,8 @@ def explore(state, store, path, client, control, deadline):
                 '.'.join(map(str, issue['loc'])) for issue in error.errors()[:6])
         except ValueError:
             feedback = '请先运行脚本，生成报告后再调用 finish。没有实测结果请标记 verified=false。'
+        if final:
+            break
         assistant = dict(role='assistant', content=None, tool_calls=[dict(id=call.id, type='function',
                          function=dict(name=call.name, arguments=args))])
         if reply.reasoning_content:

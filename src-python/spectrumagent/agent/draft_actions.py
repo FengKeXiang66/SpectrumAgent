@@ -57,16 +57,18 @@ def training_receipt(dialogue, owner, turn, name, summary, *, check, redact, not
         if view['revision'] != summary.get('revision'):
             return None, {}, details, True
     card, answer = training_review(dialogue, owner, turn, summary, check=check,
-                                   redact=redact, note=note, view=view, preflight=preflight)
+                                   redact=redact, note=note, view=view, preflight=preflight,
+                                   split_edit=name == "experiments.workspace_split")
     return 'experiments.draft_presentation', card, answer, True
 
 
-def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None, preflight=None):
+def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None, preflight=None,
+                    split_edit=False):
     """Build a review against the saved revision. Submission remains a separate user action."""
     changed = summary.get('draft_changed')
     if view is None:
         view = dialogue.presented(owner, turn, check=check, include_changes=changed is not False,
-                                  expected_revision=summary.get('revision'), preflight=preflight)
+                                  expected_revision=summary.get('revision'), preflight=preflight, split_edit=split_edit)
     if 'auto_delta_nm' in summary:
         view['auto_delta_nm'] = summary['auto_delta_nm']
     card = dialogue.draft_presentation(owner, view, check)
