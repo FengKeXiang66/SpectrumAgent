@@ -3,15 +3,9 @@ import {useEffect,useState} from 'react';
 import {agent,type ForegroundProbe} from './api';
 
 type ProbeProps = {
-  probeId:string;revision:number;
+  probeId:string;revision:number;noticeShown?:boolean;
   sessionId:string;enabled:boolean;canAct:boolean;send:SendAction;
 };
-
-export function holdoutBlocked(error:unknown){
-  return (error as {context?:{reason_code?:string}}|null)?.context?.reason_code==='probe_blocked_on_holdout';
-}
-
-export const holdoutNotice='当前输入包含留出图片或关联组，为防泄漏不生成前景预览图。可在「微调参数」中手填固定前景参数，或关闭前景筛选。';
 
 export default function ForegroundProbeCard({sessionId,enabled,...props}:ProbeProps) {
   const [probe,setProbe]=useState<ForegroundProbe|null>(null);
@@ -21,7 +15,7 @@ export default function ForegroundProbeCard({sessionId,enabled,...props}:ProbePr
     setError('');
     if(!enabled)return;
     let current=true;
-    void agent.foregroundProbe(sessionId).then(value=>{if(current)setProbe(value);}).catch(e=>{if(current)setError(holdoutBlocked(e)?holdoutNotice:'无法读取前景预览，请重新探查前景。');});
+    void agent.foregroundProbe(sessionId).then(value=>{if(current)setProbe(value);}).catch(()=>{if(current)setError('无法读取前景预览，请重新探查前景。');});
     return()=>{current=false;};
   },[sessionId,enabled]);
   if(!enabled)return <p role="status">引擎不可用，暂时无法核对前景建议。</p>;
@@ -30,7 +24,7 @@ export default function ForegroundProbeCard({sessionId,enabled,...props}:ProbePr
   return <ForegroundSuggestion {...props} probe={probe}/>;
 }
 
-export function ForegroundSuggestion({probe,revision,probeId,canAct,send}:
+export function ForegroundSuggestion({probe,revision,probeId,canAct,send,noticeShown}:
   Omit<ProbeProps,'sessionId'|'enabled'> & {probe:ForegroundProbe}) {
   if(!probe.current || !probeId || probe.probe_id!==probeId || probe.revision!==revision)
     return <p role="alert">这次探查已失效，请重新探查前景。</p>;
@@ -38,6 +32,7 @@ export function ForegroundSuggestion({probe,revision,probeId,canAct,send}:
   const off=probe.suggestion.mode==='none';
   return <section className="draft-group draft-probe" aria-label="前景探查">
     <h3>前景建议 · {probe.sample} · 抽样 {probe.rows} 行</h3>
+    {!noticeShown && probe.holdout_notice && <p className="draft-warning" role="status">{probe.holdout_notice}</p>}
     <p>{probe.note}</p>
     {probe.png_base64&&<img className="experiment-plot" src={'data:image/png;base64,'+probe.png_base64} alt="前景筛选采样预览，黑色为低亮度，浅灰为边缘"/>}
     {probe.sample_retained!==undefined&&<p>{typeof threshold==='number'&&<>亮度阈值 {Number(threshold.toPrecision(6))} · </>}

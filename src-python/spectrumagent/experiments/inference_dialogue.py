@@ -121,13 +121,6 @@ class InferenceApproval:
         return row['revision'], row['review_turn']
 
 
-def _raise_if_held_probe(error):
-    from . import csv_usage, source_use
-    if error.code == 'DATA_PROFILE_INPUT_INVALID' or error.payload.detail in (csv_usage.HELD, source_use.RESERVED):
-        reason = 'probe_blocked_on_holdout'
-        raise DataError('INFERENCE_PROBE_REQUIRED', REASON_DIAGNOSTICS[reason].reason, reason_code=reason) from None
-
-
 class InferenceDialogue:
     def __init__(self, experiments):
         self.base, self.database = experiments, experiments.database
@@ -855,6 +848,8 @@ class InferenceDialogue:
         try:
             probe = self.probe_result(owner)
             if probe['current']:
+                if probe.get('holdout_notice'):
+                    summary['holdout_notice'] = probe['holdout_notice']
                 summary['foreground_suggestion_json'] = json.dumps(probe['suggestion'],ensure_ascii=False)
         except DataError:
             pass
@@ -876,6 +871,8 @@ class InferenceDialogue:
             todo = ('请补充或核对 '+ '、'.join(dict.fromkeys(labels.get(field,'输入设置') for field in missing))+'。'
                     if missing and not row['run_id'] else question)
             card = summary['presentation'] = self._presentation(owner,row,config,model,seed,todo,previous_document)
+            if summary.get('holdout_notice'):
+                card['holdout_notice'] = summary['holdout_notice']
             if csv:
                 ids = row['document']['input'].get('table_ids') or []
                 card['csv_input'] = dict(model_id=model.get('model_id'), table_ids=ids, choices=choices)
@@ -1157,7 +1154,7 @@ class InferenceDialogue:
             db.execute('BEGIN')
             # Defer opening cited inputs until the probe has checked the entire
             # development scope. Fixed-parameter inference keeps its own preflight.
-            expected_sha = check_bound_inputs(db, owner, row, getattr(self,'registry',None), metadata_only=True)
+            expected_sha = check_bound_inputs(db, owner, row, getattr(self,'registry',None), metadata_only=True, foreground=True)
         view, config, seed, meta = self._view(owner, row, structured=True, previous_document=previous_document, preparing=True)
         if expected_sha and (meta.get('sha256') != expected_sha or meta.get('model_id') != row['document']['model_id']):
             raise DataError('INFERENCE_SOURCE_CHANGED','引用模型已变化。')
@@ -1177,6 +1174,8 @@ class InferenceDialogue:
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
                 view['foreground_suggestion_json'] = json.dumps(probe['suggestion'], ensure_ascii=False)
                 view['presentation']['probe_id'] = probe['probe_id']
+                if probe.get('holdout_notice'):
+                    view['presentation']['holdout_notice'] = probe['holdout_notice']
                 view.update(probe=True, question=self.probe_text(probe),
                             plan=view['plan'].replace('未启用，仅按质量条件筛除。','等待用户选择前景建议。'))
                 view['presentation']['todo'] = '请选择采用前景建议、微调或关闭前景筛选。'
@@ -1189,8 +1188,6 @@ class InferenceDialogue:
         except (DataError,OSError,ValueError,KeyError) as error:
             if not probing:
                 self._invalidate(owner, row)
-            elif isinstance(error, DataError) and error.payload.context.get('reason_code') == 'probe_blocked_on_holdout':
-                view['presentation']['probe_reason'] = 'probe_blocked_on_holdout'
             view.pop('foreground_suggestion_json', None)
             view['question'] = self.redact(owner,error.payload.detail) if isinstance(error,DataError) else '无法按声明读取输入，请核对格式、字段和波长。'
             view['presentation']['todo'] = view['question']
@@ -1218,19 +1215,16 @@ class InferenceDialogue:
             raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请使用最新方案卡。')
         if not row or not row['active'] or row['run_id']:
             raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型', reason_code='probe_input_required')
-        try:
-            probe, proof = legacy_probe(self, owner, row, sample, check)
-            with connect_database(self.database) as db:
-                db.execute('BEGIN IMMEDIATE')
-                verify_probe(db, self, owner, row, proof, check)
-                probe['probe_id'] = str(uuid4())
-                db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
-                           (owner,row['revision'],json.dumps(dict(probe, _proof=proof),ensure_ascii=False)))
-                db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_turn=NULL,review_json=NULL WHERE session_id=?',(owner,))
-                self.base.clear_confirmation(db, owner, 'inference')
-        except DataError as exc:
-            _raise_if_held_probe(exc)
-            raise
+        probe, proof = legacy_probe(self, owner, row, sample, check)
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if notice := verify_probe(db, self, owner, row, proof, check):
+                probe['holdout_notice'] = notice
+            probe['probe_id'] = str(uuid4())
+            db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
+                       (owner,row['revision'],json.dumps(dict(probe, _proof=proof),ensure_ascii=False)))
+            db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_turn=NULL,review_json=NULL WHERE session_id=?',(owner,))
+            self.base.clear_confirmation(db, owner, 'inference')
         return probe
 
     def probe_result(self, owner, *, row=None):
@@ -1246,12 +1240,11 @@ class InferenceDialogue:
             try:
                 value = json.loads(record[1])
                 proof = value.pop('_proof')
-                verify_probe(db, self, owner, row, proof)
+                if notice := verify_probe(db, self, owner, row, proof):
+                    value['holdout_notice'] = notice
                 if value.get('probe_id'):
                     return dict(value, revision=record[0], current=True)
-            except DataError as error:
-                _raise_if_held_probe(error)
-            except (OSError, KeyError, ValueError, TypeError):
+            except (DataError, OSError, KeyError, ValueError, TypeError):
                 pass
         # Keep the original record and display events, never return stale pixels.
         raise DataError('INFERENCE_PROBE_REQUIRED', '没有可沿用的前景建议，请核对数据用途后重新探查。',

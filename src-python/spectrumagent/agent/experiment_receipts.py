@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from spectrumagent.data import DataError
 from spectrumagent.data.error_catalog import CODE_DIAGNOSTICS, SYSTEM_ERRORS
 from spectrumagent.data.validation import local_error
+from spectrumagent.experiments.foreground_sources import probe_receipt
 from .draft_actions import profile_card, retained_study, training_receipt
 from .llm import _json
 
@@ -230,8 +231,7 @@ class ExperimentReceipts:
                 summary['analysis_warning'] = '划分已保存。暂未生成 A 报告，请核对训练集后重试。'
         if tool:
             if summary.get('foreground_probe'):
-                yield DisplayStep('experiments.foreground_probe', {'foreground_probe': True,
-                    'probe_id':json.loads(summary['inference_card_json'])['probe_id']})
+                yield DisplayStep('experiments.foreground_probe', probe_receipt(json.loads(summary['inference_card_json'])))
             yield DisplayStep(tool, {k:v for k,v in summary.items() if k!='foreground_probe'})
         if not display_only:
             yield Reply(self.context.redact(answer), clarify)

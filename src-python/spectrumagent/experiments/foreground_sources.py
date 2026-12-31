@@ -6,14 +6,23 @@ import numpy as np
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from . import csv_usage, source_use, workspace_evidence
+from . import source_use, workspace_evidence
 from pydantic import ValidationError
 from .inference import EnviWindow, envi_mapping, file_entries, filtered_files, resolve_envi_region, supports_envi_staining
 from .inputs import file_snapshot, sha256
 
-PURPOSE = 'inference_foreground_preview'
+PURPOSE = source_use.FOREGROUND_PREVIEW
+HOLDOUT_NOTICE = ('当前输入包含本项目留出图片、区域或关联组。已记录实际预览访问，可调整去背景参数。'
+                  '接触过前景调参的图片及关联组后续评估仅作开发验证，不再视为未接触的独立盲测。')
 STALE = '模型、推理草稿、预设、文件清单或用途已改变，请重新核对后试算。'
 LIMIT = 2 * 1024**3
+
+
+def probe_receipt(probe):
+    receipt = {'foreground_probe': True, 'probe_id': probe['probe_id']}
+    if probe.get('holdout_notice') == HOLDOUT_NOTICE:
+        receipt['holdout_notice'] = HOLDOUT_NOTICE
+    return receipt
 
 
 def require(condition, message=STALE):
@@ -108,8 +117,11 @@ def protect_group(db, dialogue, project, pairs, sources, frozen):
         rows.append(source['row'])
         if 'binary' in source:
             external.append(dict(hdr=source['header']['path'], img=source['binary']['path']))
-    return scope.protect(db, dialogue.base.data_profiles.csv_store, project, rows,
-                         external=external, archived_holds=frozen['holds'])
+    matched, held = scope.foreground_scope(db, dialogue.base.data_profiles.csv_store, project, rows,
+                                           external=external, archived_holds=frozen['holds'])
+    if held:
+        frozen['holdout_notice'] = HOLDOUT_NOTICE
+    return matched
 
 
 def manifest(dialogue, owner, frozen, row, check, *, db=None, sources=()):
@@ -131,12 +143,13 @@ def manifest(dialogue, owner, frozen, row, check, *, db=None, sources=()):
             raise
         require(False, '原图缺失、重复、格式不符或全部被排除，请核对输入和排除规则。')
     require(len(entries)<=20000,'原图清单超过 20000 项，请缩小输入目录。')
-    for path, _, root in entries:
-        require(not root or path.is_relative_to(root.resolve()), '目录成员指向输入范围之外。')
+    roots = {path: root.resolve() if root else path.parent for path, _, root in entries}
+    for path, root in roots.items():
+        require(path.is_relative_to(root), '目录成员指向输入范围之外。')
     pairs = dict.fromkeys(paths)
     protect_group(db, dialogue, project, pairs, sources, frozen)
     registry = getattr(dialogue, 'registry', None)
-    bound = check_bound_inputs(db, owner, row, registry, frozen['meta']['sha256'], metadata_only=True)
+    bound = check_bound_inputs(db, owner, row, registry, frozen['meta']['sha256'], metadata_only=True, foreground=True)
     # A new external header may point at a reserved binary under a different name.
     for path in paths:
         if check:
@@ -144,10 +157,11 @@ def manifest(dialogue, owner, frozen, row, check, *, db=None, sources=()):
         require(path.stat().st_size <= LIMIT)
         header = FallbackEnviReader.header(path)
         pairs[path] = resolve_data(path, header)
+        require(pairs[path].is_relative_to(roots[path]), '配对数据文件指向输入范围之外。')
         validate_size(pairs[path], header)
     matched = protect_group(db, dialogue, project, pairs, sources, frozen)
     if bound:
-        check_bound_inputs(db, owner, row, registry, bound)
+        check_bound_inputs(db, owner, row, registry, bound, foreground=True)
     versions = [(key, workspace_evidence.registry_version(db, key)) for key in sorted(matched)]
     ref = row['document']['input'].get('exclusions_ref')
     rules = pin(Path(row['sources'][ref]), check) if ref else None
@@ -228,13 +242,11 @@ def identity(scene, check, project, binary=None):
                 scale=dataset.metadata['scale_factor'])
 
 
-def protect(db, dialogue, source):
+def validation_binding(db, source):
     row = source['row']
     graph = source_use.Graph(db, [row])
-    graph.protect(row)
     group = graph.group(row)
     require(not group & graph.conflicts, '原始来源或实物、批次声明冲突，请先核实。')
-    csv_usage.protect_images(db, dialogue.base.data_profiles.csv_store, [row], graph)
     return graph.validation_binding(group)
 
 
@@ -244,7 +256,6 @@ def exposure(dialogue, owner, project, row, source, operation, authorize, frozen
         require(manifest(dialogue, owner, frozen, row, None, db=db, sources=[source])[2] == signature)
         for file in (source['header'], source['binary']):
             require(file_snapshot(file['path']) == file['stat'])
-        protect(db, dialogue, source)
     return source_use.Exposure(dialogue.database, project, PURPOSE, operation, [source['row']], verify)
 
 
@@ -254,11 +265,12 @@ def verify_source(db, dialogue, source, check, *, content=True):
         require(stamp == file['stat'])
         if content or not stamp['change_time'] or not stamp['file_id']:
             require(file == pin(Path(file['path']), check))
-    saved = db.execute('''SELECT verified,version_digest FROM image_source_use
+    saved = db.execute('''SELECT verified,version_digest,binary_hash FROM image_source_use
         WHERE project_id=? AND operation=? AND cube_id=? AND purpose=?''',
         (projects.current(db), source['operation'], source['row']['cube_id'], PURPOSE)).fetchone()
-    require(saved and saved[0] and saved[1] == source_use.digest(source['row']))
-    return protect(db, dialogue, source)
+    require(saved and saved[0] and saved[1] == source_use.digest(source['row'])
+            and saved[2] == source['binary']['sha256'] == source['row']['source_hash'])
+    return validation_binding(db, source)
 
 
 def verify_probe(db, dialogue, owner, row, proof, check=None):
@@ -273,6 +285,7 @@ def verify_probe(db, dialogue, owner, row, proof, check=None):
     parameters = [owner, row['revision'], current['binding'], 'legacy', paths.index(path)]
     require(source['operation'] == source_use.digest([PURPOSE, parameters, [source['row']]]))
     verify_source(db, dialogue, source, check, content=False)
+    return current.get('holdout_notice')
 
 
 def legacy_probe(dialogue, owner, row, sample, check):
@@ -297,6 +310,8 @@ def legacy_probe(dialogue, owner, row, sample, check):
     require(actual == signature)
     require(identity(open_scene(path, current, check, pairs=pairs), check, project) == source)
     access.finish()
+    if frozen.get('holdout_notice') or current.get('holdout_notice'):
+        result['holdout_notice'] = HOLDOUT_NOTICE
     evidence = {key:source[key] for key in ('row','header','binary')}
     evidence['operation'] = access.operation
     return result, dict(source=evidence, manifest=signature, binding=frozen['binding'],

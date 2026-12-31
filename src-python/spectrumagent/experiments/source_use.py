@@ -13,7 +13,8 @@ from .workspace_audit import identities
 
 RESERVED = '图片、重复原始数据、实物或关联批次已封存为独立测试，请改用开发图。'
 TUNED = '图片、重复原始数据或关联组已用于推理前景、预处理、SAM 或波段调参、开发验证或可能已读取，仅可作开发数据。请另选未使用的测试组。'
-IMAGE_PREVIEWS = {'sam_preview', 'preprocess_preview', 'inference_foreground_preview'}
+FOREGROUND_PREVIEW = 'inference_foreground_preview'
+IMAGE_PREVIEWS = {'sam_preview', 'preprocess_preview', FOREGROUND_PREVIEW}
 CHANGED = '来源、分组或用途证据已变化，请重新核对。'
 UNRECORDED = '无法核实开发使用记录，未发布结果。请检查存储后重试。'
 
@@ -309,13 +310,23 @@ class Exposure:
                 graph = Graph(db, self.rows)
                 db.execute('PRAGMA query_only=OFF')
                 for row in self.rows:
-                    graph.protect(row)
                     group = graph.group(row)
+                    if self.purpose == FOREGROUND_PREVIEW:
+                        # verify() already checked the full manifest, exclusions and managed evidence.
+                        if not row.get('source_hash') or group & graph.conflicts:
+                            raise DataError('BAND_STALE', CHANGED)
+                    else:
+                        graph.protect(row)
                     binding = graph.association_binding(group)
                     if finish and self.bindings.get(row['cube_id']) != binding:
                         raise DataError('BAND_STALE', CHANGED)
                     self.bindings[row['cube_id']] = binding
                     keys = graph.direct[row['cube_id']]
+                    if self.purpose == FOREGROUND_PREVIEW:
+                        # An external path has a synthetic cube ID. Capture declarations for
+                        # the exact same raster, without merging the whole batch into one item.
+                        binary = 'source:' + row['source_hash']
+                        keys = {k for direct in graph.direct.values() if binary in direct for k in direct}
                     # Freeze this source's associations, never other images or their binaries.
                     keys = tokens(row) | {k for k in keys if k.startswith(('object_id:', 'batch:'))}
                     if finish:

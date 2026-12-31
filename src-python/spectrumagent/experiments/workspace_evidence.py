@@ -231,7 +231,7 @@ def read_graph(db, rows):
     return source_use.Graph(db, extra)
 
 
-def check_profile_holdouts(db, cubes):
+def profile_holdout_reason(db, cubes):
     """Whole-workspace diagnostics cannot exclude held regions within an image."""
     selected = set(cubes)
     for raw, in db.execute("""SELECT d.document_json FROM experiment_dialogue d
@@ -244,12 +244,19 @@ def check_profile_holdouts(db, cubes):
         refs = {r['roi_ref'] for r in document['workspace_selection'] if r['cube_id'] in selected}
         if any(m['roi_ref'] in refs and (m.get('region_split') or {}).get('test_ids')
                for m in (document.get('train') or {}).get('members', [])):
-            raise DataError('DATA_PROFILE_INPUT_INVALID',
-                            '全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。', reason_code='profile_includes_holdout_regions')
+            return 'profile_includes_holdout_regions'
         if (any(m['roi_ref'] in refs for m in (document.get('test') or {}).get('members', []))
                 or any(r['cube_id'] in selected for r in document.get('inference_reserve', []))):
-            raise DataError('DATA_PROFILE_INPUT_INVALID',
-                            '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。', reason_code='profile_includes_holdout_images')
+            return 'profile_includes_holdout_images'
+
+
+def check_profile_holdouts(db, cubes):
+    reason = profile_holdout_reason(db, cubes)
+    if reason:
+        detail = ('全部标注会包含本项目训练方案的图内留出区域，请在对应方案中体检训练侧数据。'
+                  if reason == 'profile_includes_holdout_regions' else
+                  '全部标注包含本项目训练方案留出的测试或仅推理图片，请在对应方案中体检训练侧数据。')
+        raise DataError('DATA_PROFILE_INPUT_INVALID', detail, reason_code=reason)
 
 
 def record_profile(database, identifier, cubes, hashes):

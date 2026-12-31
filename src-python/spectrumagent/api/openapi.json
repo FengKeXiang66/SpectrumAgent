@@ -9489,7 +9489,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ForegroundProbeResponse"
+                }
               }
             }
           },
@@ -26311,6 +26313,134 @@
           "expires_in"
         ],
         "title": "ForegroundLayerView"
+      },
+      "ForegroundProbeResponse": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "probe_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Probe Id"
+          },
+          "sample": {
+            "type": "string",
+            "title": "Sample"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width"
+          },
+          "suggestion": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Suggestion"
+          },
+          "brightness_preview": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Brightness Preview"
+          },
+          "brightness_quantiles": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Brightness Quantiles"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "excluded_files": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Excluded Files"
+          },
+          "estimated_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Left"
+          },
+          "estimated_right": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Right"
+          },
+          "sample_retained": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Retained"
+          },
+          "png_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Png Base64"
+          },
+          "holdout_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holdout Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "current",
+          "probe_id",
+          "sample",
+          "rows",
+          "width",
+          "suggestion",
+          "brightness_preview",
+          "brightness_quantiles",
+          "note",
+          "excluded_files"
+        ],
+        "title": "ForegroundProbeResponse"
       },
       "GlobalScope": {
         "properties": {

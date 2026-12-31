@@ -50,6 +50,7 @@ def verify_entry(dialogue, sid, entry, db, check=None):
     src.require(current['binding'] == entry['frozen']['binding'])
     signature = src.manifest(dialogue, sid, current, row, check, db=db, sources=entry['sources'].values())[2]
     src.require(signature == entry['manifest'])
+    src.require(current.get('holdout_notice') == entry['frozen'].get('holdout_notice'))
     for i, source in entry['sources'].items():
         src.require(src.verify_source(db, dialogue, source, check, content=False) == entry['bindings'][i])
 
@@ -99,7 +100,10 @@ def guard(tools, entry, check, *, initial=False, snapshot=None):
                     for i,source in entry['sources'].items()}
     if initial:
         entry['bindings'] = bindings
+        if frozen.get('holdout_notice'):
+            entry['frozen']['holdout_notice'] = src.HOLDOUT_NOTICE
     else:
+        src.require(frozen.get('holdout_notice') == entry['frozen'].get('holdout_notice'))
         src.require(bindings == entry['bindings'])
     check()
 
@@ -199,8 +203,10 @@ def message(exc):
     if isinstance(exc, Problem):
         return str(exc)
     if isinstance(exc, DataError):
-        if exc.code in ('DATA_PROFILE_INPUT_INVALID', 'MANAGED_HOLDOUT', 'EXTRACTION_SCOPE'):
-            return '原图或关联组不在开发范围内，请核对测试、预留和排除设置。'
+        if exc.code == 'MANAGED_HOLDOUT':
+            return '留出凭据无法核验，请检查托管数据来源。'
+        if exc.code == 'EXTRACTION_SCOPE':
+            return '来源已排除、身份声明冲突或项目登记已改变，请核对输入。'
         if exc.code in ('FOREGROUND_SOURCE','INFERENCE_AXIS_INVALID','INFERENCE_PROBE_EMPTY',
                         'EXPERIMENT_AXIS_INVALID','CSV_PREVIEW_SCOPE') or exc.payload.detail in (
                 src.source_use.CHANGED,src.source_use.RESERVED,src.source_use.UNRECORDED):

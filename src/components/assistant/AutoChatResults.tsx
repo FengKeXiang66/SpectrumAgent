@@ -85,6 +85,7 @@ export default function AutoChatResults({scope,session,sampling,onSavedView}:Pro
     showSave(next);
   };
   const refreshScope=()=>{setRows(undefined);setRefresh(v=>v+1);};
+  const closeSave=()=>{setSave(undefined);refreshScope();};
   useEffect(()=>{
     const controller=new AbortController();
     setScopeError(false);
@@ -263,7 +264,8 @@ export default function AutoChatResults({scope,session,sampling,onSavedView}:Pro
     if(!live()||writing.current||busy||sampling?.busy||session.state.pending||session.active?.annotation_card)return;
     root.current?.scrollIntoView({block:'nearest'});
     if(op.action==='cancel'){
-      setPending(undefined);setSave(undefined);setNotice('已取消当前选择。');return;
+      const closingSave=!!save;
+      setPending(undefined);setSave(undefined);if(closingSave)refreshScope();setNotice('已取消当前选择。');return;
     }
     if(pending||save){setNotice('请先完成当前操作，或取消后再切换。');return;}
     setAfterSave(false);
@@ -397,7 +399,9 @@ export default function AutoChatResults({scope,session,sampling,onSavedView}:Pro
           id={save==='batch'?batchImages.current[0].id:item.id} note="" images={save==='batch'?batchImages.current:[item]}
           initialIds={batchImages.current.map(i=>i.id)}
           batchRef={save==='batch'?batch:undefined} includeContours disabled={disabled}
-          onPublishing={setBusy} cancel={()=>setSave(undefined)} complete={async (results,done)=>{
+          onPublishing={setBusy} onSummary={value=>{
+            if(value.items.some(row=>row.issues.includes('当前结果已保存'))) refreshScope();
+          }} cancel={closeSave} complete={async (results,done)=>{
             if(!live())return;
             const ids=results.filter(r=>r.saved).map(r=>r.cube_id);
             if(ids.length){
@@ -423,7 +427,7 @@ export default function AutoChatResults({scope,session,sampling,onSavedView}:Pro
               finally {if(live())setBusy(false);}
             }
           }}/>
-        {save==='single' && <button disabled={busy} onClick={()=>setSave(undefined)}>返回修改</button>}
+        {save==='single' && <button disabled={busy} onClick={closeSave}>返回修改</button>}
       </>}
     </> : !error && <p role="status">正在读取标注和原图…</p>}
     {notice && <p role="status">{notice}</p>}

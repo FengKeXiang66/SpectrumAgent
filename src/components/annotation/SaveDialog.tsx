@@ -10,10 +10,11 @@ type Props = {
   initialIds?: string[]; resume?: SaveSummary;
   impactScope?: {project?:string;session?:string;epoch?:number;revision:number|null};
   onPublishing?(value: boolean): void;
+  onSummary?(value: SaveSummary): void;
   cancel(): void; complete(results: SaveReceipt[], done: boolean): Promise<void>;
 };
 
-export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, chat, batchRef, disabled, includeContours, initialIds, resume, onPublishing, impactScope }: Props) {
+export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, chat, batchRef, disabled, includeContours, initialIds, resume, onPublishing, onSummary, impactScope }: Props) {
   const batch = intent === 'batch';
   const dialog = useRef<HTMLDialogElement>(null), sending = useRef(false);
   const [requested, setSelected] = useState(() => batch ? initialIds ?? [] : [id]);
@@ -31,7 +32,8 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   const [uncertain, setUncertain] = useState(!!resume);
   const unresolved = useRef(!!resume);
   const context = JSON.stringify([id,note,images.map(i=>i.id),batchRef,impactScope?.project,impactScope?.session,impactScope?.epoch]);
-  const active = useRef(context), issuedFor = useRef(context);
+  const active = useRef(context), issuedFor = useRef(context), summaryHook = useRef(onSummary);
+  summaryHook.current = onSummary;
   useEffect(()=>{ active.current=context; return ()=>{active.current='';}; },[context]);
   useEffect(() => {
     if (inline || chat) return;
@@ -80,6 +82,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
           }
         }
         setSummary(value);
+        summaryHook.current?.(value);
       })
       .catch(e => { if (active) setError(describeAnnotationError(e)); });
     return () => { active = false; revoke(); };

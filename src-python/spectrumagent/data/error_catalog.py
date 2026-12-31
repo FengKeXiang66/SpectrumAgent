@@ -720,7 +720,6 @@ REASON_DIAGNOSTICS = {
     'inference_source_ref_invalid': ReasonSpec(('INFERENCE_INPUT_INVALID',), '输入源引用不存在或不可读，请核对已绑定的 I 编号。', field='input'),
     'inference_spectral_columns': ReasonSpec(('INFERENCE_INPUT_INVALID',), '推理光谱矩阵的列数须与波长数一致'),
     'probe_absent': ReasonSpec(('INFERENCE_PROBE_REQUIRED',), '当前会话没有前景探查记录'),
-    'probe_blocked_on_holdout': ReasonSpec(('INFERENCE_PROBE_REQUIRED',), '所选输入包含本项目训练方案留出的测试或仅推理图片、图内留出区域或关联组。为防泄漏，禁止自动探查前景或通过预览调参。请直接关闭前景筛选，或在「微调参数」中填写固定前景参数后再确认推理。'),
     'probe_input_required': ReasonSpec(('INFERENCE_PROBE_REQUIRED',), '请打开当前 ENVI 推理方案后再微调'),
     'probe_missing_params': ReasonSpec(('INFERENCE_PROBE_REQUIRED',), '启用固定前景筛选时，请补全亮度阈值、左右裁切列数、探测波段和边缘探测参数，或关闭前景筛选。'),
     'probe_unverified': ReasonSpec(('INFERENCE_PROBE_REQUIRED',), '没有可沿用的前景建议，请核对数据用途后重新探查。'),

@@ -63,6 +63,7 @@ test('submitted and legacy inference cards cannot expose editable controls', asy
     const suggestion = (patch={}, canAct=true) => renderToStaticMarkup(createElement(ForegroundSuggestion,
       {probe:{...probe,...patch},canAct,probeId:'p',revision:3}));
     assert.match(suggestion(), /0\.198446.*34\.0%.*仅代表这张图.*采用前景建议.*关闭前景筛选/s);
+    assert.match(suggestion({holdout_notice:'仅作开发验证'}), /仅作开发验证.*采用前景建议.*关闭前景筛选/s);
     assert.doesNotMatch(suggestion({suggestion:{mode:'none'}}), /采用前景建议/);
     assert.equal((suggestion({},false).match(/disabled=""/g)??[]).length,2);
     for(const stale of [{current:false},{revision:4},{revision:undefined},{probe_id:'other'}]){
@@ -78,7 +79,7 @@ test('ENVI foreground card summarizes core settings and adjustment form folds ad
   const server = await createServer({ server: { middlewareMode:true,watch:null,hmr:false }, appType: 'custom' });
   try {
     const { default: Card } = await server.ssrLoadModule('/src/components/assistant/InferenceDraftCard.tsx');
-    const { default: Form } = await server.ssrLoadModule('/src/components/assistant/InferenceAdjustmentForm.tsx');
+    const { default: Form, BrightnessPreview } = await server.ssrLoadModule('/src/components/assistant/InferenceAdjustmentForm.tsx');
     const card = {
       revision: 7, ready: true, envi: true, editable: true, state: 'draft',
       foreground_enabled: true, review_token: 'tok', todo: '请确认',
@@ -116,20 +117,24 @@ test('ENVI foreground card summarizes core settings and adjustment form folds ad
     assert.doesNotMatch(beforeDetails, /边缘异常比例|每侧探查列数|亮度探测波段/);
 
     const held={...card,ready:false,review_token:null,foreground_enabled:false,foreground_pending:true,
-      groups:[{title:'前景筛选',fields:[{label:'前景规则',value:'待选择'}]}],probe_reason:'probe_blocked_on_holdout'};
+      groups:[{title:'前景筛选',fields:[{label:'前景规则',value:'待选择'}]}],holdout_notice:'留出图片已记录，仅作开发验证'};
     const actions=[];
     const props={card:held,active:true,canAct:true,canConfirm:true,send:action=>actions.push(action)};
     const blocked=Card(props);
     const pendingHtml=renderToStaticMarkup(blocked);
-    assert.match(pendingHtml,/微调参数.*关闭前景筛选/s);
-    assert.doesNotMatch(pendingHtml,/确认推理|采用下方建议|重新探查前景/);
+    assert.match(pendingHtml,/留出图片已记录，仅作开发验证.*微调参数.*关闭前景筛选.*重新探查前景/s);
+    assert.doesNotMatch(pendingHtml,/确认推理|采用下方建议/);
     blocked.props.actions.props.children.find(n=>n?.props?.children==='关闭前景筛选').props.onClick();
     assert.deepEqual(actions,[{kind:'inference_probe',action:'disable',revision:7}]);
     assert.doesNotMatch(renderToStaticMarkup(createElement(Card,{...props,active:false})),/关闭前景筛选/);
     const manual=renderToStaticMarkup(createElement(Form,{card:held,edit:{revision:7,values:{}},canAct:true}));
-    assert.match(manual,/留出图片.*不生成前景预览图.*固定前景参数.*关闭前景筛选/s);
+    assert.match(manual,/亮度阈值滑条.*四边固定裁切/s);
+    const preview=renderToStaticMarkup(createElement(BrightnessPreview,{probe:{
+      holdout_notice:held.holdout_notice,rows:1,width:2,brightness_quantiles:{p02:0,p995:1},
+      brightness_preview:{columns:2,height:1,f64le:Buffer.alloc(16).toString('base64')}},
+      threshold:.3,crop:{top_min:0}}));
+    assert.match(preview,/留出图片已记录，仅作开发验证.*<canvas.*亮度阈值抽样预览/s);
     assert.match(manual,/name="threshold"/);
-    assert.doesNotMatch(manual,/重新探查前景|<canvas|亮度阈值滑条/);
     const formHtml = renderToStaticMarkup(createElement(Form, {
       edit: { revision: 7, values: {} }, card, conflict: false, canAct: true,
       save() {}, send() {}, onCancel() {},

@@ -302,15 +302,16 @@ def public_refs(rows):
                        for r in rows], ensure_ascii=False)
 
 
-def source_stamp(db, registry, cubes):
+def source_stamp(db, registry, cubes, *, foreground=False):
     from pathlib import Path
     from spectrumagent.experiments import source_use
     from spectrumagent.experiments.inputs import file_snapshot
     from spectrumagent.exports.common import digest as file_digest
-    from spectrumagent.extraction.scope import protect
+    from spectrumagent.extraction.scope import foreground_scope, protect
     from spectrumagent.data.readers.fallback import FallbackEnviReader
     from spectrumagent.data.readers.header import resolve_data
-    protect(db,None,projects.current(db),[source_use.image(c,None) for c in cubes],registered=True)
+    check = foreground_scope if foreground else protect
+    check(db,None,projects.current(db),[source_use.image(c,None) for c in cubes],registered=True)
     paths, versions = [], []
     for cube in cubes:
         ds,_ = registry.readable(cube,raw=True,db=db)
@@ -324,7 +325,7 @@ def source_stamp(db, registry, cubes):
     return paths, digest(versions)
 
 
-def check_bound_inputs(db, owner, row, registry, model_sha=None, *, metadata_only=False):
+def check_bound_inputs(db, owner, row, registry, model_sha=None, *, metadata_only=False, foreground=False):
     """Recheck a cited draft before inspection and within the submission lock."""
     if not row:
         return
@@ -372,11 +373,12 @@ def check_bound_inputs(db, owner, row, registry, model_sha=None, *, metadata_onl
             paths != [str(registry._lookup(cube, db)[0].header_path) for cube in cubes]):
         reject()
     if metadata_only:
-        from spectrumagent.extraction.scope import protect
+        from spectrumagent.extraction.scope import foreground_scope, protect
         from spectrumagent.experiments import source_use
-        protect(db,None,projects.current(db),[source_use.image(c,None) for c in cubes],registered=True)
+        check = foreground_scope if foreground else protect
+        check(db,None,projects.current(db),[source_use.image(c,None) for c in cubes],registered=True)
         return fingerprint
-    actual_paths, actual = source_stamp(db,registry,cubes)
+    actual_paths, actual = source_stamp(db,registry,cubes,foreground=foreground)
     if paths != actual_paths or stamp and stamp != actual:
         reject()
     return fingerprint

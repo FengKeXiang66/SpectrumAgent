@@ -30,10 +30,19 @@ def endpoints(paths):
 
 
 def protect(db, store, project, rows, *, external=None, registered=False, archived_holds=()):
+    return _inspect(db, store, project, rows, external, registered, archived_holds, foreground=False)[0]
+
+
+def foreground_scope(db, store, project, rows, *, external=None, registered=False, archived_holds=()):
+    """Frozen-model ENVI previews only. The caller journals actual pixel access via Exposure."""
+    return _inspect(db, store, project, rows, external, registered, archived_holds, foreground=True)
+
+
+def _inspect(db, store, project, rows, external, registered, archived_holds, *, foreground):
     if projects.current(db) != project:
         fail('项目已变化', 'EXTRACTION_SCOPE')
     if not rows:
-        return
+        return None, False
     # Link paths (including hard links) before opening even the first selected file.
     registry = {key:json.loads(raw) for key,raw in db.execute(
         'SELECT id,payload FROM dataset_registry WHERE project_id=?', (project,))}
@@ -87,18 +96,24 @@ def protect(db, store, project, rows, *, external=None, registered=False, archiv
     graph = workspace_evidence.read_graph(db, sources + known + held + list(archived_holds))
     group = set().union(*(graph.group(row) for row in sources))
     cubes = {key[5:] for key in group if key.startswith('cube:')}
-    workspace_evidence.check_profile_holdouts(db,cubes)
-    if any(group & graph.group(row) for row in archived_holds):
-        fail('当前模型已将该来源或关联组留出，不能用于开发预览。', 'DATA_PROFILE_INPUT_INVALID')
+    archived = any(group & graph.group(row) for row in archived_holds)
+    if not foreground:
+        workspace_evidence.check_profile_holdouts(db,cubes)
+        if archived:
+            fail('当前模型已将该来源或关联组留出，不能用于开发预览。', 'DATA_PROFILE_INPUT_INVALID')
     if (skipped_members(db,project,cubes) or group & graph.conflicts or any(
             r['cube_id'] in cubes and not r.get('retired') and r['purpose']=='exclude'
             for r in graph.reference_rows.values())):
         fail('来源已排除或身份不一致', 'EXTRACTION_SCOPE')
+    managed = any(group & graph.group(row) for row in held)
+    if foreground:
+        return matched, bool(archived or managed or group & graph.held
+                             or workspace_evidence.profile_holdout_reason(db, cubes))
     for row in sources:
         graph.protect(row)
-    if any(group & graph.group(row) for row in held):
+    if managed:
         fail('该影像已留出，不能用于开发采样。', 'MANAGED_HOLDOUT')
-    return matched
+    return matched, False
 
 
 def check(store, project, binding, db=None):

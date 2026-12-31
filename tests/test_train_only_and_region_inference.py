@@ -669,9 +669,9 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     assert inf.read(owner)['run_id'] is None
     assert inf.read(owner)['document']['input']['region']['mode'] == 'model_holdout'
     snapshot = inf.read(owner)
-    with pytest.raises(DataError, match='图内留出') as error:
-        inf.probe(owner)
-    assert error.value.code == 'INFERENCE_PROBE_REQUIRED' and inf.read(owner) == snapshot
+    probe = inf.probe(owner)
+    assert probe['brightness_preview'] and '开发验证' in probe['holdout_notice']
+    assert inf.read(owner)['document'] == snapshot['document'] and not inf.read(owner)['review_turn']
 
     view, review_turn = _run_official_envi_inference(
         dialogue, owner, model_id, header, region={'mode': 'model_holdout'},

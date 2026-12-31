@@ -106,6 +106,7 @@ def observe(counts, label, fn):
 def test_changed_after_citation(scene, cited, kind, monkeypatch):
     infer, sid, app, other, *_ = scene
     cite(cited)
+    monkeypatch.setattr(infer,'preset',lambda model:(None,{}))
     row = infer.read(sid)
     restrict((cited[0], other, None, cited[-1]), kind)
     if kind=='independent_test':
@@ -124,13 +125,14 @@ def test_changed_after_citation(scene, cited, kind, monkeypatch):
         'parameters': lambda: trials.execute(tools, ForegroundPreview(mode='parameters', images=[1])),
     }
     results = {k:observe(counts, kind+' '+k, fn) for k, fn in paths.items()}
-    assert not any(c for result, c in results.values())
-    assert isinstance(results['presented'][0], DataError)
-    assert isinstance(results['direct'][0], DataError)
-    assert results['button'][0][-1][0]=='error'
-    assert all(results[k][0].get('issue_code') and 'foreground_group' not in results[k][0]
-               for k in ('suggest','compare','parameters'))
-    assert snapshot(scene)==before and not getattr(tools, 'pending_foreground', None)
+    assert results['direct'][0]['holdout_notice'] == fg.HOLDOUT_NOTICE
+    assert results['presented'][0]['presentation']['holdout_notice']==fg.HOLDOUT_NOTICE
+    assert results['button'][0][-1][0]=='clarify'
+    for name in ('suggest','compare'):
+        assert results[name][0].get('holdout_notice') == fg.HOLDOUT_NOTICE, results[name]
+    assert not results['parameters'][0].get('issue_code')
+    assert snapshot(scene)[5:] == before[5:]
+    assert infer.read(sid)['revision'] == row['revision']
 
 
 def test_displayed_ordinary_probe_and_adoption(scene, cited, monkeypatch):
@@ -157,16 +159,22 @@ def test_displayed_ordinary_probe_and_adoption(scene, cited, monkeypatch):
     cached, a = observe(counts, 'cache', lambda: infer.probe_result(sid))
     stale = client.get(url)
     print('GET foreground-probe', visible.status_code, stale.status_code, dict(counts))
-    assert isinstance(cached, DataError) and cached.payload.context['reason_code'] == 'probe_blocked_on_holdout'
-    assert stale.json()['context']['reason_code'] == 'probe_blocked_on_holdout'
-    assert 400<=stale.status_code<500 and 'brightness_preview' not in stale.text and not counts
-    replay = button(scene, rev, request=request)
-    assert len(replay)==1 and '已失效' in replay[0][1]['content'] and not counts
-    retry, c = observe(counts, 'old card', lambda: button(scene, rev))
-    adopt, b = observe(counts, 'adopt', lambda: button(scene, rev, 'adopt', probe_id=card['probe_id']))
-    assert not (a or b or c)
-    assert adopt[-1][0]==retry[-1][0]=='error'
-    assert snapshot(scene)==before
+    assert cached['holdout_notice']==stale.json()['holdout_notice']==fg.HOLDOUT_NOTICE
+    assert stale.status_code==200 and stale.json()['brightness_preview']==visible.json()['brightness_preview']
+    assert not a.get('suggest') and snapshot(scene)==before
+    retry = button(scene, rev)
+    fresh = next(json.loads(p['result_summary']['inference_card_json']) for k,p in retry
+                 if k=='step' and p['tool']=='experiments.inference_presentation')
+    assert fresh['holdout_notice']==fg.HOLDOUT_NOTICE and fresh['probe_id']!=card['probe_id']
+    from spectrumagent.agent import model_views
+    event = next(p['result_summary'] for k,p in retry if k=='step' and p['tool']=='experiments.foreground_probe')
+    assert model_views.receipt('experiments.foreground_probe',event)==dict(
+        foreground_probe=True,holdout_notice=fg.HOLDOUT_NOTICE)
+    assert button(scene,rev,'adopt',probe_id=card['probe_id'])[-1][0]=='error'
+    adopted = button(scene,rev,'adopt',probe_id=fresh['probe_id'])
+    assert any(k=='step' and v['tool']=='experiments.inference_presentation' for k,v in adopted)
+    assert infer.read(sid)['revision']==rev+1
+    assert not infer.read(sid)['run_id']
 
 
 def test_reviewed_before_real_workspace_split(scene, cited, configured, image, monkeypatch):
@@ -200,12 +208,28 @@ def test_reviewed_before_real_workspace_split(scene, cited, configured, image, m
         app.state.annotation_sessions.import_external(cube, doc)
         cubes.append(cube)
     workspace_training.prepare(cited[3], infer.registry, app.state.annotation_sessions, other, cubes,
-                               test_numbers=[1,2], test_usage='development_regression')
-    assert cited[3]._read(other)['document']['test']
+                               test_numbers=[1,2])
+    doc = cited[3]._read(other)['document']
+    assert doc['test'] and doc['test_usage']=='development_regression'
+    from spectrumagent.experiments import workspace_evidence
+    assert 1 in workspace_evidence.history_for_goal(infer.database,doc,None).tuned
+    # A different import identity with the same bytes must not regain independent status.
+    copy = deepcopy(doc)
+    copy['workspace_selection'][0]['cube_id']=str(uuid4())
+    for item in copy['workspace_selection']:
+        item['identity']={'object_id':str(uuid4())}
+    copy.pop('development_only',None)
+    assert workspace_training.image_plan(copy,[1,2])[1]['audit']['eligible']
+    used = workspace_evidence.history_for_goal(infer.database,copy,None)
+    candidate, details, reason = workspace_training.image_plan(copy,[1,2],exposed=used)
+    assert not reason and candidate['test_usage']=='development_regression'
+    assert 1 in details['audit']['band_tuned'] and not details['audit']['eligible']
     counts = watch(scene, monkeypatch)
     before = snapshot(scene)
     result, reads = observe(counts, 'reviewed button', lambda: button(scene, card['revision']))
-    assert not reads and result[-1][0]=='error' and snapshot(scene)==before
+    assert reads['suggest']==1 and result[-1][0]=='clarify'
+    assert infer.probe_result(sid)['holdout_notice']==fg.HOLDOUT_NOTICE
+    assert not infer.read(sid)['review_turn'] and snapshot(scene)[5:]==before[5:]
 
 
 def test_ai_cache_and_batch_after_change(scene, cited, monkeypatch):
@@ -231,7 +255,7 @@ def test_ai_cache_and_batch_after_change(scene, cited, monkeypatch):
     assert entry and counts['screen']==1 and len(script.requests)==1, events
     group = entry['group']
     assert cache.view(tools, group, 1, 'current', 'current', 'mask')['png_base64']
-    restrict((cited[0], other, None, cited[-1]), 'reserve')
+    restrict((cited[0], other, None, cited[-1]), 'exclude')
     counts.clear()
     assert not cache.context(tools)
     replay = run(app, sid, Model(), dict(content='给我看看前景预览图'), tools.request_id)
@@ -252,6 +276,7 @@ def test_mixed_and_external_aliases(scene, cited, monkeypatch):
     clean.with_suffix('.dat').write_bytes(bytes(binary.stat().st_size))
     hard = hdr.with_name('alias.hdr')
     hard.hardlink_to(hdr)
+    hard.with_suffix('.dat').hardlink_to(binary)
     duplicate = hdr.with_name('registered.hdr')
     copyfile(hdr, duplicate)
     copyfile(binary, duplicate.with_suffix('.dat'))
@@ -263,10 +288,13 @@ def test_mixed_and_external_aliases(scene, cited, monkeypatch):
     for candidate in (hdr, hard, duplicate, external):
         infer.prepare_files(sid, cited[4]['model_id'], [str(clean), str(candidate)])
         before = snapshot(scene)
-        result, reads = observe(counts, 'mixed '+candidate.name, lambda: infer.probe(sid))
-        assert isinstance(result, DataError) and result.code=='INFERENCE_PROBE_REQUIRED'
-        assert result.payload.context['reason_code']=='probe_blocked_on_holdout'
-        assert not reads and snapshot(scene)==before
+        counts.clear()
+        result = infer.probe(sid, sample=clean)
+        assert result['holdout_notice']==fg.HOLDOUT_NOTICE and counts['suggest']==1
+        assert result['brightness_preview'] and snapshot(scene)[5:]==before[5:]
+    # Only the selected representative was sampled, not every member of the manifest.
+    assert [(r[5],r[8]) for r in snapshot(scene)[4] if r[3]==fg.PURPOSE]==[
+        (fg.sha256(clean.with_suffix('.dat')),1)]*4
 
 
 def test_managed_alias_and_file_replacement(scene, cited, monkeypatch):
@@ -277,12 +305,13 @@ def test_managed_alias_and_file_replacement(scene, cited, monkeypatch):
     held = dict(images=[source_use.image('held-alias', fg.sha256(binary))])
     with monkeypatch.context() as m:
         m.setattr(managed, 'reservations', lambda db: iter([('binding',1,held)]))
-        counts = watch(scene, m)
-        with pytest.raises(DataError):
-            infer.probe_result(sid)
-        with pytest.raises(DataError):
+        assert infer.probe_result(sid)['holdout_notice']==fg.HOLDOUT_NOTICE
+        probe = infer.probe(sid)
+        assert probe['holdout_notice']==fg.HOLDOUT_NOTICE
+        held['invalid'] = True
+        with pytest.raises(DataError) as err:
             infer.probe(sid)
-        assert not counts
+        assert err.value.code == 'MANAGED_HOLDOUT'
     binary.write_bytes(bytes(binary.stat().st_size))
     with pytest.raises(DataError):
         infer.probe_result(sid)
@@ -294,18 +323,17 @@ def test_managed_alias_and_file_replacement(scene, cited, monkeypatch):
 def test_associated_workbench_member(scene, cited, monkeypatch, field):
     infer, sid, app, other, hdr, _ = scene
     infer.prepare_files(sid, cited[4]['model_id'], [str(hdr)])
-    rows = [dict(cube_id=cited[-1], roi_ref='one', identity={field:'Group-A'}),
+    rows = [dict(cube_id=cited[-1], roi_ref='one', source_hash=fg.sha256(scene[-1]), identity={field:'Group-A'}),
             dict(cube_id=str(uuid4()), roi_ref='two', identity={field:'group-a'})]
     doc = dict(workspace_selection=rows, test=dict(members=[dict(roi_ref='two')]))
     with connect_database(infer.database) as db:
         db.execute('INSERT INTO experiment_dialogue(session_id,document_json,revision,active) VALUES (?,?,1,1)',
                    (other, json.dumps(doc)))
-    counts = watch(scene, monkeypatch)
-    before = snapshot(scene)
-    with pytest.raises(DataError) as err:
-        infer.probe(sid)
-    assert err.value.code=='INFERENCE_PROBE_REQUIRED' and not counts and snapshot(scene)==before
-    assert err.value.payload.context['reason_code']=='probe_blocked_on_holdout'
+    assert infer.probe(sid)['holdout_notice']==fg.HOLDOUT_NOTICE
+    with connect_database(infer.database) as db:
+        keys, = db.execute('SELECT tokens_json FROM image_source_use WHERE purpose=?',(fg.PURPOSE,)).fetchone()
+        assert any(k.startswith(field+':') for k in json.loads(keys))
+        assert 'Group-A' not in keys
 
 
 def test_unregistered_copy_checked_before_mixed_tuning(scene, cited, monkeypatch):
@@ -322,8 +350,13 @@ def test_unregistered_copy_checked_before_mixed_tuning(scene, cited, monkeypatch
     before = snapshot(scene)
     result, reads = observe(counts, 'unknown copies', lambda: trials.execute(
         scoped(app,sid), ForegroundPreview(mode='suggest', images=[1,2])))
-    assert result.get('issue_code') and 'foreground_group' not in result
-    assert reads=={'sha256':2} and snapshot(scene)==before
+    assert result['holdout_notice']==fg.HOLDOUT_NOTICE and result['foreground_group']
+    assert reads['suggest']==2 and snapshot(scene)[5:]==before[5:]
+    infer.prepare_files(sid, cited[4]['model_id'], [str(paths[1])])
+    assert infer.probe(sid)['holdout_notice']==fg.HOLDOUT_NOTICE
+    with connect_database(infer.database) as db:
+        assert db.execute('SELECT count(*) FROM image_source_use WHERE purpose=? AND verified=1 AND binary_hash=?',
+                          (fg.PURPOSE,fg.sha256(binary))).fetchone()[0] == 2
 
 
 def test_recheck_after_suggest_before_publish(scene, cited, monkeypatch):
@@ -334,7 +367,7 @@ def test_recheck_after_suggest_before_publish(scene, cited, monkeypatch):
     suggest = foreground_probe.suggest
     def change(*args, **kwargs):
         result = suggest(*args, **kwargs)
-        restrict((cited[0], other, None, cited[-1]), 'test')
+        restrict((cited[0], other, None, cited[-1]), 'exclude')
         counts.clear()
         return result
     monkeypatch.setattr(foreground_probe, 'suggest', change)
@@ -375,16 +408,27 @@ def test_ordinary_auto_probe_and_fixed_parameter_preflight(scene, cited, monkeyp
     restrict((cited[0], other, None, cited[-1]), hold)
     counts = watch(scene, monkeypatch)
     before = snapshot(scene)
-    with pytest.raises(DataError) as blocked:
-        infer.probe(sid)
-    assert blocked.value.code == 'INFERENCE_PROBE_REQUIRED'
-    assert blocked.value.payload.context['reason_code'] == 'probe_blocked_on_holdout'
-    assert not counts
-    view, reads = observe(counts, 'ordinary auto probe', lambda: infer.presented(sid, 'automatic'))
-    assert not reads and not view.get('probe') and not view['ready'] and snapshot(scene)==before
+    view = infer.presented(sid, 'automatic')
+    assert view['probe'] and not view['ready'] and counts['suggest']==1
     card = view['presentation']
-    assert card['foreground_pending'] and card['probe_reason'] == 'probe_blocked_on_holdout'
-    assert '关闭前景筛选' in card['todo'] and '体检' not in card['todo'] and 'probe_id' not in card
+    probe = infer.probe_result(sid)
+    assert card['foreground_pending'] and card['probe_id']==probe['probe_id']
+    assert card['holdout_notice']==probe['holdout_notice']==fg.HOLDOUT_NOTICE
+    assert probe['brightness_preview'] and probe['suggestion']
+    trial = trials.execute(scoped(app,sid), ForegroundPreview(mode='suggest'))
+    assert trial['holdout_notice']==fg.HOLDOUT_NOTICE and fg.HOLDOUT_NOTICE in trial['local_answer']
+    from spectrumagent.agent import model_views
+    assert model_views.receipt(trials.TOOL,trial)['holdout_notice']==fg.HOLDOUT_NOTICE
+    assert 'holdout_notice' not in model_views.receipt(trials.TOOL,dict(trial,holdout_notice=str(hdr)))
+    with connect_database(infer.database) as db:
+        rows = db.execute('SELECT verified,binary_hash FROM image_source_use WHERE purpose=?',(fg.PURPOSE,)).fetchall()
+        assert rows==[(1,fg.sha256(scene[-1]))]*2
+        from spectrumagent.extraction import scope
+        from spectrumagent.experiments import source_use
+        with pytest.raises(DataError) as denied:
+            scope.protect(db,infer.base.data_profiles.csv_store,fg.projects.current(db),
+                          [source_use.image(cited[-1], rows[0][1])],registered=True)
+        assert denied.value.code=='DATA_PROFILE_INPUT_INVALID'
     if hold == 'split':
         infer.apply_inline(sid, dict(expected_revision=before[0]['revision'], foreground=dict(
             mode='brightness_edges', wavelengths_nm=[1000], threshold=.2, left_min=0, right_min=0,
@@ -396,7 +440,7 @@ def test_ordinary_auto_probe_and_fixed_parameter_preflight(scene, cited, monkeyp
     assert review['ready'] and review['presentation']['checked_files']==1
     assert review['presentation']['foreground_enabled'] == (hold == 'split')
     assert review['presentation']['review_token'] and not infer.read(sid)['run_id']
-    assert not counts['suggest'] and snapshot(scene)[4:]==before[4:]
+    assert snapshot(scene)[5:]==before[5:]
 
 
 def test_change_at_persistence_and_legacy_record(scene, cited, monkeypatch):
@@ -417,8 +461,46 @@ def test_change_at_persistence_and_legacy_record(scene, cited, monkeypatch):
         counts.clear()
         return result
     monkeypatch.setattr(fg, 'legacy_probe', change)
-    with pytest.raises(DataError, match='图内留出'):
-        infer.probe(sid)
+    assert infer.probe(sid)['holdout_notice']==fg.HOLDOUT_NOTICE
     after = snapshot(scene)
-    assert not counts and before[:4]==after[:4] and before[5:]==after[5:]
+    assert before[0]==after[0] and before[5:]==after[5:]
     assert len(after[4])==len(before[4])+1
+
+
+def test_holdout_does_not_override_scope_or_integrity(scene, cited, monkeypatch):
+    infer, sid, app, other, hdr, binary = scene
+    infer.prepare_files(sid, cited[4]['model_id'], [str(hdr)])
+    restrict((cited[0],other,None,cited[-1]),'test')
+    before = snapshot(scene)
+    with monkeypatch.context() as m:
+        original = fg.sha256
+        def tamper(path, check):
+            digest = original(path, check)
+            if path == binary:
+                path.write_bytes(path.read_bytes()+b'x')
+            return digest
+        m.setattr(fg,'sha256',tamper)
+        data = binary.read_bytes()
+        with pytest.raises(DataError):
+            infer.probe(sid)
+        with pytest.raises(DataError) as changed:
+            infer.probe(sid)
+        assert changed.value.code=='SIZE_MISMATCH'
+        binary.write_bytes(data)
+    with monkeypatch.context() as m:
+        from spectrumagent.data.readers import header
+        outside = hdr.parent.parent/'outside.dat'
+        outside.write_bytes(data)
+        m.setattr(header,'resolve_data',lambda *args:outside)
+        with pytest.raises(DataError, match='范围之外'):
+            infer.probe(sid)
+    with connect_database(infer.database) as db:
+        project = fg.projects.current(db)
+        for i in (1,2):
+            db.execute('INSERT INTO annotation_reference_usage VALUES (?,?,?,?,?,?,?,?,?)',
+                       (str(i)*64,project,cited[-1],str(i)*64,'','','test',0,1))
+    with pytest.raises(DataError) as err:
+        infer.probe(sid)
+    assert err.value.code=='EXTRACTION_SCOPE'
+    assert trials.execute(scoped(app,sid),ForegroundPreview(mode='suggest')).get('issue_code')
+    assert snapshot(scene)==before

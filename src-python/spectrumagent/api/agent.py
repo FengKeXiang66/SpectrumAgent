@@ -59,6 +59,25 @@ class RegionVoteRequest(AgentInput):
 UUIDText = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
 
 
+class ForegroundProbeResponse(BaseModel):
+    revision: int
+    current: bool
+    probe_id: UUIDText
+    sample: str
+    rows: int
+    width: int
+    suggestion: dict
+    brightness_preview: dict
+    brightness_quantiles: dict[str, float]
+    note: str
+    excluded_files: list[dict]
+    estimated_left: int | None = None
+    estimated_right: int | None = None
+    sample_retained: float | None = None
+    png_base64: str | None = None
+    holdout_notice: str | None = None
+
+
 class ObjectQuery(AgentInput):
     project_id: UUIDText
     search: str = Field(default='', max_length=128)
@@ -922,7 +941,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             raise _failure('PAIRING_FILE_UNREADABLE', '无法预览二进制文件。', 422)
         return {'name':path.name, 'text':text}
 
-    @router.get('/sessions/{session_id}/foreground-probe')
+    @router.get('/sessions/{session_id}/foreground-probe', response_model=ForegroundProbeResponse,
+                response_model_exclude_none=True)
     def foreground_probe(session_id: UUIDText, response: Response):
         response.headers['Cache-Control'] = 'no-store'
         return experiment_archive(session_id).dialogue.inference.probe_result(session_id)

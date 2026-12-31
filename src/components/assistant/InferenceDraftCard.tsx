@@ -11,7 +11,7 @@ export type InferenceDraft = {
   }|null};
   probe_id?: string;
   foreground_pending?: boolean;
-  probe_reason?: string;
+  holdout_notice?: string;
   revision: number;
   ready: boolean;
   envi: boolean;
@@ -52,7 +52,6 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
   const changed = new Set(card.changes.map(change => change.label));
   const probeId = active && editable && card.envi ? card.probe_id : undefined;
   const pending = card.foreground_pending ?? (value('前景规则')==='待选择');
-  const blocked = card.probe_reason==='probe_blocked_on_holdout';
   const fieldGroup = (group: InferenceDraft['groups'][number]) => (
     <section className="draft-group" key={group.title}>
       <h3>{group.title}</h3>
@@ -131,7 +130,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
       {card.envi && !probeId && (pending || (card.foreground_enabled && (card.ready || card.checked_files !== undefined))) &&
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
-      {card.envi && !blocked && (probeId || card.ready || card.checked_files !== undefined) &&
+      {card.envi && (pending || probeId || card.ready || card.checked_files !== undefined) &&
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>}
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>{brief?'取消本次预测':'关闭推理方案'}</button>
     </>}
@@ -140,6 +139,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       <p>{card.science}</p>
       <pre>{card.raw}</pre>
     </details>}>
+    {card.holdout_notice && <p className="draft-warning" role="status">{card.holdout_notice}</p>}
     {brief&&<section className="draft-group prediction-input" aria-label="核对预测数据">
       <h3>{brief.names.join('、')}{(card.checked_files??0)>3?' 等':''} · {brief.rows.toLocaleString('zh-CN')} 条光谱</h3>
       <p>{value('归档模型')} · {value('复用训练预处理')||'按模型处理'}</p>
@@ -176,7 +176,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     </details>}
     {probeId && sessionId && <ForegroundProbeCard key={JSON.stringify([sessionId,card.revision,probeId])}
       sessionId={sessionId} enabled={!!enabled} canAct={canAct && !editing} revision={card.revision}
-      probeId={probeId} send={send}/>}
+      probeId={probeId} noticeShown={!!card.holdout_notice} send={send}/>}
     {!editable && <p className="draft-readonly">{card.state === 'submitted'
       ? '该方案已执行，如需修改请新建推理方案。' : card.state === 'closed'
         ? '该方案已关闭，如需修改请新建推理方案。' : '历史方案为只读，请重新打开当前推理方案。'}</p>}

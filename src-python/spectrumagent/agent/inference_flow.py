@@ -6,6 +6,7 @@ from time import perf_counter_ns
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.experiments.confirmation import UNBOUND
+from spectrumagent.experiments.foreground_sources import probe_receipt
 from spectrumagent.experiments.inference_dialogue import CONFIRM
 from spectrumagent.experiments.inference_errors import failure_text
 from .execution import RequestCancelled
@@ -168,7 +169,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
                                   previous_document=prior_document)
         if view.get('probe'):
             yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',
-                {'foreground_probe':True,'probe_id':view['presentation']['probe_id']},0))
+                probe_receipt(view['presentation']),0))
         yield from card_step(view,adjusted=kind=='inference_adjust')
         yield from finish(note+review_message(view),True)
     try:
@@ -234,9 +235,11 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             result = dialogue.probe(owner, revision=revision,
                                     check=machine.control.check if getattr(machine, 'control', None) else None)
             yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',
-                {'foreground_probe':True,'probe_id':result['probe_id']},0))
+                probe_receipt(result),0))
             view = dialogue.view(owner,structured=True,previous_document=prior_document)
             view['presentation']['probe_id'] = result['probe_id']
+            if result.get('holdout_notice'):
+                view['presentation']['holdout_notice'] = result['holdout_notice']
             view['presentation']['todo'] = '请审阅新探查的建议。可采用建议、微调或关闭前景筛选。'
             yield from card_step(view)
             yield from finish(dialogue.probe_text(result),True)

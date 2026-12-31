@@ -171,6 +171,9 @@ def receipt(entry,args):
     if plans:
         coverage += '按推理区域统计有效中心，'+entry['frozen']['origin']+'。'
     lines.insert(0,coverage.rstrip('，'))
+    if entry['frozen'].get('holdout_notice'):
+        lines.insert(0, src.HOLDOUT_NOTICE)
+        extra['holdout_notice'] = src.HOLDOUT_NOTICE
     lines.append('仅试算，未改草稿，未预测。')
     if not detail and len(entry['numbers'])==1:
         lines = ['。'.join(s.rstrip('。') for s in lines)+'。']

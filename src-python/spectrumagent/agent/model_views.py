@@ -12,6 +12,7 @@ from spectrumagent.data.error_catalog import (
 )
 from spectrumagent.data.validation import FIELD_RULES, field_diagnostic
 from spectrumagent.experiments.inference_errors import TASK_REASONS
+from spectrumagent.experiments.foreground_sources import HOLDOUT_NOTICE
 from .egress import _DECODER
 from . import study_receipt
 from .tool_policy import KIT_NAMES, EXPERIMENT_GROUPS
@@ -305,6 +306,7 @@ planning = dict(stage=status, kind=enum('automatic labels references permission 
 task_state = dict(status=status, task_status=status, task_id=uid, complete=boolean, cancel_requested=boolean,
                   **fields(count, 'total completed succeeded failed skipped pending running event_count cursor '
                                   'completed_folds cv_folds progress processed'))
+holdout_notice = enum([HOLDOUT_NOTICE])
 trial = dict(stage=status, preview_source=source, preferred=letter, evidence=enum('L0 L1 L2 L3'),
              issue_field=location, issue_code=issue_code, outcome=status, mode=mode, ambiguous_op=operator,
              **fields(count, 'total common drawn_target drawn_background common_target common_background '
@@ -730,12 +732,12 @@ VIEWS = {
     'experiments.history_select': dict(**archive, archived_experiment_id=uid),
     'experiments.sample_evaluation_get': evaluate,
     'experiments.sample_evaluation_update': evaluate,
-    'experiments.inference_foreground_preview': trial,
+    'experiments.inference_foreground_preview': dict(**trial, holdout_notice=holdout_notice),
     'experiments.inference_cancel': dict(cancelled_draft=boolean),
-    'experiments.inference_get': dict(**launch, error=issue_code, query=topic, topic=topic, result_verified=boolean,
+    'experiments.inference_get': dict(**launch, holdout_notice=holdout_notice, error=issue_code, query=topic, topic=topic, result_verified=boolean,
                                       model_id=uid, run_id=uid, target=either(status, topic)),
     'experiments.inference_inspect': inspect_inference,
-    'experiments.inference_update': dict(**launch, model_id=uid, model_neighborhood=count, model_evaluation_unit=unit),
+    'experiments.inference_update': dict(**launch, holdout_notice=holdout_notice, model_id=uid, model_neighborhood=count, model_evaluation_unit=unit),
 }
 LOCAL = frozenset({'workspace.preflight', 'annotations.draft_add_region', 'annotations.draft_select_candidates',
                    'modeling.classification_infer', 'modeling.classification_result', 'modeling.classification_task'})
@@ -761,6 +763,7 @@ EVENTS = {
     'steps.change': dict(step=count, total=count, revision=count, waiting=boolean, advanced=boolean, draft_revision=count),
     'experiment.edit_review': dict(revision=count),
     'experiments.data_profile_presentation': {},
+    'experiments.foreground_probe': dict(foreground_probe=boolean, holdout_notice=holdout_notice),
     'experiments.csv_import_presentation': csv,
     'experiments.run': dict(revision=count, status=status, recovered=boolean, experiment_task_id=uid),
     'band_trial_apply': dict(letter=letter, revision=count, added=count, before=count, evidence=trial['evidence']),

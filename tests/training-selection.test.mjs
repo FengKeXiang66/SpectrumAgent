@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -70,5 +71,9 @@ test('training picker preserves project order and only shows saved, usable class
       assert.match(header,/选择已标注图片建方案/);
       assert.doesNotMatch(header,/training-groups/);
     }
+    const autoResults=await readFile('src/components/assistant/AutoChatResults.tsx','utf8');
+    assert.match(autoResults,/closeSave=\(\)=>\{setSave\(undefined\);refreshScope\(\);\}/);
+    assert.match(autoResults,/onSummary=\{value=>\{\s*if\(value\.items\.some\(row=>row\.issues\.includes\('当前结果已保存'\)\)\) refreshScope\(\);/s);
+    assert.match(autoResults,/cancel=\{closeSave\}/);
   } finally {await server.close();}
 });
