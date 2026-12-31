@@ -4,6 +4,42 @@ import {createElement as h} from 'react';
 import {renderToStaticMarkup as render} from 'react-dom/server';
 import {createServer} from 'vite';
 
+test('a reset receipt offers only source selection and is superseded by a new draft',async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {DraftCard}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+  const {draftAccess}=await server.ssrLoadModule('/src/components/assistant/ActiveActionDock.tsx');
+  const state={stage:'empty',training_draft:null,training_reset_revision:3};
+  const card={draft_revision:3,draft_active:true,draft_ready:false};
+  const access=draftAccess(state,{train:card});
+  assert.ok(access.reset && !access.current && !access.confirm);
+  assert.ok(!draftAccess(state,{train:{...card,draft_revision:2}}).reset);
+  assert.ok(!draftAccess({...state,training_reset_revision:null,training_draft:{revision:4,active:true}},{train:card}).reset);
+  const clicks=[];
+  const receipt=DraftCard({card,reset:access.reset,active:false,canAct:true,
+    onSelectTraining:()=>clicks.push('images'),onTables:()=>clicks.push('tables')});
+  const html=render(receipt);
+  assert.match(html,/原训练方案已清空重置.*选择已标注图片建方案.*前往项目光谱表/s);
+  assert.doesNotMatch(html,/历史训练方案|确认训练|编辑预处理|AI 方案探索/);
+  for(const node of receipt.props.children.at(-1).props.children)node.props.onClick();
+  assert.deepEqual(clicks,['images','tables']);
+});
+
+test('quick launcher distinguishes tables and explains how to restore completed drafts',async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {LauncherSources}=await server.ssrLoadModule('/src/components/exploration/Exploration.tsx');
+  const a={name:'项目训练表',id:'abcd1234-0',stage:'reflectance',n_samples:80,n_bands:200};
+  const b={...a,id:'9876fedc-1',stage:'raw_dn',n_samples:40,n_bands:120};
+  const show=(tables,more={})=>render(h(LauncherSources,{tables,choice:'table:'+a.id,draft:null,hasCompletedTraining:true,...more}));
+  const both=show([a,b]);
+  assert.match(both,/项目结果与模型.*沿用归档输入建立训练草稿.*<select/s);
+  assert.match(both,/<option[^>]*>光谱表 · 项目训练表 · 80 行光谱 × 200 波段 · 反射率 · abcd1234/);
+  assert.match(both,/<option[^>]*>光谱表 · 项目训练表 · 40 行光谱 × 120 波段 · 原始光强 \/ DN · 9876fedc/);
+  assert.match(show([a]),/ex-launcher-source.*项目训练表 · 80 行光谱 × 200 波段 · 反射率 · abcd1234/s);
+  assert.doesNotMatch(show([a],{hasCompletedTraining:false})+show([],{draft:{revision:4}}),/沿用归档输入建立训练草稿/);
+});
+
 test('exploration opens independently and renders reproducible plans and fold statistics',async t=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());

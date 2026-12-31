@@ -76,6 +76,7 @@ class WorkflowState(BaseModel):
                    'inference_draft_ready', 'inference_running', 'inference_completed'] = 'empty'
     active_confirmation: Confirmation | None = None
     training_draft: TrainingDraft | None = None
+    training_reset_revision: int | None = None
     study: Study | None = None
     inference: Inference | None = None
     csv_import: CsvImport | None = None
@@ -372,6 +373,7 @@ class WorkflowFacts:
     split_pending: bool = False
     split_available: bool = False
     training_revision: int = 0
+    training_reset_revision: int | None = None
     training_missing: tuple[str, ...] = ()
     training_task: TaskFact | None = None
     preview: Study | None = None
@@ -444,6 +446,9 @@ def _training_in(db, facts, tables, include_document):
                 facts.training_document = json.loads(row[-3])
                 facts.training_sources = json.loads(row[-2])
             if row[-1]:
+                # Revision zero only binds sources. A reset is a receipt, never a reviewable draft.
+                if row[0] > 0 and row[1] and row[2] == 'idle':
+                    facts.training_reset_revision = row[0]
                 row = None
     if 'experiment_task' in tables:
         for ref, status, rev, cancel, project in db.execute("""SELECT task_id,status,revision,
@@ -716,7 +721,8 @@ def project_workflow(facts):
         confirmation = Confirmation(kind='inference', revision=infer.revision, review_token=infer.review_token)
     elif train and train.ready:
         confirmation = Confirmation(kind='experiment', revision=train.revision, review_token=train.review_token)
-    state = WorkflowState(training_draft=train, inference=infer, study=facts.preview or study,
+    state = WorkflowState(training_draft=train, training_reset_revision=facts.training_reset_revision,
+        inference=infer, study=facts.preview or study,
         active_confirmation=confirmation, sampling=facts.sampling, data_intake=facts.intake,
         csv_import=next(iter(facts.imports), None),
         latest_experiment_id=facts.focus[1] if facts.focus else train.experiment_id if train else None)

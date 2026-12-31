@@ -184,7 +184,20 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     if len(names) < 2 or len(set(names)) != len(names):
         raise DataError('INSUFFICIENT_CLASSES', '训练至少需要两个名称互异且有已保存前景像素的类别；仅创建标签不算标注。')
     class_numbers = {key: i for i, key in enumerate(ordered, 1)}
-    from scipy.ndimage import label as components
+    from scipy.ndimage import find_objects, label as components
+
+    def _supports_5x5(regions_here):
+        for region_id, bounds in enumerate(find_objects(regions_here), 1):
+            if bounds is None:
+                continue
+            r_span, c_span = bounds
+            if r_span.stop - r_span.start < 5 or c_span.stop - c_span.start < 5:
+                continue
+            for r in range(r_span.start + 2, r_span.stop - 2, 5):
+                for c in range(c_span.start + 2, c_span.stop - 2, 5):
+                    if (regions_here[r - 2:r + 3, c - 2:c + 3] == region_id).all():
+                        return True
+        return False
 
     sources, source_refs, members, summaries = {}, {}, [], []
     def reference(path):
@@ -198,6 +211,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     root = dialogue.service.paths.exports/'workspace-training'/str(uuid4())
     guard.mkdir(root, parents=True)
     axes, units = [], set()
+    fit_5x5 = True
     for cube, dataset, snapshot, mapping, indices, doc, source_version in captured:
         check()
         raster = _label_map(snapshot)
@@ -210,6 +224,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                 continue
             mask = raster == old
             regions_here, count = components(mask)
+            if fit_5x5 and not _supports_5x5(regions_here):
+                fit_5x5 = False
             regions[mask] = regions_here[mask]+offset
             truth[mask] = class_numbers[identifier]
             counts[catalog[identifier][0]] = int(mask.sum())
@@ -240,16 +256,23 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         axes.append(np.sort(np.asarray(dataset.wavelengths, float)))
     write_json(root/'manifest.json', {'masks': {Path(sources[row['roi_ref']]).name: row['roi_sha256'] for row in summaries}})
     masks = [(row['cube_id'], file_key(sources[row['roi_ref']]), row['roi_sha256']) for row in summaries]
-    settings = dict(kind='roi_images', members=members, neighborhood=1, sampling_stride=1,
+    default_5x5 = fit_5x5 and bool(members)
+    settings = dict(kind='roi_images', members=members,
+                    neighborhood=5 if default_5x5 else 1, sampling_stride=1,
                     evaluation_unit='center_pixel', quality=dict(min_mean=0., min_std=0., max_zero_fraction=1., saturation=None))
+    if default_5x5:
+        settings['non_overlapping'] = True
     if len(units) == 1 and None not in units:
         settings['wavelength_unit'] = next(iter(units))
+    default_note = ('从已保存像素标注建立；默认 5×5 无重叠邻域取谱、无附加预处理。可在对话中修改或进行Study。'
+                    if default_5x5 else
+                    '从已保存像素标注建立；部分标注区域不足 5×5，已自动回退为单像元、步长 1、无附加预处理。可在对话中修改或进行Study。')
     document = dict(name='当前标注 PLS-DA', train=settings, classes=[dict(label=i, name=name) for i, name in enumerate(names, 1)],
                     class_colors={class_numbers[key]: catalog[key][2] for key in used},
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000), additional_metrics=['kappa'],
                     test_usage='none' if fit_only else 'development_regression',
                     workspace_selection=summaries, mapping_version=0,
-                    notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
+                    notes=default_note)
     if no_defaults and not (initial and initial.model):
         document.pop('preprocessing', None)
         document['model'] = {}
@@ -259,7 +282,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         if refresh or initial:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '已有训练方案，请在新对话中选择预处理。')
         configure(document, preset)
-        document['notes'] = '使用标注原图，按单像元取谱，步长 1。'
+        document['notes'] = ('使用标注原图，默认 5×5 无重叠邻域取谱。'
+                             if default_5x5 else '使用标注原图，部分标注区域不足 5×5，已按单像元取谱，步长 1。')
     if initial:
         document['notes'] = '使用已保存的原图区域标注。'
     if class_source == 'folder':

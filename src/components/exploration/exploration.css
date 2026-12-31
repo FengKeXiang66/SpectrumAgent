@@ -95,10 +95,10 @@
 .ex-launcher-head {display:flex;align-items:center;gap:10px;min-width:0}
 .ex-launcher-head strong {font-size:13.5px;color:#0f3a4d;flex:none}
 .ex-launcher-head select {
-  min-width:0;max-width:340px;font:inherit;font-size:12.5px;color:#174759;
+  min-width:0;flex:1 1 220px;max-width:100%;font:inherit;font-size:12.5px;color:#174759;
   border:1px solid #c4dce4;border-radius:8px;padding:4px 8px;background:#fff;
 }
-.ex-launcher-source {color:#4f6c7c;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ex-launcher-source {color:#4f6c7c;font-size:12.5px;min-width:0;overflow-wrap:anywhere}
 .ex-launcher-close {
   margin-left:auto;flex:none;width:26px;height:26px;padding:0;border-radius:8px;
   background:transparent;border:1px solid transparent;color:#527080;font-size:16px;line-height:1;

@@ -115,6 +115,21 @@ test('ENVI foreground card summarizes core settings and adjustment form folds ad
     const beforeDetails = html.split('查看高级筛选与质量参数')[0];
     assert.doesNotMatch(beforeDetails, /边缘异常比例|每侧探查列数|亮度探测波段/);
 
+    const held={...card,ready:false,review_token:null,foreground_enabled:false,foreground_pending:true,
+      groups:[{title:'前景筛选',fields:[{label:'前景规则',value:'待选择'}]}],probe_reason:'probe_blocked_on_holdout'};
+    const actions=[];
+    const props={card:held,active:true,canAct:true,canConfirm:true,send:action=>actions.push(action)};
+    const blocked=Card(props);
+    const pendingHtml=renderToStaticMarkup(blocked);
+    assert.match(pendingHtml,/微调参数.*关闭前景筛选/s);
+    assert.doesNotMatch(pendingHtml,/确认推理|采用下方建议|重新探查前景/);
+    blocked.props.actions.props.children.find(n=>n?.props?.children==='关闭前景筛选').props.onClick();
+    assert.deepEqual(actions,[{kind:'inference_probe',action:'disable',revision:7}]);
+    assert.doesNotMatch(renderToStaticMarkup(createElement(Card,{...props,active:false})),/关闭前景筛选/);
+    const manual=renderToStaticMarkup(createElement(Form,{card:held,edit:{revision:7,values:{}},canAct:true}));
+    assert.match(manual,/留出图片.*不生成前景预览图.*固定前景参数.*关闭前景筛选/s);
+    assert.match(manual,/name="threshold"/);
+    assert.doesNotMatch(manual,/重新探查前景|<canvas|亮度阈值滑条/);
     const formHtml = renderToStaticMarkup(createElement(Form, {
       edit: { revision: 7, values: {} }, card, conflict: false, canAct: true,
       save() {}, send() {}, onCancel() {},

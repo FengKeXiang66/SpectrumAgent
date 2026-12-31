@@ -812,3 +812,41 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
     assert edited['base_experiment_id'] == state['experiment_id'] and not edited['experiment_id']
     assert dialogue._config(edited).train.members[0].region_split.spatial.position == .48
     assert dialogue.service.get(state['experiment_id'])['config'] == trained['config']
+
+
+def test_workspace_training_defaults_to_5x5_non_overlapping_when_regions_fit(application, tmp_path, monkeypatch):
+    from spectral.io import envi
+
+    def large_source(root, count=2):
+        images, annotations = root / '原始 ENVI', root / '已有 ROI'
+        images.mkdir(); annotations.mkdir()
+        for i in range(count):
+            header = images / f'bean{i}.hdr'
+            envi.save_image(str(header), np.random.default_rng(i).uniform(.2, .8, (16, 16, 6)).astype(np.float32),
+                            ext='.dat', metadata={'wavelength': [1000, 1010, 1020, 1030, 1040, 1050], 'wavelength units': 'nm'})
+            doc = dict(source_hdr=str(header), imagePath=header.with_suffix('.png').name,
+                       imageHeight=16, imageWidth=16, shapes=[
+                           dict(label=('pe', 'pet')[i % 2], shape_type='rectangle', points=[[1, 1], [12, 12]]),
+                       ])
+            (annotations / f'bean{i}.json').write_text(json.dumps(doc), 'utf-8')
+        return images, annotations
+
+    monkeypatch.setattr('test_workspace_training.source', large_source)
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    doc = dialogue._read(sid)['document']
+    assert doc['train']['neighborhood'] == 5
+    assert doc['train']['non_overlapping'] is True
+    assert doc['train']['sampling_stride'] == 1
+    assert '5×5 无重叠' in doc['notes']
+    cfg = dialogue._config(dialogue._read(sid), training_only=True)
+    data = image_samples(cfg.train, np.array(cfg.wavelengths_nm), cfg.classes)
+    assert len(data.X) == 8 and set(data.y.tolist()) == {1, 2}
+    # Explicit override to single-pixel or region_mean still works cleanly.
+    rev = dialogue._read(sid)['revision']
+    dialogue.update(sid, DraftUpdate(expected_revision=rev, train=dict(kind='roi_images', neighborhood=1)))
+    single = dialogue._read(sid)['document']['train']
+    assert single['neighborhood'] == 1 and single['non_overlapping'] is False
+    rev = dialogue._read(sid)['revision']
+    dialogue.update(sid, DraftUpdate(expected_revision=rev, train=dict(kind='roi_images', region_method='region_mean')))
+    region = dialogue._read(sid)['document']['train']
+    assert region['region_method'] == 'region_mean' and region['neighborhood'] == 1 and region['non_overlapping'] is False

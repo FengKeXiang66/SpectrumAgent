@@ -1,4 +1,5 @@
 import type { InlineAdjustment, SendAction } from './ui-actions';
+import { holdoutBlocked, holdoutNotice } from './ForegroundProbeCard';
 import type { InferenceDraft } from './InferenceDraftCard';
 import { agent, type ForegroundProbe } from './api';
 import { decodeBrightness, paintBrightness } from './brightness-preview';
@@ -102,15 +103,19 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
   const panel=useRef<HTMLFormElement>(null);
   useEffect(()=>{panel.current?.scrollIntoView({behavior:'smooth',block:'nearest'});},[]);
   const [probe,setProbe]=useState<ForegroundProbe|null>(null);
+  const [denied,setDenied]=useState(false);
+  const held=card?.probe_reason==='probe_blocked_on_holdout';
+  const blocked=held||denied;
   useEffect(()=>{
     setProbe(null);
-    if(!sessionId || !enabled)return;
+    setDenied(false);
+    if(!sessionId || !enabled || held)return;
     let alive=true;
     void agent.foregroundProbe(sessionId)
       .then(value=>{if(alive && value.current && value.revision===revision && (!probeId || probeId===value.probe_id))setProbe(value);})
-      .catch(()=>{});
+      .catch(error=>{if(alive)setDenied(holdoutBlocked(error));});
     return()=>{alive=false;};
-  },[sessionId,enabled,revision,probeId]);
+  },[sessionId,enabled,revision,probeId,held]);
 
   const current = extractCurrentForeground(card);
   const suggestedThreshold = typeof probe?.suggestion?.threshold === 'number' ? probe.suggestion.threshold : undefined;
@@ -191,7 +196,8 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
       save({...edit,values:{...values,[field.name]:field.value}});
     }}>
     {conflict && <p role="alert">草稿修订或探查已变化。已保留原微调内容，不能覆盖当前配置。请核对后取消微调，再从新方案编辑。</p>}
-    <p className="adjustment-intro">常用调整只需开关去背景或拖动亮度阈值；留空项保持原设置。{probeId?'未填项沿用本次探查建议。':'调整后可点「重新探查前景」核对效果。'}</p>
+    {blocked?<p className="draft-warning" role="status">{holdoutNotice}</p>:
+    <p className="adjustment-intro">常用调整只需开关去背景或拖动亮度阈值；留空项保持原设置。{probeId?'未填项沿用本次探查建议。':'调整后可点「重新探查前景」核对效果。'}</p>}
     {windowSize && <fieldset disabled={!canAct}><legend>空间平滑窗口</legend>
       {card?.window_adjustable ? <>
         <select name="neighborhood" aria-label="空间平滑窗口" defaultValue={values.neighborhood ?? windowSize}>
@@ -215,7 +221,7 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
             onChange={event => setThreshold(event.target.value)}/>
         </label>
       </div>
-      {!fgDisabled && <div className="threshold-slider-box">
+      {!fgDisabled && !blocked && <div className="threshold-slider-box">
         <input type="range" aria-label="亮度阈值滑条" min={rangeMin} max={rangeMax} step={step}
           value={Math.min(rangeMax, Math.max(rangeMin, sliderVal))}
           disabled={!canAct}
@@ -238,7 +244,7 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
       </div>}
     </fieldset>
 
-    <details className="draft-details adjustment-section" open={hasCropEdits}>
+    <details className="draft-details adjustment-section" open={hasCropEdits||blocked}>
       <summary>四边固定裁切（上 / 下 / 左 / 右）</summary>
       <fieldset disabled={!canAct}><div className="adjustment-grid">
         {cropFields.map(field=><Field key={field.key} field={field} values={values} disabled={fgDisabled}
@@ -246,11 +252,12 @@ export default function InferenceAdjustmentForm({edit,card,sessionId,enabled,con
       </div></fieldset>
     </details>
 
-    <details className="draft-details adjustment-section" open={hasAdvancedEdits}>
-      <summary>高级参数（边缘自动探测、探测波段与质量筛选，一般无需修改）</summary>
+    <details className="draft-details adjustment-section" open={hasAdvancedEdits||blocked}>
+      <summary>{blocked?'固定前景参数与质量筛选':'高级参数（边缘自动探测、探测波段与质量筛选，一般无需修改）'}</summary>
+      {blocked&&<p className="adjustment-hint">首次启用时请填写亮度阈值、左右裁切列数、探测波段及以下边缘参数。无需裁切或自动探边时，对应列数填 0。</p>}
       <fieldset disabled={!canAct}><legend>边缘自动探测与探测波段</legend><div className="adjustment-grid">
         <label>亮度探测波段<input name="wavelengths_nm" defaultValue={values.wavelengths_nm} disabled={fgDisabled}
-          placeholder="单位：nm · 留空自动取代表波段中位数，多波段用逗号分隔"/></label>
+          placeholder={blocked?'单位 nm，多波段用逗号分隔':'单位：nm · 留空自动取代表波段中位数，多波段用逗号分隔'}/></label>
         {edgeAdvancedFields.map(field=><Field key={field.key} field={field} values={values} disabled={fgDisabled}
           currentValue={field.key==='edge_search_columns'?current.edgeSearchCols
             : field.key==='edge_low'?current.edgeLow

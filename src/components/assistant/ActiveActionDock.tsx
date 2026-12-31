@@ -10,6 +10,9 @@ type Dock={title:string;disabled:boolean;buttons:{label:string;action:UiAction}[
 
 // The message timeline locates a card. Only a current receipt may authorize it.
 export function draftAccess(s:WorkflowState|undefined, c:Cards, view?:WorkflowActions|null) {
+  if (s && !s.training_draft && !c.infer && !c.study && c.train && c.train.draft_active!==false
+      && s.training_reset_revision && s.training_reset_revision===c.train.draft_revision)
+    return {reset:true,current:false,visible:false,confirm:false,row:undefined};
   const review = c.train?.draft_ready === true || c.infer?.ready === true || !!c.study;
   if (!s || (!view && s.stage === 'empty')) return {current:false, visible:false, confirm:false, row:undefined};
   const auth = s.active_confirmation;

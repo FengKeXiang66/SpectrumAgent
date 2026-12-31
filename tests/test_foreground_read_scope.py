@@ -157,13 +157,14 @@ def test_displayed_ordinary_probe_and_adoption(scene, cited, monkeypatch):
     cached, a = observe(counts, 'cache', lambda: infer.probe_result(sid))
     stale = client.get(url)
     print('GET foreground-probe', visible.status_code, stale.status_code, dict(counts))
+    assert isinstance(cached, DataError) and cached.payload.context['reason_code'] == 'probe_blocked_on_holdout'
+    assert stale.json()['context']['reason_code'] == 'probe_blocked_on_holdout'
     assert 400<=stale.status_code<500 and 'brightness_preview' not in stale.text and not counts
     replay = button(scene, rev, request=request)
     assert len(replay)==1 and '已失效' in replay[0][1]['content'] and not counts
     retry, c = observe(counts, 'old card', lambda: button(scene, rev))
     adopt, b = observe(counts, 'adopt', lambda: button(scene, rev, 'adopt', probe_id=card['probe_id']))
     assert not (a or b or c)
-    assert isinstance(cached, DataError) or not cached['current'] and 'brightness_preview' not in cached
     assert adopt[-1][0]==retry[-1][0]=='error'
     assert snapshot(scene)==before
 
@@ -263,7 +264,8 @@ def test_mixed_and_external_aliases(scene, cited, monkeypatch):
         infer.prepare_files(sid, cited[4]['model_id'], [str(clean), str(candidate)])
         before = snapshot(scene)
         result, reads = observe(counts, 'mixed '+candidate.name, lambda: infer.probe(sid))
-        assert isinstance(result, DataError) and result.code=='DATA_PROFILE_INPUT_INVALID'
+        assert isinstance(result, DataError) and result.code=='INFERENCE_PROBE_REQUIRED'
+        assert result.payload.context['reason_code']=='probe_blocked_on_holdout'
         assert not reads and snapshot(scene)==before
 
 
@@ -302,7 +304,8 @@ def test_associated_workbench_member(scene, cited, monkeypatch, field):
     before = snapshot(scene)
     with pytest.raises(DataError) as err:
         infer.probe(sid)
-    assert err.value.code=='DATA_PROFILE_INPUT_INVALID' and not counts and snapshot(scene)==before
+    assert err.value.code=='INFERENCE_PROBE_REQUIRED' and not counts and snapshot(scene)==before
+    assert err.value.payload.context['reason_code']=='probe_blocked_on_holdout'
 
 
 def test_unregistered_copy_checked_before_mixed_tuning(scene, cited, monkeypatch):
@@ -364,20 +367,35 @@ def test_cited_positive_then_wrong_fingerprint(scene, cited, monkeypatch):
     assert not counts and snapshot(scene)==before
 
 
-def test_ordinary_auto_probe_and_fixed_parameter_preflight(scene, cited, monkeypatch):
-    from spectrumagent.agent.tools.inference import InferenceUpdate
+@pytest.mark.parametrize('hold', ['test', 'reserve', 'split'])
+def test_ordinary_auto_probe_and_fixed_parameter_preflight(scene, cited, monkeypatch, hold):
     infer, sid, app, other, hdr, _ = scene
     monkeypatch.setattr(infer, 'preset', lambda model: (None, {}))
     infer.prepare_files(sid, cited[4]['model_id'], [str(hdr)])
-    restrict((cited[0], other, None, cited[-1]), 'reserve')
+    restrict((cited[0], other, None, cited[-1]), hold)
     counts = watch(scene, monkeypatch)
     before = snapshot(scene)
+    with pytest.raises(DataError) as blocked:
+        infer.probe(sid)
+    assert blocked.value.code == 'INFERENCE_PROBE_REQUIRED'
+    assert blocked.value.payload.context['reason_code'] == 'probe_blocked_on_holdout'
+    assert not counts
     view, reads = observe(counts, 'ordinary auto probe', lambda: infer.presented(sid, 'automatic'))
     assert not reads and not view.get('probe') and not view['ready'] and snapshot(scene)==before
-    infer.update(sid, InferenceUpdate(expected_revision=before[0]['revision'],
-                 input={'kind':'envi','foreground':{'mode':'none'}}))
+    card = view['presentation']
+    assert card['foreground_pending'] and card['probe_reason'] == 'probe_blocked_on_holdout'
+    assert '关闭前景筛选' in card['todo'] and '体检' not in card['todo'] and 'probe_id' not in card
+    if hold == 'split':
+        infer.apply_inline(sid, dict(expected_revision=before[0]['revision'], foreground=dict(
+            mode='brightness_edges', wavelengths_nm=[1000], threshold=.2, left_min=0, right_min=0,
+            edge_search_columns=0, edge_bad_fraction=.5, edge_low=0., edge_high=1.)))
+    else:
+        infer.apply_probe(sid, False, revision=before[0]['revision'])
+    assert infer.read(sid)['revision'] == before[0]['revision'] + 1
     review = infer.presented(sid, 'fixed')
     assert review['ready'] and review['presentation']['checked_files']==1
+    assert review['presentation']['foreground_enabled'] == (hold == 'split')
+    assert review['presentation']['review_token'] and not infer.read(sid)['run_id']
     assert not counts['suggest'] and snapshot(scene)[4:]==before[4:]
 
 

@@ -156,8 +156,8 @@ function DraftOptions({folded,children,selected}:{folded:boolean;children:React.
   return folded?<details className="draft-details"><summary>{selected?'核对完整方案与训练设置':'查看方案与更多操作'}</summary>{children}</details>:<>{children}</>;
 }
 
-export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,hasReport,fromComparison}:{
-  sessionId?:string;
+export function DraftCard({card,reset,onTables,sessionId,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining,roles,onRoles,hasReport,fromComparison}:{
+  sessionId?:string;reset?:boolean;onTables:()=>void;
   fromComparison?:boolean;
   hasReport?:boolean;
   roles:RoleChanges;onRoles:(changes:RoleChanges)=>void;
@@ -165,6 +165,14 @@ export function DraftCard({card,sessionId,details,active,canAct,canConfirm,note,
   card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
   onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;onSelectTraining:()=>void;
 }) {
+  if(reset)return <section className="draft-review" aria-label="训练方案已重置">
+    <strong>训练方案 · 修订 {card.draft_revision} · 已重置</strong>
+    <p className="draft-todo">原训练方案已清空重置，请重新选择数据来源建立方案。</p>
+    <div className="work-actions">
+      <button type="button" disabled={!canAct} onClick={onSelectTraining}>选择已标注图片建方案</button>
+      <button type="button" disabled={!canAct} onClick={onTables}>前往项目光谱表</button>
+    </div>
+  </section>;
   let spectrum:WavelengthDetails|null = null;
   if(typeof card.wavelength_details==='string'){
     try {spectrum=JSON.parse(card.wavelength_details) as WavelengthDetails;} catch { /* Older cards still show full configuration. */ }
@@ -841,6 +849,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             const awaitingEdit = !inference && (card?.draft_awaiting_edit===true ||
               row?.actions.some(a=>a.missing.includes('draft_edit')) ||
               (workflow?.training_draft?.active && (workflow.training_draft.awaiting_edit || workflow.training_draft.experiment_id) && workflow.training_draft.revision===revision));
+            const currentReset = draftIndex>=0 && draftIndex===latestTrainingDraft && access.reset===true;
             const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
               && access.visible;
             const studyActive = studyIndex===latestStudyPreview && access.current && (!!workflow||current||retained);
@@ -877,14 +886,14 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                     revision:inference.revision,probeId:inference.probe_id,values:{}});}}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
                   {inlineAdjustment&&adjustment}</>
-              : card ? <><DraftCard sessionId={session.active?.id} card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
+              : card ? <><DraftCard reset={currentReset} onTables={onTables} sessionId={session.active?.id} card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={retainedDraft?'':readableText(actualText, choices, records)} active={currentDraft}
                     fromComparison={typeof card.adopted_study_id==='string'&&comparisons.has(card.adopted_study_id)}
                     hasReport={currentDraft&&!!report}
                     roles={currentDraft?roleChanges:{}} onRoles={changes=>setRoleEdit({key:roleKey,changes})}
                     onSelectTraining={()=>setTrainingPicker(true)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
-                    canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>input.current?.focus()}
+                    canAct={(currentDraft||currentReset)&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>input.current?.focus()}
                     onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
                     {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard session={session}
                       kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
@@ -906,7 +915,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
             return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
               tabIndex={currentDraft||studyActive?-1:undefined}
               data-current={currentDraft?(inference?'inference':'training'):studyActive?'study':undefined}
-              data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
+              data-draft={currentReset?'reset':draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <SpeakerName speakers={speakers} user={entry.event==='user'}/>
             <WorkTrace trace={traces.replies.get(index)}/>
@@ -917,7 +926,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
               <div className="agent-text">
                 {(reply || entry.event === 'error') && draftFacts(state.entries,index).map(fact =>
                   <p key={fact} className="assistant-hint">{fact}</p>)}
-                {draftContent&&!(currentDraft&&card&&report)&&session.active&&typeof revision==='number'&&<CiteResult session={session} input={input}
+                {draftContent&&!currentReset&&!(currentDraft&&card&&report)&&session.active&&typeof revision==='number'&&<CiteResult session={session} input={input}
                   kind={inference?'prediction':'training'} id={session.active.id} revision={revision}/>}
                 {retainedDraft && <p role="alert" className="agent-error">{actualText}</p>}
                 {card?.preflight === 'rechecked' && <small>本次已重新预检</small>}
@@ -940,7 +949,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
                         </>}
                       </div>}
                     </section>
-                    : draftContent ? currentDraft ? draftContent : <details className="draft-history">
+                    : draftContent ? currentDraft||currentReset ? draftContent : <details className="draft-history">
                       <summary>{draftTitle} · 修订 {String(revision)}</summary>{draftContent}</details>
                     : <><RichMessage text={readableText(actualText, choices, records)}/>
                       {readableText(actualText, choices, records) !== actualText && <details className="assistant-references">
@@ -1201,6 +1210,7 @@ export default function AssistantBar({session,onReview,onData,onTables,onResult,
     </>}
     {session.projectId&&(slashExplore&&!canvas?
       <ExploreQuickLauncher sessionId={canUseCurrentSession?session.activeSessionId??undefined:undefined}
+        hasCompletedTraining={!!workflowSnapshot?.latest_experiment_id||workflowSnapshot?.training_draft?.run_status==='succeeded'}
         hasDraft={!!workflowSnapshot?.training_draft?.active} initialNote={slashExplore.note}
         onClose={()=>{setSlashExplore(null);input.current?.focus();}}/>
       :<ExplorationStatus hidden={!!canvas} key={session.projectId+':'+session.activeSessionId} sessionId={session.activeSessionId??undefined}/>)}

@@ -14,6 +14,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.data import DataError
+from spectrumagent.data.error_catalog import REASON_DIAGNOSTICS
 from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_NOTES
@@ -118,6 +119,13 @@ class InferenceApproval:
             (run_id, owner, config.model_id, self.submission.project, row['revision'], row['review_turn'],
              self.request_id, self.turn, state['started_at'], json.dumps(state), EXECUTOR))
         return row['revision'], row['review_turn']
+
+
+def _raise_if_held_probe(error):
+    from . import csv_usage, source_use
+    if error.code == 'DATA_PROFILE_INPUT_INVALID' or error.payload.detail in (csv_usage.HELD, source_use.RESERVED):
+        reason = 'probe_blocked_on_holdout'
+        raise DataError('INFERENCE_PROBE_REQUIRED', REASON_DIAGNOSTICS[reason].reason, reason_code=reason) from None
 
 
 class InferenceDialogue:
@@ -744,6 +752,7 @@ class InferenceDialogue:
             'run_id':row['run_id'],
             'window_adjustable':adjustable_window(model or {}),
             'neighborhood':shown.get('input',{}).get('neighborhood') or (model or {}).get('neighborhood'),
+            'foreground_pending':waiting,
             'foreground_enabled':shown.get('input',{}).get('foreground',{}).get('mode')=='brightness_edges',
             'todo':question,
             'groups': [{'title':title,'fields':[{'label':label,'value':display(label,pair[1])}
@@ -1031,8 +1040,7 @@ class InferenceDialogue:
                     prior_mode = row['document'].get('input',{}).get('foreground',{}).get('mode')
                     if (fg and fg.get('mode')=='brightness_edges' and prior_mode!='brightness_edges'
                             and any('foreground' in item['loc'] for item in errors)):
-                        raise DataError('INFERENCE_PROBE_REQUIRED','启用前景筛选缺少必要参数，请先点“重新探查前景”'
-                                        '后再微调，或补全前景字段。', reason_code='probe_missing_params') from None
+                        raise DataError('INFERENCE_PROBE_REQUIRED',REASON_DIAGNOSTICS['probe_missing_params'].reason, reason_code='probe_missing_params') from None
             if doc != row['document'] or reset:
                 with connect_database(self.database) as db:
                     db.execute('BEGIN IMMEDIATE')
@@ -1181,6 +1189,8 @@ class InferenceDialogue:
         except (DataError,OSError,ValueError,KeyError) as error:
             if not probing:
                 self._invalidate(owner, row)
+            elif isinstance(error, DataError) and error.payload.context.get('reason_code') == 'probe_blocked_on_holdout':
+                view['presentation']['probe_reason'] = 'probe_blocked_on_holdout'
             view.pop('foreground_suggestion_json', None)
             view['question'] = self.redact(owner,error.payload.detail) if isinstance(error,DataError) else '无法按声明读取输入，请核对格式、字段和波长。'
             view['presentation']['todo'] = view['question']
@@ -1210,25 +1220,17 @@ class InferenceDialogue:
             raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型', reason_code='probe_input_required')
         try:
             probe, proof = legacy_probe(self, owner, row, sample, check)
+            with connect_database(self.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                verify_probe(db, self, owner, row, proof, check)
+                probe['probe_id'] = str(uuid4())
+                db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
+                           (owner,row['revision'],json.dumps(dict(probe, _proof=proof),ensure_ascii=False)))
+                db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_turn=NULL,review_json=NULL WHERE session_id=?',(owner,))
+                self.base.clear_confirmation(db, owner, 'inference')
         except DataError as exc:
-            from . import csv_usage, source_use
-            region = ((row['document'].get('input') or {}).get('region') or {}).get('mode')
-            if exc.code == 'DATA_PROFILE_INPUT_INVALID' and region == 'model_holdout':
-                raise DataError('INFERENCE_PROBE_REQUIRED',
-                    '图内留出区域不能用来试调前景。请沿用固定参数或关闭前景筛选，再确认预测。',
-                    reason_code='probe_blocked_on_holdout') from None
-            if exc.payload.detail in (csv_usage.HELD, source_use.RESERVED):
-                raise DataError('INFERENCE_PROBE_REQUIRED',
-                    '该来源或关联组已留作测试，禁止抽样调参。请明确使用固定参数或关闭前景筛选。', reason_code='probe_blocked_on_holdout') from None
+            _raise_if_held_probe(exc)
             raise
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            verify_probe(db, self, owner, row, proof, check)
-            probe['probe_id'] = str(uuid4())
-            db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
-                       (owner,row['revision'],json.dumps(dict(probe, _proof=proof),ensure_ascii=False)))
-            db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_turn=NULL,review_json=NULL WHERE session_id=?',(owner,))
-            self.base.clear_confirmation(db, owner, 'inference')
         return probe
 
     def probe_result(self, owner, *, row=None):
@@ -1247,7 +1249,9 @@ class InferenceDialogue:
                 verify_probe(db, self, owner, row, proof)
                 if value.get('probe_id'):
                     return dict(value, revision=record[0], current=True)
-            except (DataError, OSError, KeyError, ValueError, TypeError):
+            except DataError as error:
+                _raise_if_held_probe(error)
+            except (OSError, KeyError, ValueError, TypeError):
                 pass
         # Keep the original record and display events, never return stale pixels.
         raise DataError('INFERENCE_PROBE_REQUIRED', '没有可沿用的前景建议，请核对数据用途后重新探查。',

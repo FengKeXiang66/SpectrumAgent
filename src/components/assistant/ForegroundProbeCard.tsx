@@ -7,19 +7,25 @@ type ProbeProps = {
   sessionId:string;enabled:boolean;canAct:boolean;send:SendAction;
 };
 
+export function holdoutBlocked(error:unknown){
+  return (error as {context?:{reason_code?:string}}|null)?.context?.reason_code==='probe_blocked_on_holdout';
+}
+
+export const holdoutNotice='当前输入包含留出图片或关联组，为防泄漏不生成前景预览图。可在「微调参数」中手填固定前景参数，或关闭前景筛选。';
+
 export default function ForegroundProbeCard({sessionId,enabled,...props}:ProbeProps) {
   const [probe,setProbe]=useState<ForegroundProbe|null>(null);
-  const [error,setError]=useState(false);
+  const [error,setError]=useState('');
   useEffect(()=>{
     setProbe(null);
-    setError(false);
+    setError('');
     if(!enabled)return;
     let current=true;
-    void agent.foregroundProbe(sessionId).then(value=>{if(current)setProbe(value);}).catch(()=>{if(current)setError(true);});
+    void agent.foregroundProbe(sessionId).then(value=>{if(current)setProbe(value);}).catch(e=>{if(current)setError(holdoutBlocked(e)?holdoutNotice:'无法读取前景预览，请重新探查前景。');});
     return()=>{current=false;};
   },[sessionId,enabled]);
   if(!enabled)return <p role="status">引擎不可用，暂时无法核对前景建议。</p>;
-  if(error)return <p role="alert">无法读取前景预览，请重新探查前景。</p>;
+  if(error)return <p role="alert">{error}</p>;
   if(!probe)return <p role="status">正在读取前景探查预览…</p>;
   return <ForegroundSuggestion {...props} probe={probe}/>;
 }

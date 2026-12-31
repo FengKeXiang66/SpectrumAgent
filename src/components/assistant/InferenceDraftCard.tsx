@@ -10,6 +10,8 @@ export type InferenceDraft = {
     spectrum:string;options:{model_id:string;goal:string;name:string;kind:string;score:string;spectrum:string}[];
   }|null};
   probe_id?: string;
+  foreground_pending?: boolean;
+  probe_reason?: string;
   revision: number;
   ready: boolean;
   envi: boolean;
@@ -49,6 +51,8 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
   const editable = card.editable === true;
   const changed = new Set(card.changes.map(change => change.label));
   const probeId = active && editable && card.envi ? card.probe_id : undefined;
+  const pending = card.foreground_pending ?? (value('前景规则')==='待选择');
+  const blocked = card.probe_reason==='probe_blocked_on_holdout';
   const fieldGroup = (group: InferenceDraft['groups'][number]) => (
     <section className="draft-group" key={group.title}>
       <h3>{group.title}</h3>
@@ -86,7 +90,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
       if (mode === '已关闭') {
         primaryFields.push({label: '前景规则', value: '已关闭（整图全部像元参与分类染色）'});
       } else if (mode === '待选择') {
-        primaryFields.push({label: '前景规则', value: '待选择（请采用下方建议或关闭去背景）'});
+        primaryFields.push({label: '前景规则', value: !active||!editable?'待选择':probeId?'待选择（请采用下方建议或关闭去背景）':'待选择（可填写固定参数或关闭前景筛选）'});
       } else if (mode) {
         const edgeNote = (top || bottom || left || right)
           ? `固定裁边 上 ${top} / 下 ${bottom} 行 · 左 ${left} / 右 ${right} 列`
@@ -125,10 +129,10 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     actions={active && editable && !editing && <>
       {!probeId && canConfirm && card.ready && card.review_token && <button type="button" data-chat-step="predict" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>{brief?'确认预测':'确认推理'}</button>}
       {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
-      {card.envi && (probeId || card.ready || card.checked_files !== undefined) && <>
-        {!probeId && card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
-        <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>
-      </>}
+      {card.envi && !probeId && (pending || (card.foreground_enabled && (card.ready || card.checked_files !== undefined))) &&
+        <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
+      {card.envi && !blocked && (probeId || card.ready || card.checked_files !== undefined) &&
+        <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>}
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>{brief?'取消本次预测':'关闭推理方案'}</button>
     </>}
     details={<details className="draft-details">

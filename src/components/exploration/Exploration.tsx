@@ -2,6 +2,7 @@ import {createContext, useContext, useEffect, useRef, useState, type Dispatch, t
 import {createPortal} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import {spectralTables, type SpectralTable} from '../assistant/spectral-table-api';
+import {tableLabel} from '../assistant/SpectralTablesPanel';
 import './exploration.css';
 
 type Source = {tableId?:string;tableName?:string;sessionId?:string;revision?:number;hasHoldout?:boolean};
@@ -401,8 +402,29 @@ export function ExplorationStatus({sessionId,hidden}:{sessionId?:string;hidden?:
 
 type DraftChoice = {revision:number;has_holdout:boolean;n_samples?:number|null;n_images?:number;task_type?:string};
 
-export function ExploreQuickLauncher({sessionId,hasDraft,initialNote='',onClose}:{
-  sessionId?:string;hasDraft?:boolean;initialNote?:string;onClose:()=>void;
+export function LauncherSources({loading,draft,tables,choice,disabled,hasCompletedTraining,onChange,onClose}:{
+  loading:boolean;draft:DraftChoice|null;tables:SpectralTable[];choice:string;disabled:boolean;
+  hasCompletedTraining?:boolean;onChange:(value:string)=>void;onClose:()=>void;
+}){
+  const selected=tables.find(t=>choice==='table:'+t.id);
+  return <>
+    {!loading&&!draft&&hasCompletedTraining&&<small role="status">当前无编辑中的训练方案。如需继续调整后探索，可先在顶部「项目结果与模型」中沿用归档输入建立训练草稿{tables.length>0?'，或直接选择下方光谱表':''}。</small>}
+    <div className="ex-launcher-head">
+      <strong>AI 方案探索</strong>
+      {!loading&&(draft||tables.length>0)&&(
+        (draft&&tables.length>0)||tables.length>1?<select aria-label="选择探索数据源" disabled={disabled}
+          value={choice} title={selected?tableLabel(selected):undefined} onChange={e=>onChange(e.target.value)}>
+          {draft&&<option value="draft">当前训练方案 · 仅开发集（修订 {draft.revision}）</option>}
+          {tables.map(t=><option key={t.id} value={'table:'+t.id}>光谱表 · {tableLabel(t)}</option>)}
+        </select>:<small className="ex-launcher-source">{draft?'当前训练方案 · 仅开发集':'光谱表 · '+tableLabel(tables[0])}</small>
+      )}
+      <button type="button" className="ex-launcher-close" aria-label="关闭快捷启动" onClick={onClose}>×</button>
+    </div>
+  </>;
+}
+
+export function ExploreQuickLauncher({sessionId,hasDraft,hasCompletedTraining,initialNote='',onClose}:{
+  sessionId?:string;hasDraft?:boolean;hasCompletedTraining?:boolean;initialNote?:string;onClose:()=>void;
 }){
   const running=!!useContext(ExplorationActivity).id;
   const [loading,setLoading]=useState(true);
@@ -451,17 +473,8 @@ export function ExploreQuickLauncher({sessionId,hasDraft,initialNote='',onClose}
   return <section className="ex-dock ex-launcher-dock" aria-label="快捷启动 AI 方案探索"
     onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();onClose();}}}>
     <div className="ex-launcher">
-      <div className="ex-launcher-head">
-        <strong>AI 方案探索</strong>
-        {!loading&&(draft||tables.length>0)&&(
-          (draft&&tables.length>0)||tables.length>1?<select aria-label="选择探索数据源" disabled={busy||running}
-            value={choice} onChange={e=>{setChoice(e.target.value);setEvaluate(false);}}>
-            {draft&&<option value="draft">当前训练方案 · 仅开发集（修订 {draft.revision}）</option>}
-            {tables.map(t=><option key={t.id} value={'table:'+t.id}>光谱表 · {t.name}</option>)}
-          </select>:<small className="ex-launcher-source">{useDraft?'当前训练方案 · 仅开发集':selectedTable?'光谱表 · '+selectedTable.name:''}</small>
-        )}
-        <button type="button" className="ex-launcher-close" aria-label="关闭快捷启动" onClick={onClose}>×</button>
-      </div>
+      <LauncherSources loading={loading} draft={draft} tables={tables} choice={choice} disabled={busy||running}
+        hasCompletedTraining={hasCompletedTraining} onChange={value=>{setChoice(value);setEvaluate(false);}} onClose={onClose}/>
       {loading?<small>正在读取可用训练方案和项目光谱表…</small>:!choice?
         <p className="ex-warning">当前项目还没有可用于探索的训练方案或含目标列的光谱表。请先建立训练方案，或在「项目光谱表」中准备一张含目标列的表格。</p>:<>
         <input autoFocus aria-label="补充探索偏好" maxLength={1000} value={note} disabled={busy||running}

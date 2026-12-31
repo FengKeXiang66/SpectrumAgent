@@ -257,9 +257,18 @@ def test_active_reset(csv_env, tmp_path, disconnect):
     if disconnect:
         events.close()
     else:
-        list(events)
+        remaining = list(events)
     saved = base._read(sid)
-    assert saved['revision'] == 3 and not saved['document'].get('csv_selection')
+    if not disconnect:
+        card = latest_card(remaining, saved)
+        assert card['draft_active'] and not card['draft_ready'] and not card.get('draft_review_token')
+    assert saved['revision'] == 3 and saved['document'] == {}
+    from spectrumagent.agent.session_summary import workflow_facts
+    from spectrumagent.experiments.session_state import project_workflow
+    state = project_workflow(workflow_facts(base, sid))
+    assert state.training_reset_revision == saved['revision']
+    assert state.training_draft is None and state.active_confirmation is None
+    assert not state.stage.startswith('training_')
     duplicate = list(stream(app, sid, dict(ui_action=action), local, rid))
     assert duplicate[-1][0] in ('done', 'clarify'), duplicate[-1]
     if disconnect:
@@ -269,6 +278,16 @@ def test_active_reset(csv_env, tmp_path, disconnect):
     assert base._read(sid) == saved and not local.requests
     assert base.data_profiles.csv_store.read(table, cache=False).X.shape == (72, 80)
     idle(base, sid)
+    from spectrumagent.data import DataError
+    from test_csv_unified_workflow import publish
+    with pytest.raises(DataError) as held:
+        prepare_from_csv(base, base.service.paths, sid, table)
+    assert held.value.code == 'MANAGED_HOLDOUT' and base._read(sid) == saved
+    fresh_table = publish(csv_env, tmp_path)
+    prepare_from_csv(base, base.service.paths, sid, fresh_table)
+    rebuilt = project_workflow(workflow_facts(base, sid))
+    assert rebuilt.training_reset_revision is None and rebuilt.training_draft.revision == 4
+    assert rebuilt.active_confirmation is None and not base._read(sid)['document'].get('test')
 
 
 QUESTIONS = (
